@@ -467,21 +467,20 @@ impl Reader {
     }
 }
 
+const CANNOT_CHECK: &str = "The gateway cannot be checked";
+
 impl Source for Reader {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
-        let (what, todo) = match self.health() {
+        let (title, detail, todo) = match self.health() {
             None | Some(Health::Healthy) => return Vec::new(),
             Some(Health::NotSet) => (
-                format!(
-                    "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} is not set"
-                ),
+                CANNOT_CHECK.to_owned(),
+                Some(format!("the secret {GATEWAY_MANAGEMENT} is not set")),
                 format!("Run `foundryd secret set {GATEWAY_MANAGEMENT}` on it"),
             ),
             Some(Health::KeyUnreadable) => (
-                format!(
-                    "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
-                     read"
-                ),
+                CANNOT_CHECK.to_owned(),
+                Some(format!("the secret {GATEWAY_MANAGEMENT} could not be read")),
                 format!(
                     "See the daemon log for why and fix it. The key is read again within 5 \
                      minutes, or at once when one is stored with `POST /api/machines/{}/secrets`",
@@ -489,36 +488,37 @@ impl Source for Reader {
                 ),
             ),
             Some(Health::KeyRefused) => (
-                format!(
-                    "The gateway at {} refused the management key: it answered 401",
-                    self.shown_url()
-                ),
+                format!("The gateway at {} refused the management key", self.shown_url()),
+                Some("it answered 401".to_owned()),
                 format!(
                     "Run `foundryd secret set {GATEWAY_MANAGEMENT}` with the right key; if the \
                      gateway was fixed to take this one, it is sent again within three hours"
                 ),
             ),
             Some(Health::KeyReadStuck) => (
-                format!(
-                    "The gateway cannot be checked: reading the secret {GATEWAY_MANAGEMENT} has \
-                     not finished"
-                ),
+                CANNOT_CHECK.to_owned(),
+                Some(format!(
+                    "reading the secret {GATEWAY_MANAGEMENT} has not finished"
+                )),
                 "See the daemon log, and check that the disk holding foundry's data directory \
                  answers"
                     .to_owned(),
             ),
             Some(Health::UrlUnreadable) => (
-                format!("The gateway cannot be checked: the secret {GATEWAY_URL} could not be read"),
+                CANNOT_CHECK.to_owned(),
+                Some(format!("the secret {GATEWAY_URL} could not be read")),
                 "See the daemon log for why and fix it. Sessions on this machine are refused until \
                  it can be read"
                     .to_owned(),
             ),
             Some(Health::Unanswered(why)) => (
-                format!("The gateway at {} does not answer: {why}", self.shown_url()),
+                format!("The gateway at {} does not answer", self.shown_url()),
+                Some(why),
                 "Check that the gateway runs and that this machine can reach it".to_owned(),
             ),
             Some(Health::NoAccounts) => (
                 format!("The gateway at {} has no account to use", self.shown_url()),
+                None,
                 "Add an account to the gateway, or enable one".to_owned(),
             ),
             Some(Health::CoolingDown { accounts, free_in }) => {
@@ -530,11 +530,22 @@ impl Source for Reader {
                         "Every account of the gateway is cooling down ({accounts} of \
                          them){soonest}"
                     ),
+                    None,
                     "Wait for one to come back, or add an account to the gateway".to_owned(),
                 )
             }
         };
-        vec![fleet.item(Kind::GatewayUnhealthy, fleet.me, fleet.me, what, todo)]
+        vec![match detail {
+            Some(detail) => fleet.item_detailed(
+                Kind::GatewayUnhealthy,
+                fleet.me,
+                fleet.me,
+                title,
+                detail,
+                todo,
+            ),
+            None => fleet.item(Kind::GatewayUnhealthy, fleet.me, fleet.me, title, todo),
+        }]
     }
 }
 
@@ -1802,10 +1813,7 @@ mod tests {
             let machine = Machine::new(None);
             let items = machine.items(Some(refusing())).await;
             let item = one(&items);
-            assert_eq!(
-                item.title.as_deref(),
-                Some("The gateway cannot be checked")
-            );
+            assert_eq!(item.title.as_deref(), Some("The gateway cannot be checked"));
             assert_eq!(
                 item.detail,
                 Some(format!("the secret {GATEWAY_MANAGEMENT} is not set"))
@@ -1815,7 +1823,8 @@ mod tests {
         #[tokio::test]
         async fn a_gateway_with_no_account_has_its_what_as_its_title_and_no_detail() {
             let machine = Machine::new(Some(KEY));
-            let disabled = serde_json::json!({ "name": "b.json", "disabled": true, "cooldowns": [] });
+            let disabled =
+                serde_json::json!({ "name": "b.json", "disabled": true, "cooldowns": [] });
             let url = gateway(serde_json::json!([disabled])).await;
             let items = machine.items(Some(url)).await;
             let item = one(&items);

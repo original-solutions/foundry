@@ -994,9 +994,10 @@ impl Source for Queue {
             .filter(|r| r.started.elapsed() >= WAITING_ALERT_AFTER)
             .map(|r| {
                 let name = &r.want.name;
-                let (what, todo) = match &r.error {
+                let (title, detail, todo) = match &r.error {
                     Some(error) => (
-                        format!("{name} was not placed: {error}"),
+                        format!("{name} was not placed"),
+                        error.clone(),
                         "See to it, then dismiss the request from the waiting list",
                     ),
                     None => {
@@ -1007,12 +1008,20 @@ impl Source for Queue {
                             r.reasons.join("; ")
                         };
                         (
-                            format!("{name} has waited {minutes} minutes for a machine: {why}"),
+                            format!("{name} has waited {minutes} minutes for a machine"),
+                            why,
                             "Free a machine or raise its limits, or cancel the request",
                         )
                     }
                 };
-                fleet.item(Kind::PlacementWaiting, r.id, self.me, what, todo.to_owned())
+                fleet.item_detailed(
+                    Kind::PlacementWaiting,
+                    r.id,
+                    self.me,
+                    title,
+                    detail,
+                    todo.to_owned(),
+                )
             })
             .collect()
     }
@@ -1826,6 +1835,7 @@ mod typed_answers {
     }
 }
 
+#[cfg(test)]
 mod title_and_detail {
     use super::*;
 
@@ -1852,7 +1862,10 @@ mod title_and_detail {
     async fn a_request_waiting_for_a_machine_splits_its_title_from_why() {
         let me = MachineId::random();
         let queue = Queue::new(me);
-        queue.wait(want("fix login"), vec!["studio: load 1.8 over limit 1.0".into()]);
+        queue.wait(
+            want("fix login"),
+            vec!["studio: load 1.8 over limit 1.0".into()],
+        );
         tokio::time::advance(Duration::from_secs(6 * 60)).await;
         let items = items(&queue, me);
         assert_eq!(items.len(), 1, "{items:?}");

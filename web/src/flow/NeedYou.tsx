@@ -78,7 +78,8 @@ function itemReason(card: Placed, item: AttentionItem): string {
     return said && firstParagraph(said) ? firstParagraph(said) : item.what;
   }
   if ((item.kind === "run_stuck" || item.kind === "run_needs_info") && card.run?.held !== undefined) return card.run.item.reason;
-  return splitWhat(item.what).detail;
+  if (item.title === undefined) return splitWhat(item.what).detail;
+  return item.detail ?? (card.kind === "alert" ? "" : item.what);
 }
 
 export function needOf(card: Placed): Need | undefined {
@@ -96,7 +97,7 @@ export function needOf(card: Placed): Need | undefined {
 
 export function needTitle(card: Placed): string {
   const item = card.items[0];
-  return item ? splitWhat(item.what).title : card.title;
+  return item ? (item.title ?? splitWhat(item.what).title) : card.title;
 }
 
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";

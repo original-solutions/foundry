@@ -446,22 +446,29 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 if let Some(limits) = fleet.settings.limits.get(&r.owner) {
                     for reason in over_limits(r, limits) {
                         if matches!(reason.over, Over::Disk { .. }) {
-                            items.push(fleet.item(
-                                Kind::DiskLow,
-                                r.owner,
-                                r.owner,
-                                reason.text(&name),
-                                "Free disk space on it, or lower its disk limit".to_owned(),
-                            ));
+                            let text = reason.text(&name);
+                            let todo = "Free disk space on it, or lower its disk limit".to_owned();
+                            items.push(match text.strip_prefix(&format!("{name}: ")) {
+                                Some(over) => fleet.item_detailed(
+                                    Kind::DiskLow,
+                                    r.owner,
+                                    r.owner,
+                                    name.clone(),
+                                    over.to_owned(),
+                                    todo,
+                                ),
+                                None => fleet.item(Kind::DiskLow, r.owner, r.owner, text, todo),
+                            });
                         }
                     }
                 }
                 if let Some(tag) = &r.body.update_refused {
-                    items.push(fleet.item(
+                    items.push(fleet.item_detailed(
                         Kind::UpdateRefused,
                         r.owner,
                         r.owner,
-                        format!("{name} rolled back {tag}: it did not become healthy"),
+                        format!("{name} rolled back {tag}"),
+                        "it did not become healthy".to_owned(),
                         format!("Fix it in a higher tag; {name} skips {tag} until one ships"),
                     ));
                 }
@@ -560,13 +567,13 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             }
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
         };
-        items.push(fleet.item(
+        items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
             machine,
+            format!("Two sides of a split both edited {setting}"),
             format!(
-                "Two sides of a split both edited {setting}: kept {}; replaced {}, the edit \
-                 made on {}",
+                "kept {}; replaced {}, the edit made on {}",
                 value_text(fleet, overwritten.kept.as_ref()),
                 value_text(fleet, overwritten.lost.as_ref()),
                 fleet.name(machine)
@@ -721,7 +728,7 @@ fn factory_items(
             continue;
         };
         for held in &status.held_up {
-            let (kind, what, todo) = match held.kind {
+            let (kind, title, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
                     match held.machine {
@@ -740,11 +747,12 @@ fn factory_items(
                     "Answer them in a comment on the issue",
                 ),
             };
-            let mut item = fleet.item(
+            let mut item = fleet.item_detailed(
                 kind,
                 &held.run,
                 writer,
-                format!("{what}: {}", redact(&held.reason)),
+                title,
+                redact(&held.reason),
                 todo.to_owned(),
             );
             item.issue_url = Some(issue_url(&held.run));
@@ -761,15 +769,12 @@ fn factory_items(
             items.push(item);
         }
         for run in &status.unreadable {
-            let mut item = fleet.item(
+            let mut item = fleet.item_detailed(
                 Kind::RunStuck,
                 format!("{run}:unreadable"),
                 writer,
-                format!(
-                    "The factory's run of {} cannot be read: its events cannot be read, and it \
-                     holds a slot",
-                    issue(run)
-                ),
+                format!("The factory's run of {} cannot be read", issue(run)),
+                "its events cannot be read, and it holds a slot".to_owned(),
                 "Check the run's events in the factory's ledger; until they read, the run keeps \
                  its slot"
                     .to_owned(),
@@ -794,24 +799,26 @@ fn factory_items(
                         n => format!("in {n} passes"),
                     };
                     format!(
-                        ": {}; it failed {failed} and tries again {again}",
+                        "the gate could not run because {}; it failed {failed} and tries again \
+                         {again}",
                         redact(&detail.reason)
                     )
-                })
-                .unwrap_or_default();
-            let mut item = fleet.item(
-                Kind::GateInfra,
-                run,
-                writer,
-                format!(
-                    "A gate of the factory's run of {} could not run at all{detail}",
-                    issue(run)
-                ),
-                "Check that a machine that holds the project's GitHub login, and review-gate when \
-                 the project gates with review_gate, is online with free disk and can fetch the \
-                 repo; the factory tries the gate again after 1, 2, 4 and 8 passes"
-                    .to_owned(),
+                });
+            let title = format!(
+                "A gate of the factory's run of {} could not run at all",
+                issue(run)
             );
+            let todo =
+                "Check that a machine that holds the project's GitHub login, and review-gate \
+                        when the project gates with review_gate, is online with free disk and can \
+                        fetch the repo; the factory tries the gate again after 1, 2, 4 and 8 passes"
+                    .to_owned();
+            let mut item = match detail {
+                Some(detail) => {
+                    fleet.item_detailed(Kind::GateInfra, run, writer, title, detail, todo)
+                }
+                None => fleet.item(Kind::GateInfra, run, writer, title, todo),
+            };
             item.issue_url = Some(issue_url(run));
             item.project = Some(project.id);
             items.push(item);
@@ -900,6 +907,18 @@ fn idle(
         item.project = Some(project);
         Some(item)
     };
+    let detailed = |machine, detail: String, todo: String| {
+        let mut item = fleet.item_detailed(
+            Kind::FactoryIdle,
+            project,
+            machine,
+            format!("The factory of {name} is idle"),
+            detail,
+            todo,
+        );
+        item.project = Some(project);
+        Some(item)
+    };
     if let Some((writer, status)) = believed {
         if let Some(reason) = status
             .idle
@@ -914,19 +933,14 @@ fn idle(
                 ),
                 None => "Fix what it names; the factory starts again on its next pass".to_owned(),
             };
-            return item(
-                writer,
-                format!("The factory of {name} is idle: {}", redact(reason)),
-                todo,
-            );
+            return detailed(writer, redact(reason), todo);
         }
         if let (false, Some(NotHolding::NoToken { login })) = (status.holds, &status.not_holding) {
             let on = fleet.name(writer);
-            return item(
+            return detailed(
                 writer,
                 format!(
-                    "The factory of {name} is idle: {on}, the acting coordinator, holds no \
-                         token for the GitHub login {login}"
+                    "{on}, the acting coordinator, holds no token for the GitHub login {login}"
                 ),
                 format!("Run `foundryd secret set github:{login}` on {on}"),
             );

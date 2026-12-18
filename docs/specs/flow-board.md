@@ -247,6 +247,8 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
 
+An item's title is its `title` and its detail its `detail`, which the daemon sends apart. An alert card whose item has a title and no detail shows no reason, and a joined card shows the item's `what` as its reason. An item from an older daemon, with neither field, is split at the first ": " of its `what`, the whole `what` being both title and detail when it has none.
+
 Two kinds of card land in Need you without an attention item:
 - a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
 - an idle or finished manual card, unless its pull request merged with nothing unpushed and its worktree is still on the merged pull request's head commit: no reason, action `Open`, which opens its lead session's terminal.
