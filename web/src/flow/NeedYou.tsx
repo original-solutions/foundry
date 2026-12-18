@@ -75,18 +75,22 @@ const leadSession = (card: Placed) => {
   return lead && { row: lead, view: sessionsOf(card).find((s) => s.id === lead.session) };
 };
 
-function itemReason(card: Placed, item: AttentionItem): string {
+function itemReason(card: Placed, item: AttentionItem): string | undefined {
   if (item.kind === "session_waiting") {
     const said = (sessionsOf(card).find((s) => item.terminal !== null && s.terminal === item.terminal) ?? leadSession(card)?.view)?.said;
     return said && firstParagraph(said) ? firstParagraph(said) : item.what;
   }
   if ((item.kind === "run_stuck" || item.kind === "run_needs_info") && card.run?.held !== undefined) return card.run.item.reason;
-  return splitWhat(item.what).detail;
+  if (item.title === undefined) return splitWhat(item.what).detail;
+  return item.detail ?? (card.kind === "alert" ? undefined : item.what);
 }
 
 export function needOf(card: Placed): Need | undefined {
   const item = card.items[0];
-  if (item) return { reason: itemReason(card, item), tone: rowOf(item.kind).tone };
+  if (item) {
+    const reason = itemReason(card, item);
+    return reason === undefined ? undefined : { reason, tone: rowOf(item.kind).tone };
+  }
   const lead = leadSession(card);
   const needing = lead && NEEDING[lead.row.state];
   const said = lead?.row.state === "waiting_for_you" && lead.view?.said ? firstParagraph(lead.view.said) : "";
@@ -98,7 +102,7 @@ export function needOf(card: Placed): Need | undefined {
 
 export function needTitle(card: Placed): string {
   const item = card.items[0];
-  return item ? splitWhat(item.what).title : card.title;
+  return item ? (item.title ?? splitWhat(item.what).title) : card.title;
 }
 
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";

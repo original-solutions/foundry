@@ -6,8 +6,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULES_SINCE, SKILLS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
@@ -15,6 +15,7 @@ use foundry_proto::settings::{
 };
 use foundry_proto::units::EpochMs;
 
+use crate::factory::config::{DirectorRefusal, director_refusal};
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
@@ -28,6 +29,17 @@ pub(super) fn breaks(
     edit: &Edit,
     facts: &Facts,
 ) -> Result<Verdict, StoreError> {
+    let kept = match facts.sender_speaks {
+        Some(speaks) => {
+            let mut kept = edit.clone();
+            if let Err(refusal) = keep_director(held, &mut kept, speaks) {
+                return Ok(Verdict::Breaks(refusal));
+            }
+            Some(kept)
+        }
+        None => None,
+    };
+    let edit = kept.as_ref().unwrap_or(edit);
     if let Edit::SetProjectHost { project, host } = edit {
         return project_host(store, held, *project, host, facts);
     }
@@ -163,6 +175,57 @@ pub(super) fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bo
     changes_pool(edit, held) && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn names_director(edit: &Edit) -> bool {
+    matches!(edit, Edit::SetProjectFactory { factory, .. } if !factory.director.is_empty())
+}
+
+pub(super) fn held_back_for_director(edit: &Edit, speaks: u16) -> bool {
+    names_director(edit) && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn keep_director(
+    held: &SharedSettings,
+    edit: &mut Edit,
+    speaks: u16,
+) -> Result<(), Refusal> {
+    if speaks >= DIRECTOR_SETTINGS_SINCE {
+        return Ok(());
+    }
+    if let Edit::SetProjectFactory { project, factory } = edit {
+        factory.director = held
+            .project_factory
+            .get(project)
+            .map(|held| held.director.clone())
+            .unwrap_or_default();
+        if let Some(refusal) = kept_director_refusal(factory, speaks) {
+            return Err(refusal);
+        }
+    }
+    Ok(())
+}
+
+fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
+    if factory.director.is_empty() {
+        return None;
+    }
+    let refusal = director_refusal(&factory.director, &factory.logins, &factory.arbiter, &[])?;
+    let field = match refusal {
+        DirectorRefusal::FactoryLogin(_) => field::DIRECTOR,
+        DirectorRefusal::Arbiter => field::ARBITER,
+        DirectorRefusal::NoneNamed | DirectorRefusal::Bot | DirectorRefusal::Instructor(_) => {
+            return None;
+        }
+    };
+    Some(Refusal::of(
+        format!(
+            "keeps the project's Director login, as the machine that sent the edit speaks \
+             protocol {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}, so the edit \
+             was not made: {refusal}"
+        ),
+        Some(field),
+    ))
+}
+
 pub(super) fn passed_on_refusal_of(
     edit: &Edit,
     acting: MachineId,
@@ -174,6 +237,12 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
+        );
+    }
+    if held_back_for_director(edit, speaks) {
+        return format!(
+            "cannot pass a project's Director login on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {
