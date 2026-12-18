@@ -84,7 +84,10 @@ function itemReason(card: Placed, item: AttentionItem): string {
 
 export function needOf(card: Placed): Need | undefined {
   const item = card.items[0];
-  if (item) return { reason: itemReason(card, item), tone: rowOf(item.kind).tone };
+  if (item) {
+    const reason = itemReason(card, item);
+    return reason || card.kind !== "alert" ? { reason, tone: rowOf(item.kind).tone } : undefined;
+  }
   const lead = leadSession(card);
   const needing = lead && NEEDING[lead.row.state];
   if (lead && needing) {
