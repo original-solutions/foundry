@@ -1043,18 +1043,15 @@ describe("flow card new work from its issue and pull request", () => {
     expect(entries()).toEqual(["New Claude session for PR #77", "New shell for PR #77", "Open PR #77 on GitHub", "Copy link to PR #77"]);
   });
 
-  it("gives a ready card a menu holding only these two, on right-click, long-press and its Card actions button", async () => {
+  it("gives a ready card a menu holding only these two, on right-click and long-press, and no Card actions button", async () => {
     const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    expect(within(card).queryByRole("button", { name: "Card actions" })).toBeNull();
     fireEvent.contextMenu(card);
     expect(layout()).toEqual(["New Claude session for #7", "New shell for #7"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     fireEvent.pointerDown(card, { pointerType: "touch", clientX: 10, clientY: 10 });
     await waitFor(() => expect(entries()).toEqual(["New Claude session for #7", "New shell for #7"]), { timeout: 2000 });
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    fireEvent.keyDown(within(card).getByRole("button", { name: "Card actions" }), { key: "Enter" });
-    expect(entries()).toEqual(["New Claude session for #7", "New shell for #7"]);
   });
 
   it("offers neither on a card with no issue link and no pull request", () => {
