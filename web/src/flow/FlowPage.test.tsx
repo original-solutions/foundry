@@ -558,7 +558,7 @@ describe("flow in the layout", () => {
     expect(topBar().getByRole("link", { name: /^Flow/ })).toBeDefined();
     expect(screen.queryByRole("link", { name: /Next that needs you/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
-    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByText("No terminal needs you")).toBeNull();
   });
 
   it("renders the board for a path no route knows, such as an old /factory link", async () => {
