@@ -248,12 +248,12 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
 
 Two kinds of card land in Need you without an attention item:
-- a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question or state, action `Open`;
+- a card with a waiting, stuck or failed session the daemon raised no item for yet: reason is the session's question, else the held run's reason in its kind's colour when the card has a held run, else the session's state; action `Open`;
 - an idle or finished manual card, unless its pull request merged with nothing unpushed and its worktree is still on the merged pull request's head commit: no reason, action `Open`, which opens its lead session's terminal.
 
 `Changes` is hidden on a card with no workspace on this fleet.
 
-`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
+`Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. Once it answers, line `Retry sent. The factory takes the issue up on its next pass.` in `flow-muted` shows under the card's buttons, and in its peek, until another button on the card is pressed or the card leaves. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
 
 Unlike today's lanes, a held run always shows, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
 

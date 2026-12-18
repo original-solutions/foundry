@@ -856,6 +856,53 @@ describe("flow peek and card share their actions", () => {
   });
 });
 
+describe("flow peek retry sent", () => {
+  const SENT = "Retry sent. The factory takes the issue up on its next pass.";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+  const ok = () => new Response(null, { status: 204 });
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const stuck = (items: AttentionItem[]): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", reason: "Gate failed twice: 2 blockers in the review" }), held: "stuck" }, items, workspaces: [], terminals: [], lead: undefined });
+  const sentLine = (within_: HTMLElement) => within(within_).queryAllByRole("status").find((e) => e.textContent === SENT) ?? null;
+
+  async function both(card: Placed) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { board: screen.getByRole("article"), drawer: screen.getByRole("complementary") };
+  }
+
+  it("shows the sent line in the peek under its buttons once the card's Retry answers", async () => {
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": ok });
+    const { board, drawer } = await both(stuck([stuckItem]));
+    expect(sentLine(drawer)).toBeNull();
+    fireEvent.click(within(board).getByRole("button", { name: "Retry" }));
+    const line = await waitFor(() => {
+      const found = sentLine(drawer);
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(line.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)"]));
+    const actions = drawer.querySelector("[data-actions]") as HTMLElement;
+    expect(actions.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(within(drawer).queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the sent line on the card once the peek's Retry answers", async () => {
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": ok });
+    const { board, drawer } = await both(stuck([stuckItem]));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sentLine(board)).not.toBeNull());
+    expect(sentLine(drawer)).not.toBeNull();
+  });
+});
+
 describe("flow refused action forgotten once its card is gone", () => {
   const PR = "https://github.com/o/r/pull/7";
   const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
