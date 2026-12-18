@@ -177,3 +177,72 @@ fn the_cli_names_the_spelling_it_stored_the_token_under() {
         "foundryd secret set github:octo: stored; no restart is needed"
     );
 }
+
+#[test]
+fn a_login_held_and_default_in_one_spelling_still_folds_another_case_onto_it() {
+    let secrets = MemorySecrets::default();
+    store_value(&secrets, "github:fm_kept_login", "t1").unwrap();
+    secrets.set(GITHUB_DEFAULT, "fm_kept_login").unwrap();
+    store_value(&secrets, "github:FM_KEPT_LOGIN", "t2").unwrap();
+    assert_eq!(github_logins(&secrets).unwrap(), vec!["fm_kept_login"]);
+    assert_eq!(
+        github_token(&secrets, "fm_kept_login").unwrap().as_deref(),
+        Some("t2")
+    );
+}
+
+#[test]
+fn a_login_typed_in_a_third_case_folds_onto_the_held_one_not_the_default() {
+    let secrets = MemorySecrets::default();
+    store_value(&secrets, "github:fm_bot", "t1").unwrap();
+    secrets.set(GITHUB_DEFAULT, "FM_BOT").unwrap();
+    assert_eq!(
+        store_value(&secrets, "github:Fm_Bot", "t2").unwrap(),
+        "github:fm_bot"
+    );
+    assert_eq!(github_logins(&secrets).unwrap(), vec!["fm_bot"]);
+    assert_eq!(
+        github_token(&secrets, "fm_bot").unwrap().as_deref(),
+        Some("t2")
+    );
+}
+
+struct DefaultFails(MemorySecrets);
+
+impl Secrets for DefaultFails {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        if name == GITHUB_DEFAULT {
+            return Err(SecretsError::Io {
+                path: PathBuf::from("secrets"),
+                source: io::Error::other("unreadable"),
+            });
+        }
+        self.0.get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.0.set(name, value)
+    }
+
+    fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+        self.0.update(name, edit)
+    }
+
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.0.names()
+    }
+}
+
+#[test]
+fn a_store_whose_default_cannot_be_read_stores_nothing_for_another_case() {
+    let secrets = DefaultFails(MemorySecrets::default());
+    store_value(&secrets, "github:fm_bot", "t1").unwrap();
+    let error = store_value(&secrets, "github:FM_BOT", "t2").unwrap_err();
+    assert!(matches!(error, StoreError::Store(_)), "{error:?}");
+    assert!(!error.to_string().contains("t2"));
+    assert_eq!(github_logins(&secrets).unwrap(), vec!["fm_bot"]);
+    assert_eq!(
+        github_token(&secrets, "fm_bot").unwrap().as_deref(),
+        Some("t1")
+    );
+}
