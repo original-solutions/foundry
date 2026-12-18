@@ -1184,6 +1184,67 @@ describe("flow card new work from its issue and pull request", () => {
     expect(daemon.calls).toHaveLength(1);
     expect(hooks.onOpen).not.toHaveBeenCalled();
   });
+
+  it("makes the workspace again when New shell for is picked again after its create was refused", async () => {
+    const daemon = fakeDaemon(here, json(422, { error: "pull request #77 is merged" }), json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await screen.findByRole("alert");
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces", "/api/workspaces/w9/shells"]);
+  });
+
+  it("makes a workspace again when New shell for is picked again after the shell in the one it made did not start", async () => {
+    const daemon = fakeDaemon(here, json(201, { id: "w9" }), json(503, { error: "the machine is busy" }), json(409, { error: "a workspace is already on issue-7" }), json(201, { id: "w8" }), json(201, { id: "t8" }));
+    const card = show(readyCard({ issue: 7, title: "Add search", reason: "ready", run: null }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    expect((await screen.findByRole("alert")).textContent).toContain("The workspace issue-7 was made");
+    fireEvent.contextMenu(card);
+    await pick("New shell for #7");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t8"));
+    expect(daemon.calls.map((c) => (c.body as { name?: string } | undefined)?.name ?? c.url)).toEqual(["issue-7", "/api/workspaces/w9/shells", "issue-7", "issue-7-2", "/api/workspaces/w8/shells"]);
+  });
+
+  it("starts the shell in this machine's workspace for the pull request when one is already there, and makes none", async () => {
+    const made: MachineView = { ...studio, workspaces: [view({ id: "w9", name: "pr-77", branch: "pr-77" })] };
+    const daemon = fakeDaemon(here, json(201, { id: "t9" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), {
+      wrap: (ui: ReactNode) =>
+        withFleet(
+          <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
+            {ui}
+          </TerminalActions>,
+          { machines: [made] },
+        ),
+    });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls).toEqual([{ url: "/api/workspaces/w9/shells", method: "POST", body: undefined }]);
+  });
+
+  it("makes the pull request's workspace when the one of that name on this machine belongs to another project or another machine has it", async () => {
+    const elsewhere: MachineView = { ...studio, id: "m-other", name: "other", workspaces: [view({ id: "w5", name: "pr-77" })] };
+    const mine: MachineView = { ...studio, workspaces: [view({ id: "w6", name: "pr-77", projectId: "p1" })] };
+    const daemon = fakeDaemon(here, json(201, { id: "w9" }), json(201, { id: "t9" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), {
+      wrap: (ui: ReactNode) =>
+        withFleet(
+          <TerminalActions onOpen={hooks.onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={hooks.onNewTask}>
+            {ui}
+          </TerminalActions>,
+          { machines: [mine, elsewhere] },
+        ),
+    });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect(daemon.calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/shells"]);
+  });
 });
 
 describe("flow card shared menu, long-press and keyboard", () => {

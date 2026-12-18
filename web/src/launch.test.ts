@@ -120,6 +120,20 @@ describe("new work from a card's issue and pull request", () => {
     expect(calls).toEqual(["/api/workspaces", "/api/workspaces/w1/shells"]);
   });
 
+  it("names the workspace it made under the next name when the issue's name was taken and its shell does not start", async () => {
+    const calls: string[] = [];
+    const creates = [json(409, { error: "taken" }), json(201, { id: "w2" })];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return url === "/api/workspaces" ? (creates.shift() ?? json(500, { error: "unexpected request" })) : json(503, { error: "the machine is busy" });
+      }),
+    );
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("The workspace issue-9-2 was made, but its shell did not start: the machine is busy.");
+    expect(calls).toEqual(["/api/workspaces", "/api/workspaces", "/api/workspaces/w2/shells"]);
+  });
+
   it("tries no other name for a pull request, and passes on any other refusal at once", async () => {
     let calls = daemon(json(409, { error: "taken" }));
     await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toMatchObject({ status: 409 });
