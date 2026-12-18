@@ -105,6 +105,21 @@ describe("a new task from the palette", () => {
     expect(onNewTask).toHaveBeenCalledWith({ project: "p3", task: "add search", name: "" });
   });
 
+  it("does nothing on Cmd+Enter while a row's actions are listed", async () => {
+    const { dialog, input, onCreate, onNewTask } = await show();
+    fireEvent.change(input, { target: { value: "storefront add search" } });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(listed(dialog).getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+
+    expect(onNewTask).not.toHaveBeenCalled();
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(within(dialog).getByRole("listbox", { name: "Actions for New task “add search” in storefront" })).toBeDefined();
+  });
+
   it("previews the task with its project, why that one, and the projects Tab offers", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 768px)", addEventListener: () => {}, removeEventListener: () => {} }));
     const { dialog, input } = await show("t1");

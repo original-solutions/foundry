@@ -336,9 +336,9 @@ function Panel({
         const next = (at + move + count) % count;
         setActive({ index: next, key: rowKeys[next] });
       }
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !acting && !besideOnly) {
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !besideOnly) {
       event.preventDefault();
-      if (missing === undefined) go(task);
+      if (!acting && missing === undefined) go(task);
     } else if (event.key === "Enter") {
       event.preventDefault();
       if (doing) run(doing[at]);
