@@ -246,6 +246,30 @@ describe("the shared theme state", () => {
     act(() => setTheme("dark"));
     expect(screen.getByTestId("theme").textContent).toBe("dark");
   });
+
+  it("keeps System on this page when storage is full and dark is stored, and follows the device", () => {
+    function Shows() {
+      return (
+        <output data-testid="theme">
+          {useThemeChoice()} {useTheme()}
+        </output>
+      );
+    }
+    localStorage.setItem("foundry.theme", "dark");
+    const screenSetting = device(true);
+    render(<Shows />);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    act(() => setTheme("system"));
+    expect(localStorage.getItem("foundry.theme")).toBe("dark");
+    expect(screen.getByTestId("theme").textContent).toBe("system light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    screenSetting.turn(false);
+    expect(screen.getByTestId("theme").textContent).toBe("system dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
 });
 
 describe("following the device", () => {
