@@ -3749,6 +3749,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_login_whose_folder_cannot_be_unmarked_says_it_was_not_kept() {
+            let rig = Rig::new();
+            rig.answer(&signed_in("a@example.com"));
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            let dir = rig.accounts().join(id.to_string());
+            std::fs::create_dir_all(dir.join(ADDING).join("in-the-way")).unwrap();
+            rig.go();
+            assert_eq!(
+                rig.ended(id).await,
+                Outcome::Failed {
+                    reason: NOT_KEPT.into()
+                }
+            );
+            assert!(!dir.exists());
+            assert!(rig.records().is_empty());
+            assert!(rig.order().is_empty());
+        }
+
+        #[tokio::test]
         async fn a_failed_sign_in_says_what_happened_to_the_sign_in_not_that_sessions_cannot_start()
         {
             let rig = Rig::new();
