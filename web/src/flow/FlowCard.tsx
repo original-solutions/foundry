@@ -369,7 +369,7 @@ export function FlowCard({
             <div className="min-w-0 flex-1">
               <Head card={card} projects={projects} />
             </div>
-            {menu && <CardMenuButton acts={acts} />}
+            {menu && card.kind !== "ready" && <CardMenuButton acts={acts} />}
           </div>
           <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
             {title}
