@@ -311,9 +311,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
               ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
             },
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
-            String(now[keyPriority(p.id)]) as Priority,
-            String(now[keyArbiter(p.id)]),
-            String(now[keyDirector(p.id)]),
+            { priority: String(now[keyPriority(p.id)]) as Priority, arbiter: String(now[keyArbiter(p.id)]), director: String(now[keyDirector(p.id)]) },
           );
           return true;
         } catch (e) {

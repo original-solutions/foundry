@@ -54,12 +54,12 @@ describe("saveProjectFactory", () => {
 
   it("gives the priority sent in place of the daemon's placeholder when the answer is unreadable", async () => {
     mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, "high", "low")).priority).toBe("high");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, "high", { priority: "low" })).priority).toBe("high");
   });
 
   it("gives the priority the caller holds when the answer is unreadable and none was sent", async () => {
     mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "low")).priority).toBe("low");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "low" })).priority).toBe("low");
   });
 
   it("sends a priority when the caller gives one", async () => {
@@ -100,17 +100,17 @@ describe("saveProjectFactory and the arbiter login", () => {
 
   it("keeps the arbiter login the caller holds when the answer is unreadable and none was sent", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("foundry-arbiter");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("foundry-arbiter");
   });
 
   it("gives the arbiter login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: " new-arbiter " }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("new-arbiter");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: " new-arbiter " }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("new-arbiter");
   });
 
   it("gives a cleared arbiter login sent over the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: "" }, undefined, "normal", "foundry-arbiter")).arbiter).toBe("");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: "" }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("");
   });
 
   it("never shows the daemon's placeholder as the arbiter login when nothing is sent or held", async () => {
@@ -132,17 +132,17 @@ describe("saveProjectFactory and the director login", () => {
 
   it("keeps the director login the caller holds when the answer is unreadable and none was sent", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("foundry-director");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("foundry-director");
   });
 
   it("gives the director login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " new-director " }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("new-director");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " new-director " }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("new-director");
   });
 
   it("gives a cleared director login sent over the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: "" }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: "" }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("");
   });
 
   it("never shows the daemon's placeholder as the director login when nothing is sent or held", async () => {
@@ -152,7 +152,7 @@ describe("saveProjectFactory and the director login", () => {
 
   it("keeps the director login past a paused overflow host", async () => {
     mockFetch(unreadable());
-    expect((await saveFactoryPastHost("p1", undefined, { on: true, logins: ["bot"] }, { on: true, logins: ["bot"], paused: false }, "normal", undefined, undefined, "foundry-director")).director).toBe("foundry-director");
+    expect((await saveFactoryPastHost("p1", undefined, { on: true, logins: ["bot"] }, { on: true, logins: ["bot"], paused: false }, { priority: "normal", director: "foundry-director" })).director).toBe("foundry-director");
   });
 
   it("maps a refusal naming the director to the director field", () => {
@@ -330,7 +330,7 @@ describe("a Vims host stored on and paused, and the factory's logins the Vims lo
   it("sends only the factory edit when it turns the factory on with the Vims login alone", async () => {
     const host = { kind: "vims" as const, on: true, paused: true, login: "ops", template: "tpl", gate_template: "gate-tpl" };
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } }));
-    await saveFactoryPastHost("p2", host, off, { on: true, paused: false, logins: ["ops"] }, undefined, undefined, "ops");
+    await saveFactoryPastHost("p2", host, off, { on: true, paused: false, logins: ["ops"] }, {}, "ops");
     expect(calls.map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
   });
 });

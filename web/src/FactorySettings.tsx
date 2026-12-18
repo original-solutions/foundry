@@ -14,7 +14,7 @@ export function ProjectFactoryControls({ project, factory, host, vimsLogin }: { 
   const held = answered?.value ?? factory;
   const shown = typed ?? showLogins(held.logins);
   const send = useMutation({
-    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveFactoryPastHost(project.id, host, held, next, factory.priority, factory.arbiter, vimsLogin, factory.director),
+    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveFactoryPastHost(project.id, host, held, next, { priority: factory.priority, arbiter: factory.arbiter, director: factory.director }, vimsLogin),
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || sameLogins(parseLogins(t), answer.logins) ? undefined : t));
       setAnswered(keepAnswer(prior, answer, base));
