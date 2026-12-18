@@ -1390,6 +1390,7 @@ pub(crate) mod tests {
             SettingKey::AccountDisabled(Provider::Claude),
             SettingKey::AccountRemoved(Provider::Claude),
             SettingKey::AccountDefaults,
+            SettingKey::Director,
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -1400,8 +1401,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE,
-            SKILLS_SINCE,
+            ACCOUNTS_SINCE, DIRECTOR_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, PROTOCOL,
+            SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1421,10 +1422,11 @@ pub(crate) mod tests {
                 SettingKey::AccountDisabled(_) => ("account_disabled", Some(Family::Account)),
                 SettingKey::AccountRemoved(_) => ("account_removed", Some(Family::Account)),
                 SettingKey::AccountDefaults => ("account_defaults", Some(Family::Account)),
+                SettingKey::Director => ("director", Some(Family::Director)),
             }
         }
 
-        const VARIANTS: usize = 15;
+        const VARIANTS: usize = 16;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -1453,12 +1455,16 @@ pub(crate) mod tests {
                         + usize::from(settings.accounts.defaults.is_some()),
                     &settings.account_seen,
                 ),
+                Family::Director => (
+                    usize::from(!settings.director.is_default()),
+                    &settings.director_seen,
+                ),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = settings_with_accounts();
+            let mut settings = settings_with_director();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -1533,6 +1539,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_skill(), family == Some(Family::Skill), "{key}");
                 assert_eq!(key.is_lesson(), family == Some(Family::Lesson), "{key}");
                 assert_eq!(key.is_account(), family == Some(Family::Account), "{key}");
+                assert_eq!(key.is_director(), family == Some(Family::Director), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -1552,6 +1559,7 @@ pub(crate) mod tests {
                     Family::Skill,
                     Family::Lesson,
                     Family::Account,
+                    Family::Director,
                 ]
             );
             assert_eq!(
@@ -1563,11 +1571,14 @@ pub(crate) mod tests {
                     SKILLS_SINCE,
                     LESSONS_SINCE,
                     ACCOUNTS_SINCE,
+                    DIRECTOR_SINCE,
                 ]
             );
             assert_eq!(
                 Family::ALL.map(Family::name),
-                ["factory", "host", "schedule", "skill", "lesson", "account"]
+                [
+                    "factory", "host", "schedule", "skill", "lesson", "account", "director"
+                ]
             );
             for family in Family::ALL {
                 assert!(family.since() <= PROTOCOL, "{family:?}");
@@ -1652,6 +1663,7 @@ pub(crate) mod tests {
             assert_eq!(settings.factory_seen.get(&mac), Some(&100));
             assert_eq!(settings.lesson_seen.get(&mac), Some(&104));
             assert_eq!(settings.account_seen.get(&mac), Some(&105));
+            assert_eq!(settings.director_seen.get(&mac), Some(&106));
         }
     }
 
@@ -1807,6 +1819,8 @@ pub(crate) mod tests {
             lesson_seen: Box::default(),
             accounts: AccountSettings::default(),
             account_seen: Box::default(),
+            director: DirectorSettings::default(),
+            director_seen: Box::default(),
         }
     }
 
@@ -5507,6 +5521,229 @@ pub(crate) mod tests {
                 assert!(!settings.accounts.providers[&Provider::Claude].is_empty());
                 let copy = settings.for_protocol(RE_ADDS_SINCE - 1);
                 assert!(copy.accounts.providers.is_empty());
+            }
+        }
+    }
+
+    pub(crate) fn director_on() -> DirectorSettings {
+        DirectorSettings {
+            needs_info: NeedsInfoMode::Off,
+            stuck_retry: StuckRetryMode::Off,
+            answers_per_issue: AnswersPerIssue::new(3).unwrap(),
+            paused: true,
+        }
+    }
+
+    pub(crate) fn settings_with_director() -> SharedSettings {
+        let mut settings = settings_with_accounts();
+        let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+        settings.director = director_on();
+        settings.stamps.insert(
+            StampKey::Setting(SettingKey::Director),
+            Stamp { seq: 66, by: mac },
+        );
+        settings.stamps.insert(
+            StampKey::Overwritten(SettingKey::Director),
+            Stamp { seq: 67, by: mac },
+        );
+        settings.overwritten.insert(
+            SettingKey::Director,
+            Overwritten {
+                kept: Some(SettingValue::Director(director_on())),
+                lost: Some(SettingValue::Director(DirectorSettings {
+                    needs_info: NeedsInfoMode::Draft,
+                    stuck_retry: StuckRetryMode::Send,
+                    answers_per_issue: AnswersPerIssue::new(5).unwrap(),
+                    paused: false,
+                })),
+                lost_stamp: Stamp { seq: 65, by: vps },
+            },
+        );
+        *settings.director_seen = [(mac, 67), (vps, 66)].into();
+        settings.seq = 67;
+        settings
+    }
+
+    mod director {
+        use super::*;
+        use crate::messages::{DIRECTOR_SINCE, MIN_PROTOCOL, PROTOCOL};
+
+        #[test]
+        fn a_fleet_that_never_saved_the_director_reads_off_off_one_answer_and_not_paused() {
+            let none = DirectorSettings::default();
+            assert_eq!(none.needs_info, NeedsInfoMode::Off);
+            assert_eq!(none.stuck_retry, StuckRetryMode::Off);
+            assert_eq!(none.answers_per_issue.get(), 1);
+            assert!(!none.paused);
+            assert!(none.is_default());
+            assert!(!director_on().is_default());
+            let old = r#"{"seq":4,"machines":[],"priority":[],"projects":[],"limits":{}}"#;
+            let read: SharedSettings = serde_json::from_str(old).unwrap();
+            assert_eq!(read.director, none);
+            assert!(read.director_seen.is_empty());
+        }
+
+        #[test]
+        fn settings_without_the_director_are_written_as_they_were_before_it() {
+            let settings = settings_with_accounts();
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["director", "director_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn shared_settings_hold_the_four_director_values_and_read_them_back() {
+            let settings = settings_with_director();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["director"],
+                serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 3,
+                    "paused": true,
+                }),
+                "{json}"
+            );
+            assert_eq!(json["stamps"]["director"]["seq"], 66);
+            assert_eq!(json["overwritten"]["director"]["kept"]["setting"], "director");
+            assert_eq!(
+                json["overwritten"]["director"]["lost"]["value"],
+                serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "send",
+                    "answers_per_issue": 5,
+                    "paused": false,
+                })
+            );
+            let mac = settings.machines[0].id;
+            assert_eq!(json["director_seen"][mac.to_string()], 67, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn a_director_value_left_out_reads_as_its_default() {
+            let read: DirectorSettings =
+                serde_json::from_value(serde_json::json!({"paused": true})).unwrap();
+            assert_eq!(
+                read,
+                DirectorSettings {
+                    paused: true,
+                    ..DirectorSettings::default()
+                }
+            );
+        }
+
+        #[test]
+        fn a_mode_word_it_does_not_know_and_an_answer_count_outside_one_to_five_are_refused() {
+            for words in [
+                serde_json::json!({"needs_info": "send"}),
+                serde_json::json!({"needs_info": "Off"}),
+                serde_json::json!({"stuck_retry": "always"}),
+                serde_json::json!({"stuck_retry": ""}),
+            ] {
+                assert!(
+                    serde_json::from_value::<DirectorSettings>(words.clone()).is_err(),
+                    "{words}"
+                );
+            }
+            for count in [0u8, 6, 255] {
+                assert_eq!(AnswersPerIssue::new(count), None);
+                let error = parse_error::<AnswersPerIssue>(&count.to_string());
+                assert!(error.contains("1 to 5"), "{error}");
+            }
+            for count in 1u8..=5 {
+                let read: AnswersPerIssue = serde_json::from_str(&count.to_string()).unwrap();
+                assert_eq!(read.get(), count);
+                assert_eq!(serde_json::to_string(&read).unwrap(), count.to_string());
+            }
+            assert_eq!(AnswersPerIssue::FIRST, 1);
+            assert_eq!(AnswersPerIssue::LAST, 5);
+        }
+
+        #[test]
+        fn the_director_key_is_written_as_text_and_belongs_to_the_director_family() {
+            let key = SettingKey::Director;
+            assert_eq!(key.to_string(), "director");
+            assert_eq!("director".parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Director));
+            assert!(key.is_director() && !key.is_plain() && !key.is_account());
+            assert_eq!(key.since(), DIRECTOR_SINCE);
+            assert_eq!(Family::Director.since(), DIRECTOR_SINCE);
+            assert_eq!(Family::Director.name(), "director");
+            assert_eq!(
+                "overwritten:director".parse::<StampKey>().unwrap(),
+                StampKey::Overwritten(key)
+            );
+            for bad in ["director:", "director:x", "directors", "Director"] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+            for other in [SettingKey::Factory, SettingKey::AccountDefaults] {
+                assert!(!other.is_director(), "{other}");
+            }
+            const { assert!(DIRECTOR_SINCE <= PROTOCOL) };
+        }
+
+        #[test]
+        fn the_director_edit_sets_the_whole_setting() {
+            let edit = Edit::SetDirector {
+                settings: director_on(),
+            };
+            assert_eq!(edit.key(), StampKey::Setting(SettingKey::Director));
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Director(director_on()))
+            );
+            assert_round_trip(&edit);
+            assert_eq!(
+                serde_json::to_value(&edit).unwrap(),
+                serde_json::json!({
+                    "kind": "set_director",
+                    "settings": {
+                        "needs_info": "off",
+                        "stuck_retry": "off",
+                        "answers_per_issue": 3,
+                        "paused": true,
+                    },
+                })
+            );
+        }
+
+        #[test]
+        fn a_copy_for_director_since_is_the_whole_copy() {
+            let settings = settings_with_director();
+            assert_eq!(settings.for_protocol(DIRECTOR_SINCE), settings);
+            assert_eq!(settings.for_protocol(PROTOCOL), settings);
+        }
+
+        #[test]
+        fn a_copy_below_director_since_holds_nothing_of_the_director_and_the_rest_unharmed() {
+            let settings = settings_with_director();
+            let mut bare = settings.clone();
+            bare.director = DirectorSettings::default();
+            bare.director_seen.clear();
+            bare.stamps.retain(|key, _| !key.setting().is_director());
+            bare.overwritten.retain(|key, _| !key.is_director());
+            assert_eq!(settings.for_protocol(DIRECTOR_SINCE - 1), bare);
+            for protocol in MIN_PROTOCOL..DIRECTOR_SINCE {
+                let copy = settings.for_protocol(protocol);
+                let json = serde_json::to_value(&copy).unwrap();
+                for field in ["director", "director_seen"] {
+                    assert!(json.get(field).is_none(), "protocol {protocol}, {field}");
+                }
+                assert!(
+                    copy.stamps.keys().all(|key| !key.setting().is_director()),
+                    "protocol {protocol}"
+                );
+                assert!(
+                    copy.overwritten.keys().all(|key| !key.is_director()),
+                    "protocol {protocol}"
+                );
             }
         }
     }
