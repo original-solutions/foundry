@@ -392,6 +392,18 @@ describe("joins", () => {
     expect(card(board, RUN).items).toEqual([]);
   });
 
+  it("joins by the id only a run item, and only to a run card", () => {
+    const board = build({
+      records: manualWith("working"),
+      statuses: runs(liveRun({ run: RUN })),
+      attention: [item(`session_waiting:${RUN}`, { kind: "session_waiting" }), item("run_stuck:w1", { kind: "run_stuck" })],
+    });
+    expect(card(board, `session_waiting:${RUN}`).kind).toBe("alert");
+    expect(card(board, "run_stuck:w1").kind).toBe("alert");
+    expect(card(board, RUN).items).toEqual([]);
+    expect(card(board, "w1").items).toEqual([]);
+  });
+
   it("makes an alert card of an item that joins nothing", () => {
     const board = build({ attention: [item("disk_low:m1", { kind: "disk_low", project: "p2", what: "Disk low" })] });
     const c = card(board, "disk_low:m1");
