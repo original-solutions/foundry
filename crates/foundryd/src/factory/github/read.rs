@@ -10823,6 +10823,167 @@ mod tests {
         assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
     }
 
+    mod actions_rerun {
+        use super::*;
+
+        const FIRST: &str = "https://github.com/rawphp/softfac/actions/runs/77/job/501";
+        const SECOND: &str = "https://github.com/rawphp/softfac/actions/runs/77/job/502";
+
+        fn gate_at(status: &str, conclusion: Option<&str>, url: &str) -> Value {
+            json!({
+                "name": "gate",
+                "status": status,
+                "conclusion": conclusion,
+                "html_url": url,
+                "app_id": ACTIONS_APP_ID,
+            })
+        }
+
+        fn run_call() -> Vec<String> {
+            args(&[
+                "api",
+                "repos/rawphp/softfac/actions/runs/77",
+                "--jq",
+                "{status, run_attempt}",
+            ])
+        }
+
+        fn job_call() -> Vec<String> {
+            args(&[
+                "api",
+                "repos/rawphp/softfac/actions/jobs/501",
+                "--jq",
+                "{status, run_attempt}",
+            ])
+        }
+
+        fn attempt(status: &str, run_attempt: u64) -> Answer {
+            Answer::ok(json!({"status": status, "run_attempt": run_attempt}).to_string())
+        }
+
+        fn red_with(run: Answer, job: Answer) -> FakeTracker {
+            let fake = FakeTracker::new();
+            fake.on(
+                actions_call(),
+                Answer::ok(page(&[gate_at("completed", Some("failure"), FIRST)])),
+            );
+            fake.on(run_call(), run);
+            fake.on(job_call(), job);
+            fake
+        }
+
+        fn gate_of(fake: &FakeTracker) -> CheckStatus {
+            actions_checks(fake, REPO, BASE_SHA, &names(&["gate"]))
+                .unwrap()
+                .remove(0)
+        }
+
+        #[test]
+        fn a_failed_check_whose_run_has_a_later_attempt_in_progress_reads_pending() {
+            let fake = red_with(attempt("in_progress", 2), attempt("completed", 1));
+            let got = gate_of(&fake);
+            assert_eq!(got.state, CheckState::Pending);
+            assert_eq!(got.conclusion, "in_progress");
+            assert_eq!(got.url.as_deref(), Some(FIRST));
+            assert_eq!(fake.calls(), vec![actions_call(), run_call(), job_call()]);
+        }
+
+        #[test]
+        fn a_failed_check_whose_run_has_a_later_attempt_queued_reads_pending() {
+            let fake = red_with(attempt("queued", 2), attempt("completed", 1));
+            assert_eq!(gate_of(&fake).state, CheckState::Pending);
+        }
+
+        #[test]
+        fn red_then_a_later_attempt_in_progress_then_green_reads_failed_pending_passed() {
+            let fake = FakeTracker::new();
+            fake.on(
+                actions_call(),
+                Answer::ok(page(&[gate_at("completed", Some("failure"), FIRST)])),
+            );
+            fake.on(
+                actions_call(),
+                Answer::ok(page(&[gate_at("completed", Some("failure"), FIRST)])),
+            );
+            fake.on(
+                actions_call(),
+                Answer::ok(page(&[gate_at("completed", Some("success"), SECOND)])),
+            );
+            fake.on(run_call(), attempt("completed", 1));
+            fake.on(run_call(), attempt("in_progress", 2));
+            fake.on(job_call(), attempt("completed", 1));
+            fake.on(job_call(), attempt("completed", 1));
+            assert_eq!(gate_of(&fake).state, CheckState::Failed);
+            assert_eq!(gate_of(&fake).state, CheckState::Pending);
+            assert_eq!(gate_of(&fake).state, CheckState::Passed);
+        }
+
+        #[test]
+        fn a_failed_check_whose_run_is_still_on_its_attempt_stays_failed() {
+            let fake = red_with(attempt("in_progress", 1), attempt("completed", 1));
+            let got = gate_of(&fake);
+            assert_eq!(got.state, CheckState::Failed);
+            assert_eq!(got.conclusion, "failure");
+        }
+
+        #[test]
+        fn a_failed_check_whose_run_completed_stays_failed() {
+            let fake = red_with(attempt("completed", 2), attempt("completed", 1));
+            assert_eq!(gate_of(&fake).state, CheckState::Failed);
+        }
+
+        #[test]
+        fn a_failed_check_whose_run_or_job_cannot_be_read_stays_failed() {
+            let fake = red_with(
+                Answer::fail(1, "HTTP 403: Resource not accessible"),
+                attempt("completed", 1),
+            );
+            assert_eq!(gate_of(&fake).state, CheckState::Failed);
+            let fake = red_with(
+                attempt("in_progress", 2),
+                Answer::fail(1, "HTTP 404: Not Found"),
+            );
+            assert_eq!(gate_of(&fake).state, CheckState::Failed);
+        }
+
+        #[test]
+        fn a_failed_check_whose_page_is_not_a_job_of_this_repo_asks_nothing_more() {
+            for url in [
+                "https://github.com/someone/else/actions/runs/77/job/501",
+                "https://github.com/rawphp/softfac/actions/runs/77/job/gate",
+                "https://github.com/rawphp/softfac/runs/501",
+            ] {
+                let fake = FakeTracker::answering([Answer::ok(page(&[gate_at(
+                    "completed",
+                    Some("failure"),
+                    url,
+                )]))]);
+                assert_eq!(gate_of(&fake).state, CheckState::Failed, "{url}");
+                assert_eq!(fake.calls().len(), 1, "{url}");
+            }
+        }
+
+        #[test]
+        fn a_failed_check_and_a_later_attempt_read_by_every_app_reads_pending() {
+            let fake = FakeTracker::new();
+            fake.on(
+                checks_call(),
+                Answer::ok(page(&[json!({
+                    "name": "gate",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "html_url": FIRST,
+                })])),
+            );
+            fake.on(run_call(), attempt("in_progress", 2));
+            fake.on(job_call(), attempt("completed", 1));
+            let got = checks(&fake, REPO, BASE_SHA, &names(&["gate"]))
+                .unwrap()
+                .remove(0);
+            assert_eq!(got.state, CheckState::Pending);
+        }
+    }
+
     mod factory_identity {
         use super::*;
 
