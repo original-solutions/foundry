@@ -8942,6 +8942,43 @@ mod tests {
         }
 
         #[test]
+        fn each_side_of_a_project_factory_item_a_peer_below_director_settings_since_recorded_takes_the_held_director()
+         {
+            let held = directed();
+            let key = SettingKey::ProjectFactory(portal().id);
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            older.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.overwritten.insert(
+                key.clone(),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(paused(""))),
+                    lost: Some(SettingValue::ProjectFactory(off(""))),
+                    lost_stamp: Stamp {
+                        seq: older.seq,
+                        by: id(B),
+                    },
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            let item = &out.overwritten[&key];
+            for side in [&item.kept, &item.lost] {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                assert_eq!(side.director, "boss");
+            }
+        }
+
+        #[test]
         fn a_kept_director_reaches_a_newer_machine_through_another_newer_one_that_took_the_older_copy()
          {
             let held = directed();
