@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_starts_waiting_not_drafted_or_drafting_and_no_later_state_is_written() {
+    fn a_record_starts_waiting_not_drafted_drafting_or_left_for_person_and_in_no_later_state() {
         let (_dir, store, me, _) = setup();
         let records = records(&store, me, 1);
         let starts = [
@@ -642,6 +642,7 @@ mod tests {
                 machine: me,
                 workspace: WorkspaceId::random(),
             },
+            DirectorState::LeftForPerson,
         ];
         for (attempt, state) in (1..).zip(starts) {
             let written = records
@@ -654,7 +655,6 @@ mod tests {
         }
         let later = [
             DirectorState::Drafted,
-            DirectorState::LeftForPerson,
             DirectorState::Left,
             DirectorState::Sending,
             DirectorState::Posted,
