@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::SessionId;
 use uuid::Uuid;
 
@@ -410,6 +411,9 @@ pub enum Step {
     },
     ApprovalWithdrawn,
     ApprovalRechecked,
+    DirectorAccepted {
+        run: RunId,
+    },
     StuckCommenting {
         above: Option<u64>,
     },
@@ -555,6 +559,11 @@ fn parse_gate(text: &str) -> Option<Step> {
                 count: lenient(count)?,
             })
         }
+        ("director-accepted", Some(rest)) => rest
+            .parse::<RunId>()
+            .ok()
+            .filter(|run| run.attempt() > 0 && run.to_string() == rest)
+            .map(|run| Step::DirectorAccepted { run }),
         ("send-refused", Some(rest)) => Some(Step::SendRefused {
             key: rest.to_owned(),
         }),
@@ -1498,6 +1507,7 @@ impl fmt::Display for Step {
             Step::Approved { at } => write!(f, "approved {at}"),
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
+            Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {
@@ -1624,7 +1634,9 @@ impl RoundKind {
 mod tests {
     mod typed {
         use super::super::{ReadResult, RoundKind, Step};
-        use super::super::{end_forms, gate_forms, launch_forms, round_forms, send_forms};
+        use super::super::{
+            director_forms, end_forms, gate_forms, launch_forms, round_forms, send_forms,
+        };
         use foundry_proto::ids::SessionId;
 
         fn variant(step: &Step) -> &'static str {
@@ -1716,6 +1728,7 @@ mod tests {
                 Step::WorkspaceRequested { .. } => "WorkspaceRequested",
                 Step::WorkspaceCreated { .. } => "WorkspaceCreated",
                 Step::Approved { .. } => "Approved",
+                Step::DirectorAccepted { .. } => "DirectorAccepted",
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
                 Step::StuckCommenting { .. } => "StuckCommenting",
@@ -1753,7 +1766,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 108);
+            assert_eq!(distinct.len(), 109);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -1773,6 +1786,9 @@ mod tests {
                 .chain(send_forms::LENIENT)
                 .chain(launch_forms::REJECTED)
                 .chain(send_forms::REJECTED)
+                .chain(director_forms::ACCEPTED)
+                .chain(director_forms::LENIENT)
+                .chain(director_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -1784,6 +1800,7 @@ mod tests {
                         .chain(round_forms::ACCEPTED)
                         .chain(launch_forms::ACCEPTED)
                         .chain(send_forms::ACCEPTED)
+                        .chain(director_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -1881,6 +1898,9 @@ mod tests {
                 },
                 Step::Approved {
                     at: "2026-12-02T08:52:27Z".into(),
+                },
+                Step::DirectorAccepted {
+                    run: "rawphp__softfac__8__1".parse().unwrap(),
                 },
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
@@ -2211,6 +2231,7 @@ mod tests {
                 .chain(round_forms::ACCEPTED)
                 .chain(launch_forms::ACCEPTED)
                 .chain(send_forms::ACCEPTED)
+                .chain(director_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -2227,6 +2248,7 @@ mod tests {
                 .chain(round_forms::LENIENT)
                 .chain(launch_forms::LENIENT)
                 .chain(send_forms::LENIENT)
+                .chain(director_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -2240,6 +2262,7 @@ mod tests {
                 .chain(round_forms::REJECTED)
                 .chain(launch_forms::REJECTED)
                 .chain(send_forms::REJECTED)
+                .chain(director_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -2267,7 +2290,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 108);
+            assert_eq!(named.len(), 109);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4160,6 +4183,67 @@ pub(crate) mod launch_forms {
     #[test]
     fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
         assert_eq!(NAMES.len(), 19);
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod director_forms {
+    pub(crate) const NAMES: &[&str] = &["DirectorAccepted"];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "DirectorAccepted",
+            "director-accepted rawphp__softfac__8__1",
+        ),
+        ("DirectorAccepted", "director-accepted o__r-2__1720__12"),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        ("DirectorAccepted", "director-accepted"),
+        ("DirectorAccepted", "director-accepted "),
+        ("DirectorAccepted", "director-accepted x"),
+        ("DirectorAccepted", "director-accepted rawphp__softfac__8"),
+        (
+            "DirectorAccepted",
+            "director-accepted rawphp__softfac__8__0",
+        ),
+        (
+            "DirectorAccepted",
+            "director-accepted rawphp__softfac__8__01",
+        ),
+        (
+            "DirectorAccepted",
+            "director-accepted Rawphp__softfac__8__1",
+        ),
+        (
+            "DirectorAccepted",
+            "director-accepted rawphp__softfac__8__1 x",
+        ),
+        (
+            "DirectorAccepted",
+            "director-accepted  rawphp__softfac__8__1",
+        ),
+        (
+            "DirectorAccepted",
+            "director-acceptedx rawphp__softfac__8__1",
+        ),
+        (
+            "DirectorAccepted",
+            "Director-accepted rawphp__softfac__8__1",
+        ),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_the_one_name_and_the_name_has_an_accepted_and_a_rejected_form() {
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

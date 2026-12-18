@@ -1212,6 +1212,7 @@ fn context<'c>(
         clock: world.clock,
         snapshot: memo.snapshot.clone(),
         reads: memo.reads.clone(),
+        director: ledger.director_records(),
     }
 }
 

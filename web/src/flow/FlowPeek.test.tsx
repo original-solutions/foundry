@@ -374,6 +374,15 @@ describe("flow peek workspace", () => {
     expect(screen.getByRole("link", { name: "Attach" }).getAttribute("href")).toBe("/terminals/t2");
   });
 
+  describe("the light theme", () => {
+    it("draws a session row's loader through flow-warn-icon and a shell row's icon without it", async () => {
+      await peek(placed());
+      const [session, shell] = rows();
+      expect(session.querySelector("[data-icon=loader] svg")?.getAttribute("class")?.split(" ")).toContain("flow-warn-icon");
+      expect(shell.querySelector("[data-icon=square-terminal] svg")?.getAttribute("class") ?? "").not.toContain("flow-warn-icon");
+    });
+  });
+
   it("draws every session row's loader still, busy or idle", async () => {
     const idle = sessionRow("idle", { terminal: "t3", session: "s3" });
     await peek(placed({ terminals: [sessionRow("working"), sessionRow("starting", { terminal: "t4", session: "s4" }), idle], lead: idle }));

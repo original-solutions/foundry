@@ -6,7 +6,7 @@ import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { SCROLLBACK_LINES } from "./generated/limits";
-import { ApiError, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
+import { ApiError, forgetSession, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { FindBar } from "./FindBar";
 import { DropOverlay, SendingChip } from "./Handoff";
@@ -18,7 +18,8 @@ import { endOf } from "./ends";
 import { locate, rows, settledSessions, settledUntil, type SettledRecord } from "./fleet";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
-import { button, lostFocus } from "./Modal";
+import { Dialog } from "radix-ui";
+import { button, dangerButton, lostFocus, Modal } from "./Modal";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
 import { glyphText } from "./StateGlyph";
@@ -71,27 +72,75 @@ function useResume(session: string, leaveWhenGone: boolean) {
   const navigate = useNavigate();
   const { state, machines } = useFleetView();
   const workspace = workspaceOf(state.records, session);
+  const leave = () => {
+    const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+    const next = found ? rows(found)[0]?.terminal : undefined;
+    void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
+  };
   const resume = useMutation({
     mutationFn: () => unsettleSession(session),
     onSuccess: (terminalId) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
     onError: (error) => {
-      if (!leaveWhenGone || !gone(error)) return;
-      const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
-      const next = found ? rows(found)[0]?.terminal : undefined;
-      void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
+      if (leaveWhenGone && gone(error)) leave();
     },
   });
   const failed = resume.isError && !(leaveWhenGone && gone(resume.error)) ? resume.error : undefined;
-  return { resume, failed };
+  return { resume, failed, leave };
 }
 
-function reasonOf(error: unknown): string {
-  return error instanceof ApiError ? error.message : couldNot("resume", error);
+function reasonOf(error: unknown, what = "resume"): string {
+  return error instanceof ApiError ? error.message : couldNot(what, error);
+}
+
+function useForget(session: string, leave: () => void) {
+  const [asking, setAsking] = useState(false);
+  const sent = useRef(false);
+  const forget = useMutation({
+    mutationFn: () => forgetSession(session),
+    onSuccess: leave,
+    onError: (error) => {
+      if (gone(error)) return leave();
+      setAsking(false);
+    },
+    onSettled: () => {
+      sent.current = false;
+    },
+  });
+  const send = () => {
+    if (sent.current) return;
+    sent.current = true;
+    forget.mutate();
+  };
+  const failed = forget.isError && !gone(forget.error) ? forget.error : undefined;
+  return { forget, asking, setAsking, send, failed };
+}
+
+function ForgetConfirm({ name, forget }: { name: string; forget: ReturnType<typeof useForget> }) {
+  const pending = forget.forget.isPending;
+  return (
+    <Modal
+      open={forget.asking}
+      onOpenChange={(open) => !pending && forget.setAsking(open)}
+      title={`Forget ${name}?`}
+      description="Foundry stops listing it, and Resume can no longer open it. Claude Code keeps its transcript."
+    >
+      <div className="mt-4 flex justify-end gap-2">
+        <Dialog.Close className={button} disabled={pending}>
+          Cancel
+        </Dialog.Close>
+        <button type="button" onClick={forget.send} disabled={pending} className={dangerButton}>
+          {pending ? "Forgetting…" : "Forget"}
+        </button>
+      </div>
+    </Modal>
+  );
 }
 
 function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
   const { machines, link } = useFleetView();
-  const { resume, failed } = useResume(session.id, true);
+  const { resume, failed, leave } = useResume(session.id, true);
+  const forget = useForget(session.id, leave);
+  const stuck = failed instanceof ApiError && failed.status === 409;
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
@@ -115,7 +164,10 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
         <button
           ref={resumeButton}
           type="button"
-          onClick={() => resume.mutate()}
+          onClick={() => {
+            forget.forget.reset();
+            resume.mutate();
+          }}
           disabled={shut}
           title={unreachable ? "Its machine is unreachable" : undefined}
           className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
@@ -124,8 +176,20 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
         </button>
         {failed !== undefined && (
           <p role="alert" className="mt-2 text-xs text-red-400">
-            {reasonOf(failed)}
+            {stuck && forget.failed !== undefined ? reasonOf(forget.failed, "forget it") : reasonOf(failed)}
           </p>
+        )}
+        {stuck && (
+          <>
+            <button
+              type="button"
+              onClick={() => forget.setAsking(true)}
+              className={`${button} mt-2 text-neutral-100 pointer-coarse:min-h-10 pointer-coarse:px-5`}
+            >
+              Forget
+            </button>
+            <ForgetConfirm name={session.name} forget={forget} />
+          </>
         )}
       </div>
     </div>

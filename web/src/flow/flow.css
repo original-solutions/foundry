@@ -38,6 +38,7 @@
   src: url("../fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
 }
 
+[data-look="dark"],
 :root {
   --flow-bg: #0E0F11;
   --flow-card: #15171A;
@@ -54,6 +55,7 @@
   --flow-err: #F0605A;
   --flow-err-line: #F0605A55;
   --flow-accent: #C8F060;
+  --flow-accent-text: #C8F060;
   --flow-on-accent: #0E0F11;
   --flow-accent-wash: #C8F06008;
   --flow-accent-line: #C8F06033;
@@ -71,6 +73,37 @@
   --flow-chip-5-fill: #5B8DEF26;
 }
 
+[data-look="light"],
+:root[data-theme="light"] {
+  --flow-bg: #F5F6F7;
+  --flow-card: #FFFFFF;
+  --flow-raised: #EDEFF2;
+  --flow-border: #E0E3E8;
+  --flow-text: #111316;
+  --flow-muted: #5A616C;
+  --flow-dim: #878E99;
+  --flow-ok: #1E9A59;
+  --flow-warn: #B5771A;
+  --flow-err: #D13B36;
+  --flow-err-line: #D13B3655;
+  --flow-accent: #9DD12A;
+  --flow-accent-text: #50780A;
+  --flow-on-accent: #0E0F11;
+  --flow-accent-wash: #9DD12A14;
+  --flow-accent-line: #5C8A0C55;
+  --flow-shadow: #0E0F1126;
+  --flow-chip-1: #B2305B;
+  --flow-chip-1-fill: #E8618C26;
+  --flow-chip-2: #107365;
+  --flow-chip-2-fill: #3CC6B426;
+  --flow-chip-3: #4A7319;
+  --flow-chip-3-fill: #9BD35A26;
+  --flow-chip-4: #6A4FD0;
+  --flow-chip-4-fill: #B49CFF26;
+  --flow-chip-5: #2D5FC0;
+  --flow-chip-5-fill: #5B8DEF26;
+}
+
 @keyframes flow-activity-turn {
   to {
     transform: rotate(360deg);
@@ -83,7 +116,15 @@
 }
 
 .flow-activity-spin path {
-  fill: var(--flow-accent);
+  fill: var(--flow-accent-text);
+}
+
+.flow-accent-icon path {
+  fill: var(--flow-accent-text);
+}
+
+.flow-warn-icon path {
+  fill: var(--flow-warn);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -549,6 +549,15 @@ describe("flow in the layout", () => {
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
   });
 
+  describe("the light theme", () => {
+    it("draws the top bar's Foundry logo through flow-accent-icon, not a fixed accent text colour", async () => {
+      await open("/");
+      const logo = screen.getByRole("link", { name: "Foundry" }).querySelector("svg");
+      expect(logo?.getAttribute("class")?.split(" ")).toContain("flow-accent-icon");
+      expect(logo?.getAttribute("class") ?? "").not.toContain("text-(--flow-accent)");
+    });
+  });
+
   it("rings the Jump to button with the focus outline, keeping the border colour only while it is not focused, and narrows it below lg so the nav fits", async () => {
     await open("/");
     const jump = within(document.querySelector("header") as HTMLElement).getByRole("button", { name: "Jump to" });
@@ -1641,7 +1650,7 @@ describe("flow board on a phone", () => {
     const buttons = within(stages()).getAllByRole("button");
     const count = (b: HTMLElement) => b.children[0].className;
     const label = (b: HTMLElement) => b.children[1].className;
-    expect(count(buttons[0])).toContain("text-(--flow-accent)");
+    expect(count(buttons[0])).toContain("text-(--flow-accent-text)");
     expect(count(buttons[1])).toContain("text-(--flow-ok)");
     for (const b of buttons.slice(2, 4)) expect(count(b)).toContain("text-(--flow-text)");
     expect(buttons.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, false, false, false, true]);
@@ -1744,7 +1753,7 @@ describe("flow board on a phone", () => {
     it("names the column of a run card on the board for the blocker's issue, only when the blocker has no repo", async () => {
       await openBlocked();
       const [, here, there] = screen.getAllByRole("group");
-      expect(within(here).getByText("building").className).toContain("text-(--flow-accent)");
+      expect(within(here).getByText("building").className).toContain("text-(--flow-accent-text)");
       expect(within(there).queryByText("building")).toBeNull();
     });
 
@@ -2632,9 +2641,10 @@ describe("flow filter", () => {
     it("styles each select as the frame's closed select: 160 px on desktop, half the row and 44 px of 16 px text on a phone, with no native look", async () => {
       await showFlow(view());
       for (const field of [projectSelect(), machineSelect()]) {
-        for (const c of ["appearance-none", "[color-scheme:dark]", "bg-(--flow-card)", "rounded-md", "h-7", "text-xs", "font-flow", "text-ellipsis", "max-md:h-11", "max-md:text-base", "max-md:rounded-lg"]) expect(field.className).toContain(c);
+        for (const c of ["appearance-none", "bg-(--flow-card)", "rounded-md", "h-7", "text-xs", "font-flow", "text-ellipsis", "max-md:h-11", "max-md:text-base", "max-md:rounded-lg"]) expect(field.className).toContain(c);
         expect(field.className).toContain("not-focus-visible:outline-(--flow-border)");
         expect(field.className).not.toMatch(/focus:outline-none|focus-visible:ring/);
+        expect(field.className).not.toContain("color-scheme");
         const box = field.parentElement as HTMLElement;
         for (const c of ["md:w-40", "max-md:flex-1", "max-md:min-w-0"]) expect(box.className).toContain(c);
         expect(box.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 14 14");

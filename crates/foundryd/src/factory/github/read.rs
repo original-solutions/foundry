@@ -1574,7 +1574,7 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 2] = ["<!-- softfac", "<!-- foundry:"];
+const MARKER_PREFIXES: [&str; 3] = ["<!-- softfac", "<!-- foundry:", "<!-- foundry-director"];
 
 /// Whether `body` was written by the factory.
 fn is_factory_comment(body: &str) -> bool {
@@ -9338,6 +9338,28 @@ mod tests {
             &[pr_comment_node(
                 21,
                 &format!("claimed\n\n{marker}"),
+                "2026-10-04T11:00:00Z",
+                "rawphp",
+            )],
+        ));
+        assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn a_comment_with_the_director_s_marker_by_an_instructor_s_login_is_never_feedback() {
+        let marker = "<!-- foundry-director owner__repo__6__1 -->";
+        let got = read_feedback(&feedback_reply(
+            &[review_node(
+                11,
+                "COMMENTED",
+                &format!("Use the second option.\n\n{marker}"),
+                Some("2026-10-04T11:00:00Z"),
+                "rawphp",
+                &[],
+            )],
+            &[pr_comment_node(
+                21,
+                &format!("Use the second option.\n\n{marker}"),
                 "2026-10-04T11:00:00Z",
                 "rawphp",
             )],

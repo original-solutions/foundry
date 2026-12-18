@@ -44,8 +44,11 @@ use super::{
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
     newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
 };
+use crate::factory::config::director_refusal;
+use crate::factory::director::Sent;
+use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
 use crate::factory::github::read::{
-    is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
 use crate::factory::github::{
     Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
@@ -65,9 +68,13 @@ use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::Checkout;
-use foundry_proto::factory::{RunEvent, RunId, TurnMode};
+use foundry_proto::factory::{
+    DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, RunEvent, RunId, TurnMode,
+};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
+use foundry_proto::settings::machine_name;
 
 /// What the setup of a build workspace that failed says as its reason. The terminal's tail is
 /// quoted below it.
@@ -154,18 +161,28 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
-    let (labeled_at, labeled_by) = match ctx.tracker()?.approval(
+    let approval = ctx.tracker()?.approval(
         repo,
         issue,
         &ctx.config.instructors,
         ctx.project.bot.as_deref(),
-    )? {
-        Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
-        Approval::Approved {
-            labeled_at,
-            labeled_by,
-        } => (labeled_at, labeled_by),
-    };
+    )?;
+    let (labeled_at, labeled_by, readied_by, directed) =
+        match director_label(ctx, issue, &approval)? {
+            Some((by, at)) => match director_approval(ctx, &detail, &by, &at)? {
+                Err(outcome) => return Ok(outcome),
+                Ok((stopped, record)) => {
+                    (record.approved_at, record.approved_by, by, Some(stopped))
+                }
+            },
+            None => match approval {
+                Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
+                Approval::Approved {
+                    labeled_at,
+                    labeled_by,
+                } => (labeled_at, labeled_by.clone(), labeled_by, None),
+            },
+        };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
     ctx.held()?;
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
@@ -173,7 +190,12 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     // Before the claim, so a crash after it cannot leave an older run stranded in front of the
     // new one. An instructor (or the project's App bot) applied the label again, which is what
     // began this attempt.
-    finish_older_runs(ctx, issue, run.attempt(), applied_by)?;
+    finish_older_runs(
+        ctx,
+        issue,
+        run.attempt(),
+        (!readied_by.is_empty()).then_some(readied_by.as_str()),
+    )?;
     let cause = Cause::new(CauseStep::Start, "claimed");
     let mode = match target {
         Target::Host(_) => ctx.settings.claim_mode,
@@ -182,6 +204,13 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     record_turn_mode(ctx, &run, mode, &cause)?;
     // Recorded before anything is written on GitHub: a claim done again carries on.
     record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
+    if let Some(stopped) = directed {
+        ctx.write_step(
+            &run,
+            &Step::DirectorAccepted { run: stopped },
+            &Cause::new(CauseStep::Start, "director-accepted"),
+        )?;
+    }
     ctx.record(
         &run,
         Event::Claimed {
@@ -218,6 +247,195 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         &messages::status(State::Triage, &ctx.target_name(target), None, None),
     )?;
     Ok(ClaimOutcome::Claimed { run })
+}
+
+fn director_label(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    approval: &Approval,
+) -> Result<Option<(String, String)>, RunError> {
+    let director = ctx.settings.project.director.as_str();
+    if director.is_empty() {
+        return Ok(None);
+    }
+    let labelled = |by: &str, at: &str| {
+        by.eq_ignore_ascii_case(director)
+            .then(|| (by.to_owned(), at.to_owned()))
+    };
+    Ok(match approval {
+        Approval::Refused(Refusal::LabeledByNonInstructor {
+            by: Some(by),
+            labeled_at,
+        }) => labelled(by, labeled_at),
+        Approval::Approved {
+            labeled_at,
+            labeled_by,
+        } => labelled(labeled_by, labeled_at),
+        Approval::Refused(
+            Refusal::EditedAfterLabel { .. }
+            | Refusal::EditHistoryIncomplete { .. }
+            | Refusal::TimelineShortOfLabel { .. },
+        ) if is_instructor(Some(director), &ctx.config.instructors) => {
+            let others: Vec<String> = ctx
+                .config
+                .instructors
+                .iter()
+                .filter(|login| !login.eq_ignore_ascii_case(director))
+                .cloned()
+                .collect();
+            match ctx
+                .tracker()?
+                .approval(ctx.repo(), issue, &others, ctx.project.bot.as_deref())?
+            {
+                Approval::Refused(Refusal::LabeledByNonInstructor {
+                    by: Some(by),
+                    labeled_at,
+                }) => labelled(&by, &labeled_at),
+                _ => None,
+            }
+        }
+        Approval::Refused(_) => None,
+    })
+}
+
+fn director_approval(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+    by: &str,
+    labeled_at: &str,
+) -> Result<Result<(RunId, DirectorRecord), ClaimOutcome>, RunError> {
+    let (repo, issue) = (ctx.repo(), detail.number);
+    let next = ctx.ledger.next_attempt(repo, issue)?;
+    let readied = match stopped_run(ctx, issue, next)? {
+        Some(stopped) => ctx
+            .director
+            .read(&stopped)?
+            .map(|stored| stored.record)
+            .filter(|record| readied_for(record, stopped.attempt(), next))
+            .map(|record| (stopped, record)),
+        None => None,
+    };
+    let Some((stopped, record)) = readied else {
+        let refusal = Refusal::LabeledByNonInstructor {
+            by: Some(by.to_owned()),
+            labeled_at: labeled_at.to_owned(),
+        };
+        return refuse_start(ctx, issue, &refusal).map(Err);
+    };
+    let Some(why) = director_check(ctx, detail, &record)? else {
+        return Ok(Ok((stopped, record)));
+    };
+    ctx.held()?;
+    ctx.set_state(
+        issue,
+        match record.stop {
+            DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
+            DirectorStop::StuckRetry { .. } => State::Stuck,
+        },
+    )?;
+    ctx.director
+        .move_to(
+            &stopped,
+            DirectorStateName::Readied,
+            DirectorMove {
+                reason: Some(why.clone()),
+                ..DirectorMove::to(DirectorState::Refused)
+            },
+        )
+        .map_err(director_error)?;
+    Ok(Err(ClaimOutcome::Refused {
+        reason: format!("issue #{issue} was not approved: {why}"),
+    }))
+}
+
+fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {
+    for attempt in (1..next).rev() {
+        let run = RunId::new(ctx.repo(), issue, attempt).map_err(RunError::Invalid)?;
+        if read_progress(&ctx.ledger.read(&run)?).state.is_some() {
+            return Ok(Some(run));
+        }
+    }
+    Ok(None)
+}
+
+fn director_error(error: DirectorRecordError) -> RunError {
+    match error {
+        DirectorRecordError::Store(error) => RunError::Store(error),
+        error @ DirectorRecordError::Superseded { .. } => {
+            RunError::LeaseLost(crate::factory::worker::LeaseLost {
+                reason: error.to_string(),
+            })
+        }
+        error => RunError::Invalid(error.to_string()),
+    }
+}
+
+fn readied_for(record: &DirectorRecord, stopped: u32, next: u32) -> bool {
+    matches!(record.state, DirectorState::Readied { attempt } if stopped < attempt && attempt <= next)
+        && match record.stop {
+            DirectorStop::NeedsInfo { .. } => matches!(
+                record.decision,
+                Some(DirectorDecision::Sent { .. } | DirectorDecision::SentEdited { .. })
+            ),
+            DirectorStop::StuckRetry { .. } => true,
+        }
+}
+
+fn director_check(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+    record: &DirectorRecord,
+) -> Result<Option<String>, RunError> {
+    if let Some(refusal) = director_refusal(
+        &ctx.settings.project.director,
+        &ctx.project.identity().logins,
+        &ctx.settings.project.arbiter,
+        &ctx.config.instructors,
+    ) {
+        return Ok(Some(refusal.to_string()));
+    }
+    let approves = ctx
+        .project
+        .bot
+        .as_deref()
+        .is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+        || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
+    if !approves {
+        return Ok(Some(format!(
+            "{} approved the attempt the director answered and is no longer an instructor",
+            record.approved_by
+        )));
+    }
+    if text::sha256(&detail.title) != record.title_digest
+        || text::sha256(&detail.body) != record.body_digest
+    {
+        return Ok(Some(
+            "the issue text is not the text the earlier attempt stopped on".into(),
+        ));
+    }
+    Ok(
+        match ctx.tracker()?.text_check(
+            ctx.repo(),
+            detail.number,
+            &record.approved_at,
+            &ctx.config.instructors,
+            ctx.project.bot.as_deref(),
+        )? {
+            TextCheck::Unchanged => None,
+            TextCheck::Changed => Some(
+                refusal_reason(&Refusal::EditedAfterLabel {
+                    labeled_at: record.approved_at.clone(),
+                })
+                .into(),
+            ),
+            TextCheck::Unjudged => Some(
+                refusal_reason(&Refusal::EditHistoryIncomplete {
+                    labeled_at: record.approved_at.clone(),
+                })
+                .into(),
+            ),
+        },
+    )
 }
 
 /// The first line of an attempt's ledger, the `approved <labeled_at>` step: what the attempt was
@@ -1024,20 +1242,70 @@ fn launch_message(
     base: &str,
     resumed: Option<&Resumed>,
     login: &str,
-) -> Message {
+) -> Result<Message, RunError> {
     let named = (base != ctx.config.base).then_some(base);
-    let first = match resumed {
-        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
-        Some(resumed) => messages::resumed(
-            ctx.repo(),
-            run.issue(),
-            login,
-            &resumed.resume_from(),
-            named,
-            BODY_PATH,
-        ),
+    let events = ctx.ledger.read(run)?;
+    let from = resumed.map(Resumed::resume_from);
+    let first = messages::directed_launch(
+        ctx.repo(),
+        run.issue(),
+        login,
+        from.as_ref(),
+        director_paragraph(ctx, &events)?.as_deref(),
+        named,
+        BODY_PATH,
+    );
+    Ok(messages::reviewed(first, ctx.config.review_gate))
+}
+
+pub(super) fn director_paragraph(
+    ctx: &RunContext<'_>,
+    events: &[RunEvent],
+) -> Result<Option<String>, RunError> {
+    let Some(stopped) =
+        events
+            .iter()
+            .filter_map(step_text)
+            .find_map(|step| match Step::parse(&step) {
+                Step::DirectorAccepted { run } => Some(run),
+                _ => None,
+            })
+    else {
+        return Ok(None);
     };
-    messages::reviewed(first, ctx.config.review_gate)
+    let Some(record) = ctx.director.read(&stopped)?.map(|stored| stored.record) else {
+        return Ok(None);
+    };
+    if !matches!(record.stop, DirectorStop::NeedsInfo { .. }) {
+        return Ok(None);
+    }
+    let draft = match &record.draft {
+        Some(DirectorDraft::Answer { text, .. }) => Some(text.as_str()),
+        _ => None,
+    };
+    let (edited, machine, text) = match &record.decision {
+        Some(DirectorDecision::Sent { machine }) => (false, *machine, draft),
+        Some(DirectorDecision::SentEdited { machine, text }) => {
+            (true, *machine, Some(text.as_str()))
+        }
+        _ => return Ok(None),
+    };
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let machine = machine_name(&ctx.settings.machines, machine);
+    let sent = if edited {
+        Sent::EditedByPerson { machine: &machine }
+    } else {
+        Sent::Person { machine: &machine }
+    };
+    Ok(Some(messages::director_paragraph(
+        ctx.repo(),
+        stopped.issue(),
+        &stopped,
+        &sent,
+        text,
+    )))
 }
 
 /// What the ledger recorded a launch was decided on: the base, and what it continues from.
@@ -1658,7 +1926,7 @@ fn start_session(
     let issue = run.issue();
     let workspace = record.body.id;
     let login = ctx.acting_login(&at.seen);
-    let message = launch_message(ctx, run, base, resumed, login);
+    let message = launch_message(ctx, run, base, resumed, login)?;
     let model = model_of(ctx, &at.seen);
     // Written once per run before the first call, so a start that fails on our side is known to
     // have been sent.
@@ -1783,7 +2051,7 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let (base, resumed) = recorded_decision(ctx, run, seen)?;
-    let message = launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen));
+    let message = launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?;
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.
