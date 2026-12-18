@@ -4069,6 +4069,30 @@ mod director {
     }
 
     #[tokio::test]
+    async fn a_running_job_is_running_even_beside_a_result_that_names_its_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let (worktree, head) = a_repo_in(&api, id).await;
+        write_result(
+            &worktree,
+            &head,
+            serde_json::json!({"kind": "failed", "code": "timed-out"}),
+        );
+        answer(
+            &api,
+            Worker::Director(id),
+            start(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+
+        let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, DirectorState::Running, "{said}");
+    }
+
+    #[tokio::test]
     async fn the_state_with_no_job_and_no_workspace_is_lost_and_a_bad_commit_is_422() {
         let dir = tempfile::tempdir().unwrap();
         let (api, _) = owned(dir.path());
