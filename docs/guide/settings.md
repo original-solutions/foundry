@@ -253,7 +253,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ![Settings → Integrations → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
 
-- **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it.
+- **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
