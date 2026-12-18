@@ -2172,6 +2172,84 @@ describe("App", () => {
     expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
   });
 
+  describe("Steps from the keyboard", () => {
+    const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    const stepsButton = () => within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "Steps" });
+
+    function press(el: HTMLElement, key: "Enter" | " ") {
+      el.focus();
+      fireEvent.keyDown(el, { key });
+      if (key === "Enter") fireEvent.click(el, { detail: 0 });
+      fireEvent.keyUp(el, { key });
+      if (key === " ") fireEvent.click(el, { detail: 0 });
+    }
+
+    for (const [name, key] of [["Enter", "Enter"], ["Space", " "]] as const) {
+      it(`opens Steps with the keyboard on Close steps when ${name} is pressed on the Steps button`, async () => {
+        mockActions(json(200, { steps: [] }));
+        await open("/terminals/t1", live);
+
+        press(stepsButton(), key);
+
+        const panel = screen.getByRole("complementary", { name: "Steps" });
+        await waitFor(() => expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Close steps" })));
+        expect(stepsButton().getAttribute("aria-pressed")).toBe("true");
+      });
+    }
+
+    it("leaves the keyboard on the Steps button when the pointer opens Steps", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      const steps = stepsButton();
+
+      fireEvent.pointerDown(steps);
+      fireEvent.mouseDown(steps, { detail: 1 });
+      steps.focus();
+      fireEvent.mouseUp(steps, { detail: 1 });
+      fireEvent.click(steps, { detail: 1 });
+      await settled();
+
+      expect(screen.getByRole("complementary", { name: "Steps" })).toBeDefined();
+      expect(document.activeElement).toBe(steps);
+    });
+
+    it("closes Steps on Enter on Close steps and gives the keyboard back to the terminal", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      const close = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      await waitFor(() => expect(document.activeElement).toBe(close));
+      const focus = vi.spyOn(Terminal.prototype, "focus");
+      try {
+        press(close, "Enter");
+
+        expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
+        await waitFor(() => expect(focus).toHaveBeenCalled());
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
+    it("does not take the keyboard from the terminal when Steps, opened from the keyboard, follows the terminal you open", async () => {
+      mockActions(json(200, { steps: [] }));
+      const router = await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close steps" })));
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        elsewhere.focus();
+        await router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t2" } });
+        await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Steps" })).getByText(/shell has no hooks/i)).toBeDefined());
+        await router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t1" } });
+        await settled();
+
+        expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Close steps" }));
+      } finally {
+        elsewhere.remove();
+      }
+    });
+  });
+
   it("renames a session from its tab: a double-click swaps the name for a field, Enter saves, and the name the owner writes shows everywhere", async () => {
     const { calls } = daemonActions({ "/api/briefs": () => json(200, { s1: { title: "fix the login redirect", now: null } } satisfies Briefs) }, new Response(null, { status: 204 }));
     await open("/terminals/t1", live);
