@@ -112,7 +112,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - `Tab` lists what you can do with the picked terminal, as its right-click menu does, **Archive** its workspace included. Type to narrow that list and press `Enter` to do the picked one. `Esc`, `Shift+Tab` or `Backspace` in an empty box goes back.
 - `Tab` on a Flow card or a GitHub row lists **New Claude session for #n** and **New shell for #n** (for a pull request **PR #n**, and only while it is open or a draft), then **Open #n on GitHub** and **Copy link to #n**, and for a card the rest of its right-click menu but **Stop**. So you can find an issue and start Claude on it without leaving the keyboard. On a wide screen the preview of a card or GitHub row names the item, its project, kind, state and address, and lists what `Tab` offers. On a phone, the row's **⋯** button opens the same list.
 - On a wide screen, a preview beside the list shows what the highlighted session was asked, its last turn, what Claude said and what its workspace changed. For a session on another machine it says which machine keeps them.
-- With nothing typed, the views sit in a row over the list: **Flow**, **Machines** and **Settings**, the one you are on marked **Here**. Pick one to go there, from a terminal or a phone too.
+- With nothing typed, the views sit at the right end of the **Show** row, and on a phone on a line of their own under it: **Flow**, **Machines** and **Settings**, the one you are on lit. Pick one to go there, from a terminal or a phone too.
 - **Do** lists the app's actions, each with the key that does it from anywhere: **New task**, **Next that needs you** (with how many need you), **Changes in** the open terminal's workspace while a terminal is open, **Switch to light theme** or **Switch to dark theme**, and **Keyboard shortcuts**. After them, **Settings: Factory**, **Settings: Notifications** and the like open each page of Settings. They come after the sessions and shells.
 - After the actions come **New shell in** each workspace, behind **Show all** until you type a workspace's name. Pick one to open a shell there.
 - Once you type, the views and actions that match come first, so `mach` then `Enter` opens the machines view and `keys` the list of keys.
@@ -123,7 +123,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - A project Foundry has no GitHub login for is not searched: the line "Not searched: name." names it, and pointing at the line says why.
 - A number that matches nothing reads "Searching GitHub for #n…", then "No issue or pull request #n in any project." (or in the project you picked). If GitHub cannot be asked, it reads "No issue or pull request #n is on the Flow board." over the reason.
 
-`Esc` closes the palette.
+`Esc`, or the **×** at the right of the box, closes the palette. On a phone the **×** is the way out. The keys sit along the foot of the palette on a wide screen; how many terminals the fleet has is the **Sessions** count in the **Show** row.
 
 ## Notifications
 

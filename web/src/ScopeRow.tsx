@@ -1,5 +1,7 @@
 import type { FoundState, Project } from "./api";
+import type { Command } from "./jump";
 import { SCOPES, type Part, type Scope } from "./jumpScope";
+import { viewLook } from "./Modal";
 
 const STATES: [FoundState | "any", string][] = [
   ["any", "Any"],
@@ -26,9 +28,11 @@ interface Props {
   onProject: (project: string) => void;
   state: FoundState | "any";
   onState: (state: FoundState | "any") => void;
+  views?: Command[];
+  onView?: (view: Command) => void;
 }
 
-export function ScopeRow({ scope, counts, onScope, projects, project, onProject, state, onState }: Props) {
+export function ScopeRow({ scope, counts, onScope, projects, project, onProject, state, onState, views = [], onView }: Props) {
   return (
     <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-neutral-800 px-2 py-1.5 text-xs sm:px-3">
       <div role="group" aria-label="Show" className="flex min-w-0 max-w-full gap-0.5 overflow-x-auto">
@@ -56,6 +60,28 @@ export function ScopeRow({ scope, counts, onScope, projects, project, onProject,
           );
         })}
       </div>
+      {views.length > 0 && (
+        <nav aria-label="Views" className="flex w-full gap-1 sm:ml-auto sm:w-auto">
+          {views.map((c) => {
+            const here = c.hint === "Here";
+            return (
+              <button
+                key={c.key}
+                type="button"
+                aria-current={here ? "page" : undefined}
+                title={c.about}
+                onClick={() => onView?.(c)}
+                className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border px-2.5 py-1.5 font-medium transition-colors sm:flex-none sm:py-1 [&_svg]:size-3.5 ${
+                  here ? `border-transparent ${viewLook.on}` : `border-neutral-700 ${viewLook.off} hover:border-neutral-500 hover:bg-neutral-800`
+                }`}
+              >
+                {c.icon}
+                {c.title}
+              </button>
+            );
+          })}
+        </nav>
+      )}
       {scope === "issues" && (
         <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
           <select

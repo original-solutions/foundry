@@ -119,10 +119,11 @@ describe("the jump palette's preview", () => {
     expect(peek.textContent).not.toContain("task box");
   });
 
-  it("counts the terminals in its footer in the singular for one", async () => {
+  it("counts one terminal once, under Sessions in the Show row, and not again in its footer", async () => {
     const one = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
     const { dialog } = await open(one);
-    expect(within(dialog).getByText("1 terminal")).toBeDefined();
+    expect(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: /^Sessions/ }).textContent).toBe("Sessions 1");
+    expect(within(dialog).queryByText(/^1 terminal$/)).toBeNull();
   });
 
   it("shows the highlighted session's state, what it was asked, what Claude said, its last turn and its workspace's changes", async () => {

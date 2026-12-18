@@ -3,9 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
-import { couldNot, plural } from "./labels";
+import { couldNot } from "./labels";
 import { locate, type MachineView } from "./fleet";
-import { useReturnFocus, viewLook } from "./Modal";
+import { useReturnFocus } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
@@ -352,7 +352,9 @@ function Panel({
           placeholder={title ? "Do what…" : placeholder}
           className="h-12 min-w-0 flex-1 bg-transparent text-base text-neutral-100 outline-none placeholder:text-neutral-500"
         />
-        <kbd className="hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 sm:block">Esc</kbd>
+        <Dialog.Close aria-label="Close" title="Close (Esc)" className="-mr-1.5 shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100">
+          <CloseIcon />
+        </Dialog.Close>
       </div>
       {scopes && (
         <ScopeRow
@@ -370,35 +372,15 @@ function Panel({
             setState(next);
             setActive({ index: 0 });
           }}
+          views={strip ? views : undefined}
+          onView={(c) => {
+            close();
+            c.run();
+          }}
         />
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {strip && (
-            <nav aria-label="Views" className="flex shrink-0 gap-1.5 border-b border-neutral-800 px-2 py-2 sm:px-3">
-              {views.map((c) => {
-                const here = c.hint === "Here";
-                return (
-                  <button
-                    key={c.key}
-                    type="button"
-                    aria-current={here ? "page" : undefined}
-                    title={c.about}
-                    onClick={() => {
-                      close();
-                      c.run();
-                    }}
-                    className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg border px-1 py-2 text-[11px] font-medium transition-colors sm:flex-none sm:flex-row sm:gap-1.5 sm:rounded-full sm:px-3 sm:py-1 sm:text-xs [&_svg]:size-4 sm:[&_svg]:size-3.5 ${
-                      here ? `border-transparent ${viewLook.on}` : `border-neutral-700 ${viewLook.off} hover:border-neutral-500 hover:bg-neutral-800`
-                    }`}
-                  >
-                    {c.icon}
-                    {c.title}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
           {doing && !wide && subject?.kind === "settled" && <p className="shrink-0 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">{`Ended ${subject.ago}. ${resumeText(subject)}`}</p>}
           {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
@@ -519,7 +501,7 @@ function Panel({
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
             {actable && <span>⇥ actions</span>}
             {!besideOnly && <span>{`${scopeKey}1–${SCOPES.length} show`}</span>}
-            <span className="ml-auto">{plural(all.filter((d) => d.kind === "terminal").length, "terminal")}</span>
+            <span>esc close</span>
           </>
         )}
       </div>
@@ -537,6 +519,14 @@ function headTone(d: Destination): string {
 function actsMatching(acts: Act[], query: string): Act[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return acts.filter((a) => words.every((word) => a.label.toLowerCase().includes(word)));
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 function DotsIcon() {

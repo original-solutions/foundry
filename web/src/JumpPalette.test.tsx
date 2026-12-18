@@ -1155,3 +1155,49 @@ describe("settings in the palette", () => {
     await waitFor(() => expect(dialog.isConnected).toBe(false));
   });
 });
+
+describe("one bar above the list", () => {
+  const view = (key: string, title: string, hint?: string) => ({ key, title, group: "Go to" as const, about: `${title} view`, ...(hint && { hint }), run: vi.fn() });
+  const views = [view("board", "Flow", "Here"), view("machines", "Machines"), view("settings", "Settings")];
+
+  async function showViews() {
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={vi.fn()} commands={views} />;
+    }
+    await renderApp(withFleet(<Shown />, { machines }), "/");
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    return { dialog, input: within(dialog).getByRole("combobox") };
+  }
+
+  it("puts the views in the Show row, not a strip of their own, and keeps them only until something is typed", async () => {
+    daemon();
+    const { dialog, input } = await showViews();
+    const show = within(dialog).getByRole("group", { name: "Show" });
+    const nav = within(dialog).getByRole("navigation", { name: "Views" });
+    expect(show.parentElement?.contains(nav)).toBe(true);
+    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual(["Flow", "Machines", "Settings"]);
+    expect(within(nav).getByRole("button", { name: "Flow" }).getAttribute("aria-current")).toBe("page");
+
+    fireEvent.change(input, { target: { value: "mach" } });
+    expect(within(dialog).queryByRole("navigation", { name: "Views" })).toBeNull();
+    expect(listed(dialog).getAllByRole("option")[0].textContent).toMatch(/^Machines/);
+  });
+
+  it("closes from a Close button that every width shows", async () => {
+    daemon();
+    const { dialog } = await showViews();
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    expect(close.className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+  });
+
+  it("names Esc among the keys at the foot and leaves the count of terminals to the Show row", async () => {
+    daemon();
+    const { dialog } = await showViews();
+    expect(within(dialog).getByText("esc close")).toBeDefined();
+    expect(within(dialog).queryByText(/^\d+ terminals?$/)).toBeNull();
+    expect(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: /^Sessions/ }).textContent).toBe("Sessions 2");
+  });
+});
