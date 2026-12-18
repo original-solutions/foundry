@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ARBITER_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
+    ARBITER_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -342,6 +342,7 @@ pub enum Need {
     Gate,
     GateSession,
     Arbiter,
+    Director,
 }
 
 pub fn could_take(view: &dyn FleetView, login: &str, need: Need) -> Vec<MachineId> {
@@ -369,7 +370,9 @@ pub fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            if !matches!(need, Need::GateSession | Need::Arbiter) || limits.max_sessions > 0 {
+            if !matches!(need, Need::GateSession | Need::Arbiter | Need::Director)
+                || limits.max_sessions > 0
+            {
                 limits.max_sessions = u32::MAX;
             }
             (*machine, limits)
@@ -599,6 +602,7 @@ fn not_held(
                 .or_else(|| below(speaks, REVIEW_SESSION_SINCE, "REVIEW_SESSION_SINCE")),
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
+        Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::Run | Need::Gate => {}
     }
     (!why.is_empty()).then(|| why.join(", "))

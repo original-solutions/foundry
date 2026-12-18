@@ -58,6 +58,10 @@ pub fn arbiter_name(run: &RunId, k: u32) -> String {
     format!("{}-a{k}", build_name(run))
 }
 
+pub fn director_name(run: &RunId) -> String {
+    format!("{}-d1", build_name(run))
+}
+
 pub fn review_line(round: u64, score: &str, comment: &str) -> String {
     let score: String = score
         .chars()
