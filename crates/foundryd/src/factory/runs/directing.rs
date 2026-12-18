@@ -125,26 +125,14 @@ impl Writer<'_> {
                 let Some((title, body)) = first.text else {
                     return Ok(false);
                 };
-                let approved =
-                    state != DirectorState::LeftForPerson || first.seen.approved_at.is_some();
                 DirectorRecord {
                     run: first.run.clone(),
                     generation: self.generation,
                     stop: DirectorStop::NeedsInfo { mode: first.mode },
                     title_digest: sha256(title),
                     body_digest: sha256(body),
-                    approved_at: first
-                        .seen
-                        .approved_at
-                        .clone()
-                        .filter(|_| approved)
-                        .unwrap_or_default(),
-                    approved_by: first
-                        .seen
-                        .approved_by
-                        .clone()
-                        .filter(|_| approved)
-                        .unwrap_or_default(),
+                    approved_at: first.seen.approved_at.clone().unwrap_or_default(),
+                    approved_by: first.seen.approved_by.clone().unwrap_or_default(),
                     state,
                     reason,
                     draft: None,
