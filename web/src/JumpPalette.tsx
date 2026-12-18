@@ -20,6 +20,7 @@ import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
+import { onMac } from "./shortcut";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
@@ -27,11 +28,9 @@ const SEARCH_AT_MOST = 200;
 
 const NONE: ReadonlyMap<string, string> = new Map();
 
-const onMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+export const jumpKey = onMac() ? "⌘K" : "Ctrl K";
 
-export const jumpKey = onMac ? "⌘K" : "Ctrl K";
-
-const taskKey = onMac ? "⌘↵" : "Ctrl ↵";
+const taskKey = onMac() ? "⌘↵" : "Ctrl ↵";
 
 interface Highlight {
   index: number;

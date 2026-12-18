@@ -2,6 +2,7 @@ import type { FoundState, Project } from "./api";
 import type { Command } from "./jump";
 import { SCOPES, type Part, type Scope } from "./jumpScope";
 import { viewLook } from "./Modal";
+import { onMac } from "./shortcut";
 
 const STATES: [FoundState | "any", string][] = [
   ["any", "Any"],
@@ -10,7 +11,7 @@ const STATES: [FoundState | "any", string][] = [
   ["merged", "Merged"],
 ];
 
-export const scopeKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌥" : "Alt ";
+export const scopeKey = onMac() ? "⌥" : "Alt ";
 
 export function scopeAt(event: { altKey: boolean; code: string }): Scope | undefined {
   const n = event.altKey ? /^Digit([1-9])$/.exec(event.code)?.[1] : undefined;

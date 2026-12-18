@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 import { Modal } from "./Modal";
-import { typing } from "./shortcut";
+import { onMac, typing } from "./shortcut";
 
-const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const mac = onMac();
 const mod = mac ? "⌘" : "Ctrl";
 const alt = mac ? "⌥" : "Alt";
 

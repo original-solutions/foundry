@@ -27,7 +27,7 @@ export function useShortcut(key: string, run: (() => void) | undefined) {
 
 export const settingsKey = onMac() ? "⌘," : "Ctrl ,";
 
-function onMac(): boolean {
+export function onMac(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 }
 
