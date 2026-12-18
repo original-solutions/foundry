@@ -1430,6 +1430,7 @@ mod legacy_login_tests {
             edit: Edit::SetProjectFactory {
                 project: ProjectId::random(),
                 factory: factory.clone(),
+                names_director: false,
             }
             .for_protocol(protocol),
         }
@@ -1574,7 +1575,11 @@ mod legacy_login_tests {
         let edit = serde_json::to_value(PeerMessage::Edit {
             protocol: LOGINS_SINCE - 1,
             id: None,
-            edit: Edit::SetProjectFactory { project, factory },
+            edit: Edit::SetProjectFactory {
+                project,
+                factory,
+                names_director: false,
+            },
         })
         .unwrap();
         assert!(edit["edit"]["factory"].get("login").is_none());
@@ -1589,7 +1594,11 @@ mod legacy_login_tests {
         let copy = shared.for_protocol(LOGINS_SINCE - 1);
         assert!(copy.project_factory[&project].legacy_login);
         assert!(!shared.project_factory[&project].legacy_login);
-        let edit = Edit::SetProjectFactory { project, factory };
+        let edit = Edit::SetProjectFactory {
+            project,
+            factory,
+            names_director: false,
+        };
         let marked = |edit: Edit| match edit {
             Edit::SetProjectFactory { factory, .. } => factory.legacy_login,
             other => panic!("not a project factory edit: {other:?}"),

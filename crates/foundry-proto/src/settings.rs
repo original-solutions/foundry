@@ -842,6 +842,8 @@ pub enum Edit {
     SetProjectFactory {
         project: ProjectId,
         factory: ProjectFactory,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        names_director: bool,
     },
     SetHost {
         settings: HostSettings,
@@ -918,9 +920,14 @@ impl Edit {
             Self::SetProjectFactory {
                 project,
                 mut factory,
+                names_director,
             } if protocol < crate::messages::LOGINS_SINCE => {
                 factory.legacy_login = true;
-                Self::SetProjectFactory { project, factory }
+                Self::SetProjectFactory {
+                    project,
+                    factory,
+                    names_director,
+                }
             }
             other => other,
         }
@@ -2580,6 +2587,7 @@ pub(crate) mod tests {
                 Edit::SetProjectFactory {
                     project,
                     factory: project_factory(),
+                    names_director: false,
                 },
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 EditValue::Sets(SettingValue::ProjectFactory(project_factory())),
@@ -2598,9 +2606,47 @@ pub(crate) mod tests {
             Edit::SetProjectFactory {
                 project,
                 factory: project_factory(),
+                names_director: false,
             }
         );
         parse_error::<Edit>(r#"{"kind":"set_factory","settings":{"poll_seconds":5}}"#);
+    }
+
+    mod the_director_login_in_an_edit {
+        use super::*;
+
+        fn edit(names_director: bool) -> Edit {
+            Edit::SetProjectFactory {
+                project: ProjectId(uuid::Uuid::from_u128(7)),
+                factory: ProjectFactory {
+                    director: if names_director {
+                        "foundry-director".into()
+                    } else {
+                        String::new()
+                    },
+                    ..project_factory()
+                },
+                names_director,
+            }
+        }
+
+        #[test]
+        fn an_edit_that_names_the_director_says_so_and_reads_back() {
+            let json = serde_json::to_value(edit(true)).unwrap();
+            assert_eq!(json["names_director"], serde_json::json!(true));
+            assert_round_trip(&edit(true));
+        }
+
+        #[test]
+        fn an_edit_from_a_build_without_the_director_reads_as_not_naming_it_and_writes_no_marker() {
+            let json = format!(
+                r#"{{"kind":"set_project_factory","project":"{}","factory":{{"on":true,"login":"rawphp","paused":false}}}}"#,
+                ProjectId(uuid::Uuid::from_u128(7))
+            );
+            assert_eq!(serde_json::from_str::<Edit>(&json).unwrap(), edit(false));
+            let written = serde_json::to_value(edit(false)).unwrap();
+            assert!(written.get("names_director").is_none(), "{written}");
+        }
     }
 
     #[test]
