@@ -212,9 +212,9 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as a fraction of a session, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+Set one, two or all three, then save them from the bar. A limit left blank is no limit, and its box says **No limit**. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Emptying all three by hand does the same. Foundry refuses a value that does not fit, such as a fraction of a session or a load of 0, and a save that sets no limit at all, such as Min free disk 0 on its own, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
-The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+The machine's card then shows the limits that are set, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free` or `At most 0 sessions`, or **No limits**. A machine still on an older Foundry shows a limit left blank as the number Foundry stores for it, such as `4294967295` sessions or `0 GB disk free`, until that machine is updated.
 
 ### Pause a machine
 
