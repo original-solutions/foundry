@@ -102,6 +102,8 @@ describe("settingsToFind", () => {
     expect(named(settingsToFind({ ...base, desktop: "unsupported" }), "Desktop alerts")?.value).toBe("Not supported");
     expect(named(settingsToFind({ ...base, desktop: "allowed", notify: { ...base.notify, desktop: false } }), "Desktop alerts")?.value).toBe("Off");
     expect(named(all, "Theme")).toMatchObject({ where: "Appearance", value: "Dark", href: "/settings/appearance" });
+    expect(named(settingsToFind({ ...base, theme: "light" }), "Theme")?.value).toBe("Light");
+    expect(named(settingsToFind({ ...base, theme: "system" }), "Theme")?.value).toBe("System");
   });
 
   it("makes each one findable by its page, its help and its value, and opens each in its own place", () => {
@@ -110,6 +112,7 @@ describe("settingsToFind", () => {
     expect(named(all, "Model")?.words).toContain("sonnet");
     expect(named(all, "Max sessions", "Machines › mini")?.words).toContain("pauses the machine");
     expect(named(all, "Theme")?.words).toContain("light");
+    expect(named(all, "Theme")?.words).toContain("system");
   });
 });
 

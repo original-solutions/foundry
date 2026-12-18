@@ -1,10 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import tailwindTheme from "tailwindcss/theme.css?raw";
 import appCss from "./index.css?raw";
 import { ThemeButton } from "./ThemeButton";
 import { SettingsAppearance } from "./SettingsAppearance";
-import { applyTheme, flippedShade, setTheme, storedTheme, useTheme } from "./theme";
+import { applyTheme, flippedShade, setTheme, storedTheme, useTheme, useThemeChoice, type ThemeChoice } from "./theme";
 import { pageProps } from "./test-utils";
 
 const sources = import.meta.glob(["./**/*.tsx", "./**/*.ts", "!./**/*.test.*"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -20,10 +20,34 @@ function rule(css: string, selector: string): string {
 }
 
 afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  setTheme("system");
   localStorage.clear();
   delete document.documentElement.dataset.theme;
-  vi.restoreAllMocks();
 });
+
+function device(light: boolean) {
+  const heard = new Set<() => void>();
+  const now = { light };
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return query === "(prefers-color-scheme: light)" && now.light;
+    },
+    media: query,
+    addEventListener: (_type: string, listener: () => void) => heard.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => heard.delete(listener),
+  }));
+  return {
+    turn(to: boolean) {
+      now.light = to;
+      act(() => {
+        for (const listener of heard) listener();
+      });
+    },
+  };
+}
 
 describe("the light theme's palette", () => {
   const dark = colours(tailwindTheme);
@@ -60,17 +84,90 @@ describe("the light theme's palette", () => {
 });
 
 describe("the theme choice", () => {
-  it("is dark until the user picks light, and comes back after a reload", () => {
+  it("shows light with nothing stored on a light device", () => {
+    device(true);
+    expect(storedTheme()).toBe("light");
+  });
+
+  it("shows dark with nothing stored on a dark device", () => {
+    device(false);
     expect(storedTheme()).toBe("dark");
+  });
+
+  it("shows a stored dark on a light device", () => {
+    device(true);
+    localStorage.setItem("foundry.theme", "dark");
+    expect(storedTheme()).toBe("dark");
+  });
+
+  it("shows dark for System where the browser has no matchMedia", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    localStorage.setItem("foundry.theme", "system");
+    expect(storedTheme()).toBe("dark");
+  });
+
+  it.each([
+    ["nothing stored", "system", null],
+    ["a stored system", "system", "system"],
+    ["a stored dark", "dark", "dark"],
+    ["a stored light", "light", "light"],
+    ["any other value", "system", "blue"],
+  ] as const)("reads %s as the choice %s", (_name, choice: ThemeChoice, kept) => {
+    device(true);
+    if (kept !== null) localStorage.setItem("foundry.theme", kept);
+    function Shows() {
+      return <output data-testid="choice">{useThemeChoice()}</output>;
+    }
+    render(<Shows />);
+    expect(screen.getByTestId("choice").textContent).toBe(choice);
+    expect(storedTheme()).toBe(choice === "dark" ? "dark" : "light");
+  });
+
+  it("reads an unreadable store as System", () => {
+    device(true);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    function Shows() {
+      return <output data-testid="choice">{useThemeChoice()}</output>;
+    }
+    render(<Shows />);
+    expect(screen.getByTestId("choice").textContent).toBe("system");
+    expect(storedTheme()).toBe("light");
+  });
+
+  it("keeps System and the theme it shows apart, and stores the choice", () => {
+    device(true);
+    function Shows() {
+      return (
+        <>
+          <output data-testid="choice">{useThemeChoice()}</output>
+          <output data-testid="theme">{useTheme()}</output>
+        </>
+      );
+    }
+    render(<Shows />);
+    act(() => setTheme("dark"));
+    expect(screen.getByTestId("choice").textContent).toBe("dark");
+    expect(screen.getByTestId("theme").textContent).toBe("dark");
+    act(() => setTheme("system"));
+    expect(localStorage.getItem("foundry.theme")).toBe("system");
+    expect(screen.getByTestId("choice").textContent).toBe("system");
+    expect(screen.getByTestId("theme").textContent).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("flips from the top-bar button to an explicit theme, which ends System", () => {
+    device(true);
     render(<ThemeButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("foundry.theme")).toBe("dark");
+    expect(storedTheme()).toBe("dark");
+
     fireEvent.click(screen.getByRole("button", { name: "Switch to light theme" }));
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(localStorage.getItem("foundry.theme")).toBe("light");
-    expect(storedTheme()).toBe("light");
-
-    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(storedTheme()).toBe("dark");
   });
 
   it("starts from the stored choice", () => {
@@ -148,5 +245,50 @@ describe("the shared theme state", () => {
     expect(document.documentElement.dataset.theme).toBe("light");
     act(() => setTheme("dark"));
     expect(screen.getByTestId("theme").textContent).toBe("dark");
+  });
+});
+
+describe("following the device", () => {
+  function Shows() {
+    renders.count += 1;
+    return <output data-testid="theme">{useTheme()}</output>;
+  }
+  const renders = { count: 0 };
+  beforeEach(() => {
+    renders.count = 0;
+  });
+
+  it("changes data-theme and every user of useTheme while the choice is System", () => {
+    const screenSetting = device(false);
+    setTheme("system");
+    render(
+      <>
+        <Shows />
+        <ThemeButton />
+      </>,
+    );
+    expect(screen.getByTestId("theme").textContent).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    screenSetting.turn(true);
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByTestId("theme").textContent).toBe("light");
+    expect(screen.getByRole("button", { name: "Switch to dark theme" })).toBeDefined();
+
+    screenSetting.turn(false);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByTestId("theme").textContent).toBe("dark");
+  });
+
+  it.each(["dark", "light"] as const)("does nothing while the choice is %s", (choice) => {
+    const screenSetting = device(choice === "dark");
+    setTheme(choice);
+    render(<Shows />);
+    const before = renders.count;
+
+    screenSetting.turn(choice !== "dark");
+    expect(document.documentElement.dataset.theme).toBe(choice);
+    expect(screen.getByTestId("theme").textContent).toBe(choice);
+    expect(renders.count).toBe(before);
   });
 });
