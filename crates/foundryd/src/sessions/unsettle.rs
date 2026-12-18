@@ -132,6 +132,13 @@ impl Sessions {
     pub async fn forget_settled(&self, id: SessionId) -> Result<bool, SessionError> {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
+        if let Some((old, replacement, terminal_there)) = self.half_done(id).await? {
+            if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
+                self.inner.pick_up(replacement).await?;
+            }
+            self.hand_over(old, terminal_there).await?;
+            return Ok(false);
+        }
         let Some(found) = self.resumable(id).await? else {
             return Ok(false);
         };

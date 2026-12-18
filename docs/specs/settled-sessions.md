@@ -95,7 +95,7 @@ On each tidy pass, the owner's `sessions` deletes each of its own settled record
 
 ### Forgetting
 
-`POST /api/sessions/{id}/forget`, with no body, is carried to the session's owner like unsettle, under its own constant `FORGET_SINCE`. The owner takes the session's unsettle lock and answers `404` unless the session is resumable (S5) and its own. Otherwise it closes the session's terminal if it is still there, deletes the record without its new fields as expiry does, and answers `204`. It never restores a workspace or starts a session. The conversation stays in Claude Code's transcript.
+`POST /api/sessions/{id}/forget`, with no body, is carried to the session's owner like unsettle, under its own constant `FORGET_SINCE`. The owner takes the session's unsettle lock. It first looks for a replacement, as unsettle does: a Resume left half done is handed over as unsettle's retry would hand it over, keeping the replacement, and the forget answers `404`. It answers `404` too unless the session is resumable (S5), its own, and within its 7 days. Otherwise it closes the session's terminal if it is still there, deletes the record without its new fields as expiry does, and answers `204`. It never restores a workspace or starts a session. The conversation stays in Claude Code's transcript.
 
 ### The web
 
