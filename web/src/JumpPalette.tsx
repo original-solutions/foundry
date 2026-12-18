@@ -7,7 +7,8 @@ import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, pieces, search, settingRows, standingHeading, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { brief, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
@@ -127,6 +128,7 @@ function Panel({
   const [project, setProject] = useState("");
   const [state, setState] = useState<FoundState | "any">("any");
   const [scope, setScope] = useState<Scope>("all");
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const issues = scope === "issues";
   const narrow = useMemo(() => ({ project: (issues && project) || undefined, state: issues && state !== "any" ? state : undefined }), [issues, project, state]);
   const terminals = useTerminalActions();
@@ -177,10 +179,13 @@ function Panel({
   const views = commands.filter((c) => c.group === "Go to");
   const strip = views.length > 0 && q === "" && !acting && scope === "all";
   const missing = scoped.length === 0 && !besideOnly && githubShown ? numberQuery(query) : undefined;
-  const shown = useMemo(
+  const whole = useMemo(
     () => (besideOnly ? found : [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined ? newWorkspace(query) : [])]),
     [found, scoped, query, besideOnly, strip, missing],
   );
+  const heads = useMemo(() => tally(whole), [whole]);
+  const short = q === "" && !acting && !besideOnly && scope === "all";
+  const shown = useMemo(() => (short ? brief(whole, opened) : whole), [whole, short, opened]);
   const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const filtered = projects.find((p) => p.id === narrow.project)?.name;
@@ -215,6 +220,7 @@ function Panel({
 
   const go = (d: Destination | undefined, shift = false) => {
     if (!d || shell.isPending) return;
+    if (d.kind === "more") return setOpened(new Set([...opened, d.section]));
     const show = (terminalId: string) => {
       close();
       if (onBeside && (besideOnly || shift) && terminalId !== current) onBeside(terminalId);
@@ -416,16 +422,17 @@ function Panel({
                     {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
                       <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
                         {section(d)}
-                        {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{d.kind === "terminal" ? pieces(shown, i) : runLength(shown, i)}</span>}
+                        {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{heads.get(section(d) ?? "")}</span>}
                       </li>
                     )}
                     <li
                       id={optionId(d.key)}
                       role="option"
                       aria-selected={i === at}
+                      aria-label={d.kind === "more" ? `${d.title} under ${d.section}` : undefined}
                       onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
                       onClick={(event) => go(d, event.shiftKey)}
-                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
+                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
                       {d.kind === "terminal" ? (
                         <span className="flex w-4 justify-center">
@@ -439,6 +446,8 @@ function Panel({
                         <HashIcon className="size-4 shrink-0 text-neutral-500" />
                       ) : d.kind === "settled" ? (
                         <ClockIcon className="size-4 shrink-0 text-neutral-500" />
+                      ) : d.kind === "more" ? (
+                        <ChevronIcon className="size-4 shrink-0 text-neutral-500" />
                       ) : d.kind === "archive" ? (
                         <span className="flex w-4 justify-center text-neutral-500">
                           <Icon d={ARCHIVE_ICON} />
@@ -468,6 +477,7 @@ function Panel({
                             ) : (
                               d.title
                             )}
+                            {d.kind === "more" && d.names.length > 0 && <span className="text-xs text-neutral-500">{` · ${d.names.join(", ")}`}</span>}
                           </span>
                           {d.kind === "terminal" && (d.work || d.subtitle) && (
                             <span className="block truncate text-xs text-neutral-500">
@@ -553,7 +563,7 @@ function Panel({
             </p>
           )}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "found" ? undefined : shown[at]} machines={machines} />}
+        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "found" || shown[at]?.kind === "more" ? undefined : shown[at]} machines={machines} />}
       </div>
       {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
       {shell.isError && (
@@ -583,31 +593,11 @@ function Panel({
   );
 }
 
-function section(d: Destination | undefined): string | undefined {
-  if (!d) return undefined;
-  if (d.kind === "command") return d.command.group;
-  if (d.kind === "terminal") return standingHeading[d.standing];
-  if (d.kind === "settled") return "Ended sessions";
-  if (d.kind === "shell") return "New shell";
-  if (d.kind === "archive") return "Archive";
-  if (d.kind === "card") return "Issues and pull requests";
-  if (d.kind === "found") return "On GitHub";
-  if (d.kind === "setting") return d.loose ? "More settings" : "Settings";
-  return undefined;
-}
-
 function headTone(d: Destination): string {
   if (d.kind !== "terminal") return "text-neutral-500";
   if (d.standing === "need") return glyphText.waiting;
   if (d.standing === "busy") return glyphText.working;
   return "text-neutral-500";
-}
-
-function runLength(shown: Destination[], from: number): number {
-  const head = section(shown[from]);
-  let end = from;
-  while (end < shown.length && section(shown[end]) === head) end++;
-  return end - from;
 }
 
 function actsMatching(acts: Act[], query: string): Act[] {
@@ -638,6 +628,14 @@ function HashIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

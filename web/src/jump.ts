@@ -28,7 +28,8 @@ export type Destination =
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
-  | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
+  | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string }
+  | { kind: "more"; key: string; section: string; hidden: number; names: string[]; title: string; machine: string; words: string };
 
 export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived"> & { until: number };
 
@@ -68,18 +69,6 @@ export function under(shown: Destination[], at: number): string | undefined {
   while (joined(shown, lead)) lead--;
   const first = shown[lead];
   return first.kind === "terminal" && first.place === d.place ? d.name : d.path;
-}
-
-export function pieces(shown: Destination[], from: number): number {
-  const head = shown[from];
-  if (head?.kind !== "terminal") return 0;
-  let count = 1;
-  for (let i = from + 1; i < shown.length; i++) {
-    const d = shown[i];
-    if (d.kind !== "terminal" || d.standing !== head.standing) break;
-    if (!joined(shown, i)) count++;
-  }
-  return count;
 }
 
 export interface Work {

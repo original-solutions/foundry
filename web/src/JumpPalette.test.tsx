@@ -210,6 +210,52 @@ describe("live terminals by what they need", () => {
   });
 });
 
+describe("the palette's short list before anything is typed", () => {
+  const many = fleet(
+    [
+      sample(ME, 1),
+      workspace(ME, "w0", "asking one"),
+      terminal(ME, "t0", "w0", "running"),
+      session(ME, "s0", "w0", "t0", "waiting_for_you"),
+      ...[1, 2, 3, 4, 5, 6].flatMap((n) => [workspace(ME, `w${n}`, `quiet ${n}`), terminal(ME, `t${n}`, `w${n}`, "running"), session(ME, `s${n}`, `w${n}`, `t${n}`, "idle")]),
+    ],
+    settings(),
+    {},
+    [ME],
+  );
+  const titles = (dialog: HTMLElement) => listed(dialog).getAllByRole("option").map((o) => o.textContent);
+
+  it("lists three pieces of work under Idle and a row that shows the other three, counting all six in the head", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    expect(Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent)).toEqual(["Needs you1", "Idle6", "New shell"]);
+    expect(listed(dialog).getByRole("option", { name: "Show 3 more under Idle" })).toBeDefined();
+    expect(listed(dialog).getByRole("option", { name: "Show all 7 under New shell" })).toBeDefined();
+    expect(titles(dialog)).not.toContainEqual(expect.stringMatching(/^quiet 4/));
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t0");
+
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-more:Idle");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(listed(dialog).queryByRole("option", { name: /^Show 3 more/ })).toBeNull();
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t4");
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+  });
+
+  it("shows a part whole on a click on its row, and lists everything that matches once something is typed", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.click(listed(dialog).getByRole("option", { name: "Show all 7 under New shell" }));
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in"))).toHaveLength(7);
+
+    fireEvent.change(input, { target: { value: "quiet" } });
+    expect(listed(dialog).queryByRole("option", { name: /^Show / })).toBeNull();
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+  });
+});
+
 describe("a workspace with nothing open in the palette", () => {
   const quiet = fleet(
     [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "quiet one")],

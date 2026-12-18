@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, foundRows, joined, newWorkspace, pieces, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, joined, newWorkspace, search, settingRows, under, type Command, type Destination } from "./jump";
+import { tally } from "./jumpBrief";
 import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -160,9 +161,8 @@ describe("a piece of work's terminals in the palette", () => {
     const shown = listed();
     expect(shown.map((_, i) => joined(shown, i))).toEqual([false, true, false, false, true, true]);
     expect(shown.map((_, i) => under(shown, i))).toEqual([undefined, "opus", undefined, undefined, "shell", "fac/1759-1-g1 / gate"]);
-    expect(pieces(shown, 3)).toBe(1);
-    expect(pieces(shown, 0)).toBe(1);
-    expect(pieces(shown.slice(1), 0)).toBe(1);
+    expect(tally(shown)).toEqual(new Map([["Needs you", 1], ["Working", 1], ["Idle", 1]]));
+    expect(tally(shown.slice(1)).get("Needs you")).toBe(1);
   });
 });
 
