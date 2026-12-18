@@ -97,7 +97,7 @@ function Logins({ machine, held, editable, prefill }: { machine: MachineView; he
           )}
         </ul>
       )}
-      <AddToken machine={machine} editable={editable} logins={logins} prefill={prefill} />
+      <AddToken machine={machine} editable={editable} logins={logins} defaultLogin={def} prefill={prefill} />
     </Sub>
   );
 }
@@ -128,7 +128,15 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function AddToken({ machine, editable, logins, prefill }: { machine: MachineView; editable: boolean; logins: string[]; prefill?: string }) {
+function heldSpelling(logins: string[], defaultLogin: string | null, login: string): string | undefined {
+  if (login === "") return undefined;
+  if (logins.includes(login)) return login;
+  if (login === defaultLogin) return undefined;
+  const lower = login.toLowerCase();
+  return [...logins].sort().find((held) => held.toLowerCase() === lower);
+}
+
+function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machine: MachineView; editable: boolean; logins: string[]; defaultLogin: string | null; prefill?: string }) {
   const [typed, setLogin] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
@@ -139,6 +147,7 @@ function AddToken({ machine, editable, logins, prefill }: { machine: MachineView
   const login = typed ?? prefill ?? "";
   const names = login.trim();
   const bad = names !== "" && !LOGIN.test(names);
+  const heldAs = bad ? undefined : heldSpelling(logins, defaultLogin, names);
   const line = <Line result={send.result} />;
   if (!editable) return line;
   return (
@@ -149,14 +158,15 @@ function AddToken({ machine, editable, logins, prefill }: { machine: MachineView
         e.preventDefault();
         if (!names || bad || !token || send.pending) return;
         const value = token;
+        const stored = heldAs ?? names;
         void send.run(
           () => {
             setLogin("");
             setToken("");
           },
           async () => {
-            await storeSecret(machine.id, `github:${names}`, value);
-            return `Token stored for ${names}.`;
+            await storeSecret(machine.id, `github:${stored}`, value);
+            return `Token stored for ${stored}.`;
           },
         );
       }}
@@ -179,7 +189,7 @@ function AddToken({ machine, editable, logins, prefill }: { machine: MachineView
           A GitHub login is {LOGIN_RULE}.
         </p>
       )}
-      {!bad && logins.includes(names) && <p className="text-xs text-amber-300">{names} already has a token here; Add token replaces it.</p>}
+      {heldAs !== undefined && <p className="text-xs text-amber-300">{heldAs} already has a token here; Add token replaces it.</p>}
       <label className="text-xs text-neutral-300">
         Token
         <input

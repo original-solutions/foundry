@@ -4577,7 +4577,7 @@ mod tests {
         });
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("login"));
-        assert!(why.contains("host:vims.login"), "{why}");
+        assert_eq!(why, rules::NO_FLEET_LOGIN);
     }
 
     #[tokio::test]

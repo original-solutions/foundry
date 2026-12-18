@@ -983,12 +983,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Project(project)) => {
             format!("{} ({})", project.name, redact(&project.repo))
         }
-        Some(SettingValue::Limits(limits)) => format!(
-            "at most {} sessions, load per core under {}, {:.1} GB free disk",
-            limits.max_sessions,
-            limits.max_load_per_core,
-            limits.min_free_disk.0 as f64 / 1e9
-        ),
+        Some(SettingValue::Limits(limits)) => {
+            use foundry_proto::settings::Limits;
+            let sessions = if limits.max_sessions == Limits::NO_MAX_SESSIONS {
+                "no session limit".to_owned()
+            } else {
+                format!("at most {} sessions", limits.max_sessions)
+            };
+            let load = if limits.max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE {
+                "no load limit".to_owned()
+            } else {
+                format!("load per core under {}", limits.max_load_per_core)
+            };
+            let disk = if limits.min_free_disk == Limits::NO_MIN_FREE_DISK {
+                "no disk limit".to_owned()
+            } else {
+                format!("{:.1} GB free disk", limits.min_free_disk.0 as f64 / 1e9)
+            };
+            format!("{sessions}, {load}, {disk}")
+        }
         Some(SettingValue::Factory(factory)) => format!(
             "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort",
             if factory.paused {
@@ -2692,6 +2705,63 @@ mod tests {
         };
         let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+    }
+
+    mod limit_left_blank {
+        use super::*;
+        use foundry_proto::settings::Limits;
+        use foundry_proto::units::Bytes;
+
+        fn text(limits: Limits) -> String {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            value_text(&fleet, Some(&SettingValue::Limits(limits)))
+        }
+
+        #[test]
+        fn a_limit_at_its_no_limit_value_reads_as_no_limit_in_its_place() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 0,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "at most 0 sessions, no load limit, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: 2.0,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "no session limit, load per core under 2, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Bytes(5_000_000_000),
+                }),
+                "no session limit, no load limit, 5.0 GB free disk"
+            );
+        }
+
+        #[test]
+        fn limits_that_are_all_set_read_as_before() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 4,
+                    max_load_per_core: 1.5,
+                    min_free_disk: Bytes(10_000_000_000),
+                }),
+                "at most 4 sessions, load per core under 1.5, 10.0 GB free disk"
+            );
+        }
     }
 
     mod kind_names {

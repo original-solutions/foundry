@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FactorySettings } from "./api";
 import type { MachineView } from "./fleet";
+import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import { settingsToFind, spotOn, type Setting } from "./settingSpots";
 
 const factory: FactorySettings = { paused: false, pool: "defer_bulk", poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" };
@@ -57,6 +58,27 @@ describe("settingsToFind", () => {
     ]);
     expect(named(all, "Max sessions", "Machines › mini")?.value).toBe("No limit");
     expect(all.some((s) => s.where === "Machines › joining")).toBe(false);
+  });
+
+  it("shows No limit for a limit stored at its no-limit value beside one that is set", () => {
+    const all = settingsToFind({
+      ...base,
+      machines: [
+        machine("m1", "studio", { limits: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } }),
+        machine("m2", "mini", { limits: { max_sessions: NO_MAX_SESSIONS, max_load_per_core: 2, min_free_disk: 0 } }),
+      ],
+    });
+    const values = (where: string) => all.filter((s) => s.where === where).map((s) => [s.label, s.value]);
+    expect(values("Machines › studio")).toEqual([
+      ["Max sessions", "0"],
+      ["Max load per core", "No limit"],
+      ["Min free disk (GB)", "No limit"],
+    ]);
+    expect(values("Machines › mini")).toEqual([
+      ["Max sessions", "No limit"],
+      ["Max load per core", "2"],
+      ["Min free disk (GB)", "No limit"],
+    ]);
   });
 
   it("lists the Vims fields with the fleet's Vims settings", () => {

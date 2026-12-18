@@ -115,7 +115,7 @@ Designed in `~/Documents/foundry-board.pen`, page **Director**.
 - `AGENTS.md`: the token bullet says the director's token is read only by the coordinator's post step, and the session bullet names the director session.
 - [P2-factory.md](P2-factory.md): the approval rule gains D9c's one exception; "When an instructor answers and sets `factory:ready`" gains the director's answer; "Retry stays an instructor's" gains `stuck_retry`.
 - [arbiter.md](arbiter.md): A23 refuses a login that is the project's director login.
-- The build skill, `plugins/factory/skills/build/SKILL.md` in `original-solutions/factory-on-paradev`: the launch message carries the director's answer and says how to treat it.
+- The `factory-build` skill, whose source is `~/EA/skills/factory-build` (see [install.md](../install.md#the-factory-build-skill)): the launch message carries the director's answer and says how to treat it.
 - `docs/guide/factory.md`, `docs/guide/board.md` and `docs/guide/settings.md`.
 
 ## Risks
@@ -179,6 +179,6 @@ The Director's issues, in the order they are built. Pause is built with the flee
 
 Items 1 to 5 were step 1 of the Cut before version 6, item 6 its step 2, item 7 its step 3 and item 8 its step 4.
 
-In `original-solutions/factory-on-paradev`, one issue, original-solutions/factory-on-paradev#128: the build skill reads the director's answer in its launch message.
+The `factory-build` skill is changed by hand at its source, with no issue: it reads the director's answer in its launch message. It waits for nothing.
 
 Once the code is on every fleet machine, a person's steps: create the director login, make it a dedicated account that is no person's, give it write access to the repo's issues, set its token with `foundryd secret set github:<login>`, name it in Settings → Projects, and set the modes in Settings → Director.

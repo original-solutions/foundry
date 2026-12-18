@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
+import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import { sideBySide } from "./sideBySide";
 
 function machine(id: string, extra: Partial<MachineView> = {}): MachineView {
@@ -64,6 +65,25 @@ describe("sideBySide", () => {
     expect(line(result, "Machine", "Max sessions").cells[2].tone).toBe("warn");
     expect(texts(line(result, "Machine", "Max load per core"))).toEqual(["2.5", "none", "4"]);
     expect(texts(line(result, "Machine", "Min free disk (GB)"))).toEqual(["20", "none", "10"]);
+  });
+
+  it("shows none for a limit stored at its no-limit value, beside a pause or a set limit", () => {
+    const result = sideBySide(
+      [
+        machine("studio", { rank: 0, limits: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } }),
+        machine("mini", { rank: 1, limits: { max_sessions: NO_MAX_SESSIONS, max_load_per_core: 2, min_free_disk: 5e9 } }),
+      ],
+      {},
+    );
+    const sessions = line(result, "Machine", "Max sessions");
+    expect(texts(sessions)).toEqual(["0 · paused", "none"]);
+    expect(sessions.cells.map((c) => c.tone)).toEqual(["warn", "no"]);
+    const load = line(result, "Machine", "Max load per core");
+    expect(texts(load)).toEqual(["none", "2"]);
+    expect(load.cells.map((c) => c.tone)).toEqual(["no", "plain"]);
+    const disk = line(result, "Machine", "Min free disk (GB)");
+    expect(texts(disk)).toEqual(["none", "5"]);
+    expect(disk.cells.map((c) => c.tone)).toEqual(["no", "plain"]);
   });
 
   it("gives every GitHub login any machine reports a line, saying where it is held and which is the default", () => {

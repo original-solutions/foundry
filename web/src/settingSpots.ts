@@ -73,7 +73,7 @@ export function settingsToFind(input: FindInput): Setting[] {
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])))),
     ...input.machines
       .filter((m) => m.listed)
-      .flatMap((m) => limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, m.limits ? l.read(m.limits) : "No limit", "limit placement"))),
+      .flatMap((m) => limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, (m.limits && l.read(m.limits)) || "No limit", "limit placement"))),
     ...vimsFields.map((f) => {
       const raw = vims[f.key];
       const shown = f.show ? f.show(raw) : String(raw);
