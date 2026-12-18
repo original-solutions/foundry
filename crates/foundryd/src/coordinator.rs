@@ -9045,12 +9045,17 @@ mod tests {
                 },
             );
             for seen in [&mut older.seen, &mut older.factory_seen] {
-                seen.insert(id(A), lost_stamp.seq);
                 seen.insert(id(B), older.seq);
             }
-            let out = from_older(&held, older.clone());
-            assert!(!out.overwritten.contains_key(&key), "{:?}", out.overwritten);
-            assert_eq!(out.project_factory, held.project_factory);
+            for listed in [false, true] {
+                if listed {
+                    older.seen.insert(id(A), lost_stamp.seq);
+                    older.factory_seen.insert(id(A), lost_stamp.seq);
+                }
+                let out = from_older(&held, older.clone());
+                assert!(!out.overwritten.contains_key(&key), "{:?}", out.overwritten);
+                assert_eq!(out.project_factory, held.project_factory);
+            }
             older.overwritten.get_mut(&key).unwrap().lost_stamp = Stamp {
                 seq: held.seq,
                 by: id(A),
