@@ -808,7 +808,7 @@ describe("flow peek and card share their actions", () => {
       fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
     };
     merge();
-    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merging…" }) as HTMLButtonElement).disabled).toBe(true));
     expect((within(other).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
     act(() => answer(json(409, { error: "the gate has not passed on this pull request's head" })));
     await within(drawer).findByRole("alert");
