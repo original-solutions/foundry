@@ -344,6 +344,18 @@ impl<G: Gh> GhDirector<G> {
         }
     }
 
+    fn shown(&self, text: &str) -> Result<String, TrackerError> {
+        let hidden = self.hide(text);
+        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
+            return Err(TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                message: "the secret store could not be read, so nothing it holds could be hidden"
+                    .into(),
+            });
+        }
+        Ok(hidden)
+    }
+
     fn without_token(&self, error: TrackerError) -> TrackerError {
         match error {
             TrackerError::Timeout { command, seconds } => TrackerError::Timeout {
@@ -398,13 +410,14 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     }
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+        let body = text::for_comment(&self.shown(text)?);
         let args = vec![
             "api".to_string(),
             format!("repos/{repo}/issues/{issue}/comments"),
             "--method".into(),
             "POST".into(),
             "--raw-field".into(),
-            format!("body={}", text::for_comment(&self.hide(text))),
+            format!("body={body}"),
             "--jq".into(),
             ".html_url".into(),
         ];
@@ -424,15 +437,20 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
         let comments =
             issue_comments(&self.gh, repo, issue).map_err(|error| self.without_token(error))?;
-        Ok(comments
+        comments
             .into_iter()
-            .map(|comment| IssueComment {
-                author: comment.author.map(|author| self.hide(&author)),
-                body: self.hide(&comment.body),
-                created_at: self.hide(&comment.created_at),
-                ..comment
+            .map(|comment| {
+                Ok(IssueComment {
+                    author: comment
+                        .author
+                        .map(|author| self.shown(&author))
+                        .transpose()?,
+                    body: self.shown(&comment.body)?,
+                    created_at: self.shown(&comment.created_at)?,
+                    ..comment
+                })
             })
-            .collect())
+            .collect()
     }
 
     fn move_label(
@@ -3311,6 +3329,42 @@ mod director {
             .unwrap_err();
         let text = format!("{error} {error:?}");
         assert!(!text.contains(FLEET_SECRET), "{text}");
+    }
+
+    fn unreadable(answers: impl IntoIterator<Item = Answer>) -> GhDirector<FakeTracker> {
+        GhDirector::new(
+            "foundry-director",
+            TOKEN,
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+            FakeTracker::answering(answers),
+        )
+    }
+
+    fn a_later(result: Result<impl std::fmt::Debug, TrackerError>) {
+        match result {
+            Err(TrackerError::Other {
+                kind: OtherKind::NoAnswer,
+                message,
+            }) => assert!(message.contains("secret store"), "{message}"),
+            other => panic!("expected a later, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_post_while_the_secret_store_cannot_be_read_posts_nothing_and_is_a_later() {
+        let poster = unreadable([Answer::ok(
+            "https://github.com/rawphp/softfac/issues/6#issuecomment-41",
+        )]);
+        a_later(poster.post_comment(REPO, 6, "The answer."));
+        assert!(poster.gh.calls().is_empty());
+    }
+
+    #[test]
+    fn comments_read_while_the_secret_store_cannot_be_read_are_a_later_not_placeholders() {
+        let poster = unreadable([Answer::ok(
+            "[{\"id\":7,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-12-18T10:00:00Z\",\"body\":\"a question\"}]",
+        )]);
+        a_later(poster.issue_comments(REPO, 6));
     }
 
     #[test]
