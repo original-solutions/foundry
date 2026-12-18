@@ -77,6 +77,8 @@ A shell has no steps. Open a session to follow what it does. On a phone Steps ta
 
 A session's steps are kept by the machine that runs it, and only since its daemon last started. For a session on another machine, Steps asks that machine and shows the steps it answers with. A session that ended, or began before its machine's daemon restarted, has none: Steps says they are gone. If that machine is offline, Steps says "peer is offline". If it runs an older Foundry, which cannot send its steps, Steps says so and stops reading them.
 
+Inside a terminal every key goes to the program, Tab included. On a Mac, `Cmd+K` takes the keyboard out. Opening **Steps** from the keyboard puts it on **Close steps**.
+
 ## Find in the scrollback
 
 ![The find bar with the match count and marks along the right edge](images/sessions-find.png)
