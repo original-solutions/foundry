@@ -8302,9 +8302,9 @@ mod tidy_workspaces {
 mod settled_expiry {
     use super::*;
     use crate::clock::FakeClock;
-    use crate::coordinator::WallClock;
     use crate::sessions::expiry::SETTLED_FOR;
     use crate::sessions::{Config, Sessions};
+    use crate::wall::WallClock;
     use crate::workspaces::tidy::{ArchiveRefusals, Tidy, UNSHIPPED_QUIET_FOR};
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -43,9 +43,9 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
-use crate::attention::{Fleet, Item, Kind, Source};
 use crate::lock::lock;
 use crate::machine::{self, Over, over_limits};
+use crate::raise::{Fleet, Item, Kind, Source};
 use crate::store::{Store, StoreError};
 use crate::sync::call::CallError;
 use crate::sync::on_store;
@@ -229,7 +229,7 @@ fn preview(me: MachineId, view: &View) -> Preview {
             None => Room::Room,
             Some(why) => {
                 let reason = Reason { machine, why };
-                let name = view.name(machine);
+                let name = view.settings.machine_name(machine);
                 reasons.push(reason.text(&name));
                 match reason.why {
                     Why::Offline => Room::Offline,
@@ -420,14 +420,6 @@ struct View {
 }
 
 impl View {
-    fn name(&self, machine: MachineId) -> String {
-        self.settings
-            .machines
-            .iter()
-            .find(|m| m.id == machine)
-            .map_or_else(|| machine.to_string(), |m| m.name.clone())
-    }
-
     fn newest(&self, machine: MachineId) -> Option<&Record<MachineSample>> {
         self.samples.iter().find(|s| s.owner == machine)
     }
@@ -514,7 +506,7 @@ impl Queue {
     fn picked(&self, view: &View, tried: &BTreeSet<MachineId>) -> Result<Picked, Vec<String>> {
         self.pick(view, tried).map(|(machine, pending)| Picked {
             machine,
-            name: view.name(machine),
+            name: view.settings.machine_name(machine),
             version: view.newest(machine).map_or(0, |s| s.version),
             pending,
         })
@@ -601,12 +593,12 @@ impl Queue {
                 Ok((machine, reservation))
             }
             Err(reasons) => {
-                let benched = benched
-                    .iter()
-                    .map(|(machine, bench)| format!("{}: {}", view.name(*machine), bench.why));
+                let benched = benched.iter().map(|(machine, bench)| {
+                    format!("{}: {}", view.settings.machine_name(*machine), bench.why)
+                });
                 Err(reasons
                     .iter()
-                    .map(|reason| reason.text(&view.name(reason.machine)))
+                    .map(|reason| reason.text(&view.settings.machine_name(reason.machine)))
                     .chain(benched)
                     .collect())
             }
@@ -668,7 +660,7 @@ impl Queue {
         if over.is_empty() {
             return Ok(None);
         }
-        let name = view.name(machine);
+        let name = view.settings.machine_name(machine);
         let reason = Reason {
             machine,
             why: Why::Over(over),
@@ -1066,7 +1058,7 @@ mod tests {
 
     use super::*;
     use crate::api::Api;
-    use crate::attention::{Fleet, Kind};
+    use crate::raise::{Fleet, Kind};
     use foundry_proto::hex::Hex;
     use foundry_proto::units::Bytes;
 

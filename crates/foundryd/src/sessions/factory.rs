@@ -6127,7 +6127,7 @@ exec "$agent" "$@""#;
 
     mod skill_delivery {
         use super::*;
-        use crate::attention::{Fleet, Kind, Source as _};
+        use crate::raise::{Fleet, Kind, Source as _};
         use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
         use crate::skills::fetch::Fetcher;
 

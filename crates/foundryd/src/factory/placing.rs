@@ -418,7 +418,7 @@ fn pick(
                 machine,
                 format!(
                     "{}: keeps the claim's archived workspace",
-                    name(settings, machine)
+                    settings.machine_name(machine)
                 ),
             );
             continue;
@@ -437,17 +437,27 @@ fn pick(
             Vec::new()
         };
         if let Some(why) = why {
-            refused.insert(machine, format!("{}: {why}", name(settings, machine)));
+            refused.insert(
+                machine,
+                format!("{}: {why}", settings.machine_name(machine)),
+            );
         } else if online && for_gates.machines.contains(&machine) {
             refused.insert(
                 machine,
-                format!("{}: kept for a waiting gate", name(settings, machine)),
+                format!(
+                    "{}: kept for a waiting gate",
+                    settings.machine_name(machine)
+                ),
             );
             gate_kept.insert(machine);
         } else if !names.is_empty() {
             refused.insert(
                 machine,
-                format!("{}: kept for {}", name(settings, machine), names.join(", ")),
+                format!(
+                    "{}: kept for {}",
+                    settings.machine_name(machine),
+                    names.join(", ")
+                ),
             );
             kept_on.insert(machine, names);
         } else {
@@ -493,7 +503,10 @@ fn pick(
             placement::Why::Offline => false,
         });
     for reason in reasons {
-        refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
+        refused.insert(
+            reason.machine,
+            reason.text(&settings.machine_name(reason.machine)),
+        );
     }
     let mut kept_names: Vec<String> = Vec::new();
     for names in samples.iter().filter_map(|s| kept_on.get(&s.owner)) {
@@ -624,15 +637,6 @@ fn newest(samples: &[Record<MachineSample>]) -> Vec<Record<MachineSample>> {
         .filter(|sample| !sample.deleted)
         .cloned()
         .collect()
-}
-
-/// `machine`'s name in `settings`, or its id when they do not name it.
-fn name(settings: &SharedSettings, machine: MachineId) -> String {
-    settings
-        .machines
-        .iter()
-        .find(|m| m.id == machine)
-        .map_or_else(|| machine.to_string(), |m| m.name.clone())
 }
 
 #[cfg(test)]

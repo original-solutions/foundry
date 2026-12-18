@@ -8,7 +8,8 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use super::{answered, edit_status, not_carried};
-use crate::attention::{Attention, Item, Refusal, Retry};
+use crate::attention::{Attention, Refusal, Retry};
+use crate::raise::Item;
 use crate::secrets::redact;
 use crate::sync::Peers;
 use crate::sync::call::CARRIED;

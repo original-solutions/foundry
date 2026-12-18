@@ -28,7 +28,7 @@ use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::record::{Record, Session};
 use foundryd::api::factory::{View, view_router};
 use foundryd::api::{self, Api};
-use foundryd::attention::{Attention, Item, Kind, Marks};
+use foundryd::attention::{Attention, Marks};
 use foundryd::clock::Clock;
 use foundryd::factory::fleet::FleetWorker;
 use foundryd::factory::github::{
@@ -40,6 +40,7 @@ use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::{Call, FakeVims, Reply, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker};
 use foundryd::factory::{Answering, Factory, Host, Leases, Leasing, Watched};
+use foundryd::raise::{Item, Kind};
 use foundryd::secrets::Secrets;
 use foundryd::sessions::{self, Sessions};
 use foundryd::sync::Conn;

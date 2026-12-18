@@ -535,7 +535,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     ));
     sessions.set_skills(fetcher.clone());
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
-    let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
+    let wall: Arc<dyn crate::wall::WallClock> = Arc::new(crate::coordinator::SystemWall);
     let coordinator = Arc::new(
         crate::coordinator::Coordinator::new(me, store.clone(), peers.clone())
             .with_vims(Arc::new(crate::factory::vims::SignedIn::new(
@@ -1154,8 +1154,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_attention_list_holds_the_requests_waiting_for_a_machine() {
-        use crate::attention::Kind;
         use crate::placement::{Queue, WAITING_ALERT_AFTER, Want};
+        use crate::raise::Kind;
 
         let data = tempfile::tempdir().unwrap();
         let me = foundry_proto::ids::MachineId::random();
@@ -1218,7 +1218,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_attention_list_holds_a_skill_a_launch_gave_up_on() {
-        use crate::attention::Kind;
+        use crate::raise::Kind;
         use crate::skills::fetch::Fetcher;
         use foundry_proto::settings::{SharedSettings, Skill};
 

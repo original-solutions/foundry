@@ -426,8 +426,8 @@ mod skills {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::attention::{Fleet, Kind, Source as _};
     use crate::factory::vims::worker::turns::TurnSeen;
+    use crate::raise::{Fleet, Kind, Source as _};
     use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
     use crate::skills::fetch::Fetcher;
     use crate::test_log::Logged;

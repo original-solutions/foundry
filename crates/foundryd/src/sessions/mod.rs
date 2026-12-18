@@ -295,7 +295,7 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
-    wall: OnceLock<Arc<dyn crate::coordinator::WallClock>>,
+    wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -423,7 +423,7 @@ impl Sessions {
     }
 
     #[cfg(test)]
-    pub fn with_wall(self, wall: Arc<dyn crate::coordinator::WallClock>) -> Self {
+    pub fn with_wall(self, wall: Arc<dyn crate::wall::WallClock>) -> Self {
         let _ = self.inner.wall.set(wall);
         self
     }

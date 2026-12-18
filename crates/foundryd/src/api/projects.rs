@@ -141,11 +141,7 @@ async fn remove(
     let names: Vec<String> = live
         .iter()
         .map(|w| {
-            let machine = settings
-                .machines
-                .iter()
-                .find(|m| m.id == w.owner)
-                .map_or_else(|| w.owner.to_string(), |m| m.name.clone());
+            let machine = settings.machine_name(w.owner);
             format!("{:?} on {machine}", w.body.name)
         })
         .collect();

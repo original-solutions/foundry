@@ -545,11 +545,12 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::attention::{Attention, Kind, Marks};
+    use crate::attention::{Attention, Marks};
     use crate::clock::{Clock, FakeClock};
     use crate::coordinator::Coordinator;
     use crate::factory::status::{self, Freshness, PassResults};
     use crate::lock::lock;
+    use crate::raise::Kind;
     use crate::sync::{Conn, Dialer, Peers};
 
     struct NoDial;

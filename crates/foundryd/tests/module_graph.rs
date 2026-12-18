@@ -41,9 +41,7 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
             "attention",
             "coordinator",
             "factory",
-            "gateway",
             "lessons",
-            "placement",
             "schedule",
             "sessions",
             "skills",
@@ -70,6 +68,10 @@ const API_IMPORTERS: &[(&str, &str)] = &[
 ];
 
 const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
+
+const RAISE_REACHES: &[&str] = &[];
+
+const WALL_REACHES: &[&str] = &[];
 
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
     (
@@ -197,11 +199,33 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
     }
 }
 
-const UNREACHED: &[(&str, &str, &str)] = &[(
-    "coordinator",
-    "join",
-    "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
-)];
+const UNREACHED: &[(&str, &str, &str)] = &[
+    (
+        "coordinator",
+        "join",
+        "a removed machine is read from the shared settings themselves, so the coordinator never names the join route",
+    ),
+    (
+        "gateway",
+        "attention",
+        "the gateway raises its item through raise's Source port, so it never names what decides the list",
+    ),
+    (
+        "placement",
+        "attention",
+        "placement raises its item through raise's Source port, so it never names what decides the list",
+    ),
+    (
+        "sessions",
+        "coordinator",
+        "a session reads the wall clock from wall, the seam it shares with the coordinator, so sessions never name the coordinator",
+    ),
+    (
+        "skills",
+        "attention",
+        "skills raise their items through raise's Source port, so they never name what decides the list",
+    ),
+];
 
 #[test]
 fn each_listed_module_never_names_the_module_it_must_not_reach() {
@@ -257,6 +281,24 @@ fn secrets_reaches_only_its_listed_modules() {
     let graph = production_graph();
     let found = graph.get("secrets").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = SECRETS_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn the_raise_port_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(graph.contains_key("raise"), "raise is not a module");
+    let found = graph.get("raise").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = RAISE_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn the_wall_clock_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(graph.contains_key("wall"), "wall is not a module");
+    let found = graph.get("wall").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = WALL_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
 }
 
@@ -356,6 +398,88 @@ mod exec_owner {
             "let s = \"Exec { argv: x }\";",
             "// Exec { stdin: x }\nfn g() {}",
             "#[cfg(test)]\nmod tests {\n    fn f() -> Exec { Exec { stdin: vec![], ..x } }\n}\n",
+        ] {
+            assert!(!seen(source), "{source}");
+        }
+    }
+}
+
+mod machine_name_owner {
+    use super::*;
+
+    const FALLBACKS: &[&str] = &["map_or_else", "unwrap_or_else", "unwrap_or", "map_or"];
+
+    const FINDS: &[&str] = &["find", "find_map", "filter", "position"];
+
+    pub(super) fn names_a_machine_by_hand(code: &str) -> usize {
+        let tokens = tokens(&strip_test_items(code));
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(k, token)| {
+                let window = statement_from(&tokens, *k);
+                let has = |name: &str| window.iter().any(|t| t == name);
+                *token == "machines"
+                    && FINDS.iter().any(|f| has(f))
+                    && has("name")
+                    && has("to_string")
+                    && FALLBACKS.iter().any(|f| has(f))
+            })
+            .count()
+    }
+
+    fn statement_from(tokens: &[String], start: usize) -> &[String] {
+        let mut depth = 0usize;
+        for (k, token) in tokens.iter().enumerate().skip(start) {
+            match token.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" if depth == 0 => return &tokens[start..k],
+                ")" | "]" | "}" => depth -= 1,
+                ";" | "," if depth == 0 => return &tokens[start..k],
+                _ => {}
+            }
+        }
+        &tokens[start..]
+    }
+
+    #[test]
+    fn a_machine_name_else_its_id_is_read_only_through_the_shared_settings() {
+        let files = production_files();
+        assert!(!files.is_empty());
+        let found: BTreeMap<String, usize> = files
+            .keys()
+            .filter_map(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                let hits = names_a_machine_by_hand(&code_only(&source));
+                (hits > 0).then(|| (path.clone(), hits))
+            })
+            .collect();
+        assert!(
+            found.is_empty(),
+            "name a machine with SharedSettings::machine_name: {found:?}"
+        );
+    }
+
+    #[test]
+    fn every_hand_spelling_of_the_machine_name_is_seen() {
+        let seen = |source: &str| names_a_machine_by_hand(&code_only(source)) > 0;
+        for source in [
+            "fn f() { settings.machines.iter().find(|m| m.id == machine).map_or_else(|| machine.to_string(), |m| m.name.clone()) }",
+            "fn f() { let machine = settings\n.machines\n.iter()\n.find(|m| m.id == w.owner)\n.map_or_else(|| w.owner.to_string(), |m| m.name.clone()); }",
+            "fn f() { match target { Target::Machine(id) => machines.iter().find(|machine| machine.id == id).map_or_else(|| id.to_string(), |machine| machine.name.clone()), } }",
+            "fn f() { held.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_else(|| id.to_string()) }",
+            "fn f() { s.machines.iter().find(|m| m.id == id).map_or(id.to_string(), |m| m.name.clone()) }",
+            "fn f() { let n = settings.machines.iter().filter(|machine| machine.id == run.target.machine_of_the_run_that_is_long).next().map(|machine| machine.name.clone()).unwrap_or_else(|| run.target.machine_of_the_run_that_is_long.to_string()); }",
+            "fn f() { let n = s.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or(id.to_string()); let x = 1; }",
+        ] {
+            assert!(seen(source), "{source}");
+        }
+        for source in [
+            "fn f() { settings.machine_name(machine) }",
+            "fn f() { settings.machines.iter().find(|m| m.id == id).map(|m| m.name.clone()) }",
+            "fn f() { let m = settings.machines.iter().find(|m| m.id == id); let n = id.to_string().unwrap_or(name); }",
+            "fn f() { let a = \"machines.iter().find().map_or_else(|| x.to_string(), |m| m.name)\"; }",
+            "#[cfg(test)]\nmod tests {\n    fn f() { s.machines.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone()) }\n}\n",
         ] {
             assert!(!seen(source), "{source}");
         }

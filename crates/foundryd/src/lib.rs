@@ -22,6 +22,7 @@ pub mod lock;
 pub mod machine;
 pub mod placement;
 pub mod process;
+pub mod raise;
 pub mod redraw;
 pub mod schedule;
 pub mod secrets;
@@ -41,6 +42,7 @@ mod test_holder;
 mod test_log;
 pub mod update;
 pub mod usage;
+pub mod wall;
 #[cfg(test)]
 mod web_limits;
 #[cfg(test)]

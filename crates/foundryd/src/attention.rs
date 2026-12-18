@@ -77,7 +77,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode, Target,
+    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -85,7 +85,6 @@ use foundry_proto::settings::{
     Day, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
-use serde::Serialize;
 
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
@@ -95,130 +94,12 @@ use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
+use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
-
-/// What an item is about, one per row of the spec's table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionKind"))]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    MachineOffline,
-    SessionStuck,
-    SessionWaiting,
-    SessionFailed,
-    SetupFailed,
-    GatewayUnhealthy,
-    DiskLow,
-    PlacementWaiting,
-    SettingOverwritten,
-    UpdateRefused,
-    RunStuck,
-    RunNeedsInfo,
-    FactoryIdle,
-    ForeignClaim,
-    GateInfra,
-    SkillMissing,
-    ClaudeLoggedOut,
-    KeyboardHeld,
-}
-
-impl fmt::Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match serde_json::to_value(self) {
-            Ok(serde_json::Value::String(name)) => f.write_str(&name),
-            _ => Err(fmt::Error),
-        }
-    }
-}
-
-/// One thing that needs a person.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionItem"))]
-pub struct Item {
-    /// `<kind>:<what it is about>`, such as `session_waiting:<session id>`, the same on every
-    /// read while the item stands.
-    pub id: String,
-    pub kind: Kind,
-    /// The project it is about, when it is about one: the "factory idle" item names it here.
-    pub project: Option<ProjectId>,
-    /// The machine it is about.
-    pub machine: MachineId,
-    /// That machine's name in the shared settings, or its id when it has none.
-    pub machine_name: String,
-    /// What happened.
-    pub what: String,
-    /// What to do.
-    pub todo: String,
-    /// The terminal to open to act on it, when there is one.
-    pub terminal: Option<TerminalId>,
-    /// The GitHub issue of the run it is about, when it is about a run.
-    pub issue_url: Option<String>,
-    /// The pull request the run reported, when it did.
-    pub pr_url: Option<String>,
-    /// Whether its run can be retried from it: only a "run stuck" item whose held-up run the
-    /// factory marks retryable, which a run that stopped on its issue text or its approval is not,
-    /// and whose approval the factory recorded.
-    pub retryable: bool,
-    /// When the approval the run was started on was recorded, which a retry checks the issue
-    /// text against. Not sent.
-    #[serde(skip)]
-    pub approved_at: Option<String>,
-}
-
-/// What every source reads: the records held from every owner, the shared settings, the
-/// machines heard from, and this machine.
-pub struct Fleet {
-    pub me: MachineId,
-    pub records: Vec<AnyRecord>,
-    pub settings: SharedSettings,
-    /// This machine and every machine heard from within [`OFFLINE_AFTER`].
-    pub online: BTreeSet<MachineId>,
-}
-
-impl Fleet {
-    /// `machine`'s name in the shared settings, else its id, by [`target_name`].
-    pub fn name(&self, machine: MachineId) -> String {
-        target_name(Target::Machine(machine), &self.settings.machines)
-    }
-
-    pub fn target_name(&self, target: Target) -> String {
-        target_name(target, &self.settings.machines)
-    }
-
-    /// An item of `kind` about `about` on `machine`.
-    pub fn item(
-        &self,
-        kind: Kind,
-        about: impl fmt::Display,
-        machine: MachineId,
-        what: String,
-        todo: String,
-    ) -> Item {
-        Item {
-            id: format!("{kind}:{about}"),
-            kind,
-            project: None,
-            machine,
-            machine_name: self.name(machine),
-            what,
-            todo,
-            terminal: None,
-            issue_url: None,
-            pr_url: None,
-            retryable: false,
-            approved_at: None,
-        }
-    }
-}
-
-/// A module that raises items of its own, read on every list of items.
-pub trait Source: Send + Sync {
-    fn items(&self, fleet: &Fleet) -> Vec<Item>;
-}
 
 impl Source for crate::sessions::claude::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
@@ -847,7 +728,7 @@ fn factory_items(
                         Some(target) => format!(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
-                            fleet.target_name(target)
+                            target_name(target, &fleet.settings.machines)
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
