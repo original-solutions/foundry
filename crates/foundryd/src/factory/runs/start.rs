@@ -167,24 +167,22 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         &ctx.config.instructors,
         ctx.project.bot.as_deref(),
     )?;
-    let (labeled_at, labeled_by, readied_by, directed) = match director_label(ctx, &approval) {
-        Some((by, at)) => match director_approval(ctx, &detail, by, at)? {
-            Err(outcome) => return Ok(outcome),
-            Ok((stopped, record)) => (
-                record.approved_at,
-                record.approved_by,
-                by.to_owned(),
-                Some(stopped),
-            ),
-        },
-        None => match approval {
-            Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
-            Approval::Approved {
-                labeled_at,
-                labeled_by,
-            } => (labeled_at, labeled_by.clone(), labeled_by, None),
-        },
-    };
+    let (labeled_at, labeled_by, readied_by, directed) =
+        match director_label(ctx, issue, &approval)? {
+            Some((by, at)) => match director_approval(ctx, &detail, &by, &at)? {
+                Err(outcome) => return Ok(outcome),
+                Ok((stopped, record)) => {
+                    (record.approved_at, record.approved_by, by, Some(stopped))
+                }
+            },
+            None => match approval {
+                Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
+                Approval::Approved {
+                    labeled_at,
+                    labeled_by,
+                } => (labeled_at, labeled_by.clone(), labeled_by, None),
+            },
+        };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
     ctx.held()?;
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
@@ -251,21 +249,58 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     Ok(ClaimOutcome::Claimed { run })
 }
 
-fn director_label<'a>(ctx: &RunContext<'_>, approval: &'a Approval) -> Option<(&'a str, &'a str)> {
+fn director_label(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    approval: &Approval,
+) -> Result<Option<(String, String)>, RunError> {
     let director = ctx.settings.project.director.as_str();
-    let (by, at) = match approval {
+    if director.is_empty() {
+        return Ok(None);
+    }
+    let labelled = |by: &str, at: &str| {
+        by.eq_ignore_ascii_case(director)
+            .then(|| (by.to_owned(), at.to_owned()))
+    };
+    Ok(match approval {
         Approval::Refused(Refusal::LabeledByNonInstructor {
             by: Some(by),
             labeled_at,
-        }) => (by, labeled_at),
+        }) => labelled(by, labeled_at),
         Approval::Approved {
             labeled_at,
             labeled_by,
-        } => (labeled_by, labeled_at),
-        Approval::Refused(_) => return None,
-    };
-    (!director.is_empty() && by.eq_ignore_ascii_case(director))
-        .then_some((by.as_str(), at.as_str()))
+        } => labelled(labeled_by, labeled_at),
+        Approval::Refused(
+            Refusal::EditedAfterLabel { .. }
+            | Refusal::EditHistoryIncomplete { .. }
+            | Refusal::TimelineShortOfLabel { .. },
+        ) if ctx
+            .config
+            .instructors
+            .iter()
+            .any(|login| login.eq_ignore_ascii_case(director)) =>
+        {
+            let others: Vec<String> = ctx
+                .config
+                .instructors
+                .iter()
+                .filter(|login| !login.eq_ignore_ascii_case(director))
+                .cloned()
+                .collect();
+            match ctx
+                .tracker()?
+                .approval(ctx.repo(), issue, &others, ctx.project.bot.as_deref())?
+            {
+                Approval::Refused(Refusal::LabeledByNonInstructor {
+                    by: Some(by),
+                    labeled_at,
+                }) => labelled(&by, &labeled_at),
+                _ => None,
+            }
+        }
+        Approval::Refused(_) => None,
+    })
 }
 
 fn director_approval(
@@ -276,15 +311,13 @@ fn director_approval(
 ) -> Result<Result<(RunId, DirectorRecord), ClaimOutcome>, RunError> {
     let (repo, issue) = (ctx.repo(), detail.number);
     let next = ctx.ledger.next_attempt(repo, issue)?;
-    let readied = match next.checked_sub(1).filter(|attempt| *attempt > 0) {
-        Some(attempt) => {
-            let stopped = RunId::new(repo, issue, attempt).map_err(RunError::Invalid)?;
-            ctx.director
-                .read(&stopped)?
-                .map(|stored| stored.record)
-                .filter(|record| readied_for(record, next))
-                .map(|record| (stopped, record))
-        }
+    let readied = match stopped_run(ctx, issue, next)? {
+        Some(stopped) => ctx
+            .director
+            .read(&stopped)?
+            .map(|stored| stored.record)
+            .filter(|record| readied_for(record, stopped.attempt(), next))
+            .map(|record| (stopped, record)),
         None => None,
     };
     let Some((stopped, record)) = readied else {
@@ -320,12 +353,25 @@ fn director_approval(
     }))
 }
 
-fn director_error(error: DirectorRecordError) -> RunError {
-    RunError::Invalid(error.to_string())
+fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {
+    for attempt in (1..next).rev() {
+        let run = RunId::new(ctx.repo(), issue, attempt).map_err(RunError::Invalid)?;
+        if read_progress(&ctx.ledger.read(&run)?).state.is_some() {
+            return Ok(Some(run));
+        }
+    }
+    Ok(None)
 }
 
-fn readied_for(record: &DirectorRecord, attempt: u32) -> bool {
-    record.state == DirectorState::Readied { attempt }
+fn director_error(error: DirectorRecordError) -> RunError {
+    match error {
+        DirectorRecordError::Store(error) => RunError::Store(error),
+        error => RunError::Invalid(error.to_string()),
+    }
+}
+
+fn readied_for(record: &DirectorRecord, stopped: u32, next: u32) -> bool {
+    matches!(record.state, DirectorState::Readied { attempt } if stopped < attempt && attempt <= next)
         && match record.stop {
             DirectorStop::NeedsInfo { .. } => matches!(
                 record.decision,
@@ -347,6 +393,22 @@ fn director_check(
         &ctx.config.instructors,
     ) {
         return Ok(Some(refusal.to_string()));
+    }
+    let approves = ctx
+        .project
+        .bot
+        .as_deref()
+        .is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+        || ctx
+            .config
+            .instructors
+            .iter()
+            .any(|login| login.eq_ignore_ascii_case(&record.approved_by));
+    if !approves {
+        return Ok(Some(format!(
+            "{} approved the attempt the director answered and is no longer an instructor",
+            record.approved_by
+        )));
     }
     if text::sha256(&detail.title) != record.title_digest
         || text::sha256(&detail.body) != record.body_digest
