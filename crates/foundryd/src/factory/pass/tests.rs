@@ -1246,7 +1246,9 @@ mod each_run_as_its_own_hosts_login {
         let rig = arbiter_is_the_hosts_login(true);
         assert!(rig.claimed_issues().is_empty());
         assert!(
-            idle_reason(&rig).contains("the arbiter login in Settings → Projects is `Vims-Login`"),
+            idle_reason(&rig).contains(
+                "is true, but the arbiter login in Settings → Projects, Vims-Login, is one of the project's factory logins, and review-gate ignores a settle by the factory's own logins"
+            ),
             "{:?}",
             rig.status()
         );

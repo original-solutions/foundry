@@ -4404,7 +4404,7 @@ mod gateway_url {
             assert!(matches!(error, StoreError::NotUrl), "{url}: {error:?}");
             assert_eq!(
                 error.to_string(),
-                "a gateway-url value is an http or https URL on one line"
+                "the gateway URL must be an http or https URL with a host, on one line"
             );
             assert_eq!(secrets.get(GATEWAY_URL).unwrap(), None, "{url}");
         }
