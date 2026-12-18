@@ -194,6 +194,18 @@ impl Writer<'_> {
         reason: Option<String>,
         draft: Option<DirectorDraft>,
     ) -> Result<bool, DirectingError> {
+        self.advance_text(run, from, to, reason, draft, None)
+    }
+
+    pub fn advance_text(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+        digests: Option<(String, String)>,
+    ) -> Result<bool, DirectingError> {
         let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(held) = store.director_record(run)? else {
             return Ok(false);
@@ -205,15 +217,24 @@ impl Writer<'_> {
             && held.record.generation == self.generation
             && held.record.state == to
             && held.record.reason == reason
-            && draft.is_none();
+            && draft.is_none()
+            && digests.as_ref().is_none_or(|(title, body)| {
+                *title == held.record.title_digest && *body == held.record.body_digest
+            });
         if unchanged {
             return Ok(false);
         }
+        let (title_digest, body_digest) = digests.unwrap_or((
+            held.record.title_digest.clone(),
+            held.record.body_digest.clone(),
+        ));
         let record = DirectorRecord {
             generation: self.generation,
             state: to,
             reason,
             draft: draft.or(held.record.draft),
+            title_digest,
+            body_digest,
             ..held.record
         };
         self.store(&mut store, record).map(|()| true)
@@ -488,7 +509,7 @@ pub trait Room {
 }
 
 enum Launched {
-    Started(WorkspaceId),
+    Started(WorkspaceId, (String, String)),
     Later,
     Failed,
 }
@@ -658,13 +679,25 @@ impl Drafter<'_> {
         reason: Option<String>,
         draft: Option<DirectorDraft>,
     ) -> Result<bool, LeaseLost> {
+        self.write_text(run, from, to, reason, draft, None)
+    }
+
+    fn write_text(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+        digests: Option<(String, String)>,
+    ) -> Result<bool, LeaseLost> {
         let writer = Writer {
             store: self.store,
             me: self.me,
             generation: self.guard.check()?,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
-        match writer.advance(run, from, to, reason, draft) {
+        match writer.advance_text(run, from, to, reason, draft, digests) {
             Ok(written) => Ok(written),
             Err(error) => {
                 tracing::warn!(
@@ -711,9 +744,9 @@ impl Drafter<'_> {
             }
         };
         match self.launch(run, seen, machine, &name)? {
-            Launched::Started(workspace) => {
+            Launched::Started(workspace, digests) => {
                 let drafting = DirectorState::Drafting { machine, workspace };
-                if !self.write(run, &waiting, drafting, None, None)? {
+                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
                     self.room.give();
                 }
             }
@@ -781,8 +814,9 @@ impl Drafter<'_> {
             }
         };
         self.guard.check()?;
+        let digests = (sha256(&request.title), sha256(&request.issue_body));
         match self.send(workspace, run, commit, request) {
-            Ok(()) => Ok(Launched::Started(workspace)),
+            Ok(()) => Ok(Launched::Started(workspace, digests)),
             Err(error) => {
                 tracing::warn!(
                     project = %self.project.id,
@@ -982,6 +1016,7 @@ impl Drafter<'_> {
                     return Ok(());
                 };
                 self.guard.check()?;
+                let digests = (sha256(&request.title), sha256(&request.issue_body));
                 if let Err(error) = self.send(workspace, run, commit, request) {
                     tracing::warn!(
                         project = %self.project.id,
@@ -995,6 +1030,8 @@ impl Drafter<'_> {
                         Some(NO_ANSWER.into()),
                         None,
                     )?;
+                } else {
+                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
                 }
                 Ok(())
             }
