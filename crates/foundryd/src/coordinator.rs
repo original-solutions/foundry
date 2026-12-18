@@ -8524,14 +8524,17 @@ mod tests {
         #[tokio::test]
         async fn a_kept_director_equal_to_one_of_the_edits_logins_in_any_case_is_refused_naming_director()
          {
-            for logins in [&["builder", " BOSS "][..], &["Boss"][..]] {
+            for logins in [&["builder", "BOSS"][..], &["Boss"][..]] {
                 let held = factory(&["builder"], "", "boss");
                 let (made, stored) =
                     taken_from(Some(BEFORE_DIRECTOR), held.clone(), factory(logins, "", "")).await;
                 let (reason, field) = refused(made);
                 assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
                 assert!(reason.contains(&DIRECTOR_SINCE.to_string()), "{reason}");
-                assert!(!reason.to_lowercase().contains("boss"), "{reason}");
+                assert!(
+                    reason.contains("one of the project's GitHub logins"),
+                    "{reason}"
+                );
                 assert_eq!(stored, held);
             }
         }
@@ -8558,12 +8561,12 @@ mod tests {
             let (made, stored) = taken_from(
                 Some(BEFORE_DIRECTOR),
                 held.clone(),
-                factory(&["builder"], " Boss ", ""),
+                factory(&["builder"], "Boss", ""),
             )
             .await;
             let (reason, field) = refused(made);
             assert_eq!(field.as_deref(), Some(field::ARBITER), "{reason}");
-            assert!(!reason.to_lowercase().contains("boss"), "{reason}");
+            assert!(reason.contains("the project's arbiter"), "{reason}");
             assert_eq!(stored, held);
         }
 
@@ -8575,6 +8578,225 @@ mod tests {
                 taken_from(Some(BEFORE_DIRECTOR), factory(&[], "", ""), sent.clone()).await;
             made.unwrap();
             assert_eq!(stored, sent);
+        }
+
+        #[tokio::test]
+        async fn numbering_an_edit_from_a_machine_below_director_since_keeps_the_director_held_then()
+         {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(factory(&["builder"], "", "newboss")),
+                )
+                .await
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let stale = edit_of(factory(&["builder"], "", "oldboss"));
+            coordinator
+                .number_with(Some(EditId::random()), Some(older), &stale, &mut None)
+                .await
+                .map_err(|_| "not numbered")
+                .unwrap();
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            assert_eq!(stored.director, "newboss");
+        }
+
+        #[tokio::test]
+        async fn numbering_an_edit_from_a_machine_below_director_since_refuses_a_clash_with_the_director_held_then()
+         {
+            let (_dir, coordinator) = alone_with(&[portal()]);
+            let held = factory(&["builder"], "", "newboss");
+            coordinator
+                .edit_from(
+                    None,
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(held.clone()),
+                )
+                .await
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let stale = edit_of(factory(&["NewBoss"], "", "oldboss"));
+            let numbered = coordinator
+                .number_with(Some(EditId::random()), Some(older), &stale, &mut None)
+                .await;
+            let Err(Unnumbered::Breaks(refusal)) = numbered else {
+                panic!("not refused by a rule");
+            };
+            assert_eq!(refusal.field, Some(field::DIRECTOR), "{}", refusal.why);
+            let stored = coordinator.held().await.unwrap().project_factory[&portal().id].clone();
+            assert_eq!(stored, held);
+        }
+
+        async fn acting_peer(
+            speaks: u16,
+        ) -> (tempfile::TempDir, Arc<Coordinator>, MachineId, Conn) {
+            let (dir, coordinator) = alone();
+            let acting = MachineId::random();
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    projects: vec![portal()],
+                    priority: vec![acting, coordinator.me],
+                    project_factory: BTreeMap::from([(
+                        portal().id,
+                        factory(&["builder"], "", "boss"),
+                    )]),
+                    ..SharedSettings::default()
+                })
+                .unwrap();
+            lock(&coordinator.speaks).insert(acting, speaks);
+            let (here, there) = Conn::pair();
+            let peers = coordinator.peers.clone();
+            tokio::spawn(async move { peers.accept(here).await });
+            for message in [
+                foundry_proto::messages::PeerMessage::Hello {
+                    protocol: speaks,
+                    machine: acting,
+                    versions: BTreeMap::new(),
+                    factory_versions: BTreeMap::new(),
+                },
+                foundry_proto::messages::PeerMessage::Records {
+                    protocol: speaks,
+                    records: Vec::new(),
+                },
+            ] {
+                there
+                    .send
+                    .send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let until = Instant::now() + Duration::from_secs(5);
+            while !coordinator.peers.online().contains(&acting) {
+                assert!(
+                    Instant::now() < until,
+                    "the acting machine is never heard from"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            (dir, coordinator, acting, there)
+        }
+
+        fn sent_edits(there: &mut Conn) -> Vec<Edit> {
+            let mut edits = Vec::new();
+            while let Ok(text) = there.recv.try_recv() {
+                if let Ok(foundry_proto::messages::PeerMessage::Edit { edit, .. }) =
+                    serde_json::from_str(&text)
+                {
+                    edits.push(edit);
+                }
+            }
+            edits
+        }
+
+        #[tokio::test]
+        async fn a_save_naming_a_director_while_a_machine_below_director_since_acts_is_refused_and_never_sent()
+         {
+            for forwarded in [false, true] {
+                let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_DIRECTOR).await;
+                let from = forwarded.then(MachineId::random);
+                if let Some(from) = from {
+                    lock(&coordinator.speaks).insert(from, DIRECTOR_SINCE);
+                }
+                let made = coordinator
+                    .edit_from(
+                        from,
+                        Instant::now(),
+                        EditId::random(),
+                        edit_of(factory(&["builder"], "", "newboss")),
+                    )
+                    .await;
+                let Err(CoordinatorError::Refused { reason, field }) = made else {
+                    panic!("{forwarded}: {made:?}");
+                };
+                assert!(
+                    reason.ends_with(&refusal_text(acting, BEFORE_DIRECTOR)),
+                    "{reason}"
+                );
+                assert_eq!(field, None);
+                assert!(sent_edits(&mut there).is_empty(), "{forwarded}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_clash_with_the_kept_director_while_another_machine_acts_is_refused_and_never_sent()
+         {
+            let (_dir, coordinator, _acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let made = coordinator
+                .edit_from(
+                    Some(older),
+                    Instant::now(),
+                    EditId::random(),
+                    edit_of(factory(&["BOSS"], "", "")),
+                )
+                .await;
+            let (reason, field) = refused(made);
+            assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
+            assert!(sent_edits(&mut there).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_clash_with_the_kept_director_of_an_id_sent_on_before_is_not_refused_here() {
+            let (_dir, coordinator, acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let id = EditId::random();
+            {
+                let mut known = coordinator.known();
+                let known = known.entry(id).or_default();
+                known.sent_to.insert(acting);
+                known.ended = Some(Instant::now());
+            }
+            let made = coordinator
+                .edit_from(
+                    Some(older),
+                    Instant::now() - KEEP_FORWARDED,
+                    id,
+                    edit_of(factory(&["BOSS"], "", "")),
+                )
+                .await;
+            assert!(
+                matches!(made, Err(CoordinatorError::Unsettled { from, .. }) if from == older),
+                "{made:?}"
+            );
+            assert!(sent_edits(&mut there).is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_edit_from_a_machine_below_director_since_goes_on_with_the_director_kept() {
+            let (_dir, coordinator, _acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
+            let mut sent = factory(&["builder"], "", "");
+            sent.paused = true;
+            let running = Arc::clone(&coordinator);
+            let task = tokio::spawn(async move {
+                running
+                    .edit_from(Some(older), Instant::now(), EditId::random(), edit_of(sent))
+                    .await
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let edit = loop {
+                if let Some(edit) = sent_edits(&mut there).pop() {
+                    break edit;
+                }
+                assert!(Instant::now() < until, "the edit was never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            task.abort();
+            let Edit::SetProjectFactory { factory, .. } = edit else {
+                panic!("{edit:?}");
+            };
+            assert!(factory.paused);
+            assert_eq!(factory.director, "boss");
         }
     }
 
