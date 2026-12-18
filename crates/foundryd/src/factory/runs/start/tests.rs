@@ -4219,7 +4219,8 @@ mod the_launch {
         use super::an_issue_set_ready_again::{rig_for_second_attempt, show_second, url};
         use super::*;
         use crate::factory::director::Sent;
-        use crate::factory::director_records::{Move, New};
+        use crate::factory::director_records::{DirectorRecordError, Move, New};
+        use crate::store::StoreError;
 
         const DIRECTOR: &str = "dora";
         const READIED_AT: &str = "2026-10-05T10:00:00Z";
@@ -4789,6 +4790,87 @@ mod the_launch {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+
+        #[test]
+        fn a_director_s_claim_cut_short_is_accepted_when_claimed_again() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            rig.sim.fail("--add-label", 1);
+            let first = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine));
+            assert!(matches!(first, Err(RunError::Tracker(_))), "{first:?}");
+            assert_eq!(rig.sim.labels(), vec!["factory:ready"]);
+            let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                ClaimOutcome::Claimed { run } => run,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(run, run_id(3));
+            assert!(
+                rig.steps(&run)
+                    .contains(&format!("director-accepted {}", stopped())),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+        }
+
+        #[test]
+        fn a_text_history_that_cannot_be_judged_moves_the_issue_back() {
+            let rig = needs_info_rig();
+            answered(&rig, 2, sent(&rig));
+            let mut answer: serde_json::Value = serde_json::from_str(&approval_answer(
+                READIED_AT,
+                DIRECTOR,
+                &[("2026-10-04T10:30:00Z", "tom")],
+            ))
+            .unwrap();
+            answer["data"]["repository"]["issue"]["userContentEdits"]["totalCount"] = 5.into();
+            rig.sim.set_approval(answer.to_string());
+            moved_back(&rig, "factory:needs-info");
+            assert_eq!(
+                record(&rig).reason.as_deref(),
+                Some(refusal_reason(&Refusal::EditHistoryIncomplete {
+                    labeled_at: LABELED_AT.into()
+                }))
+            );
+        }
+
+        #[test]
+        fn a_director_who_is_an_instructor_with_an_edit_after_the_label_is_moved_back() {
+            let mut rig = needs_info_rig();
+            rig.config.instructors.push(DIRECTOR.into());
+            answered(&rig, 2, sent(&rig));
+            rig.sim.set_approval(approval_answer(
+                READIED_AT,
+                DIRECTOR,
+                &[("2026-10-05T12:00:00Z", "mallory")],
+            ));
+            moved_back(&rig, "factory:needs-info");
+            assert!(record(&rig).reason.unwrap().contains("an instructor in"));
+        }
+
+        #[test]
+        fn an_approver_no_longer_an_instructor_moves_the_issue_back() {
+            let mut rig = needs_info_rig();
+            rig.config.instructors = vec!["ivy".into()];
+            answered(&rig, 2, sent(&rig));
+            moved_back(&rig, "factory:needs-info");
+            assert!(
+                record(&rig).reason.unwrap().contains("no longer"),
+                "{:?}",
+                record(&rig)
+            );
+        }
+
+        #[test]
+        fn a_store_failure_of_a_director_record_stays_a_store_error() {
+            let error = director_error(DirectorRecordError::Store(StoreError::TooLarge {
+                what: "generation",
+                value: 1,
+            }));
+            assert!(matches!(error, RunError::Store(_)), "{error:?}");
+            let error = director_error(DirectorRecordError::Missing { run: stopped() });
+            assert!(matches!(error, RunError::Invalid(_)), "{error:?}");
         }
     }
 

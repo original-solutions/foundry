@@ -46,7 +46,7 @@ use super::{
 };
 use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
-use crate::factory::director_records::Move as DirectorMove;
+use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
 use crate::factory::github::read::{
     is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
@@ -314,10 +314,14 @@ fn director_approval(
                 ..DirectorMove::to(DirectorState::Refused)
             },
         )
-        .map_err(|error| RunError::Invalid(error.to_string()))?;
+        .map_err(director_error)?;
     Ok(Err(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
     }))
+}
+
+fn director_error(error: DirectorRecordError) -> RunError {
+    RunError::Invalid(error.to_string())
 }
 
 fn readied_for(record: &DirectorRecord, attempt: u32) -> bool {
