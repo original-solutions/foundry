@@ -3114,6 +3114,20 @@ mod director {
     }
 
     #[test]
+    fn a_text_holding_the_token_is_posted_with_it_replaced() {
+        let poster = director([Answer::ok("https://x/1")]);
+        poster
+            .post_comment(REPO, 6, &format!("see {TOKEN} here"))
+            .unwrap();
+        let calls = poster.gh.calls();
+        assert!(
+            calls[0].contains(&"body=see *** here".to_string()),
+            "{calls:?}"
+        );
+        assert!(!calls[0].concat().contains(TOKEN), "{calls:?}");
+    }
+
+    #[test]
     fn its_debug_form_names_the_login_and_not_the_token() {
         let shown = format!("{:?}", director([]));
         assert!(shown.contains("foundry-director"), "{shown}");
