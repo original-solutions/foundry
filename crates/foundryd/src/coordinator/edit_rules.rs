@@ -6,8 +6,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    DIRECTOR_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULES_SINCE, SKILLS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
@@ -188,7 +188,7 @@ pub(super) fn keep_director(
     edit: &mut Edit,
     speaks: u16,
 ) -> Result<(), Refusal> {
-    if speaks >= DIRECTOR_SINCE {
+    if speaks >= DIRECTOR_SETTINGS_SINCE {
         return Ok(());
     }
     if let Edit::SetProjectFactory { project, factory } = edit {
@@ -219,7 +219,7 @@ fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusa
     Some(Refusal::of(
         format!(
             "keeps the project's Director login, as the machine that sent the edit speaks \
-             protocol {speaks} and a Director login needs protocol {DIRECTOR_SINCE}, so the edit \
+             protocol {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}, so the edit \
              was not made: {refusal}"
         ),
         Some(field),
@@ -242,7 +242,7 @@ pub(super) fn passed_on_refusal_of(
     if held_back_for_director(edit, speaks) {
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
-             which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SINCE}"
+             which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {

@@ -65,7 +65,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::{DIRECTOR_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
+use foundry_proto::messages::{
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+};
 #[cfg(test)]
 use foundry_proto::messages::{
     HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
@@ -1233,7 +1235,7 @@ impl Coordinator {
             needs
         };
         let needs = if names_director(edit) {
-            needs.max(DIRECTOR_SINCE)
+            needs.max(DIRECTOR_SETTINGS_SINCE)
         } else {
             needs
         };
