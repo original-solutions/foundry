@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
@@ -413,7 +413,9 @@ describe("need you actions", () => {
 
     function Swappable({ first, shell }: { first: Placed; shell: ShellValue }) {
       const [card, setCard] = useState(first);
-      swap = setCard;
+      useEffect(() => {
+        swap = setCard;
+      }, []);
       return (
         <Shell.Provider value={shell}>
           <FlowCard card={card} now={NOW} projects={projects} machines={[]} typical={undefined} />
