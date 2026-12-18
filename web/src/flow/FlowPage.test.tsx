@@ -203,11 +203,11 @@ describe("flow page", () => {
     expect(screen.getByRole("region", { name: "Up next" }).className).not.toContain("bg-(--flow-accent-wash)");
   });
 
-  it("has no New task box, and puts the Filter row under the slots strip and the columns straight under it", async () => {
+  it("has no New task box, holds the Filter in the slots strip, and puts the columns straight under the strip", async () => {
     await showFlow(fleet({ factory: busy }));
     expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
-    expect(strip().nextElementSibling).toBe(screen.getByRole("region", { name: "Filter" }));
-    const columns = strip().nextElementSibling!.nextElementSibling!;
+    expect(strip().contains(screen.getByRole("region", { name: "Filter" }))).toBe(true);
+    const columns = strip().nextElementSibling!;
     expect(columns.contains(screen.getByRole("region", { name: "Need you" }))).toBe(true);
     expect(columns.className.split(/\s+/)).toContain("pt-4.5");
   });
@@ -2330,13 +2330,15 @@ describe("flow filter", () => {
     expect(names()).toContain("third");
   });
 
-  it("puts the row directly above the columns grid inside the board's side padding on desktop", async () => {
+  it("puts the selects at the end of the Slots strip on desktop, after the machines, with the filter on", async () => {
     wide();
     localStorage.setItem(KEY, JSON.stringify({ machine: OTHER }));
     await showFlow(view());
     const region = row() as HTMLElement;
-    expect(region.nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
-    expect(region.className).toContain("px-6");
+    expect(strip().contains(region)).toBe(true);
+    expect(list().compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip().nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
+    expect(region.className).not.toContain("px-6");
   });
 
   it("puts the row directly above the columns on a phone, in the phone padding", async () => {
@@ -2584,12 +2586,15 @@ describe("flow filter", () => {
       expect(shown(projectSelect())).toBe("All projects");
     });
 
-    it("puts the row with the filter off directly above the columns grid on desktop", async () => {
+    it("puts the selects with the filter off at the end of the Slots strip on desktop, with no row padding of their own", async () => {
       wide();
       await showFlow(view());
       const region = row() as HTMLElement;
-      expect(region.nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
-      for (const c of ["flex", "items-center", "gap-2", "px-6", "pt-4.5"]) expect(region.className).toContain(c);
+      expect(strip().contains(region)).toBe(true);
+      expect(strip().nextElementSibling?.contains(screen.getByRole("region", { name: "Building" }))).toBe(true);
+      const classes = region.className.split(/\s+/);
+      for (const c of ["flex", "items-center", "gap-2", "max-md:px-4", "max-md:pt-4"]) expect(classes).toContain(c);
+      for (const c of ["px-6", "pt-4.5"]) expect(classes).not.toContain(c);
     });
 
     it("styles each select as the frame's closed select: 160 px on desktop, half the row and 44 px of 16 px text on a phone, with no native look", async () => {
@@ -2620,6 +2625,87 @@ describe("flow filter", () => {
       await showFlow(view());
       const clear = clearButton() as HTMLElement;
       for (const c of ["h-7", "px-1", "shrink-0", "max-md:h-11", "max-md:text-base"]) expect(clear.className).toContain(c);
+    });
+  });
+
+  describe("the selects on the Slots line", () => {
+    const regions = () => screen.queryAllByRole("region", { name: "Filter" });
+    const follows = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+    it("renders region Filter inside region Slots, after list Machines and outside it, at desktop width", async () => {
+      wide();
+      await showFlow(view());
+      const region = row() as HTMLElement;
+      expect(strip().contains(region)).toBe(true);
+      expect(list().contains(region)).toBe(false);
+      expect(follows(list(), region)).toBe(true);
+    });
+
+    it("draws no filter row between the Slots strip and the columns at desktop width", async () => {
+      wide();
+      localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+      await showFlow(view());
+      const columns = strip().nextElementSibling as HTMLElement;
+      expect(columns.contains(screen.getByRole("region", { name: "Need you" }))).toBe(true);
+      expect(columns.contains(row())).toBe(false);
+    });
+
+    it("puts the machines and the selects in one group at the strip's end, 14 px apart, hidden with the machines on a phone", async () => {
+      wide();
+      await showFlow(view());
+      const end = list().parentElement as HTMLElement;
+      expect(end.parentElement).toBe(strip());
+      expect(end.lastElementChild).toBe(row());
+      for (const c of ["flex", "flex-wrap", "items-center", "gap-x-3.5", "max-md:hidden"]) expect(end.className.split(/\s+/)).toContain(c);
+    });
+
+    it("keeps the Slots strip 48 px with the 28 px selects in it on desktop", async () => {
+      wide();
+      await showFlow(view());
+      const classes = strip().className.split(/\s+/);
+      for (const c of ["min-h-12", "py-[9.5px]", "flex-wrap", "max-md:py-[11px]"]) expect(classes).toContain(c);
+      expect(classes).not.toContain("py-[13.5px]");
+    });
+
+    it("keeps the selects in the strip when the filter hides every card at desktop width", async () => {
+      wide();
+      localStorage.setItem(KEY, JSON.stringify({ machine: OTHER }));
+      await showFlow(fleet({ factory, settings: shared, held: { [ME]: bot, [OTHER]: bot } }, { machines: machines().map((m) => ({ ...m, workspaces: [] })) }));
+      expect(names()).toEqual([]);
+      expect(strip().contains(row())).toBe(true);
+    });
+
+    it("renders region Slots and no region Filter on the launchpad at desktop width", async () => {
+      wide();
+      localStorage.setItem(KEY, JSON.stringify({ project: "p1" }));
+      await showFlow(fleet({ settings: shared }, { machines: [machine(ME, "studio")] }));
+      expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+      expect(strip()).toBeDefined();
+      expect(regions()).toEqual([]);
+    });
+
+    it("renders region Filter outside region Slots and right after navigation Stages at phone width", async () => {
+      phone();
+      await showFlow(view());
+      const region = row() as HTMLElement;
+      expect(strip().contains(region)).toBe(false);
+      expect(region.previousElementSibling).toBe(screen.getByRole("navigation", { name: "Stages" }));
+    });
+
+    it("holds exactly one region Filter at desktop width, filter off and on", async () => {
+      wide();
+      await showFlow(view());
+      expect(regions()).toHaveLength(1);
+      fireEvent.click(chip("first", "demo"));
+      expect(regions()).toHaveLength(1);
+    });
+
+    it("holds exactly one region Filter at phone width, filter off and on", async () => {
+      phone();
+      await showFlow(view());
+      expect(regions()).toHaveLength(1);
+      fireEvent.click(chip("first", "demo"));
+      expect(regions()).toHaveLength(1);
     });
   });
 });
