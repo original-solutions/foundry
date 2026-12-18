@@ -17,6 +17,24 @@ fn only_here_range(was: &str) -> [&str; 4] {
     [was, "--not", "--remotes", "--"]
 }
 
+struct OnlyHere {
+    commits: Vec<String>,
+    count: usize,
+}
+
+pub(super) fn only_here_count(printed: &str) -> Result<usize, WorkspaceError> {
+    printed
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| WorkspaceError::Git {
+            command: "rev-list",
+            stderr: format!(
+                "printed {:?} where a count of commits was due",
+                printed.trim()
+            ),
+        })
+}
+
 impl Inner {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn create(
@@ -383,25 +401,26 @@ impl Inner {
         Ok(id)
     }
 
-    async fn listed_only_here(
-        &self,
-        clone: &Path,
-        was: &str,
-        at_most: Option<usize>,
-    ) -> Result<Vec<String>, WorkspaceError> {
-        let at_most = at_most.map(|n| n.to_string());
-        let mut args = Vec::new();
-        if let Some(n) = &at_most {
-            args.extend(["-n", n.as_str()]);
+    async fn only_here(&self, clone: &Path, was: &str) -> Result<OnlyHere, WorkspaceError> {
+        let mut counting = vec!["--count"];
+        counting.extend(only_here_range(was));
+        let count = only_here_count(&self.git(clone, "rev-list", counting).await?)?;
+        if count == 0 {
+            return Ok(OnlyHere {
+                commits: Vec::new(),
+                count,
+            });
         }
-        args.push("--format=%h %s");
-        args.extend(only_here_range(was));
-        let listed = self.git(clone, "log", args).await?;
-        Ok(listed
+        let at_most = ONLY_HERE_LISTED.to_string();
+        let mut listing = vec!["-n", at_most.as_str(), "--format=%h %s"];
+        listing.extend(only_here_range(was));
+        let listed = self.git(clone, "log", listing).await?;
+        let commits = listed
             .lines()
             .filter(|line| !line.trim().is_empty())
             .map(str::to_owned)
-            .collect())
+            .collect();
+        Ok(OnlyHere { commits, count })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -469,45 +488,37 @@ impl Inner {
                 let was = self.rev(clone, &format!("refs/heads/{name}")).await?;
                 match (&was, local) {
                     (Some(was), LocalCommits::Refused) => {
-                        let mut counting = vec!["--count"];
-                        counting.extend(only_here_range(was));
-                        let counted = self.git(clone, "rev-list", counting).await?;
-                        let count = counted.trim().parse::<usize>().unwrap_or_default();
-                        if count > 0 {
-                            let commits = self
-                                .listed_only_here(clone, was, Some(ONLY_HERE_LISTED))
-                                .await?;
-                            let more = count.saturating_sub(commits.len());
+                        let only_here = self.only_here(clone, was).await?;
+                        if only_here.count > 0 {
+                            let more = only_here.count.saturating_sub(only_here.commits.len());
                             return Err(WorkspaceError::CommitsOnlyHere {
                                 branch: name.clone(),
-                                commits,
+                                commits: only_here.commits,
                                 more,
                             });
                         }
                     }
-                    (Some(was), LocalCommits::Logged) => {
-                        let only_here = match self.listed_only_here(clone, was, None).await {
-                            Ok(listed) => listed,
-                            Err(error) => {
-                                tracing::warn!(
-                                    branch = %name,
-                                    tip = %was,
-                                    %error,
-                                    "a local branch is moved to origin's and the commits it holds \
-                                     that no remote branch has could not be listed"
-                                );
-                                Vec::new()
-                            }
-                        };
-                        if !only_here.is_empty() {
+                    (Some(was), LocalCommits::Logged) => match self.only_here(clone, was).await {
+                        Ok(only_here) if only_here.count > 0 => {
                             tracing::warn!(
                                 branch = %name,
-                                commits = ?only_here,
+                                count = only_here.count,
+                                commits = ?only_here.commits,
                                 "a local branch is moved to origin's and holds commits no remote \
                                  branch has; they stay in git until it collects them"
                             );
                         }
-                    }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                branch = %name,
+                                tip = %was,
+                                %error,
+                                "a local branch is moved to origin's and the commits it holds \
+                                 that no remote branch has could not be listed"
+                            );
+                        }
+                    },
                     (None, _) => {}
                 }
                 Ok(Plan::Existing {
