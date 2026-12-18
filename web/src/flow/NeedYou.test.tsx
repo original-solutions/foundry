@@ -462,6 +462,17 @@ describe("need you actions", () => {
       expect(within(card()).queryByRole("alert")).toBeNull();
     });
 
+    it("keeps the sent line on a held card that has no action left once the item leaves", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const held = heldUp({ run: "o__r__42__1", reason: REASON });
+      const card = await showSwappable(heldCard(held, [item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      act(() => swap(heldCard(held, [])));
+      expect(within(card()).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(sentLine(card())).not.toBeNull();
+    });
+
     it("shows no sent line while the retry is in flight", async () => {
       let answer: (r: Response) => void = () => {};
       fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
