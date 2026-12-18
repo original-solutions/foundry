@@ -1523,6 +1523,98 @@ pub struct HeldUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     pub code: Option<StuckCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub draft: Option<HeldDraft>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HeldDraftKind {
+    #[default]
+    NeedsInfo,
+    StuckRetry,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldDraft {
+    #[serde(default)]
+    pub kind: HeldDraftKind,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub questions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub answer: Option<HeldAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub retry: Option<HeldRetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub comment: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldAnswer {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<HeldCitation>>")
+    )]
+    pub citations: Vec<HeldCitation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<HeldLearning>>")
+    )]
+    pub learnings: Vec<HeldLearning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HeldCitation {
+    Learning { number: u64 },
+    Read { path: String },
+    Issue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldLearning {
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldRetry {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub commit: Option<String>,
 }
 
 mod last_session {
@@ -2308,6 +2400,7 @@ pub(crate) mod tests {
             }],
             held_up: vec![
                 HeldUp {
+                    draft: None,
                     code: None,
                     run: other.clone(),
                     kind: HeldUpKind::Stuck,
@@ -2322,6 +2415,34 @@ pub(crate) mod tests {
                     title: None,
                 },
                 HeldUp {
+                    draft: Some(HeldDraft {
+                        kind: HeldDraftKind::NeedsInfo,
+                        state: "drafted".into(),
+                        reason: Some("why".into()),
+                        machine: Some("builder".into()),
+                        questions: Some("1. Which login?".into()),
+                        answer: Some(HeldAnswer {
+                            text: "softfac-bot".into(),
+                            citations: vec![
+                                HeldCitation::Learning { number: 2 },
+                                HeldCitation::Read {
+                                    path: "docs/a.md".into(),
+                                },
+                                HeldCitation::Issue,
+                            ],
+                            learnings: vec![HeldLearning {
+                                number: 2,
+                                text: "The bot posts.".into(),
+                            }],
+                        }),
+                        retry: Some(HeldRetry {
+                            reason: "flaky".into(),
+                            checks: vec!["cargo test".into()],
+                            commit: Some("abc".into()),
+                        }),
+                        decision: Some("sent".into()),
+                        comment: Some("https://example.com/c".into()),
+                    }),
                     code: None,
                     run: id.clone(),
                     kind: HeldUpKind::NeedsInfo,
@@ -3431,6 +3552,7 @@ pub(crate) mod tests {
 
     fn held_up(session: Option<SessionId>, machine: Option<Target>) -> HeldUp {
         HeldUp {
+            draft: None,
             code: None,
             run: new_run("o/r", 1, 1),
             kind: HeldUpKind::Stuck,
@@ -3444,6 +3566,76 @@ pub(crate) mod tests {
             held_since: None,
             title: None,
         }
+    }
+
+    #[test]
+    fn a_held_ups_draft_is_left_out_when_absent_and_read_back_when_present() {
+        let none = serde_json::to_value(held_up(None, None)).unwrap();
+        assert!(none.get("draft").is_none(), "{none}");
+        assert_eq!(
+            serde_json::from_value::<HeldUp>(held_json(serde_json::json!({})))
+                .unwrap()
+                .draft,
+            None
+        );
+        let answered = HeldUp {
+            draft: Some(HeldDraft {
+                kind: HeldDraftKind::NeedsInfo,
+                state: "drafted".into(),
+                reason: Some("why".into()),
+                machine: Some("builder".into()),
+                questions: Some("1. Which?".into()),
+                answer: Some(HeldAnswer {
+                    text: "This one.".into(),
+                    citations: vec![
+                        HeldCitation::Learning { number: 4 },
+                        HeldCitation::Read {
+                            path: "a.md".into(),
+                        },
+                        HeldCitation::Issue,
+                    ],
+                    learnings: vec![HeldLearning {
+                        number: 4,
+                        text: "A lesson.".into(),
+                    }],
+                }),
+                retry: None,
+                decision: Some("sent".into()),
+                comment: Some("https://example.com/c".into()),
+            }),
+            ..held_up(None, None)
+        };
+        let json = serde_json::to_value(&answered).unwrap();
+        assert_eq!(json["draft"]["kind"], "needs_info");
+        assert_eq!(
+            json["draft"]["answer"]["citations"],
+            serde_json::json!([{"kind": "learning", "number": 4}, {"kind": "read", "path": "a.md"}, {"kind": "issue"}])
+        );
+        assert_round_trip(&answered);
+        let retried = HeldUp {
+            draft: Some(HeldDraft {
+                kind: HeldDraftKind::StuckRetry,
+                state: "waiting".into(),
+                retry: Some(HeldRetry {
+                    reason: "flaky".into(),
+                    checks: vec!["cargo test".into()],
+                    commit: None,
+                }),
+                ..HeldDraft::default()
+            }),
+            ..held_up(None, None)
+        };
+        let json = serde_json::to_value(&retried).unwrap();
+        assert_eq!(
+            json["draft"],
+            serde_json::json!({"kind": "stuck_retry", "state": "waiting", "retry": {"reason": "flaky", "checks": ["cargo test"]}})
+        );
+        assert_round_trip(&retried);
+        let later: HeldUp = serde_json::from_value(held_json(
+            serde_json::json!({"draft": {"state": "waiting", "next": 1}}),
+        ))
+        .unwrap();
+        assert_eq!(later.draft.map(|draft| draft.state), Some("waiting".into()));
     }
 
     #[test]

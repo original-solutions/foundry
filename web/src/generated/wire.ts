@@ -42,7 +42,19 @@ export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlS
 
 export type GatewayUrlSource = "stored" | "install" | "none";
 
-export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, };
+export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learnings?: Array<HeldLearning>, };
+
+export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" };
+
+export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, };
+
+export type HeldDraftKind = "needs_info" | "stuck_retry";
+
+export type HeldLearning = { number: number, text: string, };
+
+export type HeldRetry = { reason: string, checks?: Array<string>, commit?: string, };
+
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, };
 
 export type HeldUpKind = "stuck" | "needs_info";
 

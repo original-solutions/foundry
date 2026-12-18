@@ -3429,6 +3429,7 @@ mod tests {
     /// A held-up run of `issue` the factory says can be retried.
     fn held_up(issue: u64, kind: HeldUpKind, reason: &str) -> HeldUp {
         HeldUp {
+            draft: None,
             code: None,
             run: run(issue),
             kind,

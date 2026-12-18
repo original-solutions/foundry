@@ -2827,6 +2827,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         ..foundryd::factory::status::PassResults::new(project.id)
     });
     status.held_up.push(HeldUp {
+        draft: None,
         code: None,
         run: RunId::new("o/foundry", 12, 1).unwrap(),
         kind: HeldUpKind::Stuck,

@@ -9743,7 +9743,8 @@ mod director {
             .draft
     }
 
-    const NO_CRITERIA: &str = "The issue has no acceptance criteria, and a comment cannot add them.";
+    const NO_CRITERIA: &str =
+        "The issue has no acceptance criteria, and a comment cannot add them.";
     const REVIEWED: &str = "The run stopped after a review sent it back.";
     const HELD: &str = "held: 2 stuck endings in the last ";
     const ANSWERED: &str = "The Director has already posted its answers on this issue.";
@@ -9905,7 +9906,11 @@ mod director {
         drafting(&mut rig);
         rig.hub.issue(5, &["factory:needs-info"]);
         let earlier = RunId::new(REPO, 5, 1).unwrap();
-        put(&rig, builder_machine(), held(&earlier, 1, DirectorState::Left));
+        put(
+            &rig,
+            builder_machine(),
+            held(&earlier, 1, DirectorState::Left),
+        );
         let run = stopped(&rig, 5, 2, Stop::default());
         directed(&mut rig, DIRECTOR);
         assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
@@ -9977,7 +9982,11 @@ mod director {
         directed(&mut rig, DIRECTOR);
         assert_eq!(rig.store.lock().unwrap().run_events(&run).unwrap(), before);
         assert_eq!(rig.hub.writes(), writes);
-        assert!(rig.worker.inner.calls().is_empty(), "{:?}", rig.worker.inner.calls());
+        assert!(
+            rig.worker.inner.calls().is_empty(),
+            "{:?}",
+            rig.worker.inner.calls()
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
     }
@@ -10026,7 +10035,10 @@ mod director {
         directed(&mut rig, "");
         assert_eq!(
             state_of(&rig, &run),
-            Some(("waiting", Some("the project names no Director login".into())))
+            Some((
+                "waiting",
+                Some("the project names no Director login".into())
+            ))
         );
         directed(&mut rig, "tom");
         assert_eq!(
@@ -10050,7 +10062,10 @@ mod director {
         directed(&mut rig, DIRECTOR);
         assert_eq!(
             state_of(&rig, &run),
-            Some(("waiting", Some("the App is not installed on the repo".into())))
+            Some((
+                "waiting",
+                Some("the App is not installed on the repo".into())
+            ))
         );
         posting(&mut rig);
         directed(&mut rig, DIRECTOR);
@@ -10079,7 +10094,10 @@ mod director {
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("dead", Some(LEFT_LABEL.into()))));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("dead", Some(LEFT_LABEL.into())))
+        );
     }
 
     #[test]
@@ -10087,7 +10105,15 @@ mod director {
         let mut rig = Rig::new();
         drafting(&mut rig);
         rig.hub.issue(5, &["factory:needs-info"]);
-        let run = stopped(&rig, 5, 1, Stop { cause: Some("no-acceptance-criteria"), ..Stop::default() });
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                cause: Some("no-acceptance-criteria"),
+                ..Stop::default()
+            },
+        );
         directed(&mut rig, DIRECTOR);
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
@@ -10124,7 +10150,10 @@ mod director {
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
         directed(&mut rig, DIRECTOR);
-        assert_eq!(rig.store.lock().unwrap().director_record(&run).unwrap(), before);
+        assert_eq!(
+            rig.store.lock().unwrap().director_record(&run).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -10155,10 +10184,17 @@ mod director {
         drafting(&mut rig);
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 1, Stop::default());
-        put(&rig, builder_machine(), held(&run, 1, DirectorState::NotDrafted));
+        put(
+            &rig,
+            builder_machine(),
+            held(&run, 1, DirectorState::NotDrafted),
+        );
         let before = rig.store.lock().unwrap().director_record(&run).unwrap();
         directed(&mut rig, DIRECTOR);
-        assert_eq!(rig.store.lock().unwrap().director_record(&run).unwrap(), before);
+        assert_eq!(
+            rig.store.lock().unwrap().director_record(&run).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -10199,7 +10235,10 @@ mod director {
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("dead", Some(LEFT_LABEL.into()))));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("dead", Some(LEFT_LABEL.into())))
+        );
     }
 
     #[test]
@@ -10227,7 +10266,15 @@ mod director {
         let mut rig = Rig::new();
         drafting(&mut rig);
         rig.hub.issue(5, &["factory:needs-info"]);
-        let run = stopped(&rig, 5, 1, Stop { cause: Some("no-acceptance-criteria"), ..Stop::default() });
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                cause: Some("no-acceptance-criteria"),
+                ..Stop::default()
+            },
+        );
         directed(&mut rig, DIRECTOR);
         assert_eq!(
             draft_of(&rig, &run),
@@ -10312,7 +10359,11 @@ mod director {
         drafting(&mut rig);
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 1, Stop::default());
-        put(&rig, builder_machine(), held(&run, 1, DirectorState::NotDrafted));
+        put(
+            &rig,
+            builder_machine(),
+            held(&run, 1, DirectorState::NotDrafted),
+        );
         directed(&mut rig, DIRECTOR);
         assert_eq!(draft_of(&rig, &run), None);
     }
@@ -10422,6 +10473,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                draft: None,
                 code: None,
                 run: run.clone(),
                 kind: HeldUpKind::Stuck,
@@ -10447,6 +10499,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                draft: None,
                 code: None,
                 run: run.clone(),
                 kind: HeldUpKind::NeedsInfo,
@@ -10475,6 +10528,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                draft: None,
                 code: None,
                 run,
                 kind: HeldUpKind::Stuck,
@@ -11257,6 +11311,7 @@ mod the_held_up_runs_of_the_status {
         assert_eq!(
             rig.status().held_up,
             vec![HeldUp {
+                draft: None,
                 code: None,
                 run: run.clone(),
                 kind: HeldUpKind::Stuck,
