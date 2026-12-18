@@ -5867,8 +5867,6 @@ mod view_tests {
             json!({ "login": "bot", "vcpu_limit": 2, "colour": "red" }),
             vims_body(json!("bad/login"), json!(2)),
             vims_body(json!(token), json!(2)),
-            vims_body(json!(""), json!(2)),
-            vims_body(json!("  "), json!(2)),
             vims_body(json!("bot"), json!(0)),
             vims_body(json!("bot"), json!(-1)),
             vims_body(json!("bot"), json!("2")),
@@ -5898,6 +5896,72 @@ mod view_tests {
             .await;
         assert_eq!(status, 400, "no JSON");
         assert!(alone.settings().host.is_empty());
+    }
+
+    mod vims_blank_login {
+        use super::*;
+        use foundry_proto::factory::{HostKind, HostSettings};
+
+        fn login_of(machine: &Served) -> Option<String> {
+            machine
+                .settings()
+                .host
+                .get(&HostKind::Vims)
+                .map(|HostSettings::Vims(vims)| vims.login.clone())
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_saved_vims_login_cleared_and_saved_again_is_stored_blank() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            let (coordinator, other) = (&fleet[0], &fleet[1]);
+            for blank in ["", "  "] {
+                let (status, answer) = other
+                    .post(
+                        "/api/factory/hosts/vims",
+                        Some(vims_body(json!("bot"), json!(2))),
+                    )
+                    .await;
+                assert_eq!(status, 200, "{answer}");
+                until(|| login_of(coordinator).as_deref() == Some("bot")).await;
+                let (status, answer) = other
+                    .post(
+                        "/api/factory/hosts/vims",
+                        Some(vims_body(json!(blank), json!(2))),
+                    )
+                    .await;
+                assert_eq!(status, 200, "{blank:?}: {answer}");
+                assert_eq!(answer["settings"]["login"], json!(""), "{answer}");
+                until(|| login_of(coordinator).as_deref() == Some("")).await;
+                until(|| login_of(other).as_deref() == Some("")).await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_vims_refusals_name_the_setting_in_plain_words_not_its_key() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for (body, wanted) in [
+                (
+                    vims_body(json!("bad/login"), json!(2)),
+                    format!(
+                        "the Vims login is a GitHub login, which is {}; leave it blank for none",
+                        crate::secrets::LOGIN_RULE
+                    ),
+                ),
+                (
+                    vims_body(json!("bot"), json!(0)),
+                    "the Vims vCPU limit is at least 1".to_owned(),
+                ),
+            ] {
+                let (status, answer) = alone
+                    .post("/api/factory/hosts/vims", Some(body.clone()))
+                    .await;
+                assert_eq!(status, 422, "{body}: {answer}");
+                let error = answer["error"].as_str().unwrap();
+                assert_eq!(error, wanted, "{body}");
+                assert!(!error.contains("host:vims"), "{error}");
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6353,7 +6417,7 @@ mod view_tests {
         for machine in &fleet {
             for (body, field) in [
                 (vims_body(json!("bad/login"), json!(2)), "login"),
-                (vims_body(json!(""), json!(2)), "login"),
+                (vims_body(json!("bad login"), json!(2)), "login"),
                 (vims_body(json!("bot"), json!(0)), "vcpu_limit"),
             ] {
                 let (status, answer) = machine

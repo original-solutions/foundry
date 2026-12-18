@@ -601,6 +601,19 @@ mod tests {
         }
     }
 
+    mod no_fleet_login_words {
+        use super::*;
+
+        #[test]
+        fn the_blank_login_turn_on_refusal_names_the_setting_in_plain_words() {
+            assert_eq!(
+                NO_FLEET_LOGIN,
+                "cannot turn Vims on while the Vims login in Settings → Integrations → Vims is blank"
+            );
+            assert!(!NO_FLEET_LOGIN.contains("host:vims"), "{NO_FLEET_LOGIN}");
+        }
+    }
+
     #[tokio::test]
     async fn a_login_vims_does_not_name_for_the_owner_is_refused_naming_the_setting() {
         let fake = FakeVims::new();
