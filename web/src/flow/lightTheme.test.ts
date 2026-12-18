@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cssBlocks, cssDeclarations } from "./cssBlocks";
 
 const flowDir = import.meta.dirname;
 const css = readFileSync(join(flowDir, "flow.css"), "utf8");
@@ -43,11 +44,8 @@ const LIGHT: Record<string, string> = {
 };
 
 function block(selector: string): Map<string, string> {
-  const at = css.indexOf(selector);
-  if (at < 0) return new Map();
-  const open = css.indexOf("{", at);
-  const close = css.indexOf("}", open);
-  return new Map([...css.slice(open + 1, close).matchAll(/(--flow-[-a-z0-9]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  const [found] = cssBlocks(css, selector);
+  return new Map([...cssDeclarations(found ?? "")].filter(([name]) => name.startsWith("--flow-")));
 }
 
 const dark = block(DARK_SELECTOR);
