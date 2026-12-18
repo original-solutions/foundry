@@ -515,6 +515,17 @@ describe("MachineKept", () => {
       expect(screen.getByText("FM_KEPT_LOGIN already has a token here; Add token replaces it.")).toBeTruthy();
     });
 
+    it("files the token under the default's own spelling when the default has no token but another case of it does", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: held({ logins: ["fm_bot"], default: "FM_BOT" }) });
+      type("Login", "FM_BOT");
+      expect(screen.queryByText(/already has a token here/)).toBeNull();
+      type("Token", "ghp_secret");
+      fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+      await screen.findByText("Token stored for FM_BOT.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:FM_BOT", value: "ghp_secret" } }]);
+    });
+
     it("names the typed login for a login not held in any case", async () => {
       mockFetch(new Response(null, { status: 204 }));
       await show();

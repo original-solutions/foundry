@@ -142,3 +142,38 @@ fn the_cli_stores_a_login_held_in_another_case_under_the_held_name() {
         Some("t2")
     );
 }
+
+#[test]
+fn a_login_that_is_the_default_keeps_its_spelling_while_another_case_is_held() {
+    let secrets = MemorySecrets::default();
+    store_value(&secrets, "github:fm_bot", "t1").unwrap();
+    secrets.set(GITHUB_DEFAULT, "FM_BOT").unwrap();
+    store_value(&secrets, "github:FM_BOT", "t2").unwrap();
+    assert_eq!(github_logins(&secrets).unwrap(), vec!["FM_BOT", "fm_bot"]);
+    assert_eq!(
+        github_token(&secrets, "FM_BOT").unwrap().as_deref(),
+        Some("t2")
+    );
+    assert_eq!(
+        github_token(&secrets, "fm_bot").unwrap().as_deref(),
+        Some("t1")
+    );
+}
+
+#[test]
+fn the_cli_names_the_spelling_it_stored_the_token_under() {
+    let secrets = MemorySecrets::default();
+    set_from(&secrets, "github:octo", "t1\n".as_bytes()).unwrap();
+    assert_eq!(
+        set_from(&secrets, "github:OCTO", "t2\n".as_bytes()).unwrap(),
+        "github:octo"
+    );
+    assert_eq!(
+        set_from(&secrets, "github:Work", "t3\n".as_bytes()).unwrap(),
+        "github:Work"
+    );
+    assert_eq!(
+        stored_message("github:octo"),
+        "foundryd secret set github:octo: stored; no restart is needed"
+    );
+}
