@@ -130,7 +130,7 @@ describe("Composer palette", () => {
     expect(screen.getByRole("textbox", { name: "Base" }).className).toBe(inlineField);
     expect(screen.getByRole("combobox", { name: "Model" }).className).toBe(`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`);
     expect(row.querySelector("kbd")?.className).toBe("rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden");
-    expect(screen.getByRole("button", { name: "Start" }).className).toBe(`${primaryButton} px-3 py-1`);
+    expect(screen.getByRole("button", { name: "Start" }).className).toBe(`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`);
     expect(radio("api").closest("label")!.className).toBe(
       "flex cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1 font-medium has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400 border-neutral-700 text-neutral-300 hover:border-neutral-500",
     );

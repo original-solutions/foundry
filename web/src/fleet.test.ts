@@ -714,6 +714,55 @@ describe("a gate workspace's terminal", () => {
   });
 });
 
+describe("a workspace's setup terminal", () => {
+  const shellsOf = (name: string, setup: string | null, extra: AnyRecord[]) => fleet([sample(ME, 1), workspace(ME, "w1", name, { setup }), ...extra], settings())[0].workspaces[0];
+  const names = (name: string, setup: string | null, extra: AnyRecord[]) => shellsOf(name, setup, extra).shells.map((t) => [t.id, t.name]);
+  const t1 = terminal(ME, "t1", "w1");
+  const t2 = terminal(ME, "t2", "w1", "running", { version: 2 });
+  const t3 = terminal(ME, "t3", "w1", "running", { version: 3 });
+
+  it("is named setup, and the shell beside it shell", () => {
+    expect(names("add search", "t1", [t1, t2])).toEqual([
+      ["t1", "setup"],
+      ["t2", "shell"],
+    ]);
+  });
+
+  it("is named setup beside two shells, which are numbered among themselves", () => {
+    expect(names("add search", "t1", [t1, t2, t3]).map(([, n]) => n)).toEqual(["setup", "shell 1", "shell 2"]);
+    expect(names("add search", "t2", [t1, t2, t3]).map(([, n]) => n)).toEqual(["shell 1", "setup", "shell 2"]);
+  });
+
+  it("leaves the shells named as before when the workspace has no setup terminal, or its setup terminal is gone", () => {
+    expect(names("add search", null, [t1, t2]).map(([, n]) => n)).toEqual(["shell 1", "shell 2"]);
+    expect(names("add search", "t0", [t1, t2]).map(([, n]) => n)).toEqual(["shell 1", "shell 2"]);
+    expect(names("add search", "t1", [terminal(ME, "t1", "w1", "exited", { deleted: true }), t2, t3]).map(([, n]) => n)).toEqual(["shell 1", "shell 2"]);
+  });
+
+  it("keeps the name gate in a gate workspace, numbered as before", () => {
+    expect(names("fac/22-1-g1", "t1", [t1, t2]).map(([, n]) => n)).toEqual(["gate 1", "gate 2"]);
+  });
+
+  it("is named setup on its row and where it is located", () => {
+    const machines = fleet([sample(ME, 1), workspace(ME, "w1", "add search", { setup: "t1" }), t1, t2], settings());
+    expect(rows(machines[0].workspaces[0]).map((r) => r.name)).toEqual(["setup", "shell"]);
+    expect(locate(machines, "t1")?.name).toBe("setup");
+  });
+
+  it("says the factory archives this setup with a build workspace, and this shell beside it", () => {
+    const statuses = factoryStatus("p1", { o__r__22__1: ["w1"] });
+    const [setup, shell] = rows(withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac/22-1", { setup: "t1" }), t1, t2], settings()), statuses)[0].workspaces[0]);
+    expect(setup.fullLabel).toBe("Open — Building. The factory archives this workspace, and this setup with it, when the run moves on.");
+    expect(shell.fullLabel).toBe("Open — Building. The factory archives this workspace, and this shell with it, when the run moves on.");
+  });
+
+  it("says the factory archives this gate in a gate workspace, setup or not", () => {
+    const statuses = factoryStatus("p1", { o__r__22__1: ["w2"] });
+    const [gate] = rows(withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac/22-1-g1", { setup: "t1" }), t1], settings()), statuses)[0].workspaces[0]);
+    expect(gate.fullLabel).toBe("Open — Gate. The factory archives this workspace, and this gate with it, when the run moves on.");
+  });
+});
+
 describe("a factory run's stage", () => {
   const run = "o__r__1027__2";
   const records = (): AnyRecord[] => [

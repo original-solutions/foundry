@@ -300,6 +300,12 @@ describe("flow peek workspace", () => {
     expect(within(drawer).getByText("2 sessions · login-fix")).toBeDefined();
   });
 
+  it("shows no live tag over No workspace on this fleet, though the event stream is connected", async () => {
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { workspaces: [], terminals: [], lead: undefined }));
+    expect(within(drawer).getByText("No workspace on this fleet")).toBeDefined();
+    expect(within(drawer).queryByText("live")).toBeNull();
+  });
+
   it("drops live while the event stream is not connected", async () => {
     const { drawer } = await peek(placed(), { connected: false });
     expect(within(drawer).queryByText("live")).toBeNull();
@@ -525,8 +531,10 @@ describe("flow peek footer", () => {
   it("shows Stop with today's confirm for a live run", async () => {
     await peek(runCard({ step: "building" }, "building"));
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Stop #42" })).toBeDefined();
+    const dialog = await screen.findByRole("dialog", { name: "Stop this run" });
+    expect(within(dialog).getByText("Stop run #42? It goes stuck on the holder's next pass.")).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
+    expect(within(dialog).getByRole("button", { name: "Stop the run" })).toBeDefined();
   });
 
   it("shows Stop for a gating run, which is still at its building step", async () => {
@@ -601,6 +609,18 @@ describe("flow peek need you and merge", () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck")]));
     expect(reasonIn(drawer)?.textContent).toBe("gate red three times");
     expect(reasonIn(drawer)?.className).toContain("text-(--flow-err)");
+  });
+
+  it("keeps the reason's line breaks and links each bare web address in it, opening in a new tab", async () => {
+    const said = "the session stopped to wait for a person\nI found two ways to do this.\nSee https://github.com/o/r/issues/42.";
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: said }), [item("run_stuck")]));
+    const reason = reasonIn(drawer) as HTMLElement;
+    expect(reason.textContent).toBe(said);
+    expect(reason.className.split(" ")).toContain("whitespace-pre-line");
+    const link = within(reason).getByRole("link", { name: "https://github.com/o/r/issues/42" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/42");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("shows the card's own buttons under the reason and above Workspace, and Retry on a retryable stuck run posts the retry", async () => {
@@ -678,6 +698,22 @@ describe("flow peek need you and merge", () => {
     const merged = await within(drawer).findByRole("button", { name: "Merged" });
     expect((merged as HTMLButtonElement).disabled).toBe(true);
     expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/merge"]]);
+  });
+
+  describe("while the merge is sent", () => {
+    it("reads Merging… in the peek and is disabled while the post is unanswered, then reads Merged", async () => {
+      let answer: (reply: Response) => void = () => {};
+      fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, new Promise<Response>((resolve) => (answer = resolve)));
+      const { drawer } = await peek(ready());
+      fireEvent.click(within(drawer).getByRole("button", { name: "Merge" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
+      const sending = await within(drawer).findByRole("button", { name: "Merging…" });
+      expect((sending as HTMLButtonElement).disabled).toBe(true);
+      expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+      answer(json(200, { merged: true }));
+      const merged = await within(drawer).findByRole("button", { name: "Merged" });
+      expect((merged as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 
   it("shows a refused merge in err under Merge", async () => {
@@ -792,7 +828,7 @@ describe("flow peek and card share their actions", () => {
       fireEvent.click(within(screen.getByRole("dialog", { name: "Merge PR #7?" })).getByRole("button", { name: "Merge" }));
     };
     merge();
-    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Merging…" }) as HTMLButtonElement).disabled).toBe(true));
     expect((within(other).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(false);
     act(() => answer(json(409, { error: "the gate has not passed on this pull request's head" })));
     await within(drawer).findByRole("alert");
@@ -817,6 +853,53 @@ describe("flow peek and card share their actions", () => {
     await within(drawer).findByRole("alert");
     expect(within(other).queryByRole("alert")).toBeNull();
     expect((within(other).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("flow peek retry sent", () => {
+  const SENT = "Retry sent. The factory takes the issue up on its next pass.";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+  const ok = () => new Response(null, { status: 204 });
+  const stuckItem: AttentionItem = { id: "r1", kind: "run_stuck", project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: gate red", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const stuck = (items: AttentionItem[]): Placed => placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", reason: "Gate failed twice: 2 blockers in the review" }), held: "stuck" }, items, workspaces: [], terminals: [], lead: undefined });
+  const sentLine = (within_: HTMLElement) => within(within_).queryAllByRole("status").find((e) => e.textContent === SENT) ?? null;
+
+  async function both(card: Placed) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { board: screen.getByRole("article"), drawer: screen.getByRole("complementary") };
+  }
+
+  it("shows the sent line in the peek under its buttons once the card's Retry answers", async () => {
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": ok });
+    const { board, drawer } = await both(stuck([stuckItem]));
+    expect(sentLine(drawer)).toBeNull();
+    fireEvent.click(within(board).getByRole("button", { name: "Retry" }));
+    const line = await waitFor(() => {
+      const found = sentLine(drawer);
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(line.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)"]));
+    const actions = drawer.querySelector("[data-actions]") as HTMLElement;
+    expect(actions.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(within(drawer).queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the sent line on the card once the peek's Retry answers", async () => {
+    fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": ok });
+    const { board, drawer } = await both(stuck([stuckItem]));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sentLine(board)).not.toBeNull());
+    expect(sentLine(drawer)).not.toBeNull();
   });
 });
 

@@ -39,11 +39,11 @@ Press **+**, then choose:
 
 ### Rename a session
 
-A session shows its first prompt beside its model until you name it. Double-click the name in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name. It is **shell**, or **gate** in a factory run's gate workspace, numbered when the workspace has more than one, such as **shell 2**.
+A session shows its first prompt beside its model until you name it. Double-click the name in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name. It is **shell**, or **gate** in a factory run's gate workspace, numbered when the workspace has more than one, such as **shell 2**. The terminal that runs a project's setup when its workspace is made is **setup**.
 
 ## Go through what needs you
 
-The **Need you** column of the [Flow board](board.md#the-columns) is the queue, and the **Flow** link in the top bar counts it from every other page. Press `Cmd+J` anywhere to open the next terminal that needs you. Answer it, then press `Cmd+J` again for the one after. After the last, `Cmd+J` goes round to the first. When no other terminal needs you, a line at the bottom right says **Nothing needs you**, or **Nothing else needs you** over a terminal that still does.
+The **Need you** column of the [Flow board](board.md#the-columns) is the queue, and the **Flow** link in the top bar counts it from every other page. Press `Cmd+J` anywhere to open the next terminal that needs you. Answer it, then press `Cmd+J` again for the one after. After the last, `Cmd+J` goes round to the first. When no other terminal needs you, a line at the bottom right says **No terminal needs you**, or **No other terminal needs you** over a terminal that still does. A card with no terminal, such as an alert, is on the Flow board's **Need you** column.
 
 ## Session states
 

@@ -1,4 +1,5 @@
 import { accountsSummary } from "./accounts";
+import { directorDefaults } from "./directorApi";
 import type { FactorySettings, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { offlineCount, type MachineView } from "./fleet";
@@ -6,12 +7,13 @@ import type { AccountRecord, AccountSettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
 import type { Notify } from "./notify";
-import type { Theme } from "./theme";
+import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "director" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 export interface NavInput {
   factory?: FactorySettings;
+  director?: SharedSettings["director"];
   projects: Project[];
   projectFactory: Record<string, ProjectFactory>;
   machines: MachineView[];
@@ -22,7 +24,7 @@ export interface NavInput {
   accounts?: AccountRecord[];
   accountSettings?: AccountSettings;
   notify: Notify;
-  theme: Theme;
+  theme: ThemeChoice;
 }
 
 export interface NavEntry {
@@ -40,6 +42,7 @@ export interface NavGroup {
 
 export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
+  { category: "director", label: "Director" },
   { category: "projects", label: "Projects" },
   { category: "schedules", label: "Schedules" },
   { category: "skills", label: "Skills" },
@@ -93,6 +96,12 @@ function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings
   return fresh > 0 ? `${plural(all.length, "skill")} · ${plural(fresh, "new lesson")}` : plural(all.length, "skill");
 }
 
+export function directorSummary(director: SharedSettings["director"]): string {
+  const { needs_info, stuck_retry, answers_per_issue, paused } = director ?? directorDefaults;
+  const line = `needs info: ${needs_info} · retry: ${stuck_retry} · ${plural(answers_per_issue, "answer")} per issue`;
+  return paused ? `paused · ${line}` : line;
+}
+
 function notifySummary(notify: Notify): string {
   const on = [notify.cards && "cards", notify.desktop && "desktop", notify.away && "catch-up"].filter((s): s is string => s !== false);
   return on.length > 0 ? on.join(" · ") : "all off";
@@ -107,6 +116,7 @@ export function navEntries(input: NavInput): NavGroup[] {
       title: "Fleet",
       entries: [
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
+        { category: "director", label: label("director"), summary: directorSummary(input.director) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
         { category: "skills", label: label("skills"), summary: skillsSummary(input.skills, input.lessons) },

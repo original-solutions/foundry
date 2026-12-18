@@ -15768,6 +15768,117 @@ mod gate_queue {
             assert_eq!(on_builder(&book, &view), None);
         }
     }
+
+    mod director {
+        use super::*;
+
+        #[test]
+        fn a_director_does_not_jump_a_gate_session_queued_before_it() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            let refused = place(&book, b, &one_machine(0), &gate(7), Need::Director).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_director_waiting_for_a_machine_keeps_it_from_a_younger_gate_session() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Director, true, 100);
+            let refused =
+                place(&book, b, &one_machine(0), &gate(7), Need::GateSession).unwrap_err();
+            assert!(
+                refused
+                    .reasons
+                    .contains(&"builder: kept for a waiting gate".to_owned()),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn a_director_waiting_for_a_machine_keeps_none_from_a_younger_local_gate() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            wait(&book, a, &gate(5), Need::Director, true, 100);
+            assert_eq!(
+                place(&book, b, &one_machine(1), &gate(7), Need::Gate),
+                Ok(builder_machine())
+            );
+        }
+
+        #[test]
+        fn a_director_and_a_gate_session_queue_in_the_order_they_came() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            let first = wait(&book, a, &gate(5), Need::GateSession, true, 100);
+            let second = wait(&book, b, &gate(7), Need::Director, true, 50);
+            assert_eq!((first.place, first.of), (1, 1));
+            assert_eq!((second.place, second.of), (2, 2));
+            assert_eq!(order(&book), vec![gate(5), gate(7)]);
+        }
+
+        #[test]
+        fn a_director_waiting_again_keeps_its_place() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let b = begun(&book, other_project());
+            let first = wait(&book, a, &gate(5), Need::Director, true, 100);
+            wait(&book, b, &gate(7), Need::GateSession, true, 200);
+            let again = wait(&book, a, &gate(5), Need::Director, true, 300);
+            assert_eq!(again.since, first.since);
+            assert_eq!((again.place, again.of), (1, 2));
+            let local = wait(&book, a, &gate(5), Need::Gate, true, 400);
+            assert_ne!(local.since, first.since);
+        }
+
+        #[test]
+        fn a_placed_director_is_held_against_later_placements_on_its_machine() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = one_machine(0);
+            assert_eq!(
+                place(&book, a, &view, &gate(5), Need::Director),
+                Ok(builder_machine())
+            );
+            assert_eq!(on_builder(&book, &view), Some(1));
+            assert_eq!(
+                place(&book, a, &view, &gate(7), Need::Arbiter),
+                Ok(builder_machine())
+            );
+            assert_eq!(on_builder(&book, &view), Some(2));
+        }
+
+        #[test]
+        fn a_refused_director_takes_no_machine() {
+            let book = Book::default();
+            let a = begun(&book, project_id());
+            let view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec!["someone-else".into()],
+                        ..Default::default()
+                    },
+                )
+                .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+                .build();
+            assert!(place(&book, a, &view, &gate(5), Need::Director).is_err());
+            assert_eq!(on_builder(&book, &view), None);
+        }
+    }
 }
 
 mod gate_queue_across_projects {

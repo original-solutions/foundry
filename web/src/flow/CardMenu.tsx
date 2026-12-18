@@ -153,7 +153,7 @@ export function StopDialog({ card, open, onOpenChange }: { card: FlowCard; open:
   return (
     <Modal open={open} onOpenChange={onOpenChange} title="Stop this run" description={card.title || `#${card.issue}`}>
       <div className="mt-3">
-        <Stop run={card.run.item.run} issue={card.issue} />
+        <Stop run={card.run.item.run} issue={card.issue} onCancel={() => onOpenChange(false)} />
       </div>
     </Modal>
   );

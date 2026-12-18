@@ -34,7 +34,7 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
       role="tablist"
       aria-label={`Terminals in ${workspace.name}`}
       onKeyDown={(event) => void rove(event, "a[role=tab]", "x")}
-      className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2]` : apart ? ownRow : `${narrowRow} ${inline}`}`}
+      className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2] max-md:min-w-fit` : apart ? ownRow : `${narrowRow} ${inline}`}`}
     >
       {list.map((row) => {
         const current = row.terminal === active;

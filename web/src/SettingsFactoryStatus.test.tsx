@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, ProjectFactory, SharedSettings, UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
@@ -67,8 +67,8 @@ function refusing(owner: string, version: number, refused: ArchiveRefused[]): An
   return { ...record, body: { ...record.body, archive_refused: refused } };
 }
 
-async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: SharedSettings = shared, factory?: Record<string, FactoryStatus>) {
-  await renderApp(<SettingsFactoryStatus state={{ ...emptyState, synced: true, records, settings: given, factory }} machines={fleet(records, given)} overview={answer} />);
+async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: SharedSettings = shared, factory?: Record<string, FactoryStatus>, path = "/") {
+  await renderApp(<SettingsFactoryStatus state={{ ...emptyState, synced: true, records, settings: given, factory }} machines={fleet(records, given)} overview={answer} />, path);
   const region = await screen.findByRole("region", { name: "Status" });
   return region;
 }
@@ -76,6 +76,20 @@ async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: S
 const project = async (region: HTMLElement, name: string) => within(region).findByRole("region", { name });
 
 describe("SettingsFactoryStatus", () => {
+  it("lands on the project a link names, scrolling its status into view and giving it focus", async () => {
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const region = await show(overview({ name: "foundry" }, { name: "demo" }), [], shared, undefined, "/settings/factory#project:p2");
+      const demo = await project(region, "demo");
+      await waitFor(() => expect(document.activeElement).toBe(demo));
+      expect(scrolled.mock.contexts).toEqual([demo]);
+    } finally {
+      Element.prototype.scrollIntoView = scrollIntoView;
+    }
+  });
+
   it("is a read-only region named Status, with a Status heading", async () => {
     const region = await show(overview({ name: "foundry" }));
     expect(within(region).getByRole("heading", { name: "Status" })).toBeDefined();

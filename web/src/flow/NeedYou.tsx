@@ -1,8 +1,11 @@
-import { type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { type Mutation, type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, retryable, retryItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { issueNumber } from "../factory";
+import { projectSpot } from "../landing";
+import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { flowAttentionKey } from "./attention";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
@@ -90,11 +93,10 @@ export function needOf(card: Placed): Need | undefined {
   }
   const lead = leadSession(card);
   const needing = lead && NEEDING[lead.row.state];
-  if (lead && needing) {
-    const said = lead.row.state === "waiting_for_you" && lead.view?.said ? firstParagraph(lead.view.said) : "";
-    return { reason: said || needing.label, tone: needing.tone };
-  }
+  const said = lead?.row.state === "waiting_for_you" && lead.view?.said ? firstParagraph(lead.view.said) : "";
+  if (needing && said) return { reason: said, tone: needing.tone };
   if (card.run?.held !== undefined) return { reason: card.run.item.reason, tone: card.run.held === "stuck" ? "err" : "warn" };
+  if (needing) return { reason: needing.label, tone: needing.tone };
   return undefined;
 }
 
@@ -106,10 +108,16 @@ export function needTitle(card: Placed): string {
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
 
 export function AlertHead({ item, projectChip }: { item: AttentionItem; projectChip: ReactNode }) {
+  const issue = issueNumber(item.issue_url);
   return (
     <div className="flex items-center gap-1.5 leading-[normal]">
       {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name)}</span>}
       <span className="font-flow-mono text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
+      {issue !== undefined && item.issue_url && (
+        <a href={item.issue_url} target="_blank" rel="noreferrer" className="font-flow-mono text-[11px] text-(--flow-muted) hover:underline">
+          #{issue}
+        </a>
+      )}
     </div>
   );
 }
@@ -121,7 +129,11 @@ const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspa
 
 const holders = new WeakMap<QueryClient, Map<string, number>>();
 
-export function useForgetRefused(mutationKey: string[]) {
+type Forget = (m: Mutation<unknown, Error, unknown>) => boolean;
+
+const refused: Forget = (m) => m.state.status === "error";
+
+export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
   const client = useQueryClient();
   const id = JSON.stringify(mutationKey);
   useEffect(() => {
@@ -136,16 +148,23 @@ export function useForgetRefused(mutationKey: string[]) {
       }
       held.delete(id);
       const cache = client.getMutationCache();
-      for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+      for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: forget })) cache.remove(m);
     };
-  }, [client, id]);
+  }, [client, id, forget]);
 }
 
-function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<void>) {
+const RETRY = "retry";
+
+const sentRetry: Forget = (m) => m.options.meta?.does === RETRY && m.state.status === "success";
+
+const refusedOrSent: Forget = (m) => refused(m) || sentRetry(m);
+
+function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<void>, does?: typeof RETRY) {
   const client = useQueryClient();
   return useMutation({
     mutationKey,
     mutationFn: run,
+    meta: does && { does },
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: flowAttentionKey });
     },
@@ -156,7 +175,7 @@ type Act =
   | { key: string; does: "open"; terminal: string }
   | { key: string; does: "retry" | "close" | "dismiss"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
-  | { key: string; does: "goes"; goes: Goes; machine: string };
+  | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
 interface Offered {
   act: Act;
@@ -173,7 +192,7 @@ function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
   if (terminal) acts.push({ act: { key: "open", does: "open", terminal }, primary: !otherPrimary });
   if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
   if (workspace) acts.push({ act: { key: "changes", does: "changes", workspace: workspace.workspace.id }, primary: row?.changes === "primary" });
-  if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine }, primary: true });
+  if (item && row?.goes) acts.push({ act: { key: `goes ${row.goes} ${item.machine}`, does: "goes", goes: row.goes, machine: item.machine, project: item.project }, primary: true });
   if (item && closable(item)) acts.push({ act: { key: `close ${item.id}`, does: "close", item }, primary: false });
   if (item && dismissable(item)) acts.push({ act: { key: `dismiss ${item.id}`, does: "dismiss", item }, primary: false });
   return acts;
@@ -185,28 +204,28 @@ function cardActs(card: Placed): Offered[] {
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
-function GoesLink({ goes, machine, className, primary }: { goes: Goes; machine: string; className: string; primary: boolean }) {
+function GoesLink({ goes, machine, project, className, primary, onClick }: { goes: Goes; machine: string; project: string | null; className: string; primary: boolean; onClick: () => void }) {
   const mark = primary || undefined;
   if (goes === "factory")
     return (
-      <Link to="/settings/$category" params={{ category: "factory" }} className={className} data-primary={mark}>
+      <Link to="/settings/$category" params={{ category: "factory" }} hash={project === null ? undefined : projectSpot(project)} onClick={onClick} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   if (goes === "machine")
     return (
-      <Link to="/settings/machines/$machine" params={{ machine }} className={className} data-primary={mark}>
+      <Link to="/settings/machines/$machine" params={{ machine }} onClick={onClick} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   if (goes === "fleet")
     return (
-      <Link to="/settings" className={className} data-primary={mark}>
+      <Link to="/settings" onClick={onClick} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );
   return (
-    <Link to="/machines" className={className} data-primary={mark}>
+    <Link to="/machines" onClick={onClick} className={className} data-primary={mark}>
       Open Machines
     </Link>
   );
@@ -214,16 +233,29 @@ function GoesLink({ goes, machine, className, primary }: { goes: Goes; machine: 
 
 export function NeedActions({ card }: { card: Placed }) {
   const { openChanges } = useShell();
+  const client = useQueryClient();
   const mutationKey = ["flow-need", card.key];
   const settling = useSettle(mutationKey, settle);
-  const retrying = useSettle(mutationKey, (item) => retryItem(item.id));
-  useForgetRefused(mutationKey);
-  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
-  const last = states.at(-1);
-  const busy = states.some((s) => s.status === "pending");
+  const retrying = useSettle(mutationKey, (item) => retryItem(item.id), RETRY);
+  useForgetRefused(mutationKey, refusedOrSent);
+  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
+  const last = rows.at(-1)?.state;
+  const busy = rows.some((r) => r.state.status === "pending");
   const acts = cardActs(card);
   const failed = last?.status === "error" ? last.error : null;
-  if (acts.length === 0) return null;
+  const sent = rows.at(-1)?.retry === true && last?.status === "success";
+  const forgetSent = () => {
+    const cache = client.getMutationCache();
+    for (const m of cache.findAll({ mutationKey, exact: true, predicate: sentRetry })) cache.remove(m);
+  };
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const button = pressed.current;
+    if (busy || !button) return;
+    pressed.current = null;
+    if (button.isConnected && lostFocus()) button.focus();
+  }, [busy, last]);
+  if (acts.length === 0 && !sent) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
@@ -232,28 +264,39 @@ export function NeedActions({ card }: { card: Placed }) {
           switch (act.does) {
             case "open":
               return (
-                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} className={className} data-primary={primary || undefined}>
+                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} onClick={forgetSent} className={className} data-primary={primary || undefined}>
                   Open
                 </Link>
               );
             case "retry":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => retrying.mutate(act.item)} className={className} data-primary={primary || undefined}>
+                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+                    pressed.current = event.currentTarget;
+                    forgetSent();
+                    retrying.mutate(act.item);
+                  }} className={className} data-primary={primary || undefined}>
                   Retry
                 </button>
               );
             case "changes":
               return (
-                <button key={act.key} type="button" onClick={() => openChanges(act.workspace)} className={className} data-primary={primary || undefined}>
+                <button key={act.key} type="button" onClick={() => {
+                    forgetSent();
+                    openChanges(act.workspace);
+                  }} className={className} data-primary={primary || undefined}>
                   Changes
                 </button>
               );
             case "goes":
-              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} className={className} primary={primary} />;
+              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
             case "close":
             case "dismiss":
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={() => settling.mutate(act.item)} className={className} data-primary={primary || undefined}>
+                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+                    pressed.current = event.currentTarget;
+                    forgetSent();
+                    settling.mutate(act.item);
+                  }} className={className} data-primary={primary || undefined}>
                   {act.does === "close" ? "Close terminal" : "Dismiss"}
                 </button>
               );
@@ -263,6 +306,11 @@ export function NeedActions({ card }: { card: Placed }) {
       {failed && (
         <p role="alert" className={`text-xs ${TONE.err}`}>
           {failed.message}
+        </p>
+      )}
+      {sent && (
+        <p role="status" className="text-xs text-(--flow-muted)">
+          Retry sent. The factory takes the issue up on its next pass.
         </p>
       )}
     </div>

@@ -239,6 +239,7 @@ export interface WorkspaceView {
   projectId: string;
   sessions: SessionView[];
   shells: ShellView[];
+  setup?: string | null;
   ended?: EndedSession;
   factory?: FactoryRun;
   statusUnknown?: true;
@@ -335,7 +336,7 @@ export function fleet(
   const opened = new Map<string, number>();
   const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
-  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string }[]>();
+  const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
   for (const r of records) {
     switch (r.kind) {
@@ -375,6 +376,7 @@ export function fleet(
             base: r.body.base,
             project: projectNames.get(r.body.project) ?? r.body.project,
             projectId: r.body.project,
+            setup: r.body.setup ?? null,
           });
         }
         break;
@@ -447,7 +449,7 @@ export function fleet(
       const mine = byOpening(sessionsByWorkspace.get(w.id) ?? [], (s) => s.terminal);
       const sessionNames = numbered(mine.map((s) => s.model));
       const shells = byOpening(shellsOf.get(w.id) ?? [], (t) => t.id);
-      const shellNames = numbered(shells.map(() => shellWord(w.name)));
+      const shellNames = numbered(shells.map((t) => shellWord(w, t.id)));
       return {
         ...w,
         sessions: mine.map((s, i) => ({
@@ -510,7 +512,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
   };
 }
 
-const shellWord = (workspace: string): string => (gateWorkspace(workspace) ? "gate" : "shell");
+const shellWord = (workspace: Pick<WorkspaceView, "name" | "setup">, terminal: string): string => (gateWorkspace(workspace.name) ? "gate" : terminal === workspace.setup ? "setup" : "shell");
 
 export const gateUnsaid = (run: FactoryRun): boolean => atBuildingStep(run) && !run.gating && run.prUrl === undefined;
 
@@ -647,7 +649,7 @@ export function rows(workspace: WorkspaceView): Row[] {
     }),
     ...workspace.shells.map((t) => {
       const glyph = terminalGlyph(t.state, t.exitCode);
-      return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, `The factory archives this workspace, and this ${shellWord(workspace.name)} with it, when the run moves on.`), glyph };
+      return { terminal: t.id, name: t.name, ...told(terminalLabel(t.state, t.exitCode), glyph, `The factory archives this workspace, and this ${shellWord(workspace, t.id)} with it, when the run moves on.`), glyph };
     }),
   ];
   rowsCache.set(workspace, built);
