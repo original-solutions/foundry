@@ -1582,6 +1582,38 @@ describe("flow board on a phone", () => {
     expect(cards("Up next")).toHaveLength(0);
   });
 
+  describe("a stage whose column could not be read", () => {
+    it("marks Up next with ! and scrolls to its notice when the factory could not be read", async () => {
+      phone();
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      await showFlow(fleet({ factory: busy }), () => json(500, { error: "down" }));
+      await screen.findByText("Could not read the factory");
+      const button = within(stages()).getByRole("button", { name: "Up next, could not read" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.children[0].textContent).toBe("!");
+      expect(button.children[0].className).toContain("text-(--flow-err)");
+      expect(button.children[1].className).toContain("text-(--flow-muted)");
+      fireEvent.click(button);
+      expect(scrolled.mock.contexts).toEqual([column("Up next")]);
+    });
+
+    it("marks Need you with ! and scrolls to its notice when what needs you could not be read", async () => {
+      phone();
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      await showFlow(fleet({ factory: busy }), undefined, {}, { "/api/attention": () => json(500, { error: "down" }) });
+      await screen.findByText("Could not read what needs you");
+      const button = within(stages()).getByRole("button", { name: "Need you, could not read" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.children[0].textContent).toBe("!");
+      expect(button.children[0].className).toContain("text-(--flow-err)");
+      expect(button.children[1].className).toContain("text-(--flow-muted)");
+      fireEvent.click(button);
+      expect(scrolled.mock.contexts).toEqual([column("Need you")]);
+    });
+  });
+
   it("keeps Need you when it says it could not read what needs you", async () => {
     phone();
     await showFlow(fleet({ factory: busy }), undefined, {}, { "/api/attention": () => json(500, { error: "down" }) });
