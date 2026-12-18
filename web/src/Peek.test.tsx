@@ -76,7 +76,6 @@ afterEach(() => {
 
 const toLogin = (input: HTMLElement) => {
   fireEvent.keyDown(input, { key: "ArrowDown" });
-  fireEvent.keyDown(input, { key: "ArrowDown" });
 };
 
 async function open(fleetNow: MachineView[] = machines) {
@@ -144,7 +143,7 @@ describe("the jump palette's preview", () => {
     toLogin(input);
     await within(dialog).findByText("1 command · 1 edit");
     urls.length = 0;
-    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
     const peek = within(dialog).getByRole("region", { name: "Preview of tidy docs / opus" });
     expect(within(peek).getByText("Working")).toBeDefined();
     expect(within(peek).getByText("README.md")).toBeDefined();
@@ -191,7 +190,7 @@ describe("the jump palette's preview", () => {
     it("reads a session's trail once when the highlight comes back to it after its state changed", async () => {
       const { input, change } = await shown();
       const before = trailReads();
-      fireEvent.keyDown(input, { key: "ArrowUp" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
       await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
       change();
       fireEvent.keyDown(input, { key: "ArrowUp" });
@@ -244,9 +243,9 @@ describe("the jump palette's preview", () => {
       const input = within(dialog).getByRole("combobox");
       toLogin(input);
       await waitFor(() => expect(trailReads()).toBe(1));
-      fireEvent.keyDown(input, { key: "ArrowUp" });
-      await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
       fireEvent.keyDown(input, { key: "ArrowDown" });
+      await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
+      fireEvent.keyDown(input, { key: "ArrowUp" });
       await rest();
       act(() => {
         focusManager.setFocused(false);

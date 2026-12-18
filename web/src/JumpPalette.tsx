@@ -7,7 +7,7 @@ import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, standingHeading, type Command, type Destination } from "./jump";
+import { destinations, foundRows, newWorkspace, numberQuery, pieces, search, settingRows, standingHeading, under, type Command, type Destination } from "./jump";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
@@ -409,99 +409,116 @@ function Panel({
             </ul>
           ) : (
             <ul id="jump-list" ref={list} role="listbox" aria-label="Sessions, shells, views and actions" className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {shown.map((d, i) => (
-                <Fragment key={d.key}>
-                  {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
-                    <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
-                      {section(d)}
-                      {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{runLength(shown, i)}</span>}
-                    </li>
-                  )}
-                  <li
-                    id={optionId(d.key)}
-                    role="option"
-                    aria-selected={i === at}
-                    onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
-                    onClick={(event) => go(d, event.shiftKey)}
-                    className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
-                  >
-                    {d.kind === "terminal" ? (
-                      <span className="flex w-4 justify-center">
-                        <StateGlyph glyph={d.glyph} />
-                      </span>
-                    ) : d.kind === "command" ? (
-                      <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
-                    ) : d.kind === "setting" ? (
-                      <SettingsIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "card" || d.kind === "found" ? (
-                      <HashIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "settled" ? (
-                      <ClockIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "archive" ? (
-                      <span className="flex w-4 justify-center text-neutral-500">
-                        <Icon d={ARCHIVE_ICON} />
-                      </span>
-                    ) : (
-                      <PlusIcon className="size-4 shrink-0 text-neutral-500" />
+              {shown.map((d, i) => {
+                const child = under(shown, i);
+                return (
+                  <Fragment key={d.key}>
+                    {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
+                      <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
+                        {section(d)}
+                        {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{d.kind === "terminal" ? pieces(shown, i) : runLength(shown, i)}</span>}
+                      </li>
                     )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">
-                        {d.kind === "terminal" && d.work ? (
-                          <>
-                            <span className="font-flow-mono text-neutral-400">#{d.work.issue}</span> {d.work.title}
-                          </>
-                        ) : (
-                          d.title
-                        )}
-                      </span>
-                      {d.kind === "terminal" && (d.work || d.subtitle) && (
-                        <span className="block truncate text-xs text-neutral-500">
-                          {d.work && <span className="font-flow-mono">{d.path}</span>}
-                          {d.work && d.subtitle && " · "}
-                          {d.subtitle}
+                    <li
+                      id={optionId(d.key)}
+                      role="option"
+                      aria-selected={i === at}
+                      onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
+                      onClick={(event) => go(d, event.shiftKey)}
+                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
+                    >
+                      {d.kind === "terminal" ? (
+                        <span className="flex w-4 justify-center">
+                          <StateGlyph glyph={d.glyph} />
+                        </span>
+                      ) : d.kind === "command" ? (
+                        <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
+                      ) : d.kind === "setting" ? (
+                        <SettingsIcon className="size-4 shrink-0 text-neutral-500" />
+                      ) : d.kind === "card" || d.kind === "found" ? (
+                        <HashIcon className="size-4 shrink-0 text-neutral-500" />
+                      ) : d.kind === "settled" ? (
+                        <ClockIcon className="size-4 shrink-0 text-neutral-500" />
+                      ) : d.kind === "archive" ? (
+                        <span className="flex w-4 justify-center text-neutral-500">
+                          <Icon d={ARCHIVE_ICON} />
+                        </span>
+                      ) : (
+                        <PlusIcon className="size-4 shrink-0 text-neutral-500" />
+                      )}
+                      {child ? (
+                        <span className="min-w-0 flex-1 truncate">
+                          {d.kind === "terminal" && child === d.name && (
+                            <>
+                              <span className="sr-only">{`${d.place} /`}</span>{" "}
+                            </>
+                          )}
+                          <span data-under className={d.kind === "terminal" && d.work ? "font-flow-mono text-xs" : ""}>
+                            {child}
+                          </span>
+                          {d.kind === "terminal" && d.subtitle && <span className="text-xs text-neutral-500">{` · ${d.subtitle}`}</span>}
+                        </span>
+                      ) : (
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">
+                            {d.kind === "terminal" && d.work ? (
+                              <>
+                                <span className="font-flow-mono text-neutral-400">#{d.work.issue}</span> {d.work.title}
+                              </>
+                            ) : (
+                              d.title
+                            )}
+                          </span>
+                          {d.kind === "terminal" && (d.work || d.subtitle) && (
+                            <span className="block truncate text-xs text-neutral-500">
+                              {d.work && <span className="font-flow-mono">{d.path}</span>}
+                              {d.work && d.subtitle && " · "}
+                              {d.subtitle}
+                            </span>
+                          )}
+                          {d.kind === "settled" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                          {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
+                          {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                          {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
                         </span>
                       )}
-                      {d.kind === "settled" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                      {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
-                      {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                      {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
-                    </span>
-                    {d.kind === "terminal" && (
-                      <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
-                    )}
-                    {d.kind === "setting" && d.setting.value !== undefined && (
-                      <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
-                        {d.setting.value}
-                      </span>
-                    )}
-                    {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
-                    {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs tabular-nums text-neutral-400">{d.ago}</span>}
-                    {d.kind === "command" && d.command.hint && (
-                      <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
-                    )}
-                    {d.kind === "command" && d.command.keys && (
-                      <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
-                    )}
-                    {many && <span className="hidden max-w-32 shrink-0 truncate text-xs text-neutral-500 sm:inline">{d.machine}</span>}
-                    {actable && d.kind === "terminal" && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={`Actions for ${d.path}`}
-                        title="What can be done with it (Tab)"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          act(d.terminal, i);
-                        }}
-                        className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
-                      >
-                        <DotsIcon />
-                      </button>
-                    )}
-                  </li>
-                </Fragment>
-              ))}
+                      {d.kind === "terminal" && (
+                        <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
+                      )}
+                      {d.kind === "setting" && d.setting.value !== undefined && (
+                        <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
+                          {d.setting.value}
+                        </span>
+                      )}
+                      {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
+                      {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs tabular-nums text-neutral-400">{d.ago}</span>}
+                      {d.kind === "command" && d.command.hint && (
+                        <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
+                      )}
+                      {d.kind === "command" && d.command.keys && (
+                        <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
+                      )}
+                      {many && <span className={`hidden max-w-32 shrink-0 truncate text-xs text-neutral-500 sm:inline ${child ? "invisible" : ""}`}>{d.machine}</span>}
+                      {actable && d.kind === "terminal" && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Actions for ${d.path}`}
+                          title="What can be done with it (Tab)"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            act(d.terminal, i);
+                          }}
+                          className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
+                        >
+                          <DotsIcon />
+                        </button>
+                      )}
+                    </li>
+                  </Fragment>
+                );
+              })}
             </ul>
           )}
           {acts && acts.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}

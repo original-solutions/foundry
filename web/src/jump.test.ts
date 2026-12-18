@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, search, settingRows, type Command, type Destination } from "./jump";
+import { destinations, foundRows, joined, newWorkspace, pieces, search, settingRows, under, type Command, type Destination } from "./jump";
 import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -72,7 +72,7 @@ describe("destinations", () => {
     expect(live).toEqual([
       ["asking one / opus", "need"],
       ["busy one / shell", "need"],
-      ["busy one / opus", "busy"],
+      ["busy one / opus", "need"],
       ["quiet one / opus", "rest"],
       ["quiet one / shell", "rest"],
       ["far one / opus", "away"],
@@ -116,6 +116,56 @@ describe("search", () => {
   });
 });
 
+describe("a piece of work's terminals in the palette", () => {
+  const records = [
+    sample(ME, 1),
+    workspace(ME, "w1", "fac/1759-1"),
+    terminal(ME, "t1", "w1"),
+    session(ME, "s1", "w1", "t1", "idle"),
+    terminal(ME, "t2", "w1", "running", { version: 2 }),
+    workspace(ME, "w2", "fac/1759-1-g1"),
+    terminal(ME, "t3", "w2", "running"),
+    workspace(ME, "w3", "fix login"),
+    terminal(ME, "t4", "w3", "running"),
+    session(ME, "s4", "w3", "t4", "idle"),
+    terminal(ME, "t5", "w3", "exited", { exit_code: 1 }),
+    workspace(ME, "w4", "tidy readme"),
+    terminal(ME, "t6", "w4", "running"),
+    session(ME, "s6", "w4", "t6", "working"),
+  ];
+  const listed = () => {
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w1"] });
+    return destinations(withFactory(fleet(records, settings()), statuses)).flatMap((d) => (d.kind === "terminal" ? [d] : []));
+  };
+
+  it("keeps a workspace's terminals together under the most urgent of them, its sessions first", () => {
+    expect(listed().map((d) => [d.path, d.standing])).toEqual([
+      ["fix login / shell", "need"],
+      ["fix login / opus", "need"],
+      ["tidy readme / opus", "busy"],
+      ["fac/1759-1 / opus", "rest"],
+      ["fac/1759-1 / shell", "rest"],
+      ["fac/1759-1-g1 / gate", "rest"],
+    ]);
+  });
+
+  it("puts a factory run's gate workspace with the run's own workspace, as one piece of work", () => {
+    const groups = listed().map((d) => d.group);
+    expect(groups[3]).toBe(groups[4]);
+    expect(groups[5]).toBe(groups[3]);
+    expect(new Set(groups).size).toBe(3);
+  });
+
+  it("tells which rows go under the row before them and counts each piece of work once", () => {
+    const shown = listed();
+    expect(shown.map((_, i) => joined(shown, i))).toEqual([false, true, false, false, true, true]);
+    expect(shown.map((_, i) => under(shown, i))).toEqual([undefined, "opus", undefined, undefined, "shell", "fac/1759-1-g1 / gate"]);
+    expect(pieces(shown, 3)).toBe(1);
+    expect(pieces(shown, 0)).toBe(1);
+    expect(pieces(shown.slice(1), 0)).toBe(1);
+  });
+});
+
 describe("a factory run's terminals in the palette", () => {
   const records = [
     sample(ME, 1),
@@ -136,8 +186,8 @@ describe("a factory run's terminals in the palette", () => {
   it("names each by the run's issue and title, with its workspace and name as its path", () => {
     expect(run().flatMap((d) => (d.kind === "terminal" ? [[d.title, d.path, d.work?.issue]] : []))).toEqual([
       ["#1759 fix: the cart total drops the discount", "fac/1759-1 / opus", 1759],
-      ["fix login / opus", "fix login / opus", undefined],
       ["#1759 fix: the cart total drops the discount", "fac/1759-1 / shell", 1759],
+      ["fix login / opus", "fix login / opus", undefined],
     ]);
   });
 

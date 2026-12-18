@@ -184,11 +184,22 @@ describe("live terminals by what they need", () => {
 
   const heads = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent);
 
-  it("heads them Needs you, Working and Idle with how many each holds, and picks the first that needs you", async () => {
+  it("heads them Needs you, Working and Idle with how many pieces of work each holds, and picks the first that needs you", async () => {
     daemon();
     const { dialog, input } = await show(undefined, mixed);
-    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle2", "New shell"]);
+    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle1", "New shell"]);
     expect(input.getAttribute("aria-activedescendant")).toBe("jump-t3");
+  });
+
+  it("lists a workspace's other terminals under its first, each by its own name and still an option named by its whole path", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    const options = listed(dialog).getAllByRole("option");
+    expect(options.slice(0, 2).map((o) => o.id)).toEqual(["jump-t3", "jump-t4"]);
+    const shell = listed(dialog).getByRole("option", { name: /^asking one \/ shell/ });
+    expect(shell.querySelector("[data-under]")?.textContent).toBe("shell");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t4");
   });
 
   it("keeps the heads once something is typed and counts only what matches", async () => {

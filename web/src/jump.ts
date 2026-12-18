@@ -20,7 +20,7 @@ export interface Command {
 }
 
 export type Destination =
-  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
+  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
   | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
@@ -44,9 +44,42 @@ function standingOf(glyph: Glyph, run: FactoryRun | undefined): Standing {
   return busy.includes(glyph) ? "busy" : "rest";
 }
 
-function byStanding(open: Destination[]): Destination[] {
-  const rank = (d: Destination) => (d.kind === "terminal" ? STANDINGS.indexOf(d.standing) * urgency.length + (d.standing === "need" ? urgency.indexOf(d.glyph) : 0) : 0);
-  return [...open].sort((a, b) => rank(a) - rank(b));
+type Live = Extract<Destination, { kind: "terminal" }>;
+
+function byWork(open: Live[]): Live[] {
+  const rank = (d: Live) => STANDINGS.indexOf(d.standing) * urgency.length + (d.standing === "need" ? urgency.indexOf(d.glyph) : 0);
+  const works = new Map<string, Live[]>();
+  for (const d of open) works.set(d.group, [...(works.get(d.group) ?? []), d]);
+  const led = [...works.values()].map((members) => [...members].sort((a, b) => rank(a) - rank(b)));
+  led.sort((a, b) => rank(a[0]) - rank(b[0]));
+  return led.flatMap((members) => members.map((d) => ({ ...d, standing: members[0].standing })));
+}
+
+export function joined(shown: Destination[], at: number): boolean {
+  const d = shown[at];
+  const before = shown[at - 1];
+  return d?.kind === "terminal" && before?.kind === "terminal" && before.group === d.group;
+}
+
+export function under(shown: Destination[], at: number): string | undefined {
+  const d = shown[at];
+  if (d?.kind !== "terminal" || !joined(shown, at)) return undefined;
+  let lead = at;
+  while (joined(shown, lead)) lead--;
+  const first = shown[lead];
+  return first.kind === "terminal" && first.place === d.place ? d.name : d.path;
+}
+
+export function pieces(shown: Destination[], from: number): number {
+  const head = shown[from];
+  if (head?.kind !== "terminal") return 0;
+  let count = 1;
+  for (let i = from + 1; i < shown.length; i++) {
+    const d = shown[i];
+    if (d.kind !== "terminal" || d.standing !== head.standing) break;
+    if (!joined(shown, i)) count++;
+  }
+  return count;
 }
 
 export interface Work {
@@ -116,7 +149,7 @@ function settledOf(machine: MachineView, now: number): Destination[] {
 }
 
 export function destinations(machines: MachineView[], commands: Command[] = [], flow?: FlowCards, now = Date.now()): Destination[] {
-  const open: Destination[] = [];
+  const open: Live[] = [];
   const shells: Destination[] = [];
   const archives: Destination[] = [];
   const settled = machines.flatMap((machine) => settledOf(machine, now));
@@ -125,9 +158,10 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
       const where = `${w.name} ${w.project} ${branchOf(w)} ${machine.name}`;
       const numbers = numbersOf(w);
       const work = workOf(w.factory);
+      const group = w.factory ? `run:${w.projectId}/${w.factory.run}` : `workspace:${w.id}`;
       for (const r of rows(w)) {
         const path = `${w.name} / ${r.name}`;
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers} ${work?.title ?? ""}` });
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers} ${work?.title ?? ""}` });
       }
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
@@ -135,7 +169,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
-  return [...byStanding(open), ...settled, ...done, ...shells, ...archives, ...(flow ? cardsOf(flow) : [])];
+  return [...byWork(open), ...settled, ...done, ...shells, ...archives, ...(flow ? cardsOf(flow) : [])];
 }
 
 export function settingRows(settings: Setting[]): Destination[] {
