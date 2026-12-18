@@ -143,6 +143,7 @@ pub struct Watched {
     pub host: Option<ProjectHost>,
     pub host_login: Option<String>,
     pub arbiter: String,
+    pub director: String,
 }
 
 impl Watched {
@@ -215,6 +216,9 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
         let arbiter = factory
             .map(|factory| factory.arbiter.clone())
             .unwrap_or_default();
+        let director = factory
+            .map(|factory| factory.director.clone())
+            .unwrap_or_default();
         let fleet_on = factory_on && !logins.is_empty();
         let host_on = settings
             .project_host
@@ -255,6 +259,7 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
                 .map(|host| host.login.clone())
                 .filter(|login| crate::secrets::is_login(login)),
             arbiter,
+            director,
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1295,6 +1300,7 @@ fn one_pass<H: Host>(
     };
     let world = pass::World {
         arbiter: &watched.arbiter,
+        director: &watched.director,
         credential,
         project: &project,
         lease: &lease_state,
@@ -1439,6 +1445,7 @@ fn not_begun<H: Host>(
     };
     let world = pass::World {
         arbiter: &watched.arbiter,
+        director: &watched.director,
         credential,
         project: &project,
         lease: &lease_state,
@@ -1960,6 +1967,7 @@ mod tests {
                 host: None,
                 host_login: None,
                 arbiter: String::new(),
+                director: String::new(),
             }]
         );
     }
@@ -2014,6 +2022,7 @@ mod tests {
                     host: Some(vims_host("tom")),
                     host_login: Some("tom".into()),
                     arbiter: String::new(),
+                    director: String::new(),
                 }]
             );
         }
@@ -2041,6 +2050,7 @@ mod tests {
                 host: None,
                 host_login: Some("tom".into()),
                 arbiter: String::new(),
+                director: String::new(),
             }]
         );
     }
@@ -2072,6 +2082,7 @@ mod tests {
             host: Some(vims_host("tom")),
             host_login: Some("tom".into()),
             arbiter: String::new(),
+            director: String::new(),
         };
         let host = fake_host();
         assert_eq!(
@@ -2304,6 +2315,47 @@ mod tests {
         #[test]
         fn a_changed_arbiter_login_is_a_changed_project_the_service_restarts() {
             assert_ne!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
+        }
+    }
+
+    mod the_director_login {
+        use super::*;
+
+        fn one(director: &str) -> SharedSettings {
+            let mut settings = SharedSettings::default();
+            settings.projects.push(Project {
+                id: project(1),
+                name: "p1".into(),
+                repo: "https://github.com/o/one".into(),
+            });
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["bot".into()],
+                    arbiter: "foundry-arbiter".into(),
+                    director: director.into(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_watched_project_carries_the_director_login_its_setting_names() {
+            assert_eq!(
+                watched(&one("foundry-director"))[0].director,
+                "foundry-director"
+            );
+            assert_eq!(watched(&one(""))[0].director, "");
+        }
+
+        #[test]
+        fn a_changed_director_login_is_a_changed_project_the_service_restarts() {
+            assert_ne!(
+                watched(&one("foundry-director")),
+                watched(&one("other-director"))
+            );
         }
     }
 
@@ -3356,6 +3408,7 @@ mod tests {
             host: None,
             host_login: None,
             arbiter: String::new(),
+            director: String::new(),
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -3478,6 +3531,7 @@ mod tests {
                 host: None,
                 host_login: None,
                 arbiter: String::new(),
+                director: String::new(),
             }]
         );
         // A project that is off does not make its repo shared.
@@ -7719,6 +7773,7 @@ mod tests {
                 host: None,
                 host_login: None,
                 arbiter: String::new(),
+                director: String::new(),
             };
             tokio::task::spawn_blocking(move || {
                 let (tracker, _) = host
@@ -7741,6 +7796,7 @@ mod tests {
                 host: None,
                 host_login: None,
                 arbiter: arbiter.into(),
+                director: String::new(),
             }
         }
 

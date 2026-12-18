@@ -64,7 +64,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, };
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 

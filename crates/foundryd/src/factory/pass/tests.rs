@@ -447,6 +447,7 @@ impl Rig {
         });
         let world = World {
             arbiter: &arbiter,
+            director: "",
             credential: self.credential.clone(),
             project: &self.project,
             lease: &self.lease,
@@ -3852,6 +3853,7 @@ mod a_comment_made_while_the_gate_waits {
     fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -6618,6 +6620,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         let tracker = Reviewed(rig.hub.clone());
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -7210,6 +7213,7 @@ mod the_book_and_the_lease {
         };
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10695,6 +10699,7 @@ mod feedback_and_the_fleets_slots {
         });
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -10747,6 +10752,7 @@ mod feedback_and_the_fleets_slots {
         });
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -11122,6 +11128,7 @@ mod the_book_follows_the_ledger {
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
         let world = World {
             arbiter: "",
+            director: "",
             credential: None,
             project: &rig.project,
             lease: &rig.lease,
@@ -11774,6 +11781,7 @@ mod one_machine_s_session_limit_across_projects {
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         let world = World {
             arbiter: "",
+            director: "",
             project: &rig.project,
             lease: &rig.lease,
             guard: rig.guard.as_ref(),
