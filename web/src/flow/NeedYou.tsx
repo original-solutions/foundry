@@ -72,21 +72,21 @@ const leadSession = (card: Placed) => {
   return lead && { row: lead, view: sessionsOf(card).find((s) => s.id === lead.session) };
 };
 
-function itemReason(card: Placed, item: AttentionItem): string {
+function itemReason(card: Placed, item: AttentionItem): string | undefined {
   if (item.kind === "session_waiting") {
     const said = (sessionsOf(card).find((s) => item.terminal !== null && s.terminal === item.terminal) ?? leadSession(card)?.view)?.said;
     return said && firstParagraph(said) ? firstParagraph(said) : item.what;
   }
   if ((item.kind === "run_stuck" || item.kind === "run_needs_info") && card.run?.held !== undefined) return card.run.item.reason;
   if (item.title === undefined) return splitWhat(item.what).detail;
-  return item.detail ?? (card.kind === "alert" ? "" : item.what);
+  return item.detail ?? (card.kind === "alert" ? undefined : item.what);
 }
 
 export function needOf(card: Placed): Need | undefined {
   const item = card.items[0];
   if (item) {
     const reason = itemReason(card, item);
-    return reason || card.kind !== "alert" ? { reason, tone: rowOf(item.kind).tone } : undefined;
+    return reason === undefined ? undefined : { reason, tone: rowOf(item.kind).tone };
   }
   const lead = leadSession(card);
   const needing = lead && NEEDING[lead.row.state];
