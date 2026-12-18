@@ -54,7 +54,7 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
   }, [saved]);
   const send: Send = (build) => {
     const run = queue.current.then(async () => {
-      const answer = await saveDirector(build(latest.current));
+      const answer = await saveDirector(build(latest.current), latest.current);
       latest.current = answer;
       setAnswered({ seq, settings: answer });
       return answer;

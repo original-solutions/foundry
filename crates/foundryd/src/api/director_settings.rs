@@ -34,13 +34,31 @@ pub(crate) struct DirectorSaved {
 
 async fn save(
     State(held): State<Arc<Held>>,
-    Body(sent): Body<Map<String, Value>>,
+    Body(mut sent): Body<Map<String, Value>>,
 ) -> Result<Response, ApiError> {
     let kept = on_store(&held.store, |store| store.settings())
         .await?
         .director;
     let mut words = Map::from(kept.clone());
-    for (name, value) in values(&words, &sent)? {
+    let loaded = match sent.remove("loaded") {
+        None => None,
+        Some(Value::Object(loaded)) => Some(loaded),
+        Some(other) => {
+            return Err(unprocessable(format!(
+                "loaded takes the Director values the page loaded, not {other}"
+            )));
+        }
+    };
+    let base = loaded.as_ref().unwrap_or(&words);
+    let changed: Vec<(&'static str, Value)> = values(base, &sent)?
+        .into_iter()
+        .filter(|(name, value)| loaded.is_none() || base.get(*name) != Some(value))
+        .collect();
+    if changed.is_empty() {
+        return Ok(Json(DirectorSaved { settings: kept }).into_response());
+    }
+    let fields = changed.iter().map(|(name, _)| (*name).to_owned()).collect();
+    for (name, value) in changed {
         words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
@@ -60,7 +78,7 @@ async fn save(
         .coordinator
         .edit(Edit::SetDirector {
             settings: settings.clone(),
-            fields: DirectorSettings::FIELDS.map(str::to_owned).to_vec(),
+            fields,
         })
         .await
     {
@@ -70,13 +88,13 @@ async fn save(
 }
 
 fn values(
-    kept: &Map<String, Value>,
+    base: &Map<String, Value>,
     sent: &Map<String, Value>,
 ) -> Result<Vec<(&'static str, Value)>, ApiError> {
     let fields = DirectorSettings::FIELDS;
     if let Some(other) = sent
         .iter()
-        .find(|(name, value)| !fields.contains(&name.as_str()) && kept.get(*name) != Some(value))
+        .find(|(name, value)| !fields.contains(&name.as_str()) && base.get(*name) != Some(value))
         .map(|(name, _)| name)
     {
         let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
@@ -87,15 +105,15 @@ fn values(
     }
     let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
     Ok(vec![
-        field::<NeedsInfoMode>(kept, sent, needs_info, "off or draft")?,
-        field::<StuckRetryMode>(kept, sent, stuck_retry, "off, draft or send")?,
-        field::<AnswersPerIssue>(kept, sent, answers_per_issue, "a whole number from 1 to 5")?,
-        field::<bool>(kept, sent, paused, "true or false")?,
+        field::<NeedsInfoMode>(base, sent, needs_info, "off or draft")?,
+        field::<StuckRetryMode>(base, sent, stuck_retry, "off, draft or send")?,
+        field::<AnswersPerIssue>(base, sent, answers_per_issue, "a whole number from 1 to 5")?,
+        field::<bool>(base, sent, paused, "true or false")?,
     ])
 }
 
 fn field<T: DeserializeOwned + Serialize>(
-    kept: &Map<String, Value>,
+    base: &Map<String, Value>,
     sent: &Map<String, Value>,
     name: &'static str,
     takes: &str,
@@ -103,7 +121,7 @@ fn field<T: DeserializeOwned + Serialize>(
     let value = sent
         .get(name)
         .ok_or_else(|| unprocessable_field(format!("{name} is missing; it takes {takes}"), name))?;
-    let unchanged = kept.get(name) == Some(value);
+    let unchanged = base.get(name) == Some(value);
     let read_back = || {
         serde_json::from_value::<T>(value.clone())
             .ok()

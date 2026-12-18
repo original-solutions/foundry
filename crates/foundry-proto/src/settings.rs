@@ -242,7 +242,10 @@ pub struct DirectorSettings {
 type DirectorWords = serde_json::Map<String, serde_json::Value>;
 
 impl DirectorSettings {
-    pub const FIELDS: [&str; 4] = ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
+    const COUNT: usize = 4;
+
+    pub const FIELDS: [&str; Self::COUNT] =
+        ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
 
     pub const fn new(
         needs_info: NeedsInfoMode,
@@ -303,7 +306,7 @@ impl DirectorSettings {
             paused,
             unread: _,
         } = self;
-        let values: [serde_json::Value; 4] = [
+        let values: [serde_json::Value; Self::COUNT] = [
             needs_info.as_str().into(),
             stuck_retry.as_str().into(),
             answers_per_issue.get().into(),
