@@ -214,7 +214,8 @@ export function FlowPage({
     if (asked === undefined || asked !== took) return;
     void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? ("1" as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
-  const keepsBlocked = phone && anyBlocked;
+  const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
+  const keepsBlocked = phone && (anyBlocked || !statusesIn);
   useEffect(() => {
     if (blockedParam !== undefined && !keepsBlocked && !settling && !remembering) void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   }, [blockedParam, keepsBlocked, settling, remembering, navigate]);
