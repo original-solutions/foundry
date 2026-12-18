@@ -2478,7 +2478,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     };
                     let reason = k.seen.stuck.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
-                        draft: self.draft_of(&run, &reason),
+                        draft: self.draft_of(&run, k.seen.questions.clone()),
                         kind,
                         reason,
                         code: held_code(kind, &k.seen),
@@ -2666,7 +2666,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                         });
                     let reason = done.reason.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
-                        draft: self.draft_of(&done.run.run, &reason),
+                        draft: self.draft_of(
+                            &done.run.run,
+                            progress.as_ref().and_then(|seen| seen.questions.clone()),
+                        ),
                         run: done.run.run.clone(),
                         kind,
                         reason,
@@ -2818,7 +2821,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(())
     }
 
-    fn draft_of(&self, run: &RunId, questions: &str) -> Option<HeldDraft> {
+    fn draft_of(&self, run: &RunId, questions: Option<String>) -> Option<HeldDraft> {
         let world = self.world;
         let read = world
             .store
@@ -2826,9 +2829,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             .unwrap_or_else(PoisonError::into_inner)
             .director_record(run);
         match read {
-            Ok(held) => held.and_then(|held| {
-                directing::draft_of(&held.record, Some(questions.to_owned()), world.shared)
-            }),
+            Ok(held) => {
+                held.and_then(|held| directing::draft_of(&held.record, questions, world.shared))
+            }
             Err(error) => {
                 tracing::warn!(
                     project = %world.project.id,

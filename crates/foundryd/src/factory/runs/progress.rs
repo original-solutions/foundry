@@ -413,6 +413,7 @@ pub struct Seen {
     pub resumed_from_run: Option<String>,
     pub current: Option<Current>,
     pub questions_cause: Option<String>,
+    pub questions: Option<String>,
     pub sent_back_kind: Option<String>,
 }
 
@@ -1250,6 +1251,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
             }
             names::QUESTIONS_POSTED => {
                 seen.questions_cause = cause_text(&event.cause, "reason").map(str::to_owned);
+                seen.questions = match decoded() {
+                    Some(Event::QuestionsPosted { questions }) => Some(questions),
+                    _ => None,
+                };
                 seen.questions_ms = Some(ms);
                 seen.questions_posted = true;
                 seen.questions_commenting = None;
