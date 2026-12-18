@@ -131,7 +131,11 @@ pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
 pub type DirectorPosting = Arc<dyn Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync>;
 
 pub trait DirectorPostings: Send + Sync {
-    fn director_posting(&self, login: &str) -> DirectorPosting;
+    fn director_posting(
+        &self,
+        settings: &foundry_proto::settings::SharedSettings,
+        repo: &str,
+    ) -> DirectorPosting;
 }
 
 impl Hiding {

@@ -880,8 +880,21 @@ impl Retrier for FactoryRetrier {
 }
 
 impl crate::factory::github::DirectorPostings for FactoryRetrier {
-    fn director_posting(&self, login: &str) -> crate::factory::github::DirectorPosting {
-        self.trackers.director_posting(login)
+    fn director_posting(
+        &self,
+        settings: &foundry_proto::settings::SharedSettings,
+        repo: &str,
+    ) -> crate::factory::github::DirectorPosting {
+        match crate::factory::watched(settings)
+            .into_iter()
+            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
+        {
+            Some(watched) => self.trackers.director_posting(&watched.director),
+            None => {
+                let reason = format!("no project whose factory is on works {repo}");
+                Arc::new(move || Err(crate::factory::github::NoPoster::Never(reason.clone())))
+            }
+        }
     }
 }
 
@@ -1334,6 +1347,9 @@ mod tests {
             secrets
                 .set("github:foundry-director", "ghp_directorTokenValue01234567")
                 .unwrap();
+            secrets
+                .set("github:other-login", "ghp_otherLoginToken0123456789")
+                .unwrap();
             let secrets: Arc<dyn crate::secrets::Secrets> = Arc::new(secrets);
             FactoryRetrier {
                 trackers: crate::factory::Trackers::new(
@@ -1344,14 +1360,57 @@ mod tests {
             }
         }
 
+        fn settings(director: &str, on: bool) -> foundry_proto::settings::SharedSettings {
+            let mut settings = foundry_proto::settings::SharedSettings::default();
+            let id = ProjectId(uuid::Uuid::from_u128(1));
+            settings.projects.push(foundry_proto::settings::Project {
+                id,
+                name: "softfac".into(),
+                repo: "https://github.com/rawphp/softfac".into(),
+            });
+            settings.project_factory.insert(
+                id,
+                foundry_proto::factory::ProjectFactory {
+                    on,
+                    logins: vec!["other-login".into()],
+                    director: director.into(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        fn never(posting: crate::factory::github::DirectorPosting) -> String {
+            match posting() {
+                Err(NoPoster::Never(reason)) => reason,
+                other => panic!("expected a never, got {other:?}"),
+            }
+        }
+
         #[test]
-        fn beside_the_retrier_the_director_posts_as_the_login_it_is_given() {
-            let poster = retrier().director_posting("foundry-director")().unwrap();
+        fn beside_the_retrier_the_director_posts_as_the_login_the_repos_project_names() {
+            let poster =
+                retrier().director_posting(&settings("foundry-director", true), "RawPHP/softfac")()
+                    .unwrap();
             assert_eq!(poster.login(), "foundry-director");
-            assert!(matches!(
-                retrier().director_posting("nobody")(),
-                Err(NoPoster::Never(_))
-            ));
+        }
+
+        #[test]
+        fn beside_the_retrier_a_project_naming_no_director_never_posts_as_its_factory_login() {
+            let reason = never(retrier().director_posting(&settings("", true), "rawphp/softfac"));
+            assert!(reason.contains("director"), "{reason}");
+        }
+
+        #[test]
+        fn beside_the_retrier_a_repo_no_watched_project_works_never_posts() {
+            let reason = never(
+                retrier().director_posting(&settings("foundry-director", false), "rawphp/softfac"),
+            );
+            assert!(reason.contains("rawphp/softfac"), "{reason}");
+            let reason = never(
+                retrier().director_posting(&settings("foundry-director", true), "rawphp/other"),
+            );
+            assert!(reason.contains("rawphp/other"), "{reason}");
         }
     }
 
