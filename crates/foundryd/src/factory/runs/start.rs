@@ -48,7 +48,7 @@ use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
 use crate::factory::github::read::{
-    is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
 use crate::factory::github::{
     Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
@@ -275,12 +275,7 @@ fn director_label(
             Refusal::EditedAfterLabel { .. }
             | Refusal::EditHistoryIncomplete { .. }
             | Refusal::TimelineShortOfLabel { .. },
-        ) if ctx
-            .config
-            .instructors
-            .iter()
-            .any(|login| login.eq_ignore_ascii_case(director)) =>
-        {
+        ) if is_instructor(Some(director), &ctx.config.instructors) => {
             let others: Vec<String> = ctx
                 .config
                 .instructors
@@ -366,6 +361,11 @@ fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<Run
 fn director_error(error: DirectorRecordError) -> RunError {
     match error {
         DirectorRecordError::Store(error) => RunError::Store(error),
+        error @ DirectorRecordError::Superseded { .. } => {
+            RunError::LeaseLost(crate::factory::worker::LeaseLost {
+                reason: error.to_string(),
+            })
+        }
         error => RunError::Invalid(error.to_string()),
     }
 }
@@ -399,11 +399,7 @@ fn director_check(
         .bot
         .as_deref()
         .is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
-        || ctx
-            .config
-            .instructors
-            .iter()
-            .any(|login| login.eq_ignore_ascii_case(&record.approved_by));
+        || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
     if !approves {
         return Ok(Some(format!(
             "{} approved the attempt the director answered and is no longer an instructor",
@@ -1248,23 +1244,18 @@ fn launch_message(
     login: &str,
 ) -> Result<Message, RunError> {
     let named = (base != ctx.config.base).then_some(base);
-    let first = match resumed {
-        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
-        Some(resumed) => messages::resumed(
-            ctx.repo(),
-            run.issue(),
-            login,
-            &resumed.resume_from(),
-            named,
-            BODY_PATH,
-        ),
-    };
-    let first = messages::reviewed(first, ctx.config.review_gate);
     let events = ctx.ledger.read(run)?;
-    Ok(messages::directed(
-        first,
+    let from = resumed.map(Resumed::resume_from);
+    let first = messages::directed_launch(
+        ctx.repo(),
+        run.issue(),
+        login,
+        from.as_ref(),
         director_paragraph(ctx, &events)?.as_deref(),
-    ))
+        named,
+        BODY_PATH,
+    );
+    Ok(messages::reviewed(first, ctx.config.review_gate))
 }
 
 pub(super) fn director_paragraph(

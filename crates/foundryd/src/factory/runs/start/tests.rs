@@ -4402,6 +4402,10 @@ mod the_launch {
             messages::director_paragraph(REPO, ISSUE, &stopped(), sent, text)
         }
 
+        fn directed(from: Option<&ResumeFrom>, paragraph: &str) -> Message {
+            messages::directed_launch(REPO, ISSUE, LOGIN, from, Some(paragraph), None, BODY_PATH)
+        }
+
         fn person() -> String {
             paragraph(
                 &Sent::Person {
@@ -4651,7 +4655,7 @@ mod the_launch {
             answered(&rig, 2, sent(&rig));
             let run = accepted(&rig);
             let first = launched(&mut rig, &run);
-            assert_eq!(first, messages::directed(launch_message(), Some(&person())));
+            assert_eq!(first, directed(None, &person()));
             assert!(first.body.unwrap().contains(ANSWER));
         }
 
@@ -4671,14 +4675,14 @@ mod the_launch {
             let first = launched(&mut rig, &run);
             assert_eq!(
                 first,
-                messages::directed(
-                    launch_message(),
-                    Some(&paragraph(
+                directed(
+                    None,
+                    &paragraph(
                         &Sent::EditedByPerson {
                             machine: "foundry-w2"
                         },
                         edited
-                    ))
+                    )
                 )
             );
             assert!(!first.body.unwrap().contains(ANSWER));
@@ -4693,19 +4697,12 @@ mod the_launch {
             let first = launched(&mut rig, &run);
             assert_eq!(
                 first,
-                messages::directed(
-                    messages::resumed(
-                        REPO,
-                        ISSUE,
-                        LOGIN,
-                        &ResumeFrom::ExistingPr {
-                            branch: "fac/8-1".into(),
-                            pr_url: url(12)
-                        },
-                        None,
-                        BODY_PATH
-                    ),
-                    Some(&person())
+                directed(
+                    Some(&ResumeFrom::ExistingPr {
+                        branch: "fac/8-1".into(),
+                        pr_url: url(12)
+                    }),
+                    &person()
                 )
             );
         }
@@ -4735,10 +4732,7 @@ mod the_launch {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(
-                sent,
-                vec![messages::directed(launch_message(), Some(&person()))]
-            );
+            assert_eq!(sent, vec![directed(None, &person())]);
         }
 
         #[test]

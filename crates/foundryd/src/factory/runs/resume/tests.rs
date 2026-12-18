@@ -7424,7 +7424,18 @@ mod director {
         );
         assert_eq!(
             first_message(&rig),
-            messages::directed(resumed_message(&run, BRANCH), Some(&paragraph))
+            messages::directed_launch(
+                REPO,
+                ISSUE,
+                LOGIN,
+                Some(&ResumeFrom::Interrupted {
+                    run: run.clone(),
+                    branch: BRANCH.into(),
+                }),
+                Some(&paragraph),
+                None,
+                BODY_PATH,
+            )
         );
     }
 

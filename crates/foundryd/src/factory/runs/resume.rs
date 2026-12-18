@@ -1808,25 +1808,20 @@ fn launch_message(
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
     let login = ctx.acting_login(seen);
-    let launch = match branch {
-        Some(branch) => messages::resumed(
-            ctx.repo(),
-            run.issue(),
-            login,
-            &ResumeFrom::Interrupted {
-                run: run.clone(),
-                branch: branch.to_owned(),
-            },
-            named,
-            BODY_PATH,
-        ),
-        None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
-    };
-    let launch = messages::reviewed(launch, ctx.config.review_gate);
-    let launch = messages::directed(
-        launch,
+    let from = branch.map(|branch| ResumeFrom::Interrupted {
+        run: run.clone(),
+        branch: branch.to_owned(),
+    });
+    let launch = messages::directed_launch(
+        ctx.repo(),
+        run.issue(),
+        login,
+        from.as_ref(),
         super::start::director_paragraph(ctx, events)?.as_deref(),
+        named,
+        BODY_PATH,
     );
+    let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
     Ok(match gating::owed_failure(ctx, run, events, room)? {
         Some(failure) => messages::with_gate_failure(launch, failure),

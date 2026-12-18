@@ -476,23 +476,18 @@ pub fn director_paragraph(
     )
 }
 
-const ACTS_AS: &str = "\n\nYou act on GitHub as ";
-
-pub fn directed(message: Message, paragraph: Option<&str>) -> Message {
-    let (Some(paragraph), Some(body)) = (paragraph, message.body.as_deref()) else {
-        return message;
-    };
-    let body = body.replacen(ACTS_AS, &format!("\n\n{paragraph}{ACTS_AS}"), 1);
-    Message::new(message.line, body)
-}
-
 /// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
 /// names the base branch when the issue's `## Base` differs from the repo's (`base`), adds the
 /// paragraph that says what a resumed launch continues from (`resume`), and names the GitHub
 /// identity the session acts as (`login`) with what to do when `gh` says otherwise. Foundry set
 /// `GH_TOKEN` for `login` when it started the session. The login and the base are one line each,
 /// cut short, so no name can add a line or push the body's own words out.
-fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> String {
+fn launch_body(
+    login: &str,
+    resume: Option<String>,
+    director: Option<&str>,
+    base: Option<&str>,
+) -> String {
     let login = login_text(login);
     let base = base.map_or(String::new(), |base| {
         format!(
@@ -501,9 +496,10 @@ fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> Strin
         )
     });
     let resume = resume.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
+    let director = director.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
     let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and {GATE_SENTENCE} {STAY_ON_BRANCH}{base}{resume}{director}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
 }
 
@@ -534,7 +530,7 @@ pub fn host_token_sentence(kind: HostKind, login: &str) -> String {
 pub fn launch(repo: &str, issue: u64, login: &str, base: Option<&str>, body_path: &str) -> Message {
     Message::new(
         skill_line(repo, issue, body_path),
-        launch_body(login, None, base),
+        launch_body(login, None, None, base),
     )
 }
 
@@ -550,7 +546,7 @@ pub fn resumed(
 ) -> Message {
     Message::new(
         skill_line(repo, issue, body_path),
-        launch_body(login, Some(resume_paragraph(from)), base),
+        launch_body(login, Some(resume_paragraph(from)), None, base),
     )
 }
 
@@ -559,14 +555,14 @@ pub fn directed_launch(
     issue: u64,
     login: &str,
     from: Option<&ResumeFrom>,
-    _director: Option<&str>,
+    director: Option<&str>,
     base: Option<&str>,
     body_path: &str,
 ) -> Message {
-    match from {
-        Some(from) => resumed(repo, issue, login, from, base, body_path),
-        None => launch(repo, issue, login, base, body_path),
-    }
+    Message::new(
+        skill_line(repo, issue, body_path),
+        launch_body(login, from.map(resume_paragraph), director, base),
+    )
 }
 
 /// The note that ends feedback cut to fit the body when even its fixed words do not.
@@ -592,7 +588,7 @@ pub fn feedback(
     let pr_url = &one_line(pr_url, NAME_LIMIT);
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
-        launch_body(login, Some(feedback_paragraph(branch, pr_url)), None)
+        launch_body(login, Some(feedback_paragraph(branch, pr_url)), None, None)
     );
     let room = BODY_LIMIT.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
@@ -632,7 +628,7 @@ pub fn regate(
 ) -> Message {
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
-        launch_body(login, Some(regate_paragraph(branch, pr_url)), None)
+        launch_body(login, Some(regate_paragraph(branch, pr_url)), None, None)
     );
     let text = match failure {
         GateFailure::Command(failure) => {
