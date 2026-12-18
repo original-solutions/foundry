@@ -65,12 +65,12 @@ use std::time::Duration;
 
 use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::{DIRECTOR_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 #[cfg(test)]
 use foundry_proto::messages::{
     HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
     SKILLS_SINCE,
 };
-use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
@@ -99,8 +99,9 @@ mod merge;
 
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    breaks, changes_pool, held_back_for_pool, held_back_for_relay, held_pool, passed_on_refusal_of,
-    relay_refusal, template_of, turns_relay_on,
+    breaks, changes_pool, held_back_for_director, held_back_for_pool, held_back_for_relay,
+    held_pool, kept_director_refusal, names_director, passed_on_refusal_of, relay_refusal,
+    template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
@@ -657,7 +658,10 @@ impl Coordinator {
                 field: Some(field::RELAY.to_owned()),
             };
         }
-        if forwarded || held_back_for_pool(edit, speaks, held) {
+        if forwarded
+            || held_back_for_pool(edit, speaks, held)
+            || held_back_for_director(edit, speaks)
+        {
             return self.refused(&said);
         }
         CoordinatorError::Older { acting, speaks }
@@ -767,44 +771,63 @@ impl Coordinator {
                 Err(error) => failed = Some((error, false)),
                 Ok(look) => {
                     read_logged = None;
-                    let edit = self.pool_kept(from, &look.held, edit.clone());
+                    let kept = self.director_kept(
+                        from,
+                        &look.held,
+                        self.pool_kept(from, &look.held, edit.clone()),
+                    );
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
                     };
-                    match next {
+                    match (next, kept) {
+                        (Next::Wait, _) => {}
+                        (_, Err(Refusal { why, field, runs })) => {
+                            if self.may_refuse(id, from, Cause::Here) {
+                                return Err(self.conflict(&why, field, runs));
+                            }
+                            if !broke_logged {
+                                broke_logged = true;
+                                tracing::warn!(
+                                    "coordinator: an edit another machine may have numbered \
+                                     breaks a project rule here; waiting"
+                                );
+                            }
+                        }
                         // A failed write here is a cause to refuse; a failed read says nothing
                         // of the id. Any other failure ends only this machine's own edit that
                         // was never sent; otherwise it is logged and tried again.
-                        Next::Number => match self.number_with(Some(id), &edit, &mut asked).await {
-                            Ok(stamp) => return Ok(self.settled(id, stamp)),
-                            // A rule refusal follows the same rule as a failed write; this
-                            // machine's own edit never sent fails with it.
-                            Err(Unnumbered::Breaks(Refusal { why, field, runs })) => {
-                                if self.may_refuse(id, from, Cause::Here)
-                                    || (from.is_none() && sent.is_none())
-                                {
-                                    return Err(self.conflict(&why, field, runs));
-                                }
-                                if !broke_logged {
-                                    broke_logged = true;
-                                    tracing::warn!(
-                                        "coordinator: an edit another machine may have numbered \
+                        (Next::Number, Ok(edit)) => {
+                            match self.number_with(Some(id), &edit, &mut asked).await {
+                                Ok(stamp) => return Ok(self.settled(id, stamp)),
+                                // A rule refusal follows the same rule as a failed write; this
+                                // machine's own edit never sent fails with it.
+                                Err(Unnumbered::Breaks(Refusal { why, field, runs })) => {
+                                    if self.may_refuse(id, from, Cause::Here)
+                                        || (from.is_none() && sent.is_none())
+                                    {
+                                        return Err(self.conflict(&why, field, runs));
+                                    }
+                                    if !broke_logged {
+                                        broke_logged = true;
+                                        tracing::warn!(
+                                            "coordinator: an edit another machine may have numbered \
                                          breaks a project rule here; waiting"
-                                    );
+                                        );
+                                    }
+                                }
+                                Err(Unnumbered::Store { error, write }) => {
+                                    if write && self.may_refuse(id, from, Cause::Here) {
+                                        return Err(self.refused("could not store it"));
+                                    }
+                                    if from.is_none() && sent.is_none() {
+                                        return Err(error.into());
+                                    }
+                                    failed = Some((error, write));
                                 }
                             }
-                            Err(Unnumbered::Store { error, write }) => {
-                                if write && self.may_refuse(id, from, Cause::Here) {
-                                    return Err(self.refused("could not store it"));
-                                }
-                                if from.is_none() && sent.is_none() {
-                                    return Err(error.into());
-                                }
-                                failed = Some((error, write));
-                            }
-                        },
-                        Next::Send(acting) => {
+                        }
+                        (Next::Send(acting), Ok(edit)) => {
                             let on_its_way = sent.is_some_and(|(to, link)| {
                                 to == acting && self.peers.is_open(acting, link)
                             });
@@ -863,7 +886,6 @@ impl Coordinator {
                                 }
                             }
                         }
-                        Next::Wait => {}
                     }
                     if look.waited >= KEEP_FORWARDED && failed.is_none() {
                         return Err(match (sent, from) {
@@ -1193,6 +1215,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if names_director(edit) {
+            needs.max(DIRECTOR_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1209,6 +1236,31 @@ impl Coordinator {
             settings.pool = held_pool(held);
         }
         edit
+    }
+
+    fn director_kept(
+        &self,
+        from: Option<MachineId>,
+        held: &SharedSettings,
+        mut edit: Edit,
+    ) -> Result<Edit, Refusal> {
+        let Some(speaks) = from
+            .and_then(|from| lock(&self.speaks).get(&from).copied())
+            .filter(|speaks| *speaks < DIRECTOR_SINCE)
+        else {
+            return Ok(edit);
+        };
+        if let Edit::SetProjectFactory { project, factory } = &mut edit {
+            factory.director = held
+                .project_factory
+                .get(project)
+                .map(|held| held.director.clone())
+                .unwrap_or_default();
+            if let Some(refusal) = kept_director_refusal(factory, speaks) {
+                return Err(refusal);
+            }
+        }
+        Ok(edit)
     }
 
     async fn held(&self) -> Result<SharedSettings, StoreError> {

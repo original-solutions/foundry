@@ -6,7 +6,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
+    DIRECTOR_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
     SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
@@ -163,6 +163,39 @@ pub(super) fn held_back_for_pool(edit: &Edit, speaks: u16, held: PoolMode) -> bo
     changes_pool(edit, held) && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn names_director(edit: &Edit) -> bool {
+    matches!(edit, Edit::SetProjectFactory { factory, .. } if !factory.director.is_empty())
+}
+
+pub(super) fn held_back_for_director(edit: &Edit, speaks: u16) -> bool {
+    names_director(edit) && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusal> {
+    let director = factory.director.trim();
+    if director.is_empty() {
+        return None;
+    }
+    let same = |login: &str| login.trim().eq_ignore_ascii_case(director);
+    let kept = format!(
+        "keeps the project's Director login, as the machine that sent the edit speaks protocol \
+         {speaks} and a Director login needs protocol {DIRECTOR_SINCE}, so the edit was not made"
+    );
+    if factory.logins.iter().any(|login| same(login)) {
+        return Some(Refusal::of(
+            format!("{kept}: one of its GitHub logins is that Director login"),
+            Some(field::DIRECTOR),
+        ));
+    }
+    if same(&factory.arbiter) {
+        return Some(Refusal::of(
+            format!("{kept}: its arbiter login is that Director login"),
+            Some(field::ARBITER),
+        ));
+    }
+    None
+}
+
 pub(super) fn passed_on_refusal_of(
     edit: &Edit,
     acting: MachineId,
@@ -174,6 +207,12 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \
              protocol {speaks}: the pool setting needs protocol {POOL_SINCE}"
+        );
+    }
+    if held_back_for_director(edit, speaks) {
+        return format!(
+            "cannot pass a project's Director login on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {
