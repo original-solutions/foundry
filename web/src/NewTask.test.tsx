@@ -1245,6 +1245,29 @@ describe("NewTask from a card's issue and pull request", () => {
     expect(calls[0].body).toEqual({ project: "p2", base: "", name: "pr-77" });
   });
 
+  it("hides Repeat while a pull request is set, and shows it again once Remove PR is pressed", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, machines) });
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    expect(within(dialog).getByText("On PR #77's branch")).toBeDefined();
+    expect(within(dialog).queryByLabelText("Repeat")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove PR #77" }));
+    expect(within(dialog).getByLabelText("Repeat")).toBeDefined();
+  });
+
+  it("drops the pull request when another project is picked, and sends none on Start", async () => {
+    const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<FromCard pr={77} />);
+    const dialog = await fromCard();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "demo" }));
+    expect(within(dialog).queryByText(/On PR #/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "other" }));
+    expect(within(dialog).queryByText(/On PR #/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p2", base: "", name: "pr-77" });
+  });
+
   it("stays open with its text and the daemon's words when the create on the pull request is refused", async () => {
     const { calls } = fakeDaemon({ "/api/machines": () => json(200, machines) }, json(422, { error: "pull request #77 is merged" }));
     await renderApp(<FromCard pr={77} />);

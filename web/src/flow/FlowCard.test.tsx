@@ -1139,6 +1139,24 @@ describe("flow card new work from its issue and pull request", () => {
     ]);
   });
 
+  it("opens the shell and shows what the daemon said about the workspace it made", async () => {
+    fakeDaemon(here, json(201, { id: "w9", error: "its setup did not start" }), json(201, { id: "t9" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    await waitFor(() => expect(hooks.onOpen).toHaveBeenCalledWith("t9"));
+    expect((await screen.findByRole("alert")).textContent).toContain("its setup did not start");
+  });
+
+  it("names the workspace it made when the shell in it does not start", async () => {
+    fakeDaemon(here, json(201, { id: "w9" }), json(503, { error: "the machine is busy" }));
+    const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
+    fireEvent.contextMenu(card);
+    await pick("New shell for PR #77");
+    expect((await screen.findByRole("alert")).textContent).toContain("The workspace pr-77 was made, but its shell did not start: the machine is busy.");
+    expect(hooks.onOpen).not.toHaveBeenCalled();
+  });
+
   it("shows a refused create where a failed New shell shows, and opens nothing", async () => {
     const daemon = fakeDaemon(here, json(422, { error: "pull request #77 is merged" }));
     const card = show(placed({ prUrl, workspaces: [{ workspace: view(), machine: studio }] }), { wrap: actions });
