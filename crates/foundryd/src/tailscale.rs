@@ -488,47 +488,69 @@ mod tests {
         assert!(why.to_string().contains("did not answer"), "{why}");
     }
 
-    fn pid_in(file: &Path) -> nix::unistd::Pid {
-        let begun = std::time::Instant::now();
-        while begun.elapsed() < Duration::from_secs(10) {
-            if let Some(pid) = std::fs::read_to_string(file)
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-            {
-                return nix::unistd::Pid::from_raw(pid);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("no pid in {}", file.display());
+    const LIMITS: [Duration; 5] = [
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+        Duration::from_millis(800),
+        Duration::from_millis(1600),
+        Duration::from_millis(3200),
+    ];
+
+    const GRANDCHILD_SLEEP: Duration = Duration::from_millis(7318);
+
+    fn pid_in(file: &Path) -> Option<nix::unistd::Pid> {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .map(nix::unistd::Pid::from_raw)
     }
 
-    fn goes_away(pid: nix::unistd::Pid) -> bool {
+    fn gone_before(pid: nix::unistd::Pid, deadline: std::time::Instant) -> bool {
         use nix::sys::signal::kill;
-        let begun = std::time::Instant::now();
-        while kill(pid, None).is_ok() && begun.elapsed() < Duration::from_secs(5) {
+        while kill(pid, None).is_ok() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        kill(pid, None).is_err()
+        kill(pid, None).is_err() && std::time::Instant::now() < deadline
     }
 
     #[tokio::test]
     async fn a_cli_that_hangs_is_stopped_with_every_process_it_started() {
-        let dir = tempfile::tempdir().unwrap();
-        let gpid = dir.path().join("gpid");
-        let cli = fake_cli(
-            dir.path(),
-            &format!(
-                "sleep 7.318 & echo $! > \"{}\"; exec sleep 7.317",
-                gpid.display()
-            ),
-        );
+        hung_cli_stopped_with_every_process_it_started("").await;
+    }
 
-        let why = ask_cli(&cli, Duration::from_millis(200)).await.unwrap_err();
+    #[tokio::test]
+    async fn a_cli_that_hangs_slow_to_start_its_processes_is_stopped_with_every_one() {
+        hung_cli_stopped_with_every_process_it_started("sleep 1; ").await;
+    }
 
-        let grandchild = pid_in(&gpid);
-        let gone = goes_away(grandchild);
-        let _ = nix::sys::signal::kill(grandchild, nix::sys::signal::Signal::SIGKILL);
-        assert!(matches!(why, AskError::TimedOut(_)), "{why:?}");
-        assert!(gone, "the process the CLI started outlived the limit");
+    async fn hung_cli_stopped_with_every_process_it_started(pause: &str) {
+        for limit in LIMITS {
+            let dir = tempfile::tempdir().unwrap();
+            let gpid = dir.path().join("gpid");
+            let cli = fake_cli(
+                dir.path(),
+                &format!(
+                    "sleep {} & {pause}echo $! > \"{}\"; exec sleep 7.317",
+                    GRANDCHILD_SLEEP.as_secs_f64(),
+                    gpid.display()
+                ),
+            );
+            let started = std::time::Instant::now();
+
+            let why = ask_cli(&cli, limit).await.unwrap_err();
+
+            let Some(grandchild) = pid_in(&gpid) else {
+                continue;
+            };
+            let gone = gone_before(grandchild, started + GRANDCHILD_SLEEP);
+            let _ = nix::sys::signal::kill(grandchild, nix::sys::signal::Signal::SIGKILL);
+            assert!(matches!(why, AskError::TimedOut(_)), "{why:?}");
+            assert!(
+                gone,
+                "the process the CLI started outlived the limit of {limit:?}"
+            );
+            return;
+        }
+        panic!("no run of the fake CLI wrote its pid within a limit of {LIMITS:?}");
     }
 }
