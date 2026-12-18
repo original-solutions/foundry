@@ -318,7 +318,7 @@ function NeedPart({ card }: { card: Placed }) {
 export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
-  const { connected } = useFleetView();
+  const { connected, machines } = useFleetView();
   const [stopping, setStopping] = useState(false);
   const live = liveOf(card);
   const first = card.workspaces[0];
@@ -335,7 +335,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
     >
       <div className="flex flex-col gap-2.5 border-b border-(--flow-border) px-5 pt-[18px] pb-4">
         <div className="flex items-center gap-2 leading-[normal]">
-          <Head card={card} projects={projects} peek />
+          <Head card={card} projects={projects} machines={machines} peek />
           <span className="ml-auto font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
           <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={close} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
             <LucideX className="size-4" />

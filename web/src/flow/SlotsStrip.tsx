@@ -8,7 +8,12 @@ import { claimsPaused, poolState, poolSuffix, poolWords } from "../SettingsFacto
 import { slotCounts } from "../slots";
 import { toggleMachine, useFlowFilter } from "./filter";
 
-export const stripLabel = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
+const shortName = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
+
+export const stripLabel = (name: string, fleet: string[]): string => {
+  const short = shortName(name);
+  return fleet.some((other) => other !== name && shortName(other) === short) ? name : short;
+};
 
 function readyParts(statuses: FactoryStatus[]): string[] {
   const ready = statuses.flatMap(upNext);
@@ -79,6 +84,7 @@ export function SlotsStrip({
   const qualifier = [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   const chosen = useFlowFilter().machine;
+  const names = machines.map((m) => m.name);
   return (
     <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[9.5px] font-flow leading-[normal] max-md:min-h-0 max-md:flex-nowrap max-md:px-4 max-md:py-[11px]">
       <div className="flex items-center gap-3 max-md:flex-1 max-md:gap-2.5">
@@ -111,7 +117,7 @@ export function SlotsStrip({
                   onClick={() => toggleMachine(m.id)}
                   className="flex cursor-pointer items-center gap-1.25"
                 >
-                  <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name)}</span>
+                  <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name, names)}</span>
                   {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
                   {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
                 </button>
