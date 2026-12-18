@@ -4,7 +4,7 @@ import { emptyState } from "./fleet";
 import type { DirectorSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -153,6 +153,70 @@ describe("director", () => {
       fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" }));
       expect(bar()).toBeNull();
       expect(answers().value).toBe("1");
+    });
+  });
+
+  describe("one save at a time", () => {
+    const pending = () => {
+      let answer: (response: Response) => void = () => {};
+      const promise = new Promise<Response>((resolve) => (answer = resolve));
+      return { promise, answer: (response: Response) => act(async () => answer(response)) };
+    };
+
+    async function showWith(director: DirectorSettings | undefined, ...answers: (Response | Promise<Response>)[]) {
+      const { calls } = fakeDaemon({}, ...answers);
+      const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
+      await renderApp(<SettingsDirector {...pageProps({ state })} />);
+      await screen.findByRole("heading", { name: "Director" });
+      return calls;
+    }
+
+    it("holds a Save pressed while Pause is saving until the pause lands, then keeps the pause", async () => {
+      const first = pending();
+      const calls = await showWith(undefined, first.promise, json(200, { settings: { ...defaults, answers_per_issue: 2, paused: true } }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      fireEvent.click(pause());
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      expect(posted(calls)).toHaveLength(1);
+
+      await first.answer(json(200, { settings: { ...defaults, paused: true } }));
+      await waitFor(() => expect(posted(calls)).toHaveLength(2));
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(pause().checked).toBe(true);
+      expect(answers().value).toBe("2");
+    });
+
+    it("holds a Pause pressed while the bar is saving until the save lands, then keeps the saved count", async () => {
+      const first = pending();
+      const calls = await showWith(undefined, first.promise, json(200, { settings: { ...defaults, answers_per_issue: 3, paused: true } }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      fireEvent.click(pause());
+      expect(pause().checked).toBe(true);
+      expect(posted(calls)).toHaveLength(1);
+
+      await first.answer(json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
+      await waitFor(() => expect(posted(calls)).toHaveLength(2));
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true });
+      await waitFor(() => expect(pause().checked).toBe(true));
+      expect(answers().value).toBe("3");
+    });
+
+    it("still sends a later press after an earlier save failed", async () => {
+      const first = pending();
+      const calls = await showWith(undefined, first.promise, json(200, { settings: { ...defaults, answers_per_issue: 2 } }));
+      fireEvent.click(pause());
+      fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await first.answer(json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
+      await waitFor(() => expect(posted(calls)).toHaveLength(2));
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(pause().checked).toBe(false);
     });
   });
 
