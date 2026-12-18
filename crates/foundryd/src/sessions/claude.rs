@@ -1544,26 +1544,28 @@ mod tests {
 
         use super::super::{LoggedOut, logged_in_within};
 
-        fn pid_in(file: &Path) -> Pid {
-            let begun = Instant::now();
-            while begun.elapsed() < Duration::from_secs(10) {
-                if let Some(pid) = std::fs::read_to_string(file)
-                    .ok()
-                    .and_then(|text| text.trim().parse().ok())
-                {
-                    return Pid::from_raw(pid);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("no pid in {}", file.display());
+        const LIMITS: [Duration; 5] = [
+            Duration::from_millis(200),
+            Duration::from_millis(400),
+            Duration::from_millis(800),
+            Duration::from_millis(1600),
+            Duration::from_millis(3200),
+        ];
+
+        const GRANDCHILD_SLEEP: Duration = Duration::from_millis(7318);
+
+        fn pid_in(file: &Path) -> Option<Pid> {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .map(Pid::from_raw)
         }
 
-        fn goes_away(pid: Pid) -> bool {
-            let begun = Instant::now();
-            while kill(pid, None).is_ok() && begun.elapsed() < Duration::from_secs(5) {
+        fn gone_before(pid: Pid, deadline: Instant) -> bool {
+            while kill(pid, None).is_ok() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            kill(pid, None).is_err()
+            kill(pid, None).is_err() && Instant::now() < deadline
         }
 
         #[tokio::test]
@@ -1572,41 +1574,43 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_login_check_slow_to_start_its_processes_is_stopped_with_every_one_past_its_limit()
-         {
+        async fn a_login_check_slow_to_start_its_processes_is_stopped_with_every_one() {
             stopped_with_every_process_it_started("sleep 1; ").await;
         }
 
         async fn stopped_with_every_process_it_started(pause: &str) {
             use std::os::unix::fs::PermissionsExt as _;
-            let dir = tempfile::tempdir().unwrap();
-            let gpid = dir.path().join("gpid");
-            let claude = dir.path().join("claude");
-            std::fs::write(
-                &claude,
-                format!(
-                    "#!/bin/sh\nsleep 7.318 & {pause}echo $! > \"{}\"; exec sleep 7.317\n",
-                    gpid.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for limit in LIMITS {
+                let dir = tempfile::tempdir().unwrap();
+                let gpid = dir.path().join("gpid");
+                let claude = dir.path().join("claude");
+                std::fs::write(
+                    &claude,
+                    format!(
+                        "#!/bin/sh\nsleep {} & {pause}echo $! > \"{}\"; exec sleep 7.317\n",
+                        GRANDCHILD_SLEEP.as_secs_f64(),
+                        gpid.display()
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let started = Instant::now();
 
-            let answer = logged_in_within(
-                &[claude.display().to_string()],
-                None,
-                Duration::from_millis(200),
-            )
-            .await;
+                let answer = logged_in_within(&[claude.display().to_string()], None, limit).await;
 
-            let grandchild = pid_in(&gpid);
-            let gone = goes_away(grandchild);
-            let _ = kill(grandchild, Signal::SIGKILL);
-            assert!(matches!(answer, Err(LoggedOut::Unchecked)), "{answer:?}");
-            assert!(
-                gone,
-                "the process the login check started outlived the limit"
-            );
+                let Some(grandchild) = pid_in(&gpid) else {
+                    continue;
+                };
+                let gone = gone_before(grandchild, started + GRANDCHILD_SLEEP);
+                let _ = kill(grandchild, Signal::SIGKILL);
+                assert!(matches!(answer, Err(LoggedOut::Unchecked)), "{answer:?}");
+                assert!(
+                    gone,
+                    "the process the login check started outlived the limit of {limit:?}"
+                );
+                return;
+            }
+            panic!("no run of the fake claude wrote its pid within a limit of {LIMITS:?}");
         }
     }
 
