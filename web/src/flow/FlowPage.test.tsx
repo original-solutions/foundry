@@ -1824,6 +1824,52 @@ describe("flow board on a phone", () => {
         expect(heading()).toBeNull();
       });
 
+      function Arriving({ remembering = false }: { remembering?: boolean }) {
+        const [arrived, setArrived] = useState(false);
+        const on = { ...shared, project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" as const } } };
+        const before = remembering ? fleet({ settings: on }, { remembering: true, stale: true }) : fleet({ factory: {}, settings: on });
+        return (
+          <>
+            <button type="button" onClick={() => setArrived(true)}>
+              Arrived
+            </button>
+            {withFleet(
+              withBoard(
+                <Shell.Provider value={noShell}>
+                  <FlowRoute />
+                </Shell.Provider>,
+              ),
+              arrived ? fleet({ factory, settings: on }) : before,
+            )}
+          </>
+        );
+      }
+
+      it("keeps a loaded /?blocked=1 until the factory statuses arrive, then opens the view", async () => {
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        const { router } = await renderApp(<Arriving />, "/?blocked=1");
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(heading()).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(router.history.length).toBe(1);
+      });
+
+      it("keeps a loaded /?blocked=1 while the board draws what this browser remembered, then opens the view on the live board", async () => {
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        const { router } = await renderApp(<Arriving remembering />, "/?blocked=1");
+        await act(() => new Promise((r) => setTimeout(r, 20)));
+        expect(router.state.location.href).toBe("/?blocked=1");
+        fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+        expect(await screen.findByRole("heading", { name: "Blocked" })).toBeDefined();
+        expect(router.state.location.href).toBe("/?blocked=1");
+        expect(router.history.length).toBe(1);
+      });
+
       it("sets blocked=1 with a replace when card= names a blocked Up next card", async () => {
         phone();
         const { router } = await showBlockedAt("/?card=p1%2310");
