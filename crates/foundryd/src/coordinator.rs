@@ -8383,11 +8383,11 @@ mod tests {
 
     mod director_login_older {
         use foundry_proto::factory::ProjectFactory;
-        use foundry_proto::messages::DIRECTOR_SINCE;
+        use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
 
         use super::*;
 
-        const BEFORE_DIRECTOR: u16 = DIRECTOR_SINCE - 1;
+        const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
 
         fn portal() -> Project {
             project(7, "portal")
@@ -8414,12 +8414,13 @@ mod tests {
             format!(
                 "cannot pass a project's Director login on to {acting}, the acting coordinator, \
                  which speaks protocol {speaks}: the Director login needs protocol \
-                 {DIRECTOR_SINCE}"
+                 {DIRECTOR_SETTINGS_SINCE}"
             )
         }
 
         #[test]
-        fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_since() {
+        fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
+         {
             let (_dir, coordinator) = alone();
             let held = PoolMode::Ignore;
             let naming = edit_of(factory(&["builder"], "", "boss"));
@@ -8430,7 +8431,7 @@ mod tests {
                 Some(BEFORE_DIRECTOR)
             );
             assert_eq!(coordinator.uncarried(id(B), &blank, held), None);
-            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SINCE);
+            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SETTINGS_SINCE);
             assert_eq!(coordinator.uncarried(id(B), &naming, held), None);
         }
 
@@ -8508,7 +8509,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_factory_edit_taken_from_a_peer_below_director_since_keeps_the_held_director() {
+        async fn a_factory_edit_taken_from_a_peer_below_director_settings_since_keeps_the_held_director()
+         {
             let held = factory(&["builder"], "judge", "boss");
             let mut sent = factory(&["builder"], "judge", "");
             sent.paused = true;
@@ -8519,9 +8521,9 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_factory_edit_taken_from_a_peer_at_director_since_or_of_no_known_protocol_sets_what_it_says()
+        async fn a_factory_edit_taken_from_a_peer_at_director_settings_since_or_of_no_known_protocol_sets_what_it_says()
          {
-            for speaks in [Some(DIRECTOR_SINCE), None] {
+            for speaks in [Some(DIRECTOR_SETTINGS_SINCE), None] {
                 let held = factory(&["builder"], "", "boss");
                 let (made, stored) = taken_from(speaks, held, factory(&["builder"], "", "")).await;
                 made.unwrap();
@@ -8538,7 +8540,10 @@ mod tests {
                     taken_from(Some(BEFORE_DIRECTOR), held.clone(), factory(logins, "", "")).await;
                 let (reason, field) = refused(made);
                 assert_eq!(field.as_deref(), Some(field::DIRECTOR), "{reason}");
-                assert!(reason.contains(&DIRECTOR_SINCE.to_string()), "{reason}");
+                assert!(
+                    reason.contains(&DIRECTOR_SETTINGS_SINCE.to_string()),
+                    "{reason}"
+                );
                 assert!(
                     reason.contains("one of the project's GitHub logins"),
                     "{reason}"
@@ -8579,7 +8584,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_factory_edit_from_a_peer_below_director_since_with_no_director_held_goes_as_it_was_sent()
+        async fn a_factory_edit_from_a_peer_below_director_settings_since_with_no_director_held_goes_as_it_was_sent()
          {
             let sent = factory(&["boss"], "judge", "");
             let (made, stored) =
@@ -8589,7 +8594,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn numbering_an_edit_from_a_machine_below_director_since_keeps_the_director_held_then()
+        async fn numbering_an_edit_from_a_machine_below_director_settings_since_keeps_the_director_held_then()
          {
             let (_dir, coordinator) = alone_with(&[portal()]);
             coordinator
@@ -8614,7 +8619,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn numbering_an_edit_from_a_machine_below_director_since_refuses_a_clash_with_the_director_held_then()
+        async fn numbering_an_edit_from_a_machine_below_director_settings_since_refuses_a_clash_with_the_director_held_then()
          {
             let (_dir, coordinator) = alone_with(&[portal()]);
             let held = factory(&["builder"], "", "newboss");
@@ -8704,13 +8709,13 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_save_naming_a_director_while_a_machine_below_director_since_acts_is_refused_and_never_sent()
+        async fn a_save_naming_a_director_while_a_machine_below_director_settings_since_acts_is_refused_and_never_sent()
          {
             for forwarded in [false, true] {
                 let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_DIRECTOR).await;
                 let from = forwarded.then(MachineId::random);
                 if let Some(from) = from {
-                    lock(&coordinator.speaks).insert(from, DIRECTOR_SINCE);
+                    lock(&coordinator.speaks).insert(from, DIRECTOR_SETTINGS_SINCE);
                 }
                 let made = coordinator
                     .edit_from(
@@ -8735,7 +8740,8 @@ mod tests {
         #[tokio::test]
         async fn a_clash_with_the_kept_director_while_another_machine_acts_is_refused_and_never_sent()
          {
-            let (_dir, coordinator, _acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(DIRECTOR_SETTINGS_SINCE).await;
             let older = MachineId::random();
             lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
             let made = coordinator
@@ -8753,7 +8759,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_clash_with_the_kept_director_of_an_id_sent_on_before_is_not_refused_here() {
-            let (_dir, coordinator, acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+            let (_dir, coordinator, acting, mut there) = acting_peer(DIRECTOR_SETTINGS_SINCE).await;
             let older = MachineId::random();
             lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
             let id = EditId::random();
@@ -8779,8 +8785,10 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn an_edit_from_a_machine_below_director_since_goes_on_with_the_director_kept() {
-            let (_dir, coordinator, _acting, mut there) = acting_peer(DIRECTOR_SINCE).await;
+        async fn an_edit_from_a_machine_below_director_settings_since_goes_on_with_the_director_kept()
+         {
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(DIRECTOR_SETTINGS_SINCE).await;
             let older = MachineId::random();
             lock(&coordinator.speaks).insert(older, BEFORE_DIRECTOR);
             let mut sent = factory(&["builder"], "", "");
