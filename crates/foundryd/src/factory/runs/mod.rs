@@ -723,6 +723,7 @@ pub fn apply_actions(
                                 recorded_text: None,
                                 branch: stop.branch.clone(),
                                 commits_ahead: stop.commits_ahead,
+                                api_error: stop.api_error.clone(),
                             },
                         };
                         let json = serde_json::to_string(&decision)
@@ -1296,6 +1297,8 @@ pub struct Stop {
     pub recorded_text: Option<String>,
     pub branch: Option<String>,
     pub commits_ahead: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error: Option<String>,
 }
 
 impl Stop {
@@ -3091,6 +3094,101 @@ mod tests {
                 finished.cause.unwrap()["reason"],
                 StuckCode::StuckResumed.as_str()
             );
+        }
+    }
+
+    mod director {
+        use super::*;
+
+        const OLD_DECISION: &str = r#"{"code":"session-api-error","stop":{"reason":"the build session's model request failed","detail":null,"session_text":null,"recorded_text":null,"branch":"fac/8-1","commits_ahead":2}}"#;
+
+        fn api_error_stop(api_error: Option<&str>) -> Stop {
+            Stop {
+                reason: "the build session's model request failed".into(),
+                detail: Some("the private detail".into()),
+                session_text: Some("API Error: the server failed".into()),
+                api_error: api_error.map(Into::into),
+                ..Stop::default()
+            }
+        }
+
+        fn stuck_with(api_error: Option<&str>) -> (String, Vec<String>) {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let end = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::SessionApiError,
+                api_error_stop(api_error),
+                None,
+            )
+            .unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
+            let steps = rig.steps(&run);
+            let decision = steps
+                .iter()
+                .find_map(|s| s.strip_prefix("stuck-stop "))
+                .unwrap_or_else(|| panic!("{steps:?}"))
+                .to_owned();
+            (decision, rig.sim.comments())
+        }
+
+        #[test]
+        fn a_stuck_stop_keeps_its_model_error_kind_and_blanks_the_text() {
+            let (raw, _) = stuck_with(Some("server_error"));
+            let seen = Seen {
+                stuck_stop: Some(raw.clone()),
+                ..Seen::default()
+            };
+            let decision = recorded_decision(&run_id(1), &seen).unwrap().unwrap();
+            assert_eq!(decision.code, StuckCode::SessionApiError);
+            assert_eq!(decision.stop.api_error.as_deref(), Some("server_error"));
+            assert_eq!(decision.stop.session_text, None);
+            assert_eq!(decision.stop.detail, None);
+            assert_eq!(decision.stop.recorded_text, None);
+            assert!(!raw.contains("the private detail"), "{raw}");
+            assert!(!raw.contains("API Error"), "{raw}");
+        }
+
+        #[test]
+        fn a_stuck_stop_with_no_model_error_writes_no_kind() {
+            let (raw, _) = stuck_with(None);
+            assert!(!raw.contains("api_error"), "{raw}");
+        }
+
+        #[test]
+        fn the_stuck_comment_is_the_same_with_or_without_the_kind() {
+            let (_, with_kind) = stuck_with(Some("server_error"));
+            let (_, without) = stuck_with(None);
+            assert_eq!(with_kind, without);
+            assert!(
+                with_kind.iter().all(|c| !c.contains("server_error")),
+                "{with_kind:?}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_stop_written_before_the_kind_was_recorded_reads_back_with_no_kind() {
+            let seen = Seen {
+                stuck_stop: Some(OLD_DECISION.into()),
+                ..Seen::default()
+            };
+            let decision = recorded_decision(&run_id(1), &seen).unwrap().unwrap();
+            assert_eq!(decision.code, StuckCode::SessionApiError);
+            assert_eq!(
+                decision.stop,
+                Stop {
+                    branch: Some("fac/8-1".into()),
+                    commits_ahead: Some(2),
+                    ..Stop::new("the build session's model request failed")
+                }
+            );
+            assert_eq!(decision.stop.api_error, None);
+            assert_eq!(recorded_code(&seen), Some(StuckCode::SessionApiError));
+            assert!(retryable(&seen));
         }
     }
 

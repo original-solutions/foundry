@@ -328,6 +328,7 @@
 
 mod archive;
 mod ci;
+pub use ci::read_required_checks;
 mod reviewing;
 mod send_back;
 
