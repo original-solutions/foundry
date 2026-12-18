@@ -127,7 +127,7 @@ A machine's page, with the same sections in the same order for every machine:
 1. Update. Shown only while a release is ready on the machine: "v0.11.2 is ready", and Install, which sends that machine's ready tag to `POST /api/machines/{id}/update`. Installing on the machine serving the page restarts it, and the page says so before it sends.
 2. In the shared settings. Name, and placement limits.
 3. Kept on this machine.
-   - GitHub logins: each login the machine holds, by name, with the default marked. "Make default" on any other held login. "Add token" takes a login and a token. Adding a login the machine already holds replaces its token. A login is the same whatever its letter case: adding `OCTO` while `octo` is held replaces `octo`'s token and keeps the name `octo`. A default set with the CLI for a login with no token shows as "default, no token held".
+   - GitHub logins: each login the machine holds, by name, with the default marked. "Make default" on any other held login. "Add token" takes a login and a token. Adding a login the machine already holds replaces its token. A login is the same whatever its letter case: adding `OCTO` while `octo` is held replaces `octo`'s token and keeps the name `octo`, unless `OCTO` is the machine's default login, which keeps its own spelling so its token can be added. A default set with the CLI for a login with no token shows as "default, no token held".
    - Gateway key and gateway management key, each "Set" or "Not set", with Replace or Set.
 4. Remove from the fleet, which asks once more. It isn't offered on the machine serving the page, as today.
 
