@@ -482,7 +482,7 @@ const LivePane = memo(function LivePane({
           </button>
         </div>
       )}
-      {status && statusLine && (
+      {status && (statusLine || !status.ended) && (
         <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
           <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
           {status.ended && actions && (
