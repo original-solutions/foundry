@@ -30,3 +30,47 @@ describe("allAttention: a spent GitHub limit in local time", () => {
     expect(got!.id).toBe(item.id);
   });
 });
+
+describe("allAttention: an item's title and detail in local time", () => {
+  const base = {
+    id: "run_stuck:p1:7",
+    kind: "run_stuck",
+    project: "p1",
+    machine: "m1",
+    machine_name: "w1",
+    todo: "Open the run",
+    terminal: null,
+    issue_url: null,
+    pr_url: null,
+    retryable: false,
+  };
+
+  it("shows each instant in an item's title and detail in the browser's time zone", async () => {
+    const item = {
+      ...base,
+      what: `The factory's run of foundry#7 is stuck: GitHub's REST limit is spent until ${INSTANT}`,
+      title: `The factory's run of foundry#7 is stuck since ${INSTANT}`,
+      detail: `GitHub's REST limit is spent until ${INSTANT}`,
+    };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    const [got] = await allAttention();
+    expect(got!.title).toBe(`The factory's run of foundry#7 is stuck since ${LOCAL}`);
+    expect(got!.detail).toBe(`GitHub's REST limit is spent until ${LOCAL}`);
+  });
+
+  it("leaves an item's title and detail absent when the daemon sends neither", async () => {
+    const item = { ...base, what: `The factory's run of foundry#7 is stuck: spent until ${INSTANT}` };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    const [got] = await allAttention();
+    expect(got).not.toHaveProperty("title");
+    expect(got).not.toHaveProperty("detail");
+  });
+
+  it("leaves an item's detail absent when the daemon sends a title alone", async () => {
+    const item = { ...base, what: `Stuck since ${INSTANT}`, title: `Stuck since ${INSTANT}` };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    const [got] = await allAttention();
+    expect(got!.title).toBe(`Stuck since ${LOCAL}`);
+    expect(got).not.toHaveProperty("detail");
+  });
+});

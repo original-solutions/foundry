@@ -22,7 +22,13 @@ export async function settle(item: AttentionItem): Promise<void> {
 export async function allAttention(): Promise<AttentionItem[]> {
   const json = await get("/api/attention");
   if (!Array.isArray(json.items)) return [];
-  return (json.items as AttentionItem[]).map((item) => ({ ...item, what: localTimes(item.what), todo: localTimes(item.todo) }));
+  return (json.items as AttentionItem[]).map((item) => ({
+    ...item,
+    what: localTimes(item.what),
+    todo: localTimes(item.todo),
+    ...(item.title === undefined ? {} : { title: localTimes(item.title) }),
+    ...(item.detail === undefined ? {} : { detail: localTimes(item.detail) }),
+  }));
 }
 
 export async function dismissItem(id: string): Promise<void> {

@@ -447,22 +447,24 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 if let Some(limits) = fleet.settings.limits.get(&r.owner) {
                     for reason in over_limits(r, limits) {
                         if matches!(reason.over, Over::Disk { .. }) {
-                            items.push(fleet.item(
+                            items.push(fleet.item_detailed(
                                 Kind::DiskLow,
                                 r.owner,
                                 r.owner,
-                                reason.text(&name),
+                                name.clone(),
+                                reason.detail(),
                                 "Free disk space on it, or lower its disk limit".to_owned(),
                             ));
                         }
                     }
                 }
                 if let Some(tag) = &r.body.update_refused {
-                    items.push(fleet.item(
+                    items.push(fleet.item_detailed(
                         Kind::UpdateRefused,
                         r.owner,
                         r.owner,
-                        format!("{name} rolled back {tag}: it did not become healthy"),
+                        format!("{name} rolled back {tag}"),
+                        "it did not become healthy".to_owned(),
                         format!("Fix it in a higher tag; {name} skips {tag} until one ships"),
                     ));
                 }
@@ -562,13 +564,13 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
             SettingKey::Director => "the Director setting".to_owned(),
         };
-        items.push(fleet.item(
+        items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
             machine,
+            format!("Two sides of a split both edited {setting}"),
             format!(
-                "Two sides of a split both edited {setting}: kept {}; replaced {}, the edit \
-                 made on {}",
+                "kept {}; replaced {}, the edit made on {}",
                 value_text(fleet, overwritten.kept.as_ref()),
                 value_text(fleet, overwritten.lost.as_ref()),
                 fleet.name(machine)
@@ -723,7 +725,7 @@ fn factory_items(
             continue;
         };
         for held in &status.held_up {
-            let (kind, what, todo) = match held.kind {
+            let (kind, title, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
                     match held.machine {
@@ -742,11 +744,12 @@ fn factory_items(
                     "Answer them in a comment on the issue",
                 ),
             };
-            let mut item = fleet.item(
+            let mut item = fleet.item_detailed(
                 kind,
                 &held.run,
                 writer,
-                format!("{what}: {}", redact(&held.reason)),
+                title,
+                redact(&held.reason),
                 todo.to_owned(),
             );
             item.issue_url = Some(issue_url(&held.run));
@@ -763,15 +766,12 @@ fn factory_items(
             items.push(item);
         }
         for run in &status.unreadable {
-            let mut item = fleet.item(
+            let mut item = fleet.item_detailed(
                 Kind::RunStuck,
                 format!("{run}:unreadable"),
                 writer,
-                format!(
-                    "The factory's run of {} cannot be read: its events cannot be read, and it \
-                     holds a slot",
-                    issue(run)
-                ),
+                format!("The factory's run of {} cannot be read", issue(run)),
+                "its events cannot be read, and it holds a slot".to_owned(),
                 "Check the run's events in the factory's ledger; until they read, the run keeps \
                  its slot"
                     .to_owned(),
@@ -796,24 +796,26 @@ fn factory_items(
                         n => format!("in {n} passes"),
                     };
                     format!(
-                        ": {}; it failed {failed} and tries again {again}",
+                        "the gate could not run because {}; it failed {failed} and tries again \
+                         {again}",
                         redact(&detail.reason)
                     )
-                })
-                .unwrap_or_default();
-            let mut item = fleet.item(
-                Kind::GateInfra,
-                run,
-                writer,
-                format!(
-                    "A gate of the factory's run of {} could not run at all{detail}",
-                    issue(run)
-                ),
-                "Check that a machine that holds the project's GitHub login, and review-gate when \
-                 the project gates with review_gate, is online with free disk and can fetch the \
-                 repo; the factory tries the gate again after 1, 2, 4 and 8 passes"
-                    .to_owned(),
+                });
+            let title = format!(
+                "A gate of the factory's run of {} could not run at all",
+                issue(run)
             );
+            let todo =
+                "Check that a machine that holds the project's GitHub login, and review-gate \
+                        when the project gates with review_gate, is online with free disk and can \
+                        fetch the repo; the factory tries the gate again after 1, 2, 4 and 8 passes"
+                    .to_owned();
+            let mut item = match detail {
+                Some(detail) => {
+                    fleet.item_detailed(Kind::GateInfra, run, writer, title, detail, todo)
+                }
+                None => fleet.item(Kind::GateInfra, run, writer, title, todo),
+            };
             item.issue_url = Some(issue_url(run));
             item.project = Some(project.id);
             items.push(item);
@@ -902,6 +904,18 @@ fn idle(
         item.project = Some(project);
         Some(item)
     };
+    let detailed = |machine, detail: String, todo: String| {
+        let mut item = fleet.item_detailed(
+            Kind::FactoryIdle,
+            project,
+            machine,
+            format!("The factory of {name} is idle"),
+            detail,
+            todo,
+        );
+        item.project = Some(project);
+        Some(item)
+    };
     if let Some((writer, status)) = believed {
         if let Some(reason) = status
             .idle
@@ -916,19 +930,14 @@ fn idle(
                 ),
                 None => "Fix what it names; the factory starts again on its next pass".to_owned(),
             };
-            return item(
-                writer,
-                format!("The factory of {name} is idle: {}", redact(reason)),
-                todo,
-            );
+            return detailed(writer, redact(reason), todo);
         }
         if let (false, Some(NotHolding::NoToken { login })) = (status.holds, &status.not_holding) {
             let on = fleet.name(writer);
-            return item(
+            return detailed(
                 writer,
                 format!(
-                    "The factory of {name} is idle: {on}, the acting coordinator, holds no \
-                         token for the GitHub login {login}"
+                    "{on}, the acting coordinator, holds no token for the GitHub login {login}"
                 ),
                 format!("Run `foundryd secret set github:{login}` on {on}"),
             );
@@ -4524,7 +4533,8 @@ mod tests {
             let what = what(1, 4);
             assert!(
                 what.ends_with(
-                    ": no machine holds review-gate; it failed once and tries again in 4 passes"
+                    "the gate could not run because no machine holds review-gate; it failed once and tries \
+                     again in 4 passes"
                 ),
                 "{what}"
             );
@@ -4535,7 +4545,8 @@ mod tests {
             let what = what(3, 4);
             assert!(
                 what.ends_with(
-                    ": no machine holds review-gate; it failed 3 times and tries again in 4 passes"
+                    "the gate could not run because no machine holds review-gate; it failed 3 times and \
+                     tries again in 4 passes"
                 ),
                 "{what}"
             );
@@ -7313,6 +7324,168 @@ mod tests {
                     "{kind}: {kinds:?}"
                 );
             }
+        }
+    }
+
+    mod title_and_detail {
+        use foundry_proto::factory::GateInfraDetail;
+
+        use super::*;
+
+        #[test]
+        fn a_foreign_claim_has_its_whole_what_as_its_title_and_no_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.foreign.push(ForeignClaim {
+                issue: 21,
+                title: "feat: add login".into(),
+                state: "building".into(),
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::ForeignClaim);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn a_disk_low_item_splits_the_machine_name_from_its_free_disk() {
+            let mut world = World::new();
+            let peer = world.peer;
+            limit_disk(&mut world, peer, 10 * GB);
+            world.sample(world.peer, 8 * GB, None);
+            let items = world.of(Kind::DiskLow);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some("trilogy-mac"));
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("free disk 8.0 GB under limit 10.0 GB")
+            );
+            assert_eq!(
+                items[0].what,
+                "trilogy-mac: free disk 8.0 GB under limit 10.0 GB"
+            );
+        }
+
+        #[test]
+        fn an_update_refused_item_splits_its_title_from_why_it_rolled_back() {
+            let mut world = World::new();
+            world.sample(world.peer, 100 * GB, Some("v0.3.0"));
+            let items = world.of(Kind::UpdateRefused);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let name = &items[0].machine_name;
+            assert_eq!(
+                items[0].title.as_deref(),
+                Some(format!("{name} rolled back v0.3.0").as_str())
+            );
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("it did not become healthy")
+            );
+            assert_eq!(
+                items[0].what,
+                format!("{name} rolled back v0.3.0: it did not become healthy")
+            );
+        }
+
+        #[test]
+        fn the_quiet_factory_item_has_its_what_as_its_title_and_no_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let clock = world.keep_freshness();
+            let status = holding(project, 2, 9);
+            world.freshness().received(&status);
+            world.status(world.peer, status);
+            clock.advance(10 * MINUTE);
+            let items = world.of(Kind::FactoryIdle);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn a_held_up_stuck_run_splits_its_title_from_its_redacted_reason() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(held_up(
+                12,
+                HeldUpKind::Stuck,
+                "pushed to https://bot:hunter2@github.com/o/foundry",
+            ));
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(
+                item.title.as_deref(),
+                Some("The factory's run of o/foundry#12 is stuck")
+            );
+            let detail = item.detail.clone().unwrap();
+            assert!(!detail.contains("hunter2"), "{detail}");
+            assert!(detail.contains("***@github.com"), "{detail}");
+            assert_eq!(
+                item.what,
+                format!("{}: {detail}", item.title.clone().unwrap())
+            );
+        }
+
+        #[test]
+        fn a_gate_infra_item_with_a_detail_names_the_gate_in_its_detail() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: "no machine holds review-gate".into(),
+                failures: 1,
+                passes_left: 4,
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(
+                items[0].title.as_deref(),
+                Some("A gate of the factory's run of o/foundry#30 could not run at all")
+            );
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some(
+                    "the gate could not run because no machine holds review-gate; it failed \
+                     once and tries again in 4 passes"
+                )
+            );
+        }
+
+        #[test]
+        fn a_gate_infra_item_with_no_detail_has_only_a_title() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            world.status(world.peer, status);
+            let items = world.of(Kind::GateInfra);
+            assert_eq!(items[0].title.as_deref(), Some(items[0].what.as_str()));
+            assert_eq!(items[0].detail, None);
+        }
+
+        #[test]
+        fn the_json_of_an_item_has_no_detail_key_when_it_has_none() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.foreign.push(ForeignClaim {
+                issue: 21,
+                title: "port the gate".into(),
+                state: "building".into(),
+            });
+            world.status(world.peer, status);
+            let items = world.of(Kind::ForeignClaim);
+            let json = serde_json::to_value(&items[0]).unwrap();
+            assert!(json.get("detail").is_none(), "{json}");
+            assert!(json.get("title").is_some(), "{json}");
         }
     }
 }
