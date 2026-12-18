@@ -128,12 +128,12 @@ impl Sessions {
     pub async fn forget_settled(&self, id: SessionId) -> Result<bool, SessionError> {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if self.finish_half_done(id).await?.is_some() {
-            return Ok(true);
-        }
         let Some(found) = self.resumable(id).await? else {
             return Ok(false);
         };
+        if self.finish_half_done(id).await?.is_some() {
+            return Ok(true);
+        }
         self.close_and_forget(found.record.body, found.terminal_there)
             .await?;
         Ok(true)
