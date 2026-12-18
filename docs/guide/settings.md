@@ -19,10 +19,10 @@ Settings takes the place of the Flow board, under the top bar. **Flow** or the F
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Director**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** and **Integrations** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Keyboard** and **Integrations** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
@@ -38,7 +38,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**. A machine's name and limits, the factory's settings, each project's factory switches and Vims's settings all go through the bar.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines** and **Pause Director**. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -47,6 +47,16 @@ The settings every project's factory runs with: **Pause claims**, **When the mod
 **Pause claims** is a switch that reads **Claiming** or **Paused**. Each number has **−** and **+** after it, so on a phone you can step it without typing. **Runs at once** and **Gates at once** draw a bar per slot: while you edit, slots you add show a paler green and slots you drop show hollow. The two intervals also read as time, such as `every 15 min` for 900 seconds.
 
 **When the model pool is spent** is a choice of **Claim as usual**, the default, or **Hold back issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
+
+## Director
+
+The Director drafts the answer to a run that stopped for you. You send, edit or leave each draft. [The Director](../specs/director.md) says what it does.
+
+**Pause Director** is a switch at the top. It saves the moment you press it, not through the bar: while it is on, drafts stay and nothing is sent. If the save fails, the switch goes back and the reason shows beside it.
+
+Under **What it may answer**, each kind of stop has its own choice: **Run needs info**, when the run asked questions before building, and **Stuck on a fault that is not the run's**, when a server error from the model or a required check that is red on `main` too stopped it. Each offers only **Off** until its draft is built.
+
+Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** and **+** after it. A run that stops again after the Director answered that many times goes to you. The kinds and the number save through the bar.
 
 ## Projects
 
