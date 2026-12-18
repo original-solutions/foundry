@@ -440,6 +440,43 @@ describe("the jump palette's preview", () => {
       ]);
     });
 
+    it("lists the terminals under way on a card, by workspace, and says when no terminal works on one", async () => {
+      const at = machines.find((m) => m.name === "studio")!;
+      const working = card({ key: "w1", kind: "manual", prUrl: "https://github.com/o/r/pull/77", title: "fix login", workspaces: [{ workspace: at.workspaces[0], machine: at }], lead: { kind: "session", terminal: "t1", session: "s1", state: "idle", workspace: "w1" } });
+      const view = await renderApp(
+        <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} board={{ ...board, columns: { ...board.columns, merge: [working] } }} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />,
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      const input = within(dialog).getByRole("combobox");
+      fireEvent.change(input, { target: { value: "#77" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #77 fix login" });
+      const under = within(peek).getByRole("list", { name: "Under way" });
+      expect(within(under).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["opus Fix the login redirectReady", "shellFailed · exit 1"]);
+      expect(within(peek).getByText("fix login · studio")).toBeDefined();
+
+      fireEvent.change(input, { target: { value: "#1285" } });
+      const idle = within(dialog).getByRole("region", { name: "Preview of #1285 jump to an issue" });
+      expect(within(idle).queryByRole("list", { name: "Under way" })).toBeNull();
+      expect(within(idle).getByText("No terminal works on it now.")).toBeDefined();
+    });
+
+    it("says nothing on the Flow board works on an open GitHub result, and says nothing of the kind for a closed one", async () => {
+      onGithub = [
+        { project: "p1", number: 1760, title: "Cart badge shows 0 after a page reload", url: "https://github.com/o/r/issues/1760", kind: "issue", state: "open" },
+        { project: "p1", number: 1717, title: "Cart total rounds wrong", url: "https://github.com/o/r/issues/1717", kind: "issue", state: "closed" },
+      ];
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "cart" } });
+      await within(dialog).findByRole("option", { name: /^#1760/ }, { timeout: 2000 });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const open = within(dialog).getByRole("region", { name: "Preview of #1760 Cart badge shows 0 after a page reload" });
+      expect(within(open).getByText("Nothing on the Flow board works on it yet.")).toBeDefined();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const closed = within(dialog).getByRole("region", { name: "Preview of #1717 Cart total rounds wrong" });
+      expect(within(closed).queryByText(/Nothing on the Flow board/)).toBeNull();
+    });
+
     it("names what Tab lists for a card", async () => {
       const { dialog, input } = await showActable();
       fireEvent.change(input, { target: { value: "#1290" } });

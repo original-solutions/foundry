@@ -766,7 +766,7 @@ describe("GitHub search in the palette", () => {
     expect(searched.mock.calls.at(-1)?.[0]).toEqual({ q: "login" });
   });
 
-  it("lists what GitHub found under On GitHub, without what a shown card has, and opens a pick in a new tab", async () => {
+  it("lists what GitHub found under On GitHub, an item the Flow board works on as its card, and opens a pick in a new tab", async () => {
     daemon();
     const opened = vi.fn();
     vi.stubGlobal("open", opened);
@@ -777,7 +777,7 @@ describe("GitHub search in the palette", () => {
 
     expect(within(dialog).getByText("On GitHub")).toBeDefined();
     expect(options(dialog)).toEqual([
-      "#1285 the palette finds merged workdemo · Issue · Open",
+      "#1285 jump to an issuedemo · Building",
       "#1485 the palette finds merged workdemo · Pull request · Merged",
       expect.stringContaining("New task “palette”"),
     ]);

@@ -2,6 +2,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
+import type { FlowCard } from "./flow/place";
 import { destinations, type Destination } from "./jump";
 import { RowBody } from "./JumpRow";
 import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -88,5 +89,28 @@ describe("a palette row on a wide screen", () => {
     const { lines, option } = row(pick(endedAway(), "settled"), true);
     expect(lines).toEqual(["fix login · opus"]);
     expect(option.querySelector("[data-state]")?.textContent).toBe("Unreachable");
+  });
+});
+
+describe("an issue or pull request row with work under way", () => {
+  function workingCard(): Destination {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
+    const [machine] = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }] }));
+    const card: FlowCard = { key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", issue: 1285, workspaces: [{ workspace: machine.workspaces[0], machine }], terminals: [], lead: { kind: "session", terminal: "t1", session: "s1", state: "waiting_for_you", workspace: "w1" }, items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false };
+    const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+    return destinations([], [], { cards: [card], projects: [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }], headings }).find((d) => d.kind === "card")!;
+  }
+
+  it("shows its lead terminal's glyph and state at the right, and the terminal's path after its column", () => {
+    const { option, lines } = row(workingCard(), true);
+    expect(option.querySelector("[data-glyph]")?.getAttribute("data-glyph")).toBe("waiting");
+    expect(option.querySelector("[data-state]")?.textContent).toBe("Needs you");
+    expect(lines).toEqual(["demo · Building · fac/1285-1 / opus"]);
+  });
+
+  it("puts the state first on the line under its name on a phone", () => {
+    const { option, lines } = row(workingCard(), false);
+    expect(lines).toEqual(["Needs you · demo · Building · fac/1285-1 / opus"]);
+    expect(option.querySelector("[data-state]")).toBeNull();
   });
 });

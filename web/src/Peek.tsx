@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
-import { ageText } from "./flow/place";
-import { branchOf, locate, rows, type Located, type MachineView, type WorkspaceView } from "./fleet";
+import { ageText, type FlowCard } from "./flow/place";
+import { branchOf, locate, rows, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
@@ -165,6 +165,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           <p className="text-[11px] font-medium tracking-wide text-neutral-500 uppercase">{at.subtitle}</p>
           <h3 className="text-base font-semibold text-neutral-50">{at.title}</h3>
         </header>
+        <UnderWay card={at.card} many={machines.length > 1} />
         <p className="text-xs leading-5 text-neutral-400">{at.card.kind === "ready" ? "Opens the issue on GitHub in a new tab." : "Opens the Flow board with this card selected."}</p>
         <TabLists acts={acts} />
       </Shell>
@@ -202,6 +203,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
           </h3>
           <p className="truncate font-mono text-[11px] text-neutral-500">{at.item.url.replace(/^https?:\/\//, "")}</p>
         </header>
+        {at.free && <p className="text-xs leading-5 text-neutral-300">Nothing on the Flow board works on it yet.</p>}
         <p className="text-xs leading-5 text-neutral-400">Opens it on GitHub in a new tab.</p>
         <TabLists acts={acts} />
       </Shell>
@@ -279,14 +281,41 @@ function Terminals({ heading, workspace }: { heading: string; workspace: Workspa
     <Part heading={heading}>
       <ul className="space-y-1">
         {all.map((r) => (
-          <li key={r.terminal} className="flex items-center gap-2 text-xs">
-            <StateGlyph glyph={r.glyph} />
-            <span className="min-w-0 flex-1 truncate text-neutral-200">
-              {r.name}
-              {r.title && <span className="text-neutral-500"> {r.title}</span>}
-            </span>
-            <StateLabel of={r} className={glyphText[r.glyph]} />
-          </li>
+          <TerminalItem key={r.terminal} row={r} />
+        ))}
+      </ul>
+    </Part>
+  );
+}
+
+function TerminalItem({ row }: { row: Row }) {
+  return (
+    <li className="flex items-center gap-2 text-xs">
+      <StateGlyph glyph={row.glyph} />
+      <span className="min-w-0 flex-1 truncate text-neutral-200">
+        {row.name}
+        {row.title && <span className="text-neutral-500"> {row.title}</span>}
+      </span>
+      <StateLabel of={row} className={glyphText[row.glyph]} />
+    </li>
+  );
+}
+
+function UnderWay({ card, many }: { card: FlowCard; many: boolean }) {
+  const open = card.workspaces.filter(({ workspace }) => rows(workspace).length > 0);
+  if (open.length === 0) return <p className="text-xs leading-5 text-neutral-300">No terminal works on it now.</p>;
+  return (
+    <Part heading="Under way">
+      <ul aria-label="Under way" className="space-y-1">
+        {open.map(({ workspace, machine }) => (
+          <Fragment key={workspace.id}>
+            <li role="presentation" className="truncate pt-0.5 font-flow-mono text-[11px] text-neutral-500 first:pt-0">
+              {[workspace.name, many ? machine?.name : undefined].filter(Boolean).join(" · ")}
+            </li>
+            {rows(workspace).map((r) => (
+              <TerminalItem key={r.terminal} row={r} />
+            ))}
+          </Fragment>
         ))}
       </ul>
     </Part>

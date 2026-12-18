@@ -166,7 +166,7 @@ function Panel({
   const answer = ready ? github.data : undefined;
   const searching = wanted && (!ready || github.isLoading);
   const failed = ready && github.isError;
-  const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects), [answer, projects]);
+  const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects, !!board), [answer, projects, board]);
   const found = useMemo(() => search(all, query, { found: onGithub, ...narrow }), [all, query, onGithub, narrow]);
   const scoped = useMemo(() => inScope(found, all, scope, query, narrow), [found, all, scope, query, narrow]);
   const counts = useMemo(() => scopeCounts(found, all, query, narrow), [found, all, query, narrow]);

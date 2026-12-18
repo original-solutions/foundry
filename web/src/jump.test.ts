@@ -559,3 +559,64 @@ describe("GitHub rows", () => {
     expect(kinds({ project: "p1", state: "merged" })).toEqual(["command", "terminal", "shell"]);
   });
 });
+
+describe("the work under way on an issue or pull request", () => {
+  const headings: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+  const projects = [
+    { id: "p1", name: "demo", repo: "https://github.com/o/r" },
+    { id: "p2", name: "other", repo: "https://github.com/o/s" },
+  ];
+  const records = [sample(ME, 1), workspace(ME, "w1", "fac/1285-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), terminal(ME, "t2", "w1")];
+  const fleetOf = () => fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }] }));
+  const card = (extra: Partial<FlowCard>): FlowCard => ({ key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", issue: 1285, workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+  const working = () => {
+    const machine = fleetOf()[0];
+    return card({ workspaces: [{ workspace: machine.workspaces[0], machine }], lead: { kind: "session", terminal: "t1", session: "s1", state: "waiting_for_you", workspace: "w1" } });
+  };
+  const flow = (...cards: FlowCard[]) => ({ cards, projects, headings });
+  const item = (extra: Partial<FoundIssue>): FoundIssue => ({ project: "p1", number: 1285, title: "jump to an issue", url: "https://github.com/o/r/issues/1285", kind: "issue", state: "open", ...extra });
+
+  it("gives a card its lead terminal's row, path and machine", () => {
+    const [found] = destinations([], [], flow(working())).filter((d) => d.kind === "card");
+    expect(found).toMatchObject({ machine: "studio", doing: { path: "fac/1285-1 / opus", row: { terminal: "t1", glyph: "waiting", label: "Needs you" } } });
+  });
+
+  it("gives a card with no terminal open no work", () => {
+    const [found] = destinations([], [], flow(card({}))).filter((d) => d.kind === "card");
+    expect(found).toMatchObject({ machine: "" });
+    expect(found.kind === "card" && found.doing).toBeUndefined();
+  });
+
+  it("finds a hand-made workspace's card by the issue its branch names", () => {
+    const manual = card({ key: "w9", kind: "manual", issue: undefined, title: "t3/1290 fix", workspaces: [{ workspace: fleet([sample(ME, 1), workspace(ME, "w9", "t3/1290 fix")], settings())[0].workspaces[0] }] });
+    expect(search(destinations([], [], flow(manual)), "1290").map((d) => d.title)).toEqual(["#1290 t3/1290 fix"]);
+  });
+
+  it("lists a GitHub result as the card of the work on it when the typed words find only the result", () => {
+    const all = destinations([], [], flow(card({ title: "fac jump" })));
+    const found = foundRows([item({}), item({ number: 1290, title: "another issue" })], projects, true);
+    expect(search(all, "issue", { found }).map((d) => [d.kind, d.key])).toEqual([
+      ["card", "card:o__r__1285__1"],
+      ["found", found[1].key],
+    ]);
+  });
+
+  it("lists that card once, beside the cards the words found, when GitHub finds its issue and its pull request", () => {
+    const all = destinations([], [], flow(card({ title: "fac jump", prUrl: "https://github.com/o/r/pull/1300" }), card({ key: "o__r__1286__1", issue: 1286, title: "issue words" })));
+    const found = foundRows([item({}), item({ number: 1300, kind: "pull_request" })], projects, true);
+    expect(search(all, "issue", { found }).map((d) => d.key)).toEqual(["card:o__r__1286__1", "card:o__r__1285__1"]);
+  });
+
+  it("says an open result has no work on the Flow board only when the board was read and holds no card for it", () => {
+    const states = (checked: boolean) => foundRows([item({}), item({ number: 2, state: "closed" }), item({ number: 3, kind: "pull_request", draft: true })], projects, checked).map((d) => d.kind === "found" && d.free);
+    expect(states(true)).toEqual([true, undefined, true]);
+    expect(states(false)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("keeps a result whose card a filter hides, without saying nothing works on it", () => {
+    const all = destinations([], [], flow(card({})));
+    const found = foundRows([item({})], projects, true);
+    const kept = search(all, "1285", { found, project: "p2" });
+    expect(kept.map((d) => [d.kind, d.key, d.kind === "found" && d.free])).toEqual([["found", found[0].key, undefined]]);
+  });
+});

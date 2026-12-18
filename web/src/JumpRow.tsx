@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import type { Row } from "./fleet";
 import type { Destination, Facet } from "./jump";
 import { because, clip, marks } from "./jumpMatch";
 import { ClockIcon } from "./Peek";
@@ -57,7 +58,8 @@ function second(d: Destination, wide: boolean): Part[] {
   if (d.kind === "terminal") return [...(d.work ? [{ text: d.path, mono: true }] : []), ...(d.subtitle ? [{ text: d.subtitle }] : [])];
   if (d.kind === "settled") return d.subtitle ? [{ text: d.subtitle }] : [];
   if (d.kind === "command") return wide ? [] : [{ text: d.command.about }];
-  if (d.kind === "card" || d.kind === "found") return [{ text: d.subtitle }];
+  if (d.kind === "card") return [{ text: d.subtitle }, ...(d.doing ? [{ text: d.doing.path, mono: true }] : [])];
+  if (d.kind === "found") return [{ text: d.subtitle }];
   if (d.kind === "family") return [{ text: d.names.join(", ") }];
   if (d.kind === "setting") return [{ text: d.setting.where }];
   return [];
@@ -89,10 +91,11 @@ function Lead({ d, words, family }: { d: Destination; words: string[]; family?: 
 
 export function RowIcon({ d }: { d: Destination }) {
   if (d.kind === "family") return <RowIcon d={d.members[0]} />;
-  if (d.kind === "terminal")
+  const live = liveOf(d);
+  if (live)
     return (
       <span className="flex w-4 justify-center">
-        <StateGlyph glyph={d.glyph} />
+        <StateGlyph glyph={live.glyph} />
       </span>
     );
   if (d.kind === "command") return <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>;
@@ -109,6 +112,11 @@ export function RowIcon({ d }: { d: Destination }) {
   return <PlusIcon className="size-4 shrink-0 text-neutral-500" />;
 }
 
+function liveOf(d: Destination): Pick<Row, "glyph" | "label" | "fullLabel"> | undefined {
+  if (d.kind === "terminal") return d;
+  return d.kind === "card" ? d.doing?.row : undefined;
+}
+
 function Parts({ parts, words }: { parts: Part[]; words: string[] }) {
   return parts.map((part, i) => (
     <span key={i}>
@@ -121,13 +129,15 @@ function Parts({ parts, words }: { parts: Part[]; words: string[] }) {
 }
 
 function stateOf(d: Destination, className: string) {
-  if (d.kind === "terminal") return <StateLabel of={d} className={className} />;
+  const live = liveOf(d);
+  if (live) return <StateLabel of={live} className={className} />;
   if (d.kind === "settled" && d.unreachable) return <span className={className}>Unreachable</span>;
   return undefined;
 }
 
 export function RowBody({ d, child, lead, words, wide, many, family }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean; family?: string }) {
   const facets = foundBy(d, words, lead);
+  const live = liveOf(d);
   const parts = second(d, wide);
   const onlyMachine = many && facets.every((f) => f.name === "machine");
   const below = child || wide ? undefined : stateOf(d, "text-neutral-300");
@@ -187,9 +197,9 @@ export function RowBody({ d, child, lead, words, wide, many, family }: { d: Dest
           )}
         </span>
       )}
-      {d.kind === "terminal" && !below && (
-        <span data-state className="shrink-0 text-xs text-neutral-400">
-          <StateLabel of={d} />
+      {live && !below && (
+        <span data-state className={`shrink-0 text-xs text-neutral-400 ${d.kind === "card" ? "max-w-36 truncate" : ""}`}>
+          <StateLabel of={live} />
         </span>
       )}
       {d.kind === "setting" && d.setting.value !== undefined && (

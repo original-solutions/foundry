@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { prNumber } from "./factory";
-import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type SettledSession, type WorkspaceView } from "./fleet";
-import type { Column, FlowCard } from "./flow/place";
+import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type Row, type SettledSession, type WorkspaceView } from "./fleet";
+import { issueOf, type Column, type FlowCard } from "./flow/place";
 import { busy, urgency, type Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
 import type { Setting } from "./settingSpots";
@@ -34,10 +34,15 @@ export type Destination =
   | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
-  | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
-  | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string }
+  | { kind: "card"; key: string; card: FlowCard; doing?: Doing; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
+  | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string; free?: true }
   | { kind: "more"; key: string; section: string; hidden: number; names: string[]; title: string; machine: string; words: string }
   | { kind: "family"; key: string; family: string; members: Destination[]; names: string[]; on: string[]; title: string; machine: string; words: string };
+
+export interface Doing {
+  row: Row;
+  path: string;
+}
 
 export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived"> & { until: number };
 
@@ -105,17 +110,28 @@ export function numberQuery(query: string): string | undefined {
   return NUMBER.exec(query.trim())?.[1];
 }
 
+function doingOf(card: FlowCard): { doing: Doing; machine: string } | undefined {
+  const lead = card.lead?.terminal;
+  for (const { workspace, machine } of card.workspaces) {
+    const row = rows(workspace).find((r) => r.terminal === lead);
+    if (row) return { doing: { row, path: `${workspace.name} / ${row.name}` }, machine: machine?.name ?? "" };
+  }
+  return undefined;
+}
+
 function cardsOf(flow: FlowCards): Destination[] {
   const found: Destination[] = [];
   for (const card of flow.cards) {
     const pr = card.prUrl === undefined ? undefined : prNumber(card.prUrl);
-    const shown = card.issue ?? pr;
+    const issue = issueOf(card, flow.projects)?.issue;
+    const shown = issue ?? pr;
     if (shown === undefined) continue;
     const project = flow.projects.find((p) => p.id === card.project)?.name;
     const title = `#${shown} ${card.title}`;
-    const subtitle = [project, flow.headings[card.column], card.issue !== undefined && pr !== undefined ? `PR #${pr}` : undefined].filter(Boolean).join(" · ");
-    const numbers = [card.issue, pr].filter((n) => n !== undefined).map(String);
-    found.push({ kind: "card", key: `card:${card.key}`, card, title, subtitle, machine: "", words: `${card.title} ${project ?? ""}`, numbers });
+    const subtitle = [project, flow.headings[card.column], issue !== undefined && pr !== undefined ? `PR #${pr}` : undefined].filter(Boolean).join(" · ");
+    const numbers = [issue, pr].filter((n) => n !== undefined).map(String);
+    const under = doingOf(card);
+    found.push({ kind: "card", key: `card:${card.key}`, card, ...(under && { doing: under.doing }), title, subtitle, machine: under?.machine ?? "", words: `${card.title} ${project ?? ""}`, numbers });
   }
   return found;
 }
@@ -195,12 +211,32 @@ function matches(d: Destination, word: string): boolean {
 const KIND: Record<FoundIssue["kind"], string> = { issue: "Issue", pull_request: "Pull request" };
 const STATE: Record<FoundState, string> = { open: "Open", closed: "Closed", merged: "Merged" };
 
-export function foundRows(items: FoundIssue[], projects: Project[]): Destination[] {
+export function foundRows(items: FoundIssue[], projects: Project[], boardRead = false): Destination[] {
   return items.map((item) => {
     const project = projects.find((p) => p.id === item.project)?.name ?? item.project;
     const state = item.kind === "pull_request" && item.state === "open" && item.draft ? "Draft" : STATE[item.state];
-    return { kind: "found", key: `found:${item.project}#${item.number}`, item, title: `#${item.number} ${item.title}`, subtitle: `${project} · ${KIND[item.kind]} · ${state}`, machine: "", words: "" };
+    const free = boardRead && item.state === "open";
+    return { kind: "found", key: `found:${item.project}#${item.number}`, item, title: `#${item.number} ${item.title}`, subtitle: `${project} · ${KIND[item.kind]} · ${state}`, machine: "", words: "", ...(free && { free }) };
   });
+}
+
+type CardRow = Extract<Destination, { kind: "card" }>;
+
+function workedOn(found: Destination[], all: Destination[], local: Destination[], project?: string, state?: FoundState): { cards: CardRow[]; github: Destination[] } {
+  const cards = all.filter((d): d is CardRow => d.kind === "card");
+  const listed = new Set(local.map((d) => d.key));
+  const promoted: CardRow[] = [];
+  const github: Destination[] = [];
+  for (const d of found) {
+    const card = d.kind === "found" ? cards.find((c) => c.card.project === d.item.project && c.numbers.includes(String(d.item.number))) : undefined;
+    if (d.kind !== "found" || !card) github.push(d);
+    else if (listed.has(card.key)) continue;
+    else if (kept(card, project, state)) {
+      listed.add(card.key);
+      promoted.push(card);
+    } else github.push({ ...d, free: undefined });
+  }
+  return { cards: promoted, github };
 }
 
 export interface Narrow {
@@ -233,15 +269,14 @@ export function search(all: Destination[], query: string, { found = [], project,
   const words = typed(query);
   if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");
   const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
-  const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));
-  const github = found.filter((d) => d.kind !== "found" || !shown.includes(`${d.item.project}#${d.item.number}`));
+  const { cards, github } = workedOn(found, all, local, project, state);
   const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
   const named = (d: Destination) => words.every((word) => d.title.toLowerCase().includes(word));
   const settings = local.flatMap((d) => (d.kind === "setting" ? [d] : []));
   const loose = settings.filter((d) => !named(d)).map((d) => ({ ...d, loose: true }));
   const ranked = (rest: Destination[]) => [...of("command"), ...settings.filter(named), ...sunk(rest, words), ...loose];
-  const rest = local.filter((d) => d.kind !== "command" && d.kind !== "setting");
-  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
+  const rest = [...local.filter((d) => d.kind !== "command" && d.kind !== "setting"), ...cards];
+  if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...cards, ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
   return [...ranked(rest), ...github];
 }
 
