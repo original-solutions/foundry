@@ -1715,7 +1715,7 @@ mod gate_session_review {
         !flow.hub.lock().pulls[&12].draft
     }
 
-    fn done_again(rig: &mut Rig, run: &RunId, turn: u64) {
+    pub(super) fn done_again(rig: &mut Rig, run: &RunId, turn: u64) {
         rig.write(
             run,
             Event::PrOpened {
@@ -2352,6 +2352,159 @@ mod gate_session_review {
         let step = go(&rig, &run);
         assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
         assert!(!has_step(&rig, &run, "gate-no-change"));
+    }
+}
+
+mod ci_rerun {
+    use super::gate_session_in_ci::{
+        PASSING, green, gsession, idle, on, placed, receipt, red, view,
+    };
+    use super::gate_session_retries_writes_and_waits::stuck_code;
+    use super::gate_session_review::done_again;
+    use super::*;
+    use crate::factory::github::read::ACTIONS_APP_ID;
+
+    fn first(name: &str) -> String {
+        format!("https://github.com/{REPO}/actions/runs/77/job/{name}")
+    }
+
+    fn check_reads(hub: &Hub) -> usize {
+        hub.reads()
+            .iter()
+            .filter(|read| read.contains("check-runs"))
+            .count()
+    }
+
+    fn red_on_its_first_attempt(hub: &Hub) {
+        hub.set_run_pages(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), &first("500")),
+                ("test", "completed", Some("failure"), &first("501")),
+            ],
+        );
+        hub.answer(
+            &format!("repos/{REPO}/actions/jobs/501"),
+            json!({"status": "completed", "run_attempt": 1}),
+        );
+    }
+
+    fn run_on(hub: &Hub, status: &str, run_attempt: u64) {
+        hub.answer(
+            &format!("repos/{REPO}/actions/runs/77"),
+            json!({"status": status, "run_attempt": run_attempt}),
+        );
+    }
+
+    fn rerun_queued(hub: &Hub) {
+        hub.set_runs(
+            HEAD,
+            &[
+                ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                ("test", "queued", None, ACTIONS_APP_ID),
+            ],
+        );
+    }
+
+    fn received(rig: &mut Rig, run: &RunId) {
+        placed(rig, run, 1);
+        idle(rig, run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+    }
+
+    fn sent_back_red() -> (Rig, RunId, Arc<Hub>) {
+        let (mut rig, run, hub) = on();
+        hub.set_tip(BRANCH, HEAD);
+        received(&mut rig, &run);
+        red(&hub);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        (rig, run, hub)
+    }
+
+    fn reported_again(rig: &mut Rig, run: &RunId) {
+        done_again(rig, run, 2);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+    }
+
+    #[test]
+    fn red_then_a_later_attempt_in_progress_then_green_waits_and_passes() {
+        let (mut rig, run, hub) = on();
+        hub.set_tip(BRANCH, HEAD);
+        received(&mut rig, &run);
+        red_on_its_first_attempt(&hub);
+        run_on(&hub, "in_progress", 2);
+        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(!has_step(&rig, &run, "gate-passed"));
+        green(&hub);
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-passed"));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+    }
+
+    #[test]
+    fn red_on_a_run_with_no_later_attempt_is_sent_back() {
+        let (mut rig, run, hub) = on();
+        received(&mut rig, &run);
+        red_on_its_first_attempt(&hub);
+        run_on(&hub, "completed", 1);
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 checks"));
+    }
+
+    #[test]
+    fn red_then_the_same_commit_then_green_on_the_reread_is_gated_again() {
+        let (mut rig, run, hub) = sent_back_red();
+        green(&hub);
+        let before = check_reads(&hub);
+        reported_again(&mut rig, &run);
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert!(check_reads(&hub) > before, "{:?}", hub.reads());
+        assert_ne!(rig.events(&run).last().unwrap().event, "finished");
+        view(
+            &mut rig,
+            &run,
+            SessionState::Idle,
+            Some((2, SessionState::Idle)),
+            None,
+        );
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-passed"));
+    }
+
+    #[test]
+    fn red_then_the_same_commit_while_the_rerun_is_queued_is_gated_again() {
+        let (mut rig, run, hub) = sent_back_red();
+        rerun_queued(&hub);
+        reported_again(&mut rig, &run);
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_ne!(rig.events(&run).last().unwrap().event, "finished");
+    }
+
+    #[test]
+    fn red_and_still_red_on_the_same_commit_sticks_gate_no_change_after_reading_again() {
+        let (mut rig, run, hub) = sent_back_red();
+        let before = check_reads(&hub);
+        reported_again(&mut rig, &run);
+        assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+        assert_eq!(stuck_code(&rig, &run), "gate-no-change");
+        assert!(check_reads(&hub) > before, "{:?}", hub.reads());
+    }
+
+    #[test]
+    fn a_reread_that_cannot_be_read_is_asked_again_next_pass() {
+        let (mut rig, run, hub) = sent_back_red();
+        reported_again(&mut rig, &run);
+        hub.fail("check-runs", 1);
+        assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+        assert_ne!(rig.events(&run).last().unwrap().event, "finished");
+        green(&hub);
+        let step = go(&rig, &run);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
     }
 }
 

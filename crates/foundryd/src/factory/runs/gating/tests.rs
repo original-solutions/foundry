@@ -103,6 +103,7 @@ struct HubState {
     head_after_checks: Option<String>,
     failures: Vec<(String, usize)>,
     reads: Vec<String>,
+    answers: BTreeMap<String, String>,
 }
 
 struct Hub {
@@ -190,6 +191,25 @@ impl Hub {
                 })
                 .collect(),
         );
+    }
+
+    fn set_run_pages(&self, sha: &str, runs: &[(&str, &str, Option<&str>, &str)]) {
+        self.lock().checks.insert(
+            sha.into(),
+            runs.iter()
+                .map(|(name, status, conclusion, url)| HubRun {
+                    name: (*name).into(),
+                    status: (*status).into(),
+                    conclusion: conclusion.map(Into::into),
+                    app: crate::factory::github::read::ACTIONS_APP_ID,
+                    url: Some((*url).into()),
+                })
+                .collect(),
+        );
+    }
+
+    fn answer(&self, path: &str, body: Value) {
+        self.lock().answers.insert(path.into(), body.to_string());
     }
 
     fn set_changed(&self, files: &[(&str, Option<&str>)]) {
@@ -336,6 +356,9 @@ impl crate::factory::github::Gh for Hub {
                     pull.head = head;
                 }
                 Ok(Value::Array(runs).to_string())
+            }
+            (Some("api"), Some(path)) if state.answers.contains_key(path) => {
+                Ok(state.answers[path].clone())
             }
             (Some("api"), Some(path)) if path.contains("/pulls/12/files") => {
                 let files: Vec<Value> = state

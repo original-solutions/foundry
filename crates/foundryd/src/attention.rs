@@ -82,7 +82,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    Day, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    Day, DirectorSettings, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp,
+    StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -559,6 +560,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 format!("the removed {} accounts", provider.as_str())
             }
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
+            SettingKey::Director => "the Director setting".to_owned(),
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -983,12 +985,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Project(project)) => {
             format!("{} ({})", project.name, redact(&project.repo))
         }
-        Some(SettingValue::Limits(limits)) => format!(
-            "at most {} sessions, load per core under {}, {:.1} GB free disk",
-            limits.max_sessions,
-            limits.max_load_per_core,
-            limits.min_free_disk.0 as f64 / 1e9
-        ),
+        Some(SettingValue::Limits(limits)) => {
+            use foundry_proto::settings::Limits;
+            let sessions = if limits.max_sessions == Limits::NO_MAX_SESSIONS {
+                "no session limit".to_owned()
+            } else {
+                format!("at most {} sessions", limits.max_sessions)
+            };
+            let load = if limits.max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE {
+                "no load limit".to_owned()
+            } else {
+                format!("load per core under {}", limits.max_load_per_core)
+            };
+            let disk = if limits.min_free_disk == Limits::NO_MIN_FREE_DISK {
+                "no disk limit".to_owned()
+            } else {
+                format!("{:.1} GB free disk", limits.min_free_disk.0 as f64 / 1e9)
+            };
+            format!("{sessions}, {load}, {disk}")
+        }
         Some(SettingValue::Factory(factory)) => format!(
             "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort",
             if factory.paused {
@@ -1057,7 +1072,21 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             "{} {} at {} effort",
             defaults.provider, defaults.model, defaults.effort
         ),
+        Some(SettingValue::Director(director)) => director_line(director),
     }
+}
+
+fn director_line(director: &DirectorSettings) -> String {
+    let answers = director.answers_per_issue.get();
+    let noun = if answers == 1 { "answer" } else { "answers" };
+    let mut parts = Vec::new();
+    if director.paused {
+        parts.push("paused".to_owned());
+    }
+    parts.push(format!("needs info: {}", director.needs_info.as_str()));
+    parts.push(format!("retry: {}", director.stuck_retry.as_str()));
+    parts.push(format!("{answers} {noun} per issue"));
+    parts.join(" \u{b7} ")
 }
 
 fn identities<'a>(accounts: impl IntoIterator<Item = &'a IdentityKey>) -> String {
@@ -2694,6 +2723,63 @@ mod tests {
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
     }
 
+    mod limit_left_blank {
+        use super::*;
+        use foundry_proto::settings::Limits;
+        use foundry_proto::units::Bytes;
+
+        fn text(limits: Limits) -> String {
+            let world = World::new();
+            let fleet = Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            };
+            value_text(&fleet, Some(&SettingValue::Limits(limits)))
+        }
+
+        #[test]
+        fn a_limit_at_its_no_limit_value_reads_as_no_limit_in_its_place() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 0,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "at most 0 sessions, no load limit, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: 2.0,
+                    min_free_disk: Limits::NO_MIN_FREE_DISK,
+                }),
+                "no session limit, load per core under 2, no disk limit"
+            );
+            assert_eq!(
+                text(Limits {
+                    max_sessions: Limits::NO_MAX_SESSIONS,
+                    max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                    min_free_disk: Bytes(5_000_000_000),
+                }),
+                "no session limit, no load limit, 5.0 GB free disk"
+            );
+        }
+
+        #[test]
+        fn limits_that_are_all_set_read_as_before() {
+            assert_eq!(
+                text(Limits {
+                    max_sessions: 4,
+                    max_load_per_core: 1.5,
+                    min_free_disk: Bytes(10_000_000_000),
+                }),
+                "at most 4 sessions, load per core under 1.5, 10.0 GB free disk"
+            );
+        }
+    }
+
     mod kind_names {
         use super::*;
 
@@ -3097,6 +3183,53 @@ mod tests {
                 let what = find(key);
                 assert!(what.contains(text), "{what}");
             }
+        }
+    }
+
+    mod director {
+        use super::*;
+        use foundry_proto::settings::{
+            AnswersPerIssue, DirectorSettings, NeedsInfoMode, StuckRetryMode,
+        };
+
+        #[test]
+        fn an_overwritten_director_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let by = world.peer;
+            let item = |kept: SettingValue, lost: SettingValue| Overwritten {
+                kept: Some(kept),
+                lost: Some(lost),
+                lost_stamp: Stamp { seq: 2, by },
+            };
+            world.settings.overwritten.insert(
+                SettingKey::Director,
+                item(
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Off,
+                        StuckRetryMode::Off,
+                        AnswersPerIssue::default(),
+                        true,
+                    )),
+                    SettingValue::Director(DirectorSettings::new(
+                        NeedsInfoMode::Draft,
+                        StuckRetryMode::Send,
+                        AnswersPerIssue::new(3).unwrap(),
+                        false,
+                    )),
+                ),
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(items[0].id.ends_with("director"), "{items:?}");
+            let what = &items[0].what;
+            assert!(
+                what.contains(
+                    "edited the Director setting: kept paused \u{b7} needs info: off \u{b7} \
+                     retry: off \u{b7} 1 answer per issue; replaced needs info: draft \u{b7} \
+                     retry: send \u{b7} 3 answers per issue"
+                ),
+                "{what}"
+            );
         }
     }
 

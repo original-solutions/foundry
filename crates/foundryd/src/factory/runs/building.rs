@@ -776,10 +776,11 @@ impl Step<'_, '_> {
         if text.api_error.as_deref() == Some(SERVER_ERROR) {
             return self.retry_server_error(at, turn, streak, &message);
         }
-        if text.api_error.is_some() {
+        if let Some(kind) = text.api_error {
             let stop = Stop {
                 reason: messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
                 session_text: prepared(&message),
+                api_error: Some(kind),
                 ..Stop::default()
             };
             return self.stuck(at, StuckCode::SessionApiError, stop);
@@ -939,6 +940,7 @@ impl Step<'_, '_> {
                     message,
                 ),
                 session_text: prepared(message),
+                api_error: Some(SERVER_ERROR.into()),
                 ..Stop::default()
             };
             return self.stuck(at, StuckCode::SessionApiError, stop);
@@ -993,12 +995,14 @@ impl Step<'_, '_> {
             Err(RunError::Send(
                 refused @ (SendRefused::BodyWithoutPath | SendRefused::SecretsUnreadable),
             )) => {
-                let message = read_turn(self.ctx, self.session, retry.turn)?.message;
+                let text = read_turn(self.ctx, self.session, retry.turn)?;
+                let message = text.message;
                 let reason = messages::output_reason(messages::MODEL_REQUEST_FAILED, &message);
                 let stop = Stop {
                     detail: Some(format!("{reason}; Foundry refused the retry: {refused}")),
                     reason,
                     session_text: prepared(&message),
+                    api_error: Some(text.api_error.unwrap_or_else(|| SERVER_ERROR.into())),
                     ..Stop::default()
                 };
                 self.stuck(at, StuckCode::SessionApiError, stop)
@@ -4723,6 +4727,104 @@ mod tests {
                 );
                 assert!(!holding(&rig, &run), "{error}");
             }
+        }
+    }
+
+    mod director {
+        use super::*;
+        use crate::factory::runs::recorded_decision;
+
+        const FAILED: &str = "API Error: the model request failed";
+
+        fn failed_turn(kind: &str) -> TurnText {
+            TurnText {
+                message: FAILED.into(),
+                question: None,
+                api_error: Some(kind.into()),
+            }
+        }
+
+        fn recorded(rig: &Rig, run: &RunId, step: &BuildStep) -> (String, Option<String>) {
+            assert!(matches!(step, BuildStep::Stuck { .. }), "{step:?}");
+            let seen = rig.ctx().seen(run).unwrap();
+            let decision = recorded_decision(run, &seen)
+                .unwrap()
+                .expect("a stuck-stop decision");
+            (decision.code.as_str().to_owned(), decision.stop.api_error)
+        }
+
+        #[test]
+        fn a_model_error_that_is_not_a_server_error_records_its_kind_on_the_stuck_stop() {
+            for kind in ["rate_limit", "unknown"] {
+                let (mut rig, run) = built();
+                show(&mut rig, SessionState::Idle, 1, 1);
+                rig.worker.on_turn(Ok(failed_turn(kind)));
+                let step = pass(&rig, &run);
+                assert_eq!(
+                    recorded(&rig, &run, &step),
+                    ("session-api-error".to_owned(), Some(kind.to_owned()))
+                );
+            }
+        }
+
+        #[test]
+        fn a_server_error_after_the_retries_were_used_up_records_its_kind_on_the_stuck_stop() {
+            let (mut rig, run) = built();
+            rig.step(&run, "server-error-retry 12 of 12 turn 1");
+            rig.step(&run, "turn-read 1");
+            show(&mut rig, SessionState::Idle, 2, 2);
+            rig.worker.on_turn(Ok(failed_turn("server_error")));
+            let step = pass(&rig, &run);
+            assert_eq!(
+                step,
+                BuildStep::Stuck {
+                    reason: format!(
+                        "{}\n\n{}",
+                        messages::output_reason(
+                            &messages::model_request_failed_after_retries(),
+                            FAILED
+                        ),
+                        messages::prepare_session_text(FAILED)
+                    )
+                }
+            );
+            assert_eq!(
+                recorded(&rig, &run, &step),
+                (
+                    "session-api-error".to_owned(),
+                    Some("server_error".to_owned())
+                )
+            );
+        }
+
+        #[test]
+        fn a_server_error_whose_retry_send_was_refused_records_its_kind_on_the_stuck_stop() {
+            for refused in [SendRefused::SecretsUnreadable, SendRefused::BodyWithoutPath] {
+                let (mut rig, run) = built();
+                show(&mut rig, SessionState::Idle, 1, 1);
+                rig.worker.on_turn(Ok(failed_turn("server_error")));
+                rig.worker.on_turn(Ok(failed_turn("server_error")));
+                rig.worker.on_send(Err(refused));
+                let step = advance(&rig.ctx(), &run).unwrap();
+                assert_eq!(
+                    recorded(&rig, &run, &step),
+                    (
+                        "session-api-error".to_owned(),
+                        Some("server_error".to_owned())
+                    )
+                );
+            }
+        }
+
+        #[test]
+        fn a_stop_that_is_not_a_model_error_records_no_kind() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, "I could not do it\nFACTORY-STOP: stuck");
+            let step = pass(&rig, &run);
+            assert_eq!(
+                recorded(&rig, &run, &step),
+                ("session-stuck".to_owned(), None)
+            );
         }
     }
 

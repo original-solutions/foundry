@@ -19,10 +19,10 @@ Settings takes the place of the Flow board, under the top bar. **Flow** or the F
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Director**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** and **Integrations** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Keyboard** and **Integrations** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
@@ -38,7 +38,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**. A machine's name and limits, the factory's settings, each project's factory switches and Vims's settings all go through the bar.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines** and **Pause Director**. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -48,13 +48,24 @@ The settings every project's factory runs with: **Pause claims**, **When the mod
 
 **When the model pool is spent** is a choice of **Claim as usual**, the default, or **Hold back issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
 
+## Director
+
+The Director drafts the answer to a run that stopped for you. You send, edit or leave each draft. [The Director](../specs/director.md) says what it does.
+
+**Pause Director** is a switch at the top. It saves the moment you press it, not through the bar: while it is on, drafts stay and nothing is sent. If the save fails, the switch goes back and the reason shows beside it.
+
+Under **What it may answer**, each kind of stop has its own choice: **Run needs info**, when the run asked questions before building, and **Stuck on a fault that is not the run's**, when a server error from the model or a required check that is red on `main` too stopped it. Each offers only **Off** until its draft is built.
+
+Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** and **+** after it. A run that stops again after the Director answered that many times goes to you. The kinds and the number save through the bar.
+
 ## Projects
 
-**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. The page is a table with one row per project: its name with its repo under it, then its factory settings under the headers **Factory**, **Priority**, **GitHub logins** and **Arbiter**. Hover over a header to read what its setting does. The settings are:
+**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. The page is a table with one row per project: its name with its repo under it, then its factory settings under the headers **Factory**, **Priority**, **GitHub logins**, **Arbiter** and **Director**. Hover over a header to read what its setting does. The settings are:
 
 - **Factory**. A switch that reads **Off** or **On**. With it on, the factory builds the project's labelled issues. Turning it off stops the project from claiming new issues, and runs already going carry on. There is no separate pause.
 - **GitHub logins**. The logins the project's claims and pull requests act as, in order, separated by commas or spaces. The first one the coordinator holds a token for acts, and the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
-- **Arbiter**. The GitHub login that rules on a review finding a build session disputes, and settles the ones it finds wrong, blank for none. It must not be one of the project's GitHub logins, or the coordinator's default login when the project takes it: saving one is refused beside the field. The fleet needs its token, set with `foundryd secret set github:<login>`. The field only names the login: the arbiter is on for the project once the repo's `.dw/config.yml` on its default branch sets `factory.arbiter: true`. With the key on and the field blank, the project's runs stop on a config error that says so.
+- **Arbiter**. The GitHub login that rules on a review finding a build session disputes, and settles the ones it finds wrong, blank for none. It must not be one of the project's GitHub logins, the coordinator's default login when the project takes it, or its Director login: saving one is refused beside the field. The fleet needs its token, set with `foundryd secret set github:<login>`. The field only names the login: the arbiter is on for the project once the repo's `.dw/config.yml` on its default branch sets `factory.arbiter: true`. With the key on and the field blank, the project's runs stop on a config error that says so.
+- **Director**. The GitHub login the Director posts answers and retries under, blank for none. It must not be one of the project's GitHub logins, the coordinator's default login when the project takes it, the project's arbiter, or an instructor in the repo's `.dw/config.yml` on its default branch: saving one is refused beside the field. Foundry reads the instructors when you save a new Director login, and if it cannot read them the login is not saved. Settings → Director turns the Director on. A machine on an older Foundry that relays or saves a project's setting clears its Director login, so set it again once every machine is updated.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
 
 ![Settings → Projects with docs-site's factory switched on and the logins docs-bot and ops-bot typed, its open row showing the Vims block with Overflow to Vims off, waiting in the bar at the foot as 2 changes](images/settings-projects.png)
@@ -212,13 +223,13 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as a fraction of a session, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+Set one, two or all three, then save them from the bar. A limit left blank is no limit, and its box says **No limit**. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Emptying all three by hand does the same. Foundry refuses a value that does not fit, such as a fraction of a session or a load of 0, and a save that sets no limit at all, such as Min free disk 0 on its own, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
-The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+The machine's card then shows the limits that are set, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free` or `At most 0 sessions`, or **No limits**. A machine still on an older Foundry shows a limit left blank as the number Foundry stores for it, on its card, in its limit boxes and in a **Setting overwritten** item, until that machine is updated: `4294967295` sessions, a load per core of `1.7976931348623157e+308` (a 309-digit number in the item), and `0 GB disk free`. Each of those still means no limit, and that machine places work as if the limit were blank. Update every machine before you leave a limit blank if you do not want people to see those numbers.
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0, give the other two limits, and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0 and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
 
 A pause does not stop gates. A gate starts no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
 
@@ -253,7 +264,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ![Settings → Integrations → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
 
-- **Login**. The one GitHub login Vims runs act as. It starts empty.
+- **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
@@ -265,7 +276,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ## Appearance
 
-Under **Theme**, pick **Dark** or **Light**. Each is a small picture of Foundry in that theme's colours, and the theme you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other.
+Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the cards says which way the device is now. Each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
 
 ## Keyboard
 

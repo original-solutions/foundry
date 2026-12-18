@@ -7,7 +7,7 @@ import { useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
-import { limitFields, limitKeys, limitTexts } from "./machineLimits";
+import { limitFields, limitKeys, limitTexts, savedTexts } from "./machineLimits";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -145,7 +145,7 @@ function Shared({ machine }: { machine: MachineView }) {
     const settle = draft.send(out);
     const results = await Promise.all(sends);
     const done = results.filter((r) => !r.error).flatMap((r) => r.keys);
-    const sentValues: Texts = { ...values, name };
+    const sentValues: Texts = { ...values, ...savedTexts(values), name };
     setSentOut((s) => ({ ...s, ...Object.fromEntries(done.map((key) => [key, { value: sentValues[key], was: saved[key] }])) }));
     settle(Object.fromEntries(done.map((key) => [key, sentValues[key]])) as Partial<Texts>);
     const found = results.flatMap((r) => (r.error ? [r.error] : []));
@@ -191,7 +191,7 @@ function Shared({ machine }: { machine: MachineView }) {
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}
-                  placeholder={blank(values) ? "No limit" : undefined}
+                  placeholder={values[key].trim() === "" ? "No limit" : undefined}
                   disabled={!listed}
                   value={values[key]}
                   onChange={(e) => set({ [key]: e.target.value })}

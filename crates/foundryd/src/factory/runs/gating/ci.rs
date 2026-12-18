@@ -8,7 +8,9 @@ use super::{
     end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
+use crate::factory::github::{
+    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
+};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -543,12 +545,13 @@ impl Gate<'_, '_> {
         sha: &str,
         names: &[String],
     ) -> Result<Vec<CheckStatus>, RunError> {
-        let (tracker, repo) = (self.ctx.tracker()?, self.ctx.repo());
-        Ok(if ci {
-            tracker.actions_checks(repo, sha, names)?
-        } else {
-            tracker.checks(repo, sha, names)?
-        })
+        Ok(read_required_checks(
+            self.ctx.tracker()?,
+            self.ctx.repo(),
+            sha,
+            names,
+            ci,
+        )?)
     }
 
     pub(super) fn wait_local(
@@ -1018,6 +1021,20 @@ impl Gate<'_, '_> {
     }
 }
 
+pub fn read_required_checks(
+    tracker: &(impl Tracker + ?Sized),
+    repo: &str,
+    sha: &str,
+    names: &[String],
+    gate_in_ci: bool,
+) -> Result<Vec<CheckStatus>, TrackerError> {
+    if gate_in_ci {
+        tracker.actions_checks(repo, sha, names)
+    } else {
+        tracker.checks(repo, sha, names)
+    }
+}
+
 fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
     let uncancelled: Vec<CheckStatus> = checks
         .iter()
@@ -1038,4 +1055,89 @@ pub(super) fn held_issue_body(criteria: &[String]) -> String {
         held.push_str(&format!("- [ ] {criterion}\n"));
     }
     held
+}
+
+#[cfg(test)]
+mod director {
+    use std::sync::Arc;
+
+    use crate::factory::github::fake::{FakeGitHub, Op};
+    use crate::factory::github::{CheckState, CheckStatus};
+    use crate::factory::runs::gating::read_required_checks;
+
+    const REPO: &str = "acme/widgets";
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn check(name: &str, state: CheckState, conclusion: &str) -> CheckStatus {
+        CheckStatus {
+            name: name.into(),
+            state,
+            conclusion: conclusion.into(),
+            url: None,
+        }
+    }
+
+    fn hub() -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_checks(
+            REPO,
+            SHA,
+            vec![check("lint", CheckState::Passed, "success")],
+        );
+        hub.put_actions_checks(
+            REPO,
+            SHA,
+            vec![
+                check("lint", CheckState::Failed, "failure"),
+                check("test", CheckState::Pending, ""),
+            ],
+        );
+        hub
+    }
+
+    fn names() -> Vec<String> {
+        vec!["lint".into(), "test".into(), "e2e".into()]
+    }
+
+    #[test]
+    fn a_project_that_gates_in_ci_reads_the_actions_checks_at_the_commit() {
+        let hub = hub();
+        let read = read_required_checks(&hub, REPO, SHA, &names(), true).unwrap();
+        assert_eq!(
+            read,
+            vec![
+                check("lint", CheckState::Failed, "failure"),
+                check("test", CheckState::Pending, ""),
+                check("e2e", CheckState::Missing, ""),
+            ]
+        );
+        assert_eq!(hub.calls(), vec![(Op::ActionsChecks, SHA.to_owned())]);
+    }
+
+    #[test]
+    fn a_project_that_does_not_gate_in_ci_reads_the_checks_at_the_commit() {
+        let hub = hub();
+        let read = read_required_checks(&hub, REPO, SHA, &names(), false).unwrap();
+        assert_eq!(read[0], check("lint", CheckState::Passed, "success"));
+        assert_eq!(
+            read.iter().map(|c| c.state).collect::<Vec<_>>(),
+            vec![CheckState::Passed, CheckState::Missing, CheckState::Missing]
+        );
+        assert_eq!(hub.calls(), vec![(Op::Checks, SHA.to_owned())]);
+    }
+
+    #[test]
+    fn a_commit_with_no_checks_reads_each_name_as_missing() {
+        let hub = hub();
+        let other = "fedcba9876543210fedcba9876543210fedcba98";
+        for ci in [true, false] {
+            let read = read_required_checks(&hub, REPO, other, &names(), ci).unwrap();
+            assert_eq!(
+                read.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                vec!["lint", "test", "e2e"]
+            );
+            assert!(read.iter().all(|c| c.state == CheckState::Missing), "{ci}");
+        }
+    }
 }

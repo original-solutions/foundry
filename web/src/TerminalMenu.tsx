@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
@@ -10,6 +10,10 @@ import { matches, MD } from "./media";
 import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
+import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
+import { shippingQuery } from "./shippingRead";
+
+const shellFromKey = ({ project, name }: ShellFrom) => `${project}/${name}`;
 
 interface Actions {
   current?: string;
@@ -19,6 +23,14 @@ interface Actions {
   onChanges: (workspace: string) => void;
   onFind: () => void;
   onNewSession: (workspace: string, name: string) => void;
+  onNewTask?: (from: NewTaskFrom) => void;
+}
+
+export interface NewTaskFrom {
+  project: string;
+  task: string;
+  name: string;
+  pr?: number;
 }
 
 export type Place = "row" | "tab";
@@ -33,7 +45,8 @@ export interface Context extends Actions {
   end: (id: string) => void;
   clear: (ids: string[]) => void;
   shell: (workspace: string) => void;
-  archive: (workspace: string) => void;
+  archive: (workspace: string, asks?: boolean) => void;
+  shellFrom: (from: ShellFrom) => void;
 }
 
 export const ARCHIVED_FOR = 6000;
@@ -110,6 +123,29 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     machinesRef.current = machines;
     latest.current = actions;
   });
+  const client = useQueryClient();
+  const shellsFrom = useRef(new Set<string>());
+  const shellFromCard = useMutation({
+    mutationKey: ["shell-from"],
+    mutationFn: async (from: ShellFrom) => {
+      try {
+        return await shellFrom(from, async (project, name) => {
+          const me = await client.ensureQueryData(machineQuery);
+          const there = machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === project && w.name === name)?.id;
+          if (there === undefined || from.pr === undefined) return there;
+          const shipping = await client.fetchQuery(shippingQuery(there)).catch(() => undefined);
+          return shipping?.pr?.number === from.pr ? there : undefined;
+        });
+      } finally {
+        shellsFrom.current.delete(shellFromKey(from));
+      }
+    },
+    onSuccess: ({ shell, warning }) => {
+      actions.onOpen(shell);
+      if (warning) setFailed(warning);
+    },
+    onError: (error) => setFailed(error instanceof ShellNotStarted ? error.message : couldNot("start a shell", error)),
+  });
   const handlers = useMemo(
     () => ({
       onOpen: (id: string) => latest.current.onOpen(id),
@@ -118,9 +154,11 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       onChanges: (workspace: string) => latest.current.onChanges(workspace),
       onFind: () => latest.current.onFind(),
       onNewSession: (workspace: string, name: string) => latest.current.onNewSession(workspace, name),
+      onNewTask: (from: NewTaskFrom) => latest.current.onNewTask?.(from),
     }),
     [],
   );
+  const offersNewTask = actions.onNewTask !== undefined;
   const start = useCallback(
     ({ id, name, branch }: WorkspaceView, force: boolean) => {
       done(id);
@@ -133,12 +171,14 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   );
   const clearMutate = clearing.mutate;
   const shellMutate = shell.mutate;
+  const shellFromMutate = shellFromCard.mutate;
   const context = useMemo<Context>(
     () => ({
       machines,
       stale,
       current,
       ...handlers,
+      onNewTask: offersNewTask ? handlers.onNewTask : undefined,
       here,
       end: (id) => {
         const found = locate(machines, id);
@@ -147,10 +187,16 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       clear: (ids) => clearMutate(ids),
       shell: (workspace) => shellMutate(workspace),
-      archive: (workspace) => {
+      shellFrom: (from) => {
+        const key = shellFromKey(from);
+        if (shellsFrom.current.has(key)) return;
+        shellsFrom.current.add(key);
+        shellFromMutate(from);
+      },
+      archive: (workspace, asks = false) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
-        if (found && archivesAtOnce(found, stale)) start(found, false);
+        if (!asks && found && archivesAtOnce(found, stale)) start(found, false);
         else ask({ workspace });
       },
       renaming,
@@ -160,7 +206,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       stopRenaming: () => setRenaming(undefined),
     }),
-    [machines, stale, current, handlers, here, renaming, start, ask, archive, clearMutate, shellMutate],
+    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate],
   );
   const contextRef = useRef(context);
   useEffect(() => {
@@ -333,7 +379,7 @@ export interface Act {
   label: string;
   icon: string;
   run: () => void;
-  group: "go" | "new" | "link" | "end";
+  group: "go" | "new" | "from" | "link" | "end";
   danger?: boolean;
 }
 
@@ -341,8 +387,8 @@ export function startsIn(machine: MachineView, here: string | undefined): boolea
   return machine.id === here || machine.status === "online";
 }
 
-const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
-const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
+export const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
+export const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
 const CHANGES_ICON = "M8 2.5v6M5 5.5h6M5 12.5h6";
 const SWEEP_ICON = "M11.5 2l-3 6M4 8h7l1 5.5H3zM6 10.5v3M9 10.5v3";
 

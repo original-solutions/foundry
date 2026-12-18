@@ -262,6 +262,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
   const last = states.at(-1);
   const merged = states.some((s) => s.status === "success");
+  const pending = last?.status === "pending";
   const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
@@ -276,7 +277,7 @@ export function MergeActions({ card }: { card: Placed }) {
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         <button
           type="button"
-          disabled={merged || last?.status === "pending"}
+          disabled={merged || pending}
           onClick={() => {
             const cache = client.getMutationCache();
             for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
@@ -286,7 +287,7 @@ export function MergeActions({ card }: { card: Placed }) {
           className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
         >
           <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
-          {merged ? "Merged" : "Merge"}
+          {merged ? "Merged" : pending ? "Merging…" : "Merge"}
         </button>
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
@@ -310,6 +311,8 @@ export function MergeActions({ card }: { card: Placed }) {
     </div>
   );
 }
+
+const WHOLE_REASON_AFTER = 160;
 
 const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
@@ -341,9 +344,10 @@ export function FlowCard({
   const [stopping, setStopping] = useState(false);
   const box = useRef<HTMLElement>(null);
   const acts = useCardActs(card, projects, () => setStopping(true));
-  const menu = card.kind !== "ready" && card.kind !== "alert" && acts.length > 0;
+  const menu = card.kind !== "alert" && acts.length > 0;
   const title = titleOf(card);
   const need = card.column === "need" ? needOf(card) : undefined;
+  const clamps = card.kind === "run" || card.kind === "manual";
   const openMenu = menu ? setMenuAt : undefined;
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
@@ -369,7 +373,7 @@ export function FlowCard({
             <div className="min-w-0 flex-1">
               <Head card={card} projects={projects} />
             </div>
-            {menu && <CardMenuButton acts={acts} />}
+            {menu && card.kind !== "ready" && <CardMenuButton acts={acts} />}
           </div>
           <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
             {title}
@@ -380,9 +384,14 @@ export function FlowCard({
             </p>
           )}
           {need && (
-            <p data-reason className={`text-xs leading-[17px] break-words ${TONE[need.tone]}`}>
+            <p data-reason className={`text-xs leading-[17px] break-words ${clamps ? "line-clamp-8 " : ""}${TONE[need.tone]}`}>
               {need.reason}
             </p>
+          )}
+          {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
+            <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
+              Whole reason
+            </button>
           )}
           {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
             <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">

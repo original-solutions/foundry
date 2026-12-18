@@ -4,7 +4,7 @@ import type { Project } from "../api";
 import { prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
-import { type Act, ActItems, claimPress, menu, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { type Act, ActItems, claimPress, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
 import { copyText } from "./CopyLink";
 import { type FlowCard, issueOf, stoppable } from "./place";
 
@@ -42,10 +42,41 @@ export function useFleetActs(card: FlowCard): Act[] {
   return at && first?.machine && onFleet ? workspaceActs(first.workspace, first.machine, at) : [];
 }
 
+export function newWorkFrom(card: FlowCard, projects: Project[]): { ref: string; from: NewTaskFrom } | undefined {
+  const project = projects.find((p) => p.id === card.project)?.id;
+  if (card.kind === "alert" || project === undefined) return undefined;
+  const found = issueOf(card, projects);
+  const issue = found?.url ? { number: found.issue, url: found.url } : undefined;
+  const number = prNumber(card.prUrl);
+  const pr = number !== undefined && card.prUrl ? { number, url: card.prUrl } : undefined;
+  if (!issue && !pr) return undefined;
+  const lines = [...(issue ? [`Issue #${issue.number}: ${issue.url}`] : []), ...(pr ? [`PR #${pr.number}: ${pr.url}`] : [])];
+  const task = `${lines.join("\n")}\n\n`;
+  const from: NewTaskFrom = pr
+    ? { project, task, name: `pr-${pr.number}`, pr: pr.number }
+    : { project, task, name: `issue-${issue?.number}` };
+  return { ref: issue ? `#${issue.number}` : `PR #${pr?.number}`, from };
+}
+
+function useFromActs(card: FlowCard, projects: Project[]): Act[] {
+  const at = useTerminalActions();
+  const work = newWorkFrom(card, projects);
+  const newTask = at?.onNewTask;
+  if (!at || !newTask || !work) return [];
+  const { ref, from } = work;
+  return [
+    { key: "from-session", label: `New Claude session for ${ref}`, icon: SESSION_ICON, run: () => newTask(from), group: "from" },
+    { key: "from-shell", label: `New shell for ${ref}`, icon: SHELL_ICON, run: () => at.shellFrom({ project: from.project, name: from.name, pr: from.pr }), group: "from" },
+  ];
+}
+
 export function useCardActs(card: FlowCard, projects: Project[], onStop: () => void): Act[] {
   const shared = useFleetActs(card);
+  const from = useFromActs(card, projects);
+  if (card.kind === "ready") return from;
   return [
     ...shared.filter((act) => act.group !== "end"),
+    ...from,
     ...cardLinks(card, projects),
     ...shared.filter((act) => act.group === "end"),
     ...(stoppable(card) ? [{ key: "stop", label: "Stop", icon: STOP_ICON, run: onStop, group: "end" as const, danger: true }] : []),
@@ -122,7 +153,7 @@ export function StopDialog({ card, open, onOpenChange }: { card: FlowCard; open:
   return (
     <Modal open={open} onOpenChange={onOpenChange} title="Stop this run" description={card.title || `#${card.issue}`}>
       <div className="mt-3">
-        <Stop run={card.run.item.run} issue={card.issue} />
+        <Stop run={card.run.item.run} issue={card.issue} onCancel={() => onOpenChange(false)} />
       </div>
     </Modal>
   );

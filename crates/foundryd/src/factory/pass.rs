@@ -315,6 +315,7 @@ pub struct World<'a> {
     pub pool: &'a dyn PoolView,
     pub zone: &'a jiff::tz::TimeZone,
     pub arbiter: &'a str,
+    pub director: &'a str,
 }
 
 /// Whether the host refused the run's create, so it holds no run slot while it waits to send it

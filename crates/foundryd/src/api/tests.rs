@@ -6304,7 +6304,7 @@ mod account_sign_in_routes {
             ended,
             serde_json::json!({
                 "state": "failed",
-                "reason": crate::sessions::claude::LoggedOut::Unchecked.said(),
+                "reason": crate::accounts::NOT_CHECKED,
             })
         );
     }
@@ -7161,7 +7161,7 @@ mod gateway_url {
     use crate::secrets::GATEWAY_URL;
 
     const URL: &str = "https://gw-unique.example.test/v1";
-    const NOT_URL: &str = "a gateway-url value is an http or https URL on one line";
+    const NOT_URL: &str = "the gateway URL must be an http or https URL with a host, on one line";
     const FROM_INSTALL: &str = "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here";
 
     fn clear(name: &str) -> String {

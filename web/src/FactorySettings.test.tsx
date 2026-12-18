@@ -400,6 +400,46 @@ describe("ProjectFactoryControls and the arbiter login", () => {
   });
 });
 
+describe("ProjectFactoryControls and the director login", () => {
+  const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
+
+  it("has no control for the director login", async () => {
+    mockFetch();
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal", director: "foundry-director" }} />);
+    expect(screen.queryByRole("textbox", { name: /director/i })).toBeNull();
+    expect(document.body.textContent).not.toContain("foundry-director");
+  });
+
+  it("keeps the director login the project holds, and leaves it out of the request, through a chain of unreadable answers", async () => {
+    const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal", director: "foundry-director" };
+    const a1: ProjectFactory = { ...start, on: true };
+    const a2: ProjectFactory = { ...a1, paused: true };
+    const hold: { set: (f: ProjectFactory) => void } = { set: () => {} };
+    function Harness() {
+      const [f, setF] = useState(start);
+      hold.set = setF;
+      return <ProjectFactoryControls project={project} factory={f} />;
+    }
+    const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
+    const unreadable = (f: ProjectFactory) => json(200, { unreadable: true, factory: { on: f.on, logins: ["•••"], login: "•••", paused: f.paused, priority: "•••", director: "•••" } });
+    const calls = mockFetch(unreadable(a1), unreadable(a2));
+    await renderApp(<Harness />);
+    fireEvent.click(toggle());
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect((toggle() as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(toggle());
+    await waitFor(() => expect((toggle() as HTMLInputElement).checked).toBe(false));
+    act(() => hold.set(a1));
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
+    act(() => hold.set(a2));
+    expect((toggle() as HTMLInputElement).checked).toBe(false);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+    expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
+    expect(document.body.textContent).not.toContain("•••");
+  });
+});
+
 describe("ProjectFactoryControls, one Factory switch with no pause", () => {
   const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
   const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });

@@ -42,7 +42,7 @@ function Efforts({ value, takes, onPick }: { value?: string; takes: boolean; onP
   return (
     <div className="flex w-full shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
-      <div role="radiogroup" aria-label="Effort" className={`flex w-fit shrink-0 items-start gap-0.5 rounded-lg bg-(--set-raised) p-[3px] ${outlined}`}>
+      <div role="radiogroup" aria-label="Effort" className={`flex w-fit shrink-0 items-start gap-0.5 rounded-lg bg-(--set-raised) p-[3px] max-md:flex-wrap ${outlined}`}>
         {EFFORTS.map((effort) => (
           <button
             key={effort}
@@ -134,13 +134,13 @@ function ModelPicker({ model, effort, takesEffort, onModel, onEffort }: { model:
         {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)]`}>
-          <div className="mr-[-0.5px] box-content flex h-[245px] w-[119.5px] shrink-0 flex-col items-start gap-0.5 border-r border-(--set-border) p-1.5">
+        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)] max-md:flex-col`}>
+          <div className="mr-[-0.5px] box-content flex h-[245px] w-[119.5px] shrink-0 flex-col items-start gap-0.5 border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
             <div data-testid="provider" className="flex w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 py-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-text)">
               {providerLabel("claude")}
             </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col items-start">
+          <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
             <ModelRows model={model} onPick={onModel} />
             <Efforts value={effort} takes={takesEffort} onPick={onEffort} />
           </div>
@@ -425,7 +425,7 @@ export function NewSession({
                   reason={refusal.reason}
                   message={refusal.message}
                   onTryAgain={() => send(true)}
-                  onSignIn={machine ? () => setSigningIn({ selected: machine.id }) : undefined}
+                  onSignIn={machine ? () => setSigningIn({ selected: machine.id, email: picked?.email }) : undefined}
                   onPick={menu ? () => setMenuOpen(true) : undefined}
                 />
               ) : start.isError && (
@@ -441,7 +441,7 @@ export function NewSession({
               </button>
             </div>
           </form>
-          <AddClaudeAccount open={signingIn} onClose={() => setSigningIn(undefined)} machines={view?.machines ?? []} here={view?.here} />
+          <AddClaudeAccount open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it } from "vitest";
 import type { FactorySettings } from "./api";
 import type { MachineView } from "./fleet";
-import { settingsToFind, spotOn, type Setting } from "./settingSpots";
+import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
+import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
+import { setTheme } from "./theme";
 
 const factory: FactorySettings = { paused: false, pool: "defer_bulk", poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" };
 
@@ -59,6 +64,27 @@ describe("settingsToFind", () => {
     expect(all.some((s) => s.where === "Machines › joining")).toBe(false);
   });
 
+  it("shows No limit for a limit stored at its no-limit value beside one that is set", () => {
+    const all = settingsToFind({
+      ...base,
+      machines: [
+        machine("m1", "studio", { limits: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } }),
+        machine("m2", "mini", { limits: { max_sessions: NO_MAX_SESSIONS, max_load_per_core: 2, min_free_disk: 0 } }),
+      ],
+    });
+    const values = (where: string) => all.filter((s) => s.where === where).map((s) => [s.label, s.value]);
+    expect(values("Machines › studio")).toEqual([
+      ["Max sessions", "0"],
+      ["Max load per core", "No limit"],
+      ["Min free disk (GB)", "No limit"],
+    ]);
+    expect(values("Machines › mini")).toEqual([
+      ["Max sessions", "No limit"],
+      ["Max load per core", "2"],
+      ["Min free disk (GB)", "No limit"],
+    ]);
+  });
+
   it("lists the Vims fields with the fleet's Vims settings", () => {
     const all = settingsToFind({ ...base, host: { vims: { kind: "vims", login: "example-vims-bot", vcpu_limit: 12, relay: true } } });
     expect(all.filter((s) => s.where === "Integrations › Vims").map((s) => [s.label, s.value, s.href])).toEqual([
@@ -80,6 +106,8 @@ describe("settingsToFind", () => {
     expect(named(settingsToFind({ ...base, desktop: "unsupported" }), "Desktop alerts")?.value).toBe("Not supported");
     expect(named(settingsToFind({ ...base, desktop: "allowed", notify: { ...base.notify, desktop: false } }), "Desktop alerts")?.value).toBe("Off");
     expect(named(all, "Theme")).toMatchObject({ where: "Appearance", value: "Dark", href: "/settings/appearance" });
+    expect(named(settingsToFind({ ...base, theme: "light" }), "Theme")?.value).toBe("Light");
+    expect(named(settingsToFind({ ...base, theme: "system" }), "Theme")?.value).toBe("System");
   });
 
   it("makes each one findable by its page, its help and its value, and opens each in its own place", () => {
@@ -88,6 +116,7 @@ describe("settingsToFind", () => {
     expect(named(all, "Model")?.words).toContain("sonnet");
     expect(named(all, "Max sessions", "Machines › mini")?.words).toContain("pauses the machine");
     expect(named(all, "Theme")?.words).toContain("light");
+    expect(named(all, "Theme")?.words).toContain("system");
   });
 });
 
@@ -102,5 +131,31 @@ describe("spotOn", () => {
     expect(spotOn("factory")("relay")).toBeUndefined();
     expect(spotOn("notifications")("poll_seconds")).toBeUndefined();
     expect(spotOn("factory")("")).toBeUndefined();
+  });
+});
+
+describe("useSettingsToFind theme choice", () => {
+  afterEach(() => {
+    cleanup();
+    setTheme("system");
+    localStorage.clear();
+  });
+
+  const found = () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { notify, desktop } = base;
+    const machines: MachineView[] = [];
+    return renderHook(() => useSettingsToFind({ machines, notify, desktop }), { wrapper });
+  };
+
+  it("shows the theme this browser chose, System included, and follows a new choice", () => {
+    localStorage.setItem("foundry.theme", "system");
+    const { result } = found();
+    expect(named(result.current, "Theme")?.value).toBe("System");
+    act(() => setTheme("light"));
+    expect(named(result.current, "Theme")?.value).toBe("Light");
+    act(() => setTheme("system"));
+    expect(named(result.current, "Theme")?.value).toBe("System");
   });
 });

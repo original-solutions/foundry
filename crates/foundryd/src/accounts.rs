@@ -23,7 +23,13 @@ use crate::terminals::{Output, TerminalError, Terminals};
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
 
 pub const TOO_LATE: &str =
-    "the sign-in was not finished within 15 minutes, so it was ended; start it again";
+    "The sign-in was not finished within 15 minutes, so it was ended. Start it again.";
+
+pub const NOT_SIGNED_IN: &str = "The sign-in ended before Claude Code was logged in, so no account was added. Start it again and finish the login in its terminal.";
+
+pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
 const SIGNING_IN: &str = ".signing-in";
 
@@ -305,14 +311,18 @@ impl Inner {
             Err(logged_out) => {
                 remove(dir).await;
                 Outcome::Failed {
-                    reason: logged_out.said().to_owned(),
+                    reason: match logged_out {
+                        LoggedOut::NotLoggedIn => NOT_SIGNED_IN,
+                        LoggedOut::Unchecked => NOT_CHECKED,
+                    }
+                    .to_owned(),
                 }
             }
             Ok(Err(error)) => {
                 tracing::warn!(sign_in = %id, %error, "the sign-in's login could not be read");
                 remove(dir).await;
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().to_owned(),
+                    reason: NOT_CHECKED.to_owned(),
                 }
             }
             Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
@@ -391,7 +401,7 @@ impl Inner {
             tracing::warn!(sign_in = %id, %error, "the sign-in's folder could not be unmarked");
             remove(dir).await;
             return Outcome::Failed {
-                reason: LoggedOut::Unchecked.said().to_owned(),
+                reason: NOT_KEPT.to_owned(),
             };
         }
         let mut home = dir.clone();
@@ -408,7 +418,7 @@ impl Inner {
                     tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
                     remove(dir).await;
                     return Outcome::Failed {
-                        reason: LoggedOut::Unchecked.said().to_owned(),
+                        reason: NOT_KEPT.to_owned(),
                     };
                 }
                 drop(one.take());
@@ -429,7 +439,7 @@ impl Inner {
                         tracing::warn!(sign_in = %id, %error, "the account folder could not record that a return to the removed accounts may be owed, so the account stays removed; sign in again");
                         sent(home).await;
                         return Outcome::Failed {
-                            reason: LoggedOut::Unchecked.said().to_owned(),
+                            reason: NOT_KEPT.to_owned(),
                         };
                     }
                 };
@@ -459,7 +469,7 @@ impl Inner {
                         }
                         sent(home).await;
                         return Outcome::Failed {
-                            reason: LoggedOut::Unchecked.said().to_owned(),
+                            reason: NOT_KEPT.to_owned(),
                         };
                     }
                     Err(_) => {
@@ -591,7 +601,7 @@ impl Inner {
         }
         sent(home).await;
         Outcome::Failed {
-            reason: LoggedOut::Unchecked.said().to_owned(),
+            reason: NOT_KEPT.to_owned(),
         }
     }
 
@@ -735,7 +745,7 @@ impl Inner {
         tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
         remove(dir).await;
         Outcome::Failed {
-            reason: LoggedOut::Unchecked.said().to_owned(),
+            reason: NOT_KEPT.to_owned(),
         }
     }
 }
@@ -894,7 +904,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::sessions::claude::LoggedOut;
     use crate::sync::{Conn, Dialer, Peers};
     use crate::test_log::Logged;
 
@@ -1260,7 +1269,7 @@ mod tests {
         assert_eq!(
             rig.ended(id).await,
             Outcome::Failed {
-                reason: LoggedOut::NotLoggedIn.said().into()
+                reason: NOT_SIGNED_IN.into()
             }
         );
         assert!(!rig.accounts().join(id.to_string()).exists());
@@ -1281,7 +1290,7 @@ mod tests {
             assert_eq!(
                 rig.ended(id).await,
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().into()
+                    reason: NOT_CHECKED.into()
                 },
                 "{answer}"
             );
@@ -1749,7 +1758,7 @@ mod tests {
             assert_eq!(
                 rig.ended(id).await,
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().into()
+                    reason: NOT_KEPT.into()
                 }
             );
             assert!(!rig.accounts().join(id.to_string()).exists());
@@ -2024,7 +2033,7 @@ mod tests {
             assert_eq!(
                 outcome,
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().into()
+                    reason: NOT_KEPT.into()
                 }
             );
             assert!(!rig.accounts().join(new.to_string()).exists());
@@ -2165,7 +2174,7 @@ mod tests {
             assert_eq!(
                 outcome,
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().into()
+                    reason: NOT_KEPT.into()
                 }
             );
             assert!(!rig.accounts().join(new.to_string()).exists());
@@ -2191,7 +2200,7 @@ mod tests {
             assert_eq!(
                 outcome,
                 Outcome::Failed {
-                    reason: LoggedOut::Unchecked.said().into()
+                    reason: NOT_KEPT.into()
                 }
             );
             assert!(!rig.accounts().join(new.to_string()).exists());
@@ -2469,9 +2478,9 @@ mod tests {
             }
         }
 
-        pub(super) fn unchecked() -> Outcome {
+        pub(super) fn not_kept() -> Outcome {
             Outcome::Failed {
-                reason: LoggedOut::Unchecked.said().into(),
+                reason: NOT_KEPT.into(),
             }
         }
 
@@ -2500,7 +2509,7 @@ mod tests {
             rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
             rig.go();
 
-            assert_eq!(rig.ended(new).await, unchecked());
+            assert_eq!(rig.ended(new).await, not_kept());
             assert!(!rig.accounts().join(new.to_string()).exists());
             still_removed(&rig, old);
         }
@@ -2522,7 +2531,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert!(!rig.accounts().join(new.to_string()).exists());
             still_removed(&rig, old);
         }
@@ -2638,7 +2647,7 @@ mod tests {
                 },
             );
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert!(!rig.accounts().join(new.to_string()).exists());
             assert!(rig.removed().is_empty());
             (old, lost)
@@ -2824,7 +2833,7 @@ mod tests {
             let (failed, _) = rig.sign_ins.start().await.unwrap();
             rig.store.lock().unwrap().fail(Op::ApplyFactory, 1);
             rig.go();
-            assert_eq!(rig.ended(failed).await, unchecked());
+            assert_eq!(rig.ended(failed).await, not_kept());
             still_removed(&rig, old);
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
@@ -2901,7 +2910,7 @@ mod tests {
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             let owed = re_removal(&rig, old);
             assert!(owed.exists());
             older.upgraded.store(true, Ordering::SeqCst);
@@ -2971,7 +2980,7 @@ mod tests {
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(answers.tries.load(Ordering::SeqCst), 1);
             let owed = re_removal(&rig, old);
             assert!(owed.exists());
@@ -3143,7 +3152,7 @@ mod tests {
     mod un_remove_retried {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use super::re_add_off_the_lock::{re_removal, removed_here, still_removed, unchecked};
+        use super::re_add_off_the_lock::{not_kept, re_removal, removed_here, still_removed};
         use super::sign_in_hardening::quick;
         use super::*;
         use crate::coordinator::CoordinatorError;
@@ -3187,7 +3196,7 @@ mod tests {
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(answers.tries.load(Ordering::SeqCst), 2);
             assert!(rig.removed().is_empty());
             let owed = re_removal(&rig, old);
@@ -3235,14 +3244,14 @@ mod tests {
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(counted.removals.load(Ordering::SeqCst), 0);
             still_removed(&rig, old);
         }
     }
 
     mod re_add_after_the_local_copy {
-        use super::re_add_off_the_lock::{removed_here, still_removed, unchecked};
+        use super::re_add_off_the_lock::{not_kept, removed_here, still_removed};
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
@@ -3312,7 +3321,7 @@ mod tests {
 
             let (_, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             still_removed(&rig, old);
         }
 
@@ -3344,7 +3353,7 @@ mod tests {
 
     mod fresh_sign_in_of_a_removed_identity {
         use super::re_add_after_the_local_copy::held_back;
-        use super::re_add_off_the_lock::unchecked;
+        use super::re_add_off_the_lock::not_kept;
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
@@ -3402,7 +3411,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             kept_removed(&rig, new);
         }
@@ -3424,7 +3433,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use super::fresh_sign_in_of_a_removed_identity::kept_removed;
-        use super::re_add_off_the_lock::{stalls, unchecked};
+        use super::re_add_off_the_lock::{not_kept, stalls};
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
@@ -3507,7 +3516,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             none_live(&rig);
             kept_removed(&rig, new);
@@ -3523,7 +3532,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             none_live(&rig);
             kept_removed(&rig, new);
@@ -3538,7 +3547,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             none_live(&rig);
             kept_removed(&rig, new);
@@ -3553,7 +3562,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             none_live(&rig);
             let keeper = tokio::spawn(rig.sign_ins.clone().keep_order());
             until(
@@ -3688,7 +3697,7 @@ mod tests {
 
             let (new, outcome) = rig.signed_in_as("a@example.com").await;
 
-            assert_eq!(outcome, unchecked());
+            assert_eq!(outcome, not_kept());
             assert_eq!(rig.removed(), vec![identity("a@example.com")]);
             assert!(rig.records().is_empty());
             assert!(!rig.accounts().join(new.to_string()).exists());
@@ -3713,6 +3722,80 @@ mod tests {
             assert_eq!(records.len(), 1, "{records:?}");
             assert!(!records[0].removed);
             assert_eq!(records[0].id, failed);
+        }
+    }
+
+    mod sign_in_failure_words {
+        use super::*;
+
+        #[test]
+        fn each_sign_in_failure_reads_as_the_spec_quotes_it() {
+            assert_eq!(
+                NOT_SIGNED_IN,
+                "The sign-in ended before Claude Code was logged in, so no account was added. Start it again and finish the login in its terminal."
+            );
+            assert_eq!(
+                NOT_CHECKED,
+                "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why."
+            );
+            assert_eq!(
+                NOT_KEPT,
+                "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why."
+            );
+            assert_eq!(
+                TOO_LATE,
+                "The sign-in was not finished within 15 minutes, so it was ended. Start it again."
+            );
+        }
+
+        #[tokio::test]
+        async fn a_login_whose_folder_cannot_be_unmarked_says_it_was_not_kept() {
+            let rig = Rig::new();
+            rig.answer(&signed_in("a@example.com"));
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            let dir = rig.accounts().join(id.to_string());
+            std::fs::create_dir_all(dir.join(ADDING).join("in-the-way")).unwrap();
+            rig.go();
+            assert_eq!(
+                rig.ended(id).await,
+                Outcome::Failed {
+                    reason: NOT_KEPT.into()
+                }
+            );
+            assert!(!dir.exists());
+            assert!(rig.records().is_empty());
+            assert!(rig.order().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_failed_sign_in_says_what_happened_to_the_sign_in_not_that_sessions_cannot_start()
+        {
+            let rig = Rig::new();
+            rig.go();
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            let not_signed_in = rig.ended(id).await;
+            assert_eq!(
+                not_signed_in,
+                Outcome::Failed {
+                    reason: NOT_SIGNED_IN.into()
+                }
+            );
+
+            let rig = Rig::new();
+            rig.answer("not json");
+            rig.go();
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            let not_checked = rig.ended(id).await;
+            assert_eq!(
+                not_checked,
+                Outcome::Failed {
+                    reason: NOT_CHECKED.into()
+                }
+            );
+
+            for reason in [NOT_SIGNED_IN, NOT_CHECKED, NOT_KEPT, TOO_LATE] {
+                assert!(!reason.contains("sessions cannot start"), "{reason}");
+            }
         }
     }
 }

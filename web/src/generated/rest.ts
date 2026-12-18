@@ -1,4 +1,4 @@
-import type { Day, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+import type { Day, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -21,6 +21,8 @@ export type Commit = { hash: string, subject: string, };
 export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
+
+export type DirectorSaved = { settings: DirectorSettings, };
 
 export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, };
 
@@ -64,7 +66,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, };
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 

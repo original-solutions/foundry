@@ -24,6 +24,7 @@ export type Destination =
   | { kind: "settled"; key: string; terminal: string; title: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
+  | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
@@ -36,6 +37,7 @@ export interface FlowCards {
 }
 
 const NUMBER = /^#?(\d+)$/;
+const ARCHIVE = "archive";
 
 export function numberQuery(query: string): string | undefined {
   return NUMBER.exec(query.trim())?.[1];
@@ -85,6 +87,7 @@ function settledOf(machine: MachineView, now: number): Destination[] {
 export function destinations(machines: MachineView[], commands: Command[] = [], flow?: FlowCards, now = Date.now()): Destination[] {
   const open: Destination[] = [];
   const shells: Destination[] = [];
+  const archives: Destination[] = [];
   const settled = machines.flatMap((machine) => settledOf(machine, now));
   for (const machine of machines) {
     for (const w of machine.workspaces) {
@@ -94,10 +97,11 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
         open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: `${w.name} / ${r.name}`, subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers}` });
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
+      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where });
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
-  return [...open, ...settled, ...done, ...shells, ...(flow ? cardsOf(flow) : [])];
+  return [...open, ...settled, ...done, ...shells, ...archives, ...(flow ? cardsOf(flow) : [])];
 }
 
 export function settingRows(settings: Setting[]): Destination[] {
@@ -107,6 +111,7 @@ export function settingRows(settings: Setting[]): Destination[] {
 function matches(d: Destination, word: string): boolean {
   const digits = NUMBER.exec(word)?.[1];
   if (d.kind === "card" && digits !== undefined) return d.numbers.includes(digits);
+  if (d.kind === "archive" && ARCHIVE.startsWith(word)) return true;
   return d.words.toLowerCase().includes(word);
 }
 
@@ -133,8 +138,8 @@ function kept(d: Destination, project?: string, state?: FoundState): boolean {
 }
 
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting");
+  const words = query.toLowerCase().split(/[\s/]+/).filter(Boolean);
+  if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");
   const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
   const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));
   const github = found.filter((d) => d.kind !== "found" || !shown.includes(`${d.item.project}#${d.item.number}`));

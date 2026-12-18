@@ -35,6 +35,7 @@ A status is one of:
 | [Stuck rounds](stuck-rounds.md) | building | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/stuck_rounds.rs` |
 | [Unattended work](unattended-work.md) | draft | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx` |
 | [The arbiter](arbiter.md) | built | none | `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/api/factory.rs`, `crates/foundryd/src/api/mod.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/runs/progress.rs`, `crates/foundryd/src/factory/ledger/steps.rs`, `crates/foundryd/src/factory/runs/building.rs`, `crates/foundryd/src/factory/github/read.rs`, `crates/foundryd/src/factory/credential.rs`, `crates/foundryd/src/factory/review.rs`, `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/runs/gating/reviewing.rs`, `crates/foundryd/src/factory/arbiter.rs`, `crates/foundryd/src/api/arbiter.rs`, `crates/foundryd/src/factory/runs/ruling.rs` |
+| [The Director](director.md) | building | none | `crates/foundryd/src/factory/`, `crates/foundryd/src/sessions/factory.rs`, `web/src/flow/NeedYou.tsx`, `web/src/SettingsPage.tsx` |
 
 Steps that are not code and are still open:
 
@@ -42,5 +43,6 @@ Steps that are not code and are still open:
 - [Pool pressure](pool-pressure.md): turning `defer_bulk` on for foundry.
 - [The gate session](gate-session.md): its exit criterion over the first 10 foundry pull requests that reach `factory:pr-open` with `review_gate` on.
 - [The arbiter](arbiter.md): creating the arbiter login, a GitHub account no person settles from and not one of the project's GitHub logins, with write access to `original-solutions/foundry`; setting its token on the fleet with `foundryd secret set github:<login>`; naming it as the project's arbiter login in Settings → Projects; and, once the code is on every fleet machine, setting `factory.arbiter: true` in the repo's `.dw/config.yml` on `main`.
+- [The Director](director.md): once the code is on every fleet machine, creating the director login, a dedicated account that is no person's; giving it write access to the repo's issues; setting its token with `foundryd secret set github:<login>`; naming it in Settings → Projects; and setting the modes in Settings → Director.
 
 The plans for P1, P2 and P3 are historical cut lists: a path one of their closed tasks names may since have moved or gone. The plans for P2e and the skills specs are live queues.

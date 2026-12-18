@@ -1,6 +1,7 @@
 import { get, post, refused, type Limits } from "./api";
 import type { MachineLink } from "./generated/rest";
 import { plural } from "./labels";
+import { limitFields, type LimitKey } from "./machineLimits";
 
 export async function renameMachine({ id, name }: { id: string; name: string }): Promise<void> {
   const { status, json } = await post(`/api/machines/${id}/rename`, { name });
@@ -9,7 +10,18 @@ export async function renameMachine({ id, name }: { id: string; name: string }):
 
 const gbShown = (bytes: number) => Number((bytes / 1e9).toFixed(3));
 
-export const limitsText = (l: Limits) => `At most ${plural(l.max_sessions, "session")} · load ${l.max_load_per_core} per core · ${gbShown(l.min_free_disk)} GB disk free`;
+const phrases: Record<LimitKey, (l: Limits) => string> = {
+  max_sessions: (l) => `at most ${plural(l.max_sessions, "session")}`,
+  max_load_per_core: (l) => `load ${l.max_load_per_core} per core`,
+  min_free_disk_gb: (l) => `${gbShown(l.min_free_disk)} GB disk free`,
+};
+
+export const limitsText = (l: Limits) => {
+  const set = limitFields.filter((f) => f.read(l) !== "").map((f) => phrases[f.key](l));
+  if (set.length === 0) return "No limits";
+  const text = set.join(" · ");
+  return text[0].toUpperCase() + text.slice(1);
+};
 
 export const isPaused = (l: Limits | undefined) => l?.max_sessions === 0;
 

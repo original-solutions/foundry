@@ -328,6 +328,7 @@
 
 mod archive;
 mod ci;
+pub use ci::read_required_checks;
 mod reviewing;
 mod send_back;
 
@@ -2621,6 +2622,7 @@ impl Gate<'_, '_> {
             && attempt == latest + 1
             && self.done_again(seen, log, latest, &head)
             && self.tip_is(&pull, &head)?
+            && !self.checks_cleared(log, latest, &head)?
         {
             let spend = log
                 .tally(attempt)
@@ -3774,6 +3776,17 @@ impl Gate<'_, '_> {
             Kind::Conflict => None,
         };
         evidence.is_some_and(|req| req.sha.eq_ignore_ascii_case(head))
+    }
+
+    fn checks_cleared(&self, log: &Log, prev: u32, head: &str) -> Result<bool, RunError> {
+        let required = &self.ctx.config.required_checks;
+        if required.is_empty()
+            || log.failing.get(&prev).and_then(|kind| Kind::of(kind)) != Some(Kind::Checks)
+        {
+            return Ok(false);
+        }
+        let checks = self.read_checks(log.is_ci(prev), head, required)?;
+        Ok(checks_say(&checks) != ChecksSay::Failed)
     }
 
     fn tip_is(&self, pull: &PullRequest, head: &str) -> Result<bool, RunError> {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
@@ -57,6 +57,9 @@ export function Composer({
   attachable = false,
   initialFiles,
   initialRepeat,
+  initialProject,
+  initialName,
+  initialPr,
   settings,
   held,
   backRef,
@@ -75,15 +78,23 @@ export function Composer({
   attachable?: boolean;
   initialFiles?: File[];
   initialRepeat?: When;
+  initialProject?: string;
+  initialName?: string;
+  initialPr?: number;
   settings?: SharedSettings;
   held?: MachineHeld;
   backRef?: MutableRefObject<() => boolean>;
 }) {
   const drafts = useComposerDrafts();
-  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
-  const { task, name, base, model, projectId, machine: drafted } = draft;
+  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine, projectId: initialProject, name: initialName, pr: initialPr }, keep);
+  const { task, name, base, model, projectId, machine: drafted, pr } = draft;
+  const onPr = pr !== undefined;
   const setTask = (value: string) => change({ task: value });
   const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const end = box.current?.value.length ?? 0;
+    if (end > 0) box.current?.setSelectionRange(end, end);
+  }, []);
   const attachInput = useRef<HTMLInputElement>(null);
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, settings, box });
   useEffect(() => {
@@ -94,13 +105,14 @@ export function Composer({
   const each = useStartEach();
   const [sched, setSched] = useState(idleSchedule);
   const scheduler = useRef<ScheduleHandle>(null);
-  const repeating = schedulable && sched.repeating;
+  const schedules = schedulable && !onPr;
+  const repeating = schedules && sched.repeating;
   const [files, setFiles] = useState<File[]>(() => (attachable && initialFiles ? addFiles([], initialFiles).files : []));
   const [refusals, setRefusals] = useState<string[]>([]);
   const attaching = files.length > 0;
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
-  const vims = project !== undefined && vimsOffered(project, settings, held);
-  const machine = machineOf(drafted, vims);
+  const vims = !onPr && project !== undefined && vimsOffered(project, settings, held);
+  const machine = onPr && drafted === "choose" ? undefined : machineOf(drafted, vims);
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
@@ -119,7 +131,7 @@ export function Composer({
     draft,
     machine,
     repeating,
-    split,
+    split: split && !onPr,
     attaching,
     busy,
     made,
@@ -197,13 +209,14 @@ export function Composer({
     create.mutate(
       {
         project: project.id,
-        base: base.trim(),
+        base: onPr ? "" : base.trim(),
         name: chosen,
         where: whereOf(machine),
         model: model.trim(),
         prompt,
         files: attaching ? files : undefined,
-        then: name.trim() ? undefined : suggestions.slice(1),
+        then: name.trim() || onPr ? undefined : suggestions.slice(1),
+        pr,
       },
       {
         onSuccess: ({ session, warning }) => {
@@ -319,10 +332,19 @@ export function Composer({
             >
               Projects
             </button>
-            <label className="flex items-center gap-1.5">
-              from
-              <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
-            </label>
+            {onPr ? (
+              <span className="flex items-center gap-1.5">
+                <span>On PR #{pr}'s branch</span>
+                <button type="button" onClick={() => change({ pr: undefined })} className="rounded px-1.5 py-0.5 text-neutral-400 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+                  Remove PR #{pr}
+                </button>
+              </span>
+            ) : (
+              <label className="flex items-center gap-1.5">
+                from
+                <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
+              </label>
+            )}
             <label className="flex items-center gap-1.5">
               with
               <input
@@ -340,7 +362,7 @@ export function Composer({
                 ))}
               </datalist>
             </label>
-            {schedulable && (
+            {schedules && (
               <ScheduleFields
                 ref={scheduler}
                 initial={initialRepeat}
@@ -367,7 +389,7 @@ export function Composer({
                 on
                 <select name="machine" aria-label="Machine" value={machine ?? ""} onChange={(e) => change({ machine: e.target.value || undefined })} className={`${inlineField} font-sans`}>
                   <option value="">this machine</option>
-                  {others.length > 0 && <option value="choose">let Foundry choose</option>}
+                  {others.length > 0 && !onPr && <option value="choose">let Foundry choose</option>}
                   {others.map((m) => (
                     <option key={m.id} value={m.id} disabled={!m.online}>
                       {m.online ? m.name : `${m.name} (offline)`}
@@ -381,7 +403,7 @@ export function Composer({
               <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">
                 {sendKey}
               </kbd>
-              <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
+              <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`}>
                 {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
               </button>
             </span>
@@ -429,7 +451,7 @@ export function Composer({
               placeholder={(name.trim() ? suggested : shown) || "named from the task"}
               className={`${inlineField} w-48 max-w-full font-sans`}
             />
-            {shown && (
+            {shown && !onPr && (
               <>
                 <span>on</span>
                 <code aria-label="Branch" className={`min-w-0 truncate rounded px-1.5 py-0.5 font-mono ${taken ? "bg-amber-400/15 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}>
@@ -437,7 +459,7 @@ export function Composer({
                 </code>
               </>
             )}
-            {items && !repeating && !attaching && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
+            {items && !repeating && !attaching && !onPr && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 
@@ -455,7 +477,7 @@ export function Composer({
           </p>
         )}
         <p aria-live="polite" className="px-1 text-xs text-neutral-400 min-h-4">
-          {create.isPending && (step === "branch" ? `Making ${branch} from ${base.trim() || "the default branch"}…` : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
+          {create.isPending && (step === "branch" ? (onPr ? `Making ${shown} on PR #${pr}'s branch…` : `Making ${branch} from ${base.trim() || "the default branch"}…`) : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
           {sent && `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
         </p>
         {trouble && (
