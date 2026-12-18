@@ -210,6 +210,38 @@ describe("live terminals by what they need", () => {
   });
 });
 
+describe("why a row is listed", () => {
+  const marked = (option: HTMLElement) => Array.from(option.querySelectorAll("mark")).map((m) => m.textContent);
+
+  it("marks the typed words where the row shows them, and names no tag", async () => {
+    daemon();
+    const { dialog, input } = await show();
+    fireEvent.change(input, { target: { value: "login sonnet" } });
+    const option = listed(dialog).getByRole("option", { name: /^fix login \/ sonnet/ });
+    expect(marked(option)).toEqual(["login", "sonnet"]);
+    expect(within(option).queryByText("project")).toBeNull();
+  });
+
+  it("names the project, branch or machine a row was found by when the row does not show the word, once per piece of work", async () => {
+    daemon();
+    const { dialog, input } = await show();
+    fireEvent.change(input, { target: { value: "demo" } });
+    const session = listed(dialog).getByRole("option", { name: /^fix login \/ sonnet/ });
+    expect(session.textContent).toContain("project demo");
+    expect(marked(session)).toEqual(["demo"]);
+    const shell = listed(dialog).getByRole("option", { name: /^fix login \/ shell/ });
+    expect(shell.querySelector("[data-under]")?.textContent).toBe("shell");
+    expect(within(shell).queryByText("project")).toBeNull();
+    expect(listed(dialog).getByRole("option", { name: /^New shell in fix login/ }).textContent).toContain("project demo");
+  });
+
+  it("shows rows as before while nothing is typed", async () => {
+    daemon();
+    const { dialog } = await show();
+    expect(dialog.querySelectorAll("mark")).toHaveLength(0);
+  });
+});
+
 describe("the palette's short list before anything is typed", () => {
   const many = fleet(
     [

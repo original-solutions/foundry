@@ -5,6 +5,7 @@ import type { Column, FlowCard } from "./flow/place";
 import { busy, urgency, type Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
 import type { Setting } from "./settingSpots";
+import { typed } from "./jumpMatch";
 import { agoText } from "./trail";
 
 export interface Command {
@@ -19,12 +20,17 @@ export interface Command {
   run: () => void;
 }
 
+export interface Facet {
+  name: "project" | "branch" | "machine" | "state" | "issue" | "PR";
+  value: string;
+}
+
 export type Destination =
-  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
-  | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string }
-  | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
+  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string; facets: Facet[] }
+  | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string; facets: Facet[] }
+  | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string; facets: Facet[] }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
-  | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string }
+  | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[] }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
@@ -62,12 +68,16 @@ export function joined(shown: Destination[], at: number): boolean {
   return d?.kind === "terminal" && before?.kind === "terminal" && before.group === d.group;
 }
 
+export function leadOf(shown: Destination[], at: number): number {
+  let lead = at;
+  while (joined(shown, lead)) lead--;
+  return lead;
+}
+
 export function under(shown: Destination[], at: number): string | undefined {
   const d = shown[at];
   if (d?.kind !== "terminal" || !joined(shown, at)) return undefined;
-  let lead = at;
-  while (joined(shown, lead)) lead--;
-  const first = shown[lead];
+  const first = shown[leadOf(shown, at)];
   return first.kind === "terminal" && first.place === d.place ? d.name : d.path;
 }
 
@@ -108,11 +118,16 @@ function cardsOf(flow: FlowCards): Destination[] {
   return found;
 }
 
-function numbersOf(w: WorkspaceView): string {
+function placeOf(w: WorkspaceView, machine: string): Facet[] {
   const run = w.factory;
-  if (!run) return "";
-  const pr = run.prUrl === undefined ? undefined : prNumber(run.prUrl);
-  return [run.issue === undefined ? "" : `#${run.issue}`, pr === undefined ? "" : `#${pr} ${pr}`].join(" ");
+  const pr = run?.prUrl === undefined ? undefined : prNumber(run.prUrl);
+  return [
+    { name: "project", value: w.project },
+    { name: "branch", value: branchOf(w) },
+    { name: "machine", value: machine },
+    ...(run?.issue === undefined ? [] : [{ name: "issue", value: `#${run.issue}` } as const]),
+    ...(pr === undefined ? [] : [{ name: "PR", value: `#${pr}` } as const]),
+  ];
 }
 
 function settledOf(machine: MachineView, now: number): Destination[] {
@@ -132,6 +147,7 @@ function settledOf(machine: MachineView, now: number): Destination[] {
       unreachable,
       machine: machine.name,
       words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""}`,
+      facets: [{ name: "machine", value: machine.name }],
     });
   }
   return found;
@@ -144,17 +160,19 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
   const settled = machines.flatMap((machine) => settledOf(machine, now));
   for (const machine of machines) {
     for (const w of machine.workspaces) {
-      const where = `${w.name} ${w.project} ${branchOf(w)} ${machine.name}`;
-      const numbers = numbersOf(w);
+      const place = placeOf(w, machine.name);
+      const where = `${w.name} ${place.map((f) => f.value).join(" ")}`;
       const work = workOf(w.factory);
       const group = w.factory ? `run:${w.projectId}/${w.factory.run}` : `workspace:${w.id}`;
       for (const r of rows(w)) {
         const path = `${w.name} / ${r.name}`;
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.fullLabel} ${r.title ?? ""} ${numbers} ${work?.title ?? ""}` });
+        const state = r.stated ?? r.fullLabel;
+        const facets: Facet[] = state === r.label ? place : [...place.slice(0, 3), { name: "state", value: state }, ...place.slice(3)];
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.label} ${state} ${r.title ?? ""} ${work?.title ?? ""}`, facets });
       }
       const title = `New shell in ${w.name}`;
-      shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}` });
-      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where });
+      shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}`, facets: place });
+      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where, facets: place });
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));
@@ -199,7 +217,7 @@ export function boardCards(all: Destination[], { project, state }: Narrow = {}):
 }
 
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
-  const words = query.toLowerCase().split(/[\s/]+/).filter(Boolean);
+  const words = typed(query);
   if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");
   const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
   const shown = local.flatMap((d) => (d.kind === "card" ? d.numbers.map((n) => `${d.card.project}#${n}`) : []));

@@ -121,3 +121,4 @@
 - [119. The palette names a factory terminal by its issue](0119-the-palette-names-a-factory-terminal-by-its-issue.md)
 - [120. The palette shows one part at a time, and its issue filters belong to Issues](0120-the-palette-shows-one-part-at-a-time-and-scopes-issue-filters-to-issues.md)
 - [121. The palette opens on a short list](0121-the-palette-opens-on-a-short-list.md)
+- [122. The palette shows why a row matched](0122-the-palette-shows-why-a-row-matched.md)

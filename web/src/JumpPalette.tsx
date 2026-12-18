@@ -7,15 +7,16 @@ import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { typed } from "./jumpMatch";
+import { RowBody } from "./JumpRow";
 import { brief, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
-import { ClockIcon, Peek, useWide } from "./Peek";
+import { Peek, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
-import { SettingsIcon } from "./ThemeButton";
+import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
 const SEARCH_AT_MOST = 200;
 
@@ -144,6 +145,7 @@ function Panel({
     [machines, commands, board, headings, projects, besideOnly, current, settings, actable],
   );
   const q = query.trim();
+  const words = useMemo(() => typed(query), [query]);
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
   const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
   const key = wanted ? JSON.stringify([q, narrow.project, narrow.state]) : "";
@@ -434,81 +436,7 @@ function Panel({
                       onClick={(event) => go(d, event.shiftKey)}
                       className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
-                      {d.kind === "terminal" ? (
-                        <span className="flex w-4 justify-center">
-                          <StateGlyph glyph={d.glyph} />
-                        </span>
-                      ) : d.kind === "command" ? (
-                        <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
-                      ) : d.kind === "setting" ? (
-                        <SettingsIcon className="size-4 shrink-0 text-neutral-500" />
-                      ) : d.kind === "card" || d.kind === "found" ? (
-                        <HashIcon className="size-4 shrink-0 text-neutral-500" />
-                      ) : d.kind === "settled" ? (
-                        <ClockIcon className="size-4 shrink-0 text-neutral-500" />
-                      ) : d.kind === "more" ? (
-                        <ChevronIcon className="size-4 shrink-0 text-neutral-500" />
-                      ) : d.kind === "archive" ? (
-                        <span className="flex w-4 justify-center text-neutral-500">
-                          <Icon d={ARCHIVE_ICON} />
-                        </span>
-                      ) : (
-                        <PlusIcon className="size-4 shrink-0 text-neutral-500" />
-                      )}
-                      {child ? (
-                        <span className="min-w-0 flex-1 truncate">
-                          {d.kind === "terminal" && child === d.name && (
-                            <>
-                              <span className="sr-only">{`${d.place} /`}</span>{" "}
-                            </>
-                          )}
-                          <span data-under className={d.kind === "terminal" && d.work ? "font-flow-mono text-xs" : ""}>
-                            {child}
-                          </span>
-                          {d.kind === "terminal" && d.subtitle && <span className="text-xs text-neutral-500">{` · ${d.subtitle}`}</span>}
-                        </span>
-                      ) : (
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">
-                            {d.kind === "terminal" && d.work ? (
-                              <>
-                                <span className="font-flow-mono text-neutral-400">#{d.work.issue}</span> {d.work.title}
-                              </>
-                            ) : (
-                              d.title
-                            )}
-                            {d.kind === "more" && d.names.length > 0 && <span className="text-xs text-neutral-500">{` · ${d.names.join(", ")}`}</span>}
-                          </span>
-                          {d.kind === "terminal" && (d.work || d.subtitle) && (
-                            <span className="block truncate text-xs text-neutral-500">
-                              {d.work && <span className="font-flow-mono">{d.path}</span>}
-                              {d.work && d.subtitle && " · "}
-                              {d.subtitle}
-                            </span>
-                          )}
-                          {d.kind === "settled" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                          {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
-                          {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                          {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
-                        </span>
-                      )}
-                      {d.kind === "terminal" && (
-                        <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
-                      )}
-                      {d.kind === "setting" && d.setting.value !== undefined && (
-                        <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
-                          {d.setting.value}
-                        </span>
-                      )}
-                      {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
-                      {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs tabular-nums text-neutral-400">{d.ago}</span>}
-                      {d.kind === "command" && d.command.hint && (
-                        <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
-                      )}
-                      {d.kind === "command" && d.command.keys && (
-                        <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
-                      )}
-                      {many && <span className={`hidden max-w-32 shrink-0 truncate text-xs text-neutral-500 sm:inline ${child ? "invisible" : ""}`}>{d.machine}</span>}
+                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} />
                       {actable && d.kind === "terminal" && (
                         <button
                           type="button"
@@ -620,30 +548,6 @@ export function SearchIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function HashIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ChevronIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function PlusIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M8 3v10M3 8h10" strokeLinecap="round" />
     </svg>
   );
 }

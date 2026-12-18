@@ -627,6 +627,7 @@ export interface Row {
   label: string;
   since?: number;
   fullLabel: string;
+  stated?: string;
   glyph: Glyph;
 }
 
@@ -642,11 +643,10 @@ export function rows(workspace: WorkspaceView): Row[] {
   const run = workspace.factory;
   const stage = run && runStage(run);
   const staged = (glyph: Glyph): boolean => !!run && !!stage && atRest(glyph);
-  const told = (label: string, glyph: Glyph, owned: string): Pick<Row, "label" | "fullLabel"> => {
+  const told = (label: string, glyph: Glyph, owned: string): Pick<Row, "label" | "fullLabel" | "stated"> => {
     if (!run || !stage || !staged(glyph)) return { label, fullLabel: label };
-    const live = glyph === "ready" && run.held === undefined;
-    const fullLabel = live ? `${label} — ${stage.full}. ${owned}` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
-    return { label: stage.label, fullLabel };
+    if (glyph === "ready" && run.held === undefined) return { label: stage.label, fullLabel: `${label} — ${stage.full}. ${owned}`, stated: `${label} — ${stage.full}` };
+    return { label: stage.label, fullLabel: glyph === "failed" ? `${label} — ${stage.full}` : stage.full };
   };
   const built: Row[] = [
     ...workspace.sessions.map((s) => {
