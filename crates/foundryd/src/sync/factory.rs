@@ -1665,7 +1665,7 @@ mod tests {
 
     mod director {
         use foundry_proto::factory::{DirectorRecord, DirectorState, DirectorStop, RunId};
-        use foundry_proto::messages::{DIRECTOR_RECORDS_SINCE, DIRECTOR_SINCE};
+        use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, DIRECTOR_SINCE};
         use foundry_proto::settings::NeedsInfoMode;
 
         use super::*;
@@ -1719,26 +1719,25 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_link_below_director_records_since_is_sent_no_director_record_but_the_others_and_the_cursor_moves_past()
+        async fn a_link_below_director_since_is_sent_no_director_record_but_the_others_and_the_cursor_moves_past()
          {
             let (_data, peers) = mine(vec![event(1, 10), director(2), event(3, 10)]);
-            assert_eq!(sent_to(&peers, DIRECTOR_SINCE - 1).await, (vec![1, 3], 3));
-            assert_eq!(sent_to(&peers, DIRECTOR_SINCE).await, (vec![1, 3], 3));
             assert_eq!(
-                sent_to(&peers, DIRECTOR_RECORDS_SINCE).await,
-                (vec![1, 2, 3], 3)
+                sent_to(&peers, DIRECTOR_SETTINGS_SINCE).await,
+                (vec![1, 3], 3)
             );
+            assert_eq!(sent_to(&peers, DIRECTOR_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, DIRECTOR_SINCE).await, (vec![1, 2, 3], 3));
         }
 
         #[tokio::test]
-        async fn a_director_record_that_arrives_on_a_link_below_director_records_since_is_dropped()
-        {
+        async fn a_director_record_that_arrives_on_a_link_below_director_since_is_dropped() {
             let (_data, peers) = mine(vec![]);
             let peer = MachineId::random();
             take(
                 &peers.inner,
                 peer,
-                DIRECTOR_RECORDS_SINCE - 1,
+                DIRECTOR_SINCE - 1,
                 vec![
                     owned_by(peer, director(1)),
                     FactoryRecord {
@@ -1753,7 +1752,7 @@ mod tests {
             take(
                 &peers.inner,
                 peer,
-                DIRECTOR_RECORDS_SINCE,
+                DIRECTOR_SINCE,
                 vec![owned_by(peer, director(3))],
             )
             .await

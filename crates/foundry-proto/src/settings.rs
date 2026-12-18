@@ -1668,8 +1668,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, DIRECTOR_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, PROTOCOL,
-            SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL,
+            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1838,7 +1838,7 @@ pub(crate) mod tests {
                     SKILLS_SINCE,
                     LESSONS_SINCE,
                     ACCOUNTS_SINCE,
-                    DIRECTOR_SINCE,
+                    DIRECTOR_SETTINGS_SINCE,
                 ]
             );
             assert_eq!(
@@ -5862,7 +5862,7 @@ pub(crate) mod tests {
 
     mod director {
         use super::*;
-        use crate::messages::{DIRECTOR_SINCE, MIN_PROTOCOL, PROTOCOL};
+        use crate::messages::{DIRECTOR_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL};
 
         #[test]
         fn a_fleet_that_never_saved_the_director_reads_off_off_one_answer_and_not_paused() {
@@ -6239,8 +6239,8 @@ pub(crate) mod tests {
             assert_round_trip(&key);
             assert_eq!(key.family(), Some(Family::Director));
             assert!(key.is_director() && !key.is_plain() && !key.is_account());
-            assert_eq!(key.since(), DIRECTOR_SINCE);
-            assert_eq!(Family::Director.since(), DIRECTOR_SINCE);
+            assert_eq!(key.since(), DIRECTOR_SETTINGS_SINCE);
+            assert_eq!(Family::Director.since(), DIRECTOR_SETTINGS_SINCE);
             assert_eq!(Family::Director.name(), "director");
             assert_eq!(
                 "overwritten:director".parse::<StampKey>().unwrap(),
@@ -6252,7 +6252,7 @@ pub(crate) mod tests {
             for other in [SettingKey::Factory, SettingKey::AccountDefaults] {
                 assert!(!other.is_director(), "{other}");
             }
-            const { assert!(DIRECTOR_SINCE <= PROTOCOL) };
+            const { assert!(DIRECTOR_SETTINGS_SINCE <= PROTOCOL) };
         }
 
         #[test]
@@ -6311,22 +6311,23 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_copy_for_director_since_is_the_whole_copy() {
+        fn a_copy_for_director_settings_since_is_the_whole_copy() {
             let settings = settings_with_director();
-            assert_eq!(settings.for_protocol(DIRECTOR_SINCE), settings);
+            assert_eq!(settings.for_protocol(DIRECTOR_SETTINGS_SINCE), settings);
             assert_eq!(settings.for_protocol(PROTOCOL), settings);
         }
 
         #[test]
-        fn a_copy_below_director_since_holds_nothing_of_the_director_and_the_rest_unharmed() {
+        fn a_copy_below_director_settings_since_holds_nothing_of_the_director_and_the_rest_unharmed()
+         {
             let settings = settings_with_director();
             let mut bare = settings.clone();
             bare.director = DirectorSettings::default();
             bare.director_seen.clear();
             bare.stamps.retain(|key, _| !key.setting().is_director());
             bare.overwritten.retain(|key, _| !key.is_director());
-            assert_eq!(settings.for_protocol(DIRECTOR_SINCE - 1), bare);
-            for protocol in MIN_PROTOCOL..DIRECTOR_SINCE {
+            assert_eq!(settings.for_protocol(DIRECTOR_SETTINGS_SINCE - 1), bare);
+            for protocol in MIN_PROTOCOL..DIRECTOR_SETTINGS_SINCE {
                 let copy = settings.for_protocol(protocol);
                 let json = serde_json::to_value(&copy).unwrap();
                 for field in ["director", "director_seen"] {
