@@ -1132,7 +1132,7 @@ describe("fleet and settled sessions", () => {
       talked(session(ME, "s1", "w1", "t1", "failed", { version: 4, since: NOW - 1000 })),
     ];
     const [machine] = view(records);
-    expect(machine.settled).toEqual([{ id: "s1", terminal: "t1", model: "opus", name: "auth-fix", workspace: "auth-fix", state: "failed", since: NOW - 1000 }]);
+    expect(machine.settled).toEqual([{ id: "s1", terminal: "t1", model: "opus", name: "auth-fix", workspace: "auth-fix", workspaceId: "w1", state: "failed", since: NOW - 1000 }]);
     expect(machine.workspaces[0].sessions).toEqual([]);
     expect(machine.workspaces[0].ended).toBeUndefined();
   });
@@ -1175,7 +1175,7 @@ describe("fleet and settled sessions", () => {
     ];
     const [machine] = view(records);
     expect(machine.workspaces).toEqual([]);
-    expect(machine.settled?.map((s) => [s.id, s.name, s.workspace])).toEqual([["s1", "auth-fix", "auth-fix"]]);
+    expect(machine.settled?.map((s) => [s.id, s.name, s.workspace, s.archived])).toEqual([["s1", "auth-fix", "auth-fix", true]]);
   });
 
   it("keeps a session and drops a shell cleared together", () => {

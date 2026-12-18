@@ -285,16 +285,16 @@ describe("settled sessions in the palette", () => {
   const view = (online?: string[], at = NOW) =>
     fleet(records(), settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "mini", address: "b", key: "" }] }), {}, online, undefined, { now: at });
 
-  it("lists each settled session after the live terminals, newest record first per machine, as name, model and how long ago it ended", () => {
+  it("lists each settled session after the live terminals, newest record first per machine, by its name, with its workspace and model below and how long ago it ended apart", () => {
     const all = destinations(view(), [], undefined, NOW);
-    expect(all.map((d) => d.title)).toEqual([
-      "fix login / opus",
-      "auth spike · sonnet · ended 3h ago",
-      "fix login · opus · ended 2d ago",
-      "tidy readme · opus · ended 5m ago",
-      "New shell in fix login",
-    ]);
-    expect(all[1]).toMatchObject({ kind: "settled", key: "settled:s6", terminal: "t6", machine: "studio", unreachable: false });
+    expect(all.map((d) => d.title)).toEqual(["fix login / opus", "auth spike", "fix login", "tidy readme", "New shell in fix login"]);
+    expect(all[1]).toMatchObject({ kind: "settled", key: "settled:s6", terminal: "t6", machine: "studio", unreachable: false, subtitle: "fix login · sonnet", ago: "3h ago" });
+    expect(all[2]).toMatchObject({ subtitle: "opus", ago: "2d ago" });
+  });
+
+  it("says below a settled entry that its workspace was archived", () => {
+    const all = destinations(view(), [], undefined, NOW);
+    expect(all.find((d) => d.key === "settled:s7")).toMatchObject({ title: "tidy readme", subtitle: "opus · workspace archived", ago: "5m ago" });
   });
 
   it("never says Failed on a settled entry, though its session ended failed", () => {

@@ -1,7 +1,7 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
+import { machineQuery, type AnyRecord, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import type { FlowBoard, FlowCard } from "./flow/place";
 import { useState } from "react";
@@ -365,6 +365,60 @@ describe("the jump palette's preview", () => {
       fireEvent.change(input, { target: { value: "#1290" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of #1290 a ready issue" });
       expect(within(peek).getByText("Opens the issue on GitHub in a new tab.")).toBeDefined();
+    });
+  });
+
+  describe("on an ended session", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const talked = (owner: string, id: string, w: string, t: string, extra: { name?: string; version?: number } = {}): AnyRecord => {
+      const r = session(owner, id, w, t, "failed", { since: Date.now() - 2 * DAY, ...extra });
+      return { ...r, body: { ...r.body, conversation: `c-${id}` } } as AnyRecord;
+    };
+    const ended: AnyRecord[] = [
+      sample(ME, 1),
+      ...records,
+      terminal(ME, "t5", "w1", "exited", { deleted: true }),
+      talked(ME, "s5", "w1", "t5", { name: "auth spike", version: 4 }),
+      workspace(ME, "w6", "old copy", { deleted: true }),
+      terminal(ME, "t6", "w6", "exited", { deleted: true }),
+      talked(ME, "s6", "w6", "t6", { version: 3 }),
+      terminal(OTHER, "t8", "w9", "exited", { deleted: true }),
+      talked(OTHER, "s8", "w9", "t8", { name: "far spike" }),
+    ];
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
+
+    it("says when it ended, until when it can be resumed, its workspace's terminals and changes, and what opening it does", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs));
+      fireEvent.change(input, { target: { value: "auth spike" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+      expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+      expect(within(peek).getByRole("heading", { name: "fix login / auth spike" })).toBeDefined();
+      expect(within(peek).getByText("demo · fix-login · studio")).toBeDefined();
+      expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
+      expect(within(peek).getByText("Its workspace now")).toBeDefined();
+      expect(within(peek).getByText("Ready")).toBeDefined();
+      expect(await within(peek).findByText("+3")).toBeDefined();
+      expect(within(peek).getByText("Opens its page, where Resume picks up its last conversation in a new terminal.")).toBeDefined();
+      expect(urls).toContain("/api/workspaces/w1/changes");
+      expect(urls.filter((u) => u.includes("s5"))).toEqual([]);
+    });
+
+    it("says its workspace was archived, and reads nothing for it", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs));
+      fireEvent.change(input, { target: { value: "old copy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of old copy" });
+      expect(within(peek).getByText("Its workspace was archived. Its branch stays.")).toBeDefined();
+      expect(within(peek).queryByText("Its workspace now")).toBeNull();
+      await act(() => new Promise((done) => setTimeout(done, 2 * PEEK_REST)));
+      expect(urls.filter((u) => u.includes("/changes") || u.includes("/trail"))).toEqual([]);
+    });
+
+    it("says its machine is unreachable in place of when it can be resumed", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME]));
+      fireEvent.change(input, { target: { value: "far spike" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of far spike" });
+      expect(within(peek).getByText("An opus session. Its machine, laptop, is unreachable.")).toBeDefined();
+      expect(within(peek).queryByText(/resume it until/)).toBeNull();
     });
   });
 

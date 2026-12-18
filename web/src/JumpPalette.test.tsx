@@ -769,17 +769,24 @@ describe("settled sessions in the palette", () => {
     return { ...shown, dialog, input: within(dialog).getByRole("combobox"), onBeside };
   }
 
-  it("lists an ended session after the live ones with an empty query and on a search, by its name, model and age, never as Failed", async () => {
+  it("lists an ended session after the live ones with an empty query and on a search, by its name with its workspace and model below and its age apart, never as Failed", async () => {
     daemon();
     const { dialog, input } = await palette(view(records()));
-    const options = listed(dialog).getAllByRole("option").map((o) => o.textContent ?? "");
-    expect(options[0]).toMatch(/^fix login \/ sonnet/);
-    expect(options[1]).toBe("auth spike · opus · ended 2d ago");
-    expect(options[2]).toBe("New shell in fix login");
+    const options = listed(dialog).getAllByRole("option");
+    expect(options[0].textContent).toMatch(/^fix login \/ sonnet/);
+    expect(options[1].textContent).toBe("auth spikefix login · opus2d ago");
+    expect(within(options[1]).getByText("2d ago").className).toMatch(/tabular-nums/);
+    expect(options[2].textContent).toBe("New shell in fix login");
     expect(within(dialog).queryByText(/Failed/)).toBeNull();
 
     fireEvent.change(input, { target: { value: "auth" } });
-    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spikefix login · opus2d ago", "New task “auth”"]);
+  });
+
+  it("heads the ended sessions with how many there are", async () => {
+    daemon();
+    const { dialog } = await palette(view(records()));
+    expect(Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent)).toContain("Ended sessions1");
   });
 
   it("opens an ended session's page on Enter, and on Shift Enter too, without resuming it or opening it beside", async () => {
@@ -802,7 +809,7 @@ describe("settled sessions in the palette", () => {
   it("says an ended session's owner is unreachable", async () => {
     daemon();
     const { dialog } = await palette(view(records(), []));
-    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spike · opus · ended 2d agoUnreachable");
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spikefix login · opusUnreachable2d ago");
   });
 
   it("drops an ended session from a palette left open across its 7-day deadline, with no other event", async () => {

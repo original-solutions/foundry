@@ -8,7 +8,7 @@ import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, standingHeading, type Command, type Destination } from "./jump";
-import { Peek, useWide } from "./Peek";
+import { ClockIcon, Peek, useWide } from "./Peek";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
@@ -426,7 +426,7 @@ function Panel({
                   {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
                     <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
                       {section(d)}
-                      {d.kind === "terminal" && <span className="font-flow-mono tabular-nums text-neutral-500">{runLength(shown, i)}</span>}
+                      {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{runLength(shown, i)}</span>}
                     </li>
                   )}
                   <li
@@ -458,7 +458,7 @@ function Panel({
                     )}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{d.title}</span>
-                      {d.kind === "terminal" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
+                      {(d.kind === "terminal" || d.kind === "settled") && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
                       {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
                       {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
@@ -472,6 +472,7 @@ function Panel({
                       </span>
                     )}
                     {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
+                    {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs tabular-nums text-neutral-400">{d.ago}</span>}
                     {d.kind === "command" && d.command.hint && (
                       <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
                     )}
@@ -527,7 +528,7 @@ function Panel({
             </p>
           )}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "settled" || shown[at]?.kind === "found" ? undefined : shown[at]} machines={machines} />}
+        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "found" ? undefined : shown[at]} machines={machines} />}
       </div>
       {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
       {shell.isError && (
@@ -611,15 +612,6 @@ function HashIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ClockIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.5" />
-      <path d="M8 5v3l2 1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

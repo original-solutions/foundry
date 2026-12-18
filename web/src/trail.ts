@@ -74,6 +74,10 @@ export function ago(at: number, now: number): string {
   return `${Math.floor(s / 86_400)}d`;
 }
 
+const untilDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+export const untilText = (at: number): string => untilDate.format(at);
+
 export function agoText(at: number, now: number): string {
   const short = ago(at, now);
   return short === "now" ? short : `${short} ago`;

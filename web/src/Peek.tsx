@@ -14,7 +14,7 @@ import { BOARD_BUSY_EVERY, gone, pollEvery, readAgainOnlyOnChange, useRereadTrai
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, useNow } from "./StepsPanel";
 import { bars, heading } from "./spans";
-import { agoText, tally, took } from "./trail";
+import { agoText, tally, took, untilText } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
 
 export const PEEK_REST = 180;
@@ -77,6 +77,13 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       </Shell>
     );
   }
+  if (at.kind === "settled") {
+    return (
+      <Shell label={`Preview of ${at.title}`}>
+        <SettledPreview at={at} machines={machines} here={here} read={ready} />
+      </Shell>
+    );
+  }
   if (at.kind === "shell") {
     const owner = machines.find((m) => m.workspaces.some((w) => w.id === at.workspace));
     const workspace = owner?.workspaces.find((w) => w.id === at.workspace);
@@ -88,22 +95,7 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
         <p className="text-xs text-neutral-400">
           Starts a shell in {workspace.name}, in its worktree on {branchOf(workspace)}.
         </p>
-        {all.length > 0 && (
-          <Part heading="Its terminals">
-            <ul className="space-y-1">
-              {all.map((r) => (
-                <li key={r.terminal} className="flex items-center gap-2 text-xs">
-                  <StateGlyph glyph={r.glyph} />
-                  <span className="min-w-0 flex-1 truncate text-neutral-200">
-                    {r.name}
-                    {r.title && <span className="text-neutral-500"> {r.title}</span>}
-                  </span>
-                  <StateLabel of={r} className={glyphText[r.glyph]} />
-                </li>
-              ))}
-            </ul>
-          </Part>
-        )}
+        <Terminals heading="Its terminals" workspace={workspace} />
         {owner.id === here ? <Changed workspace={workspace.id} glyphs={all.map((r) => r.glyph)} read={ready} /> : <Elsewhere machine={owner.name} />}
       </Shell>
     );
@@ -181,6 +173,71 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
       <p className="line-clamp-4 text-sm break-words text-neutral-200">{at.title}</p>
       <p className="text-xs leading-5 text-neutral-400">Opens the task box with this as Claude's task. Start makes a workspace for it and lands you in its session, already at work.</p>
     </Shell>
+  );
+}
+
+function SettledPreview({ at, machines, here, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; here: string | undefined; read: boolean }) {
+  const s = at.ended;
+  const owner = machines.find((m) => m.settled?.some((e) => e.id === s.id));
+  const workspace = s.archived ? undefined : owner?.workspaces.find((w) => w.id === s.workspaceId);
+  const many = machines.length > 1;
+  const place = workspace ? `${workspace.project} · ${branchOf(workspace)}${many ? ` · ${at.machine}` : ""}` : many ? at.machine : undefined;
+  return (
+    <>
+      <header className="space-y-1">
+        <p className="flex items-center gap-2 text-xs font-medium text-neutral-400">
+          <ClockIcon className="size-3.5 shrink-0" />
+          {`Ended ${at.ago}`}
+        </p>
+        <h3 className="text-base font-semibold text-neutral-50">
+          {s.name === s.workspace ? (
+            s.name
+          ) : (
+            <>
+              <span className="text-neutral-400">{s.workspace} /</span> {s.name}
+            </>
+          )}
+        </h3>
+        {place && <p className="truncate font-mono text-[11px] text-neutral-500">{place}</p>}
+      </header>
+      <p className="text-xs leading-5 text-neutral-400">
+        {`${/^[aeiou]/i.test(s.model) ? "An" : "A"} ${s.model} session. ${at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(s.until)}.`}`}
+      </p>
+      {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
+      {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}
+      {workspace && owner?.id === here && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
+      <p className="text-xs leading-5 text-neutral-500">Opens its page, where Resume picks up its last conversation in a new terminal.</p>
+    </>
+  );
+}
+
+function Terminals({ heading, workspace }: { heading: string; workspace: WorkspaceView }) {
+  const all = rows(workspace);
+  if (all.length === 0) return null;
+  return (
+    <Part heading={heading}>
+      <ul className="space-y-1">
+        {all.map((r) => (
+          <li key={r.terminal} className="flex items-center gap-2 text-xs">
+            <StateGlyph glyph={r.glyph} />
+            <span className="min-w-0 flex-1 truncate text-neutral-200">
+              {r.name}
+              {r.title && <span className="text-neutral-500"> {r.title}</span>}
+            </span>
+            <StateLabel of={r} className={glyphText[r.glyph]} />
+          </li>
+        ))}
+      </ul>
+    </Part>
+  );
+}
+
+export function ClockIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 5v3l2 1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

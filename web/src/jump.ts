@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { prNumber } from "./factory";
-import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
+import { branchOf, needsYouIn, rows, settledUntil, type FactoryRun, type MachineView, type SettledSession, type WorkspaceView } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
 import { busy, urgency, type Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
@@ -21,7 +21,7 @@ export interface Command {
 
 export type Destination =
   | { kind: "terminal"; key: string; terminal: string; title: string; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string }
-  | { kind: "settled"; key: string; terminal: string; title: string; unreachable: boolean; machine: string; words: string }
+  | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
   | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string }
@@ -29,6 +29,8 @@ export type Destination =
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
   | { kind: "found"; key: string; item: FoundIssue; title: string; subtitle: string; machine: string; words: string };
+
+export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived"> & { until: number };
 
 export type Standing = "need" | "busy" | "rest" | "away";
 
@@ -92,7 +94,10 @@ function settledOf(machine: MachineView, now: number): Destination[] {
       kind: "settled",
       key: `settled:${s.id}`,
       terminal: s.terminal,
-      title: `${s.name} · ${s.model} · ended ${agoText(s.since, now)}`,
+      ended: { id: s.id, name: s.name, workspace: s.workspace, workspaceId: s.workspaceId, model: s.model, ...(s.archived ? { archived: s.archived } : {}), until },
+      title: s.name,
+      subtitle: [s.name === s.workspace ? undefined : s.workspace, s.model, s.archived ? "workspace archived" : undefined].filter(Boolean).join(" · "),
+      ago: agoText(s.since, now),
       unreachable,
       machine: machine.name,
       words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""}`,

@@ -181,6 +181,8 @@ export interface SettledSession {
   model: string;
   name: string;
   workspace: string;
+  workspaceId: string;
+  archived?: true;
   state: SessionState;
   since?: number;
 }
@@ -196,21 +198,24 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
   const cached = settledCache.get(records);
   if (cached) return cached;
   const closed = new Set<string>();
-  const workspaceNames = new Map<string, string>();
+  const workspaces = new Map<string, { name: string; deleted: boolean }>();
   for (const r of records) {
     if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
-    if (r.kind === "workspace") workspaceNames.set(r.body.id, r.body.name);
+    if (r.kind === "workspace") workspaces.set(r.body.id, { name: r.body.name, deleted: r.deleted });
   }
   const found: SettledRecord[] = [];
   for (const r of records) {
     if (r.kind !== "session" || r.deleted || !r.body.conversation || !closed.has(r.body.terminal)) continue;
-    const workspace = workspaceNames.get(r.body.workspace) ?? r.body.workspace;
+    const place = workspaces.get(r.body.workspace);
+    const workspace = place?.name ?? r.body.workspace;
     found.push({
       id: r.body.id,
       terminal: r.body.terminal,
       model: r.body.model,
       name: r.body.name || workspace,
       workspace,
+      workspaceId: r.body.workspace,
+      ...(place?.deleted ? { archived: true as const } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
       owner: r.owner,
@@ -228,7 +233,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, name, workspace, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, state, ...(since === undefined ? {} : { since }) });
+const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }) });
 
 export interface WorkspaceView {
   id: string;
