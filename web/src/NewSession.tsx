@@ -40,7 +40,7 @@ function Field({ title, children }: { title: string; children: ReactNode }) {
 
 function Efforts({ value, takes, onPick }: { value?: string; takes: boolean; onPick: (effort: string) => void }) {
   return (
-    <div className="mt-[-0.5px] box-content flex h-[73.5px] w-[340px] shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3 max-md:h-auto max-md:w-[calc(100%-24px)]">
+    <div className="flex w-full shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
       <div role="radiogroup" aria-label="Effort" className={`flex w-fit shrink-0 items-start gap-0.5 rounded-lg bg-(--set-raised) p-[3px] max-md:flex-wrap ${outlined}`}>
         {EFFORTS.map((effort) => (
@@ -68,8 +68,8 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
   const catalogue = MODELS.includes(model) ? MODELS : [model, ...MODELS];
   const shown = catalogue.filter((m) => m.toLowerCase().includes(needle));
   return (
-    <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
-      <div className="mb-[-0.5px] box-content flex h-[35.5px] w-[340px] shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5 max-md:w-[calc(100%-24px)]">
+    <div className="flex w-full shrink-0 flex-col items-start">
+      <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
         <SearchIcon className="text-(--set-dim)" />
         <input
           aria-label="Search models"
@@ -434,7 +434,7 @@ export function NewSession({
                 </p>
               )}
             </div>
-            <div className="mt-[-0.5px] box-content flex h-[53.5px] w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">
+            <div className="flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">
               <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
               <button type="submit" disabled={start.isPending} className={accentButton}>
                 Start session
