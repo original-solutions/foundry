@@ -204,7 +204,7 @@ When the open terminal goes, its neighbouring tab shows, or the Flow board if it
 
 **Archive** skips the dialog when nothing in the workspace runs (no terminals, or only ended ones) and no live factory run builds in it. The archive then starts at once, unforced. It still opens the dialog first while the page shows the fleet this browser remembered or the link to the daemon is lost, and, for a project whose factory is on, until the factory's status has arrived, since until then it cannot tell whether a live run builds there.
 
-The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. For a workspace on this machine it also lists the commits that stay on the branch and the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives.
+The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. It also lists the commits that stay on the branch, the uncommitted files that go with the worktree and the commits not pushed, reading them through the owning machine for a workspace on another one. When that machine is offline it cannot read those, and says that machine lists any work that would be lost before it archives.
 
 Press **Archive** and the dialog closes at once. The archive runs in the background. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
 

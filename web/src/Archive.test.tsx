@@ -74,7 +74,7 @@ interface Shown {
 }
 
 async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, held, failed }: Shown = {}) {
-  await renderApp(<ArchiveDialog workspace={fixLogin()} machine={machine} here={ME} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
+  await renderApp(<ArchiveDialog workspace={fixLogin()} machine={machine} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
   return screen.findByRole("dialog", { name: "Archive fix login?" });
 }
 
