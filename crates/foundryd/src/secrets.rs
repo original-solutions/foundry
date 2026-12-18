@@ -4613,6 +4613,7 @@ mod perf_secrets_cache {
 }
 
 #[cfg(test)]
+#[path = "secrets/login_case_tests.rs"]
 mod login_case;
 
 #[cfg(test)]
