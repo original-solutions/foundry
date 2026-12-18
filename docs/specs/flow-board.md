@@ -35,7 +35,7 @@ Strokes and sizes in the .pen. A stroke on some sides of a box only (the `Top Ba
 
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it.
 
-Other frames in the .pen are out of scope: Machines view, issue and task workspaces, light theme, motion, Settings and Fleet.
+Other frames in the .pen are out of scope: Machines view, issue and task workspaces, the light-theme frames (the light values are the ones `## Constraints` names), motion, Settings and Fleet.
 
 ## Done when
 
@@ -476,7 +476,7 @@ A builder iterates until the test passes, and changes app code only, apart from 
 
 - Machines view and the Pipeline/Machines toggle.
 - The issue and task workspace pages.
-- Light theme and motion.
+- Motion.
 - The Settings and Fleet frames, apart from the `Status` section above.
 - New Need you actions: Answer, Send to builder, Pause, Fix repo access.
 - The factory merging a pull request on its own, at any size or confidence. The board sends a merge only on a person's confirmed press of `Merge` on a run card. The merge route itself checks the run, not who calls it: any caller that reaches the daemon's API can send it, and the confirm dialog guards only the board.
