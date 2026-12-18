@@ -1535,6 +1535,8 @@ pub enum HeldDraftKind {
     #[default]
     NeedsInfo,
     StuckRetry,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1593,6 +1595,8 @@ pub enum HeldCitation {
     Learning { number: u64 },
     Read { path: String },
     Issue,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
