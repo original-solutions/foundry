@@ -1009,7 +1009,7 @@ describe("settled sessions in the palette", () => {
   it("says an ended session's owner is unreachable", async () => {
     daemon();
     const { dialog } = await palette(view(records(), []));
-    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spikefix login · opusUnreachable2d ago");
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spikeUnreachable · fix login · opus2d ago");
   });
 
   it("drops an ended session from a palette left open across its 7-day deadline, with no other event", async () => {

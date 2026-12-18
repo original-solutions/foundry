@@ -97,13 +97,34 @@ function RowIcon({ d }: { d: Destination }) {
   return <PlusIcon className="size-4 shrink-0 text-neutral-500" />;
 }
 
+function Parts({ parts, words }: { parts: Part[]; words: string[] }) {
+  return parts.map((part, i) => (
+    <span key={i}>
+      {i > 0 && " · "}
+      <span className={part.mono ? "font-flow-mono" : undefined}>
+        <Marked text={part.text} words={words} />
+      </span>
+    </span>
+  ));
+}
+
+function stateOf(d: Destination, className: string) {
+  if (d.kind === "terminal") return <StateLabel of={d} className={className} />;
+  if (d.kind === "settled" && d.unreachable) return <span className={className}>Unreachable</span>;
+  return undefined;
+}
+
 export function RowBody({ d, child, lead, words, wide, many }: { d: Destination; child?: string; lead?: Destination; words: string[]; wide: boolean; many: boolean }) {
   const facets = foundBy(d, words, lead);
   const parts = second(d, wide);
-  const onlyMachine = many && parts.length === 0 && facets.every((f) => f.name === "machine");
+  const onlyMachine = many && facets.every((f) => f.name === "machine");
+  const below = child || wide ? undefined : stateOf(d, "text-neutral-300");
+  const tags = facets.length > 0 && <Because facets={facets} words={words} many={many} />;
   return (
     <>
-      <RowIcon d={d} />
+      <span className="flex h-5 shrink-0 items-center">
+        <RowIcon d={d} />
+      </span>
       {child ? (
         <span className="min-w-0 flex-1 truncate">
           {d.kind === "terminal" && child === d.name && (
@@ -120,48 +141,57 @@ export function RowBody({ d, child, lead, words, wide, many }: { d: Destination;
               <Marked text={d.subtitle} words={words} />
             </span>
           )}
-          {facets.length > 0 && (
-            <>
-              {" "}
-              <Because facets={facets} words={words} many={many} />
-            </>
-          )}
+          {tags && <> {tags}</>}
         </span>
       ) : (
         <span className="min-w-0 flex-1">
-          <span className="block truncate">
+          <span data-name className={wide ? "block truncate" : "line-clamp-2 break-words"}>
             <Lead d={d} words={words} />
             {d.kind === "more" && d.names.length > 0 && <span className="text-xs text-neutral-500">{` · ${d.names.join(", ")}`}</span>}
           </span>
-          {(parts.length > 0 || facets.length > 0) && (
-            <span className={`flex min-w-0 items-baseline gap-1.5 text-xs text-neutral-500 ${onlyMachine ? "sm:hidden" : ""}`}>
-              {parts.length > 0 && (
-                <span className="min-w-0 shrink-[4] truncate">
-                  {parts.map((part, i) => (
-                    <span key={i}>
-                      {i > 0 && " · "}
-                      <span className={part.mono ? "font-flow-mono" : undefined}>
-                        <Marked text={part.text} words={words} />
-                      </span>
+          {wide
+            ? (parts.length > 0 || tags) && (
+                <span data-line className={`flex min-w-0 items-baseline gap-1.5 text-xs text-neutral-500 ${parts.length === 0 && onlyMachine ? "sm:hidden" : ""}`}>
+                  {parts.length > 0 && (
+                    <span className="min-w-0 shrink-[4] truncate">
+                      <Parts parts={parts} words={words} />
                     </span>
-                  ))}
+                  )}
+                  {parts.length > 0 && tags && " "}
+                  {tags}
+                </span>
+              )
+            : (below || parts.length > 0) && (
+                <span data-line className="block truncate text-xs text-neutral-500">
+                  {below}
+                  {below && parts.length > 0 && " · "}
+                  <Parts parts={parts} words={words} />
                 </span>
               )}
-              {parts.length > 0 && facets.length > 0 && " "}
-              <Because facets={facets} words={words} many={many} />
+          {!wide && tags && (
+            <span data-line className={`mt-0.5 flex min-w-0 flex-wrap items-baseline gap-1 text-xs ${onlyMachine ? "sm:hidden" : ""}`}>
+              {tags}
             </span>
           )}
         </span>
       )}
-      {d.kind === "terminal" && <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />}
+      {d.kind === "terminal" && !below && (
+        <span data-state className="shrink-0 text-xs text-neutral-400">
+          <StateLabel of={d} />
+        </span>
+      )}
       {d.kind === "setting" && d.setting.value !== undefined && (
         <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
           {d.setting.value}
         </span>
       )}
-      {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
-      {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs tabular-nums text-neutral-400">{d.ago}</span>}
-      {d.kind === "command" && d.command.hint && <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>}
+      {d.kind === "settled" && d.unreachable && !below && (
+        <span data-state className="shrink-0 text-xs text-neutral-400">
+          Unreachable
+        </span>
+      )}
+      {d.kind === "settled" && <span className="w-14 shrink-0 text-right font-flow-mono text-xs leading-5 tabular-nums text-neutral-400">{d.ago}</span>}
+      {d.kind === "command" && d.command.hint && <span className={`shrink-0 text-xs leading-5 ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>}
       {d.kind === "command" && d.command.keys && (
         <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
       )}

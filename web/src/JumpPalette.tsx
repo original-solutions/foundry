@@ -61,7 +61,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => (picked.current ? event.preventDefault() : focus.onCloseAutoFocus(event))}
           onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
-          className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
+          className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[calc(100dvh-1rem)] sm:max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
         >
           <Dialog.Title className="sr-only">{heading}</Dialog.Title>
           <Panel
@@ -440,7 +440,7 @@ function Panel({
                       aria-label={d.kind === "more" ? `${d.title} under ${d.section}` : undefined}
                       onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
                       onClick={(event) => go(d, event.shiftKey)}
-                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
+                      className={`group flex cursor-pointer ${wide || child ? "items-center" : "items-start"} gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
                     >
                       <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} />
                       {actsOn(d) && (
