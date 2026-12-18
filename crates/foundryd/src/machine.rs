@@ -59,7 +59,11 @@ pub enum Over {
 impl Reason {
     /// The reason as the UI shows it, such as `trilogy-mac: load 1.8 over limit 1.0`.
     pub fn text(&self, machine_name: &str) -> String {
-        let what = match self.over {
+        format!("{machine_name}: {}", self.detail())
+    }
+
+    pub fn detail(&self) -> String {
+        match self.over {
             Over::Sessions { sessions, limit } => {
                 format!(
                     "sessions {sessions} {} limit {limit}",
@@ -80,8 +84,7 @@ impl Reason {
                 let (value, shown_limit) = apart(gigabytes(free_disk), gigabytes(limit));
                 format!("free disk {value} GB under limit {shown_limit} GB")
             }
-        };
-        format!("{machine_name}: {what}")
+        }
     }
 }
 

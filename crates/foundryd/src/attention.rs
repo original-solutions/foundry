@@ -447,19 +447,14 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 if let Some(limits) = fleet.settings.limits.get(&r.owner) {
                     for reason in over_limits(r, limits) {
                         if matches!(reason.over, Over::Disk { .. }) {
-                            let text = reason.text(&name);
-                            let todo = "Free disk space on it, or lower its disk limit".to_owned();
-                            items.push(match text.strip_prefix(&format!("{name}: ")) {
-                                Some(over) => fleet.item_detailed(
-                                    Kind::DiskLow,
-                                    r.owner,
-                                    r.owner,
-                                    name.clone(),
-                                    over.to_owned(),
-                                    todo,
-                                ),
-                                None => fleet.item(Kind::DiskLow, r.owner, r.owner, text, todo),
-                            });
+                            items.push(fleet.item_detailed(
+                                Kind::DiskLow,
+                                r.owner,
+                                r.owner,
+                                name.clone(),
+                                reason.detail(),
+                                "Free disk space on it, or lower its disk limit".to_owned(),
+                            ));
                         }
                     }
                 }
