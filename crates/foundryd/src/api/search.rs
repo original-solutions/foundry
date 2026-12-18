@@ -2013,12 +2013,8 @@ mod tests {
                     break frame;
                 }
             };
-            let hex = answer["body"].as_str().unwrap();
-            let body: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-                .collect();
-            let body: Value = serde_json::from_slice(&body).unwrap();
+            let body: Hex = serde_json::from_value(answer["body"].clone()).unwrap();
+            let body: Value = serde_json::from_slice(&body.bytes()).unwrap();
             assert_eq!(answer["status"], 200, "{body}");
             assert_eq!(items_of(&body), [(id.to_string(), 1759)]);
             assert_eq!(gh.searches(), ["palette repo:rawphp/softfac"]);
