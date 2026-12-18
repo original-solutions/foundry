@@ -2248,6 +2248,22 @@ describe("App", () => {
         elsewhere.remove();
       }
     });
+
+    it("does not put the keyboard on Close steps when the menu opens Steps after an earlier keyboard open was closed by a click", async () => {
+      mockActions(json(200, { steps: [] }));
+      await open("/terminals/t1", live);
+      press(stepsButton(), "Enter");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close steps" })));
+      fireEvent.click(screen.getByRole("button", { name: "Close steps" }), { detail: 1 });
+      expect(screen.queryByRole("complementary", { name: "Steps" })).toBeNull();
+
+      fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Steps" }));
+      await settled();
+
+      const close = within(screen.getByRole("complementary", { name: "Steps" })).getByRole("button", { name: "Close steps" });
+      expect(document.activeElement).not.toBe(close);
+    });
   });
 
   it("renames a session from its tab: a double-click swaps the name for a field, Enter saves, and the name the owner writes shows everywhere", async () => {
