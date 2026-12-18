@@ -9505,6 +9505,848 @@ mod the_finished_runs_of_the_status {
     }
 }
 
+mod director {
+    use super::*;
+    use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, TrackerError};
+    use crate::factory::ledger::events::Outcome;
+    use foundry_proto::factory::{
+        DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
+        DirectorState, DirectorStop, FactoryBody, FactoryRecord, HeldAnswer, HeldCitation,
+        HeldDraft, HeldDraftKind, HeldLearning,
+    };
+    use foundry_proto::settings::NeedsInfoMode;
+
+    const QUESTIONS: &str = "1. Which login should it use?\n2. And which repo?";
+    const DIRECTOR: &str = "ada";
+    const COMMENT: &str = "https://github.com/rawphp/softfac/issues/5#issuecomment-9";
+
+    #[derive(Debug)]
+    struct Poster(Arc<AtomicUsize>);
+
+    impl DirectorPoster for Poster {
+        fn login(&self) -> &str {
+            DIRECTOR
+        }
+
+        fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(COMMENT.into())
+        }
+
+        fn issue_comments(&self, _: &str, _: u64) -> Result<Vec<IssueComment>, TrackerError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        }
+
+        fn move_label(&self, _: &str, _: u64, _: State, _: State) -> Result<(), TrackerError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn drafting(rig: &mut Rig) -> Arc<AtomicUsize> {
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        posting(rig)
+    }
+
+    fn posting(rig: &mut Rig) -> Arc<AtomicUsize> {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let poster = calls.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_director_poster(Arc::new(move || {
+                Ok(Arc::new(Poster(poster.clone())) as Arc<dyn DirectorPoster>)
+            }));
+        calls
+    }
+
+    fn not_posting(rig: &mut Rig, never: bool) {
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_director_poster(Arc::new(move || {
+                Err(if never {
+                    NoPoster::Never("the App is not installed on the repo".into())
+                } else {
+                    NoPoster::Later(TrackerError::Timeout {
+                        command: "gh api".into(),
+                        seconds: 30,
+                    })
+                })
+            }));
+    }
+
+    fn directed(rig: &mut Rig, director: &str) -> PassReport {
+        let arbiter = rig.watched_arbiter.clone().unwrap_or_default();
+        let world = World {
+            arbiter: &arbiter,
+            director,
+            credential: rig.credential.clone(),
+            project: &rig.project,
+            lease: &rig.lease,
+            guard: rig.guard.as_ref(),
+            tracker: &rig.tracker,
+            worker: &rig.worker,
+            view: &rig.view,
+            ledger: &rig.ledger,
+            store: &rig.store,
+            me: me(),
+            shared: &rig.shared,
+            book: &rig.book,
+            clock: &*rig.clock,
+            pool: &rig.pool,
+            zone: &rig.zone,
+        };
+        run(&world, &mut rig.memo)
+    }
+
+    #[derive(Default)]
+    struct Stop<'a> {
+        unapproved: bool,
+        sent_back: Option<&'a str>,
+        cause: Option<&'a str>,
+    }
+
+    fn stopped(rig: &Rig, issue: u64, attempt: u32, stop: Stop<'_>) -> RunId {
+        let run = RunId::new(REPO, issue, attempt).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        let mut events: Vec<(Event, Cause)> = vec![];
+        if !stop.unapproved {
+            events.push((
+                Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+                Cause::new(CauseStep::Start, "test").actor("tom"),
+            ));
+        }
+        events.push((
+            Event::Claimed {
+                machine: rig
+                    .claimed_at
+                    .unwrap_or(Target::Machine(builder_machine()))
+                    .to_string(),
+                github_user: LOGIN.into(),
+            },
+            cause.clone(),
+        ));
+        events.push((
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            cause.clone(),
+        ));
+        events.push((
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Building,
+            },
+            cause.clone(),
+        ));
+        if let Some(kind) = stop.sent_back {
+            events.push((
+                Event::StepChanged {
+                    step: format!("gate-failing 1 {kind}"),
+                },
+                cause.clone(),
+            ));
+            events.push((
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+                cause.clone(),
+            ));
+        }
+        events.push((
+            Event::QuestionsPosted {
+                questions: QUESTIONS.into(),
+            },
+            Cause::new(CauseStep::Watch, stop.cause.unwrap_or("session-stopped")),
+        ));
+        events.push((
+            Event::StateChanged {
+                from: State::Building,
+                to: State::NeedsInfo,
+            },
+            cause.clone(),
+        ));
+        events.push((
+            Event::Finished {
+                outcome: Outcome::NeedsInfo,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+            cause,
+        ));
+        for (event, cause) in events {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        run
+    }
+
+    fn record(rig: &Rig, run: &RunId) -> Option<DirectorRecord> {
+        rig.store
+            .lock()
+            .unwrap()
+            .director_record(run)
+            .unwrap()
+            .map(|held| held.record)
+    }
+
+    fn state_of(rig: &Rig, run: &RunId) -> Option<(&'static str, Option<String>)> {
+        record(rig, run).map(|record| (record.state.name(), record.reason))
+    }
+
+    fn put(rig: &Rig, owner: MachineId, record: DirectorRecord) {
+        let applied = rig
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(
+                &FactoryRecord {
+                    owner,
+                    version: 1,
+                    body: FactoryBody::Director(record),
+                },
+                owner,
+            )
+            .unwrap();
+        assert_eq!(applied, crate::store::Applied::Stored);
+    }
+
+    fn held(run: &RunId, generation: u64, state: DirectorState) -> DirectorRecord {
+        DirectorRecord {
+            run: run.clone(),
+            generation,
+            stop: DirectorStop::NeedsInfo {
+                mode: NeedsInfoMode::Draft,
+            },
+            title_digest: crate::factory::text::sha256("Issue 5"),
+            body_digest: crate::factory::text::sha256("Do the thing."),
+            approved_at: LABELED_AT.into(),
+            approved_by: "tom".into(),
+            state,
+            reason: None,
+            draft: None,
+            comment: None,
+            decision: None,
+        }
+    }
+
+    fn draft_of(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
+        rig.status()
+            .held_up
+            .into_iter()
+            .find(|held| held.run == *run)
+            .expect("the run is held up")
+            .draft
+    }
+
+    const NO_CRITERIA: &str = "The issue has no acceptance criteria, and a comment cannot add them.";
+    const REVIEWED: &str = "The run stopped after a review sent it back.";
+    const HELD: &str = "held: 2 stuck endings in the last ";
+    const ANSWERED: &str = "The Director has already posted its answers on this issue.";
+    const ON_VIMS: &str = "The run was built on a Vims host.";
+    const UNAPPROVED: &str = "This run has no recorded approval.";
+    const PAUSED: &str = "The Director is paused.";
+    const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
+
+    #[test]
+    fn a_stop_with_no_acceptance_criteria_is_left_for_a_person() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                cause: Some("no-acceptance-criteria"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(NO_CRITERIA.into())))
+        );
+    }
+
+    #[test]
+    fn questions_that_name_missing_criteria_in_their_text_are_not_told_from_it() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                cause: Some("the issue has no acceptance criteria"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_stop_after_a_review_send_back_is_left_for_a_person_with_the_arbiter_off() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                sent_back: Some("review"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(REVIEWED.into())))
+        );
+    }
+
+    #[test]
+    fn a_stop_after_an_arbiter_send_back_is_left_for_a_person_with_the_arbiter_on() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.watched_arbiter = Some("judge".into());
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                sent_back: Some("review"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(REVIEWED.into())))
+        );
+    }
+
+    #[test]
+    fn a_stop_after_a_command_send_back_waits_for_the_director() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                sent_back: Some("command"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_stop_on_an_issue_stuck_rounds_holds_is_left_for_a_person() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.lock().config = CONFIG.replace(
+            "interruption_resumes: 2 }",
+            "interruption_resumes: 2, stuck_rounds: 2 }",
+        );
+        rig.hub.issue(5, &["factory:needs-info"]);
+        super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+        super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 2, State::Stuck, "two");
+        let run = stopped(&rig, 5, 3, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        let (state, reason) = state_of(&rig, &run).expect("a record");
+        assert_eq!(state, "left_for_person");
+        let reason = reason.unwrap_or_default();
+        assert!(reason.starts_with(HELD), "{reason}");
+        assert!(
+            rig.hub.writes().iter().all(|w| !w.contains("foundry:held")),
+            "{:?}",
+            rig.hub.writes()
+        );
+    }
+
+    #[test]
+    fn a_stop_on_an_issue_the_director_has_answered_enough_is_left_for_a_person() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let earlier = RunId::new(REPO, 5, 1).unwrap();
+        put(
+            &rig,
+            builder_machine(),
+            DirectorRecord {
+                comment: Some(COMMENT.into()),
+                ..held(&earlier, 1, DirectorState::Posted)
+            },
+        );
+        let run = stopped(&rig, 5, 2, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(ANSWERED.into())))
+        );
+    }
+
+    #[test]
+    fn a_director_record_with_no_comment_does_not_count_as_an_answer() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let earlier = RunId::new(REPO, 5, 1).unwrap();
+        put(&rig, builder_machine(), held(&earlier, 1, DirectorState::Left));
+        let run = stopped(&rig, 5, 2, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_stop_of_a_run_built_on_vims_is_left_for_a_person() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(ON_VIMS.into())))
+        );
+    }
+
+    #[test]
+    fn a_left_for_person_record_is_written_once() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                cause: Some("no-acceptance-criteria"),
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        let first = rig.store.lock().unwrap().director_record(&run).unwrap();
+        directed(&mut rig, DIRECTOR);
+        let second = rig.store.lock().unwrap().director_record(&run).unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn an_eligible_stop_waits_with_its_issue_and_approval_on_the_record() {
+        let mut rig = Rig::new();
+        let calls = drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        let report = directed(&mut rig, DIRECTOR);
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            record(&rig, &run),
+            Some(DirectorRecord {
+                generation: 1,
+                ..held(&run, 1, DirectorState::Waiting)
+            })
+        );
+        let held = rig.store.lock().unwrap().director_record(&run).unwrap();
+        assert_eq!(held.map(|held| held.owner), Some(me()));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_eligible_stop_writes_nothing_to_the_run_and_starts_nothing() {
+        let mut rig = Rig::new();
+        let calls = drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        let before = rig.store.lock().unwrap().run_events(&run).unwrap();
+        let writes = rig.hub.writes();
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(rig.store.lock().unwrap().run_events(&run).unwrap(), before);
+        assert_eq!(rig.hub.writes(), writes);
+        assert!(rig.worker.inner.calls().is_empty(), "{:?}", rig.worker.inner.calls());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_run_with_no_approval_is_left_for_a_person() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(
+            &rig,
+            5,
+            1,
+            Stop {
+                unapproved: true,
+                ..Stop::default()
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        let record = record(&rig, &run).expect("a record");
+        assert_eq!(record.state, DirectorState::LeftForPerson);
+        assert_eq!(record.reason.as_deref(), Some(UNAPPROVED));
+        assert_eq!(record.approved_at, "");
+    }
+
+    #[test]
+    fn a_paused_director_leaves_the_stop_waiting_until_it_resumes() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.shared.director.paused = true;
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
+        rig.shared.director.paused = false;
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_refused_director_login_leaves_the_stop_waiting_until_one_is_named() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, "");
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("waiting", Some("the project names no Director login".into())))
+        );
+        directed(&mut rig, "tom");
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::config::DirectorRefusal::Instructor("tom".into()).to_string())
+            ))
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_director_that_can_never_post_leaves_the_stop_waiting_until_it_can() {
+        let mut rig = Rig::new();
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        not_posting(&mut rig, true);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("waiting", Some("the App is not installed on the repo".into())))
+        );
+        posting(&mut rig);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_director_that_cannot_post_for_now_is_no_reason_to_wait() {
+        let mut rig = Rig::new();
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        not_posting(&mut rig, false);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_waiting_stop_dies_once_its_issue_leaves_the_label() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        rig.hub.edit(5, |issue| issue.labels.clear());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("dead", Some(LEFT_LABEL.into()))));
+    }
+
+    #[test]
+    fn a_left_for_person_record_stays_once_its_issue_leaves_the_label() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop { cause: Some("no-acceptance-criteria"), ..Stop::default() });
+        directed(&mut rig, DIRECTOR);
+        rig.hub.edit(5, |issue| issue.labels.clear());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(NO_CRITERIA.into())))
+        );
+    }
+
+    #[test]
+    fn with_the_mode_off_no_record_is_written() {
+        let mut rig = Rig::new();
+        posting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(record(&rig, &run), None);
+        assert_eq!(draft_of(&rig, &run), None);
+    }
+
+    #[test]
+    fn turning_the_mode_off_leaves_a_waiting_record_as_it_is() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.shared.director.paused = true;
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        let before = rig.store.lock().unwrap().director_record(&run).unwrap();
+        rig.shared.director.needs_info = NeedsInfoMode::Off;
+        rig.shared.director.paused = false;
+        directed(&mut rig, DIRECTOR);
+        rig.hub.edit(5, |issue| issue.labels.clear());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(rig.store.lock().unwrap().director_record(&run).unwrap(), before);
+    }
+
+    #[test]
+    fn a_stop_that_is_not_the_newest_run_of_its_issue_gets_no_record() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let older = stopped(&rig, 5, 1, Stop::default());
+        let newer = rig.run_in(5, 2, State::Building);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(record(&rig, &older), None);
+        assert_eq!(record(&rig, &newer), None);
+    }
+
+    #[test]
+    fn a_stop_whose_issue_lacks_the_label_gets_no_record() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:ready"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(record(&rig, &run), None);
+    }
+
+    #[test]
+    fn a_record_past_waiting_is_left_as_it_is() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        put(&rig, builder_machine(), held(&run, 1, DirectorState::NotDrafted));
+        let before = rig.store.lock().unwrap().director_record(&run).unwrap();
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(rig.store.lock().unwrap().director_record(&run).unwrap(), before);
+    }
+
+    #[test]
+    fn a_second_coordinator_carries_a_waiting_record_on() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        let first = MachineId(uuid::Uuid::from_u128(0x3));
+        put(
+            &rig,
+            first,
+            DirectorRecord {
+                reason: Some(PAUSED.into()),
+                ..held(&run, 1, DirectorState::Waiting)
+            },
+        );
+        rig.ledger = Ledger::new(
+            rig.store.clone(),
+            me(),
+            2,
+            crate::factory::ledger::testing::shown(),
+        );
+        rig.lease = LeaseState::Held { generation: 2 };
+        rig.guard = Box::new(AlwaysHeld(2));
+        directed(&mut rig, DIRECTOR);
+        let held = rig
+            .store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .expect("a record");
+        assert_eq!(held.owner, me());
+        assert_eq!(held.record.generation, 2);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+        rig.hub.edit(5, |issue| issue.labels.clear());
+        rig.clock.advance(SNAPSHOT_EVERY);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("dead", Some(LEFT_LABEL.into()))));
+    }
+
+    #[test]
+    fn a_waiting_record_shows_on_its_held_up_run() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.shared.director.paused = true;
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            draft_of(&rig, &run),
+            Some(HeldDraft {
+                kind: HeldDraftKind::NeedsInfo,
+                state: "waiting".into(),
+                reason: Some(PAUSED.into()),
+                questions: Some(QUESTIONS.into()),
+                ..HeldDraft::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_left_for_person_record_shows_on_its_held_up_run() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop { cause: Some("no-acceptance-criteria"), ..Stop::default() });
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            draft_of(&rig, &run),
+            Some(HeldDraft {
+                kind: HeldDraftKind::NeedsInfo,
+                state: "left_for_person".into(),
+                reason: Some(NO_CRITERIA.into()),
+                questions: Some(QUESTIONS.into()),
+                ..HeldDraft::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_drafting_record_shows_its_machine_and_draft_on_its_held_up_run() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        put(
+            &rig,
+            builder_machine(),
+            DirectorRecord {
+                draft: Some(DirectorDraft::Answer {
+                    text: "Use softfac-bot.".into(),
+                    citations: vec![
+                        DirectorCitation::Learning { number: 4 },
+                        DirectorCitation::Read {
+                            path: "docs/a.md".into(),
+                        },
+                        DirectorCitation::Issue,
+                    ],
+                    learnings: vec![DirectorLearning {
+                        number: 4,
+                        text: "The bot posts.".into(),
+                    }],
+                }),
+                comment: Some(COMMENT.into()),
+                decision: Some(DirectorDecision::Director),
+                ..held(
+                    &run,
+                    1,
+                    DirectorState::Drafting {
+                        machine: builder_machine(),
+                        workspace: WorkspaceId(uuid::Uuid::from_u128(0xd1)),
+                    },
+                )
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            draft_of(&rig, &run),
+            Some(HeldDraft {
+                kind: HeldDraftKind::NeedsInfo,
+                state: "drafting".into(),
+                machine: Some("builder".into()),
+                questions: Some(QUESTIONS.into()),
+                answer: Some(HeldAnswer {
+                    text: "Use softfac-bot.".into(),
+                    citations: vec![
+                        HeldCitation::Learning { number: 4 },
+                        HeldCitation::Read {
+                            path: "docs/a.md".into(),
+                        },
+                        HeldCitation::Issue,
+                    ],
+                    learnings: vec![HeldLearning {
+                        number: 4,
+                        text: "The bot posts.".into(),
+                    }],
+                }),
+                decision: Some("director".into()),
+                comment: Some(COMMENT.into()),
+                ..HeldDraft::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_not_drafted_record_shows_no_draft() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        put(&rig, builder_machine(), held(&run, 1, DirectorState::NotDrafted));
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(draft_of(&rig, &run), None);
+    }
+
+    #[test]
+    fn a_run_held_up_while_unfinished_shows_its_record() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = rig.run_in(5, 1, State::NeedsInfo);
+        put(
+            &rig,
+            builder_machine(),
+            DirectorRecord {
+                reason: Some(PAUSED.into()),
+                ..held(&run, 1, DirectorState::Waiting)
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        let draft = draft_of(&rig, &run).expect("a draft");
+        assert_eq!(draft.state, "waiting");
+        assert_eq!(draft.reason.as_deref(), Some(PAUSED));
+    }
+
+    #[test]
+    fn a_held_up_run_with_no_record_shows_no_draft() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        rig.pass();
+        assert_eq!(draft_of(&rig, &run), None);
+    }
+}
+
 mod the_held_up_runs_of_the_status {
     use super::*;
     use crate::factory::ledger::events::Outcome;
