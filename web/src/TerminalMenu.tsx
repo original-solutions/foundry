@@ -11,6 +11,7 @@ import { locate, type Located, type MachineView, type WorkspaceView } from "./fl
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
+import { shippingQuery } from "./shippingRead";
 
 const shellFromKey = ({ project, name }: ShellFrom) => `${project}/${name}`;
 
@@ -130,7 +131,10 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       try {
         return await shellFrom(from, async (project, name) => {
           const me = await client.ensureQueryData(machineQuery);
-          return machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === project && w.name === name)?.id;
+          const there = machinesRef.current.find((m) => m.id === me)?.workspaces.find((w) => w.projectId === project && w.name === name)?.id;
+          if (there === undefined || from.pr === undefined) return there;
+          const shipping = await client.fetchQuery(shippingQuery(there)).catch(() => undefined);
+          return shipping?.pr?.number === from.pr ? there : undefined;
         });
       } finally {
         shellsFrom.current.delete(shellFromKey(from));
