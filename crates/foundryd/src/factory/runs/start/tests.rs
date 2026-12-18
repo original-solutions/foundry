@@ -4288,6 +4288,10 @@ mod the_launch {
         }
 
         fn recorded(rig: &Rig, stop: DirectorStop, title: &str) {
+            recorded_by(rig, stop, title, "tom");
+        }
+
+        fn recorded_by(rig: &Rig, stop: DirectorStop, title: &str, approved_by: &str) {
             rig.ctx()
                 .director
                 .write(New {
@@ -4296,7 +4300,7 @@ mod the_launch {
                     title,
                     body: "Do the thing.",
                     approved_at: LABELED_AT,
-                    approved_by: "tom",
+                    approved_by,
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -4860,6 +4864,31 @@ mod the_launch {
                 "{:?}",
                 record(&rig)
             );
+        }
+
+        #[test]
+        fn an_answer_to_an_attempt_the_app_bot_approved_is_accepted() {
+            for approved_by in [APP_BOT.to_owned(), APP_BOT.to_uppercase()] {
+                let mut rig = needs_info_rig();
+                rig.project.bot = Some(APP_BOT.into());
+                recorded_by(&rig, needs_info(), "Make it faster", &approved_by);
+                drafted(&rig, answer());
+                readied(&rig, 2, sent(&rig));
+                let run = accepted(&rig);
+                let events = rig.events(&run);
+                assert_eq!(events[0].cause.as_ref().unwrap()["actor"], approved_by);
+                assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            }
+        }
+
+        #[test]
+        fn a_director_record_held_by_another_machine_ends_the_pass() {
+            let error = director_error(DirectorRecordError::Superseded {
+                run: stopped(),
+                held: 3,
+                mine: 2,
+            });
+            assert!(matches!(error, RunError::LeaseLost(_)), "{error:?}");
         }
 
         #[test]

@@ -554,6 +554,21 @@ pub fn resumed(
     )
 }
 
+pub fn directed_launch(
+    repo: &str,
+    issue: u64,
+    login: &str,
+    from: Option<&ResumeFrom>,
+    _director: Option<&str>,
+    base: Option<&str>,
+    body_path: &str,
+) -> Message {
+    match from {
+        Some(from) => resumed(repo, issue, login, from, base, body_path),
+        None => launch(repo, issue, login, base, body_path),
+    }
+}
+
 /// The note that ends feedback cut to fit the body when even its fixed words do not.
 fn feedback_cut_note(pr_url: &str) -> String {
     format!(
@@ -1492,7 +1507,7 @@ mod tests {
         fn a_first_launch_carries_the_paragraph_before_the_login_it_acts_as() {
             let first = launch("acme/w", 7, "bot", None, "p");
             let para = paragraph(&Sent::Person { machine: "w2" });
-            let directed_first = directed(first.clone(), Some(&para));
+            let directed_first = directed_launch("acme/w", 7, "bot", None, Some(&para), None, "p");
             assert_eq!(directed_first.line, first.line);
             let body = directed_first.body.unwrap();
             assert_eq!(
@@ -1508,19 +1523,14 @@ mod tests {
 
         #[test]
         fn a_launch_onto_an_existing_pull_request_carries_it_after_the_resume_paragraph() {
-            let first = resumed(
-                "acme/w",
-                7,
-                "bot",
-                &ResumeFrom::ExistingPr {
-                    branch: "fac/7-1".into(),
-                    pr_url: "https://x/pull/3".into(),
-                },
-                None,
-                "p",
-            );
+            let from = ResumeFrom::ExistingPr {
+                branch: "fac/7-1".into(),
+                pr_url: "https://x/pull/3".into(),
+            };
             let para = paragraph(&Sent::Person { machine: "w2" });
-            let body = directed(first, Some(&para)).body.unwrap();
+            let body = directed_launch("acme/w", 7, "bot", Some(&from), Some(&para), None, "p")
+                .body
+                .unwrap();
             let pr = body.find("Do not open another pull request.").unwrap();
             let at = body.find(&para).unwrap();
             let login = body.find("You act on GitHub as bot").unwrap();
@@ -1528,9 +1538,31 @@ mod tests {
         }
 
         #[test]
+        fn a_launch_on_a_named_base_carries_it_after_the_base() {
+            let para = paragraph(&Sent::Person { machine: "w2" });
+            let body = directed_launch("acme/w", 7, "bot", None, Some(&para), Some("dev"), "p")
+                .body
+                .unwrap();
+            let base = body.find("Open the pull request against dev").unwrap();
+            let at = body.find(&para).unwrap();
+            let login = body.find("You act on GitHub as bot").unwrap();
+            assert!(base < at && at < login, "{body}");
+        }
+
+        #[test]
         fn no_paragraph_leaves_the_message_as_it_was() {
-            let first = launch("acme/w", 7, "bot", None, "p");
-            assert_eq!(directed(first.clone(), None), first);
+            assert_eq!(
+                directed_launch("acme/w", 7, "bot", None, None, Some("dev"), "p"),
+                launch("acme/w", 7, "bot", Some("dev"), "p")
+            );
+            let from = ResumeFrom::Interrupted {
+                run: RunId::new("acme/w", 7, 1).unwrap(),
+                branch: "fac/7-1".into(),
+            };
+            assert_eq!(
+                directed_launch("acme/w", 7, "bot", Some(&from), None, None, "p"),
+                resumed("acme/w", 7, "bot", &from, None, "p")
+            );
         }
     }
 
