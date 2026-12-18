@@ -1026,6 +1026,71 @@ describe("settled sessions in the palette", () => {
   });
 });
 
+describe("an ended session's actions in the palette", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const records = (): AnyRecord[] => {
+    const r = session(ME, "s5", "w1", "t5", "failed", { since: Date.now() - 2 * DAY, name: "auth spike" });
+    return [
+      sample(ME, 1),
+      workspace(ME, "w1", "fix login"),
+      terminal(ME, "t1", "w1", "running"),
+      session(ME, "s1", "w1", "t1", "working", { model: "sonnet" }),
+      terminal(ME, "t5", "w1", "exited", { deleted: true }),
+      { ...r, body: { ...r.body, conversation: "c-s5" } } as AnyRecord,
+    ];
+  };
+  const ended = fleet(records(), settings(), {}, [ME], undefined, { now: Date.now() });
+
+  async function palette() {
+    const onOpen = vi.fn();
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return (
+        <TerminalActions onOpen={onOpen} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={ended} open={open} onOpenChange={setOpen} onCreate={vi.fn()} />
+        </TerminalActions>
+      );
+    }
+    await renderApp(withFleet(<Shown />, { machines: ended }));
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "auth" } });
+    return { dialog, input, onOpen };
+  }
+
+  it("lists Resume first on Tab, and Enter on it resumes the session and opens its new terminal", async () => {
+    const { reads } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t9" }) });
+    const { dialog, input, onOpen } = await palette();
+    fireEvent.keyDown(input, { key: "Tab" });
+
+    expect(within(dialog).getByRole("listbox", { name: "Actions for fix login / auth spike" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Resume", "Open its page", "Changes in fix login", "New session in fix login", "New shell in fix login", "Archive fix login…"]);
+    expect(within(dialog).getByText(/^Ended 2d ago\. You can resume it until .+\.$/)).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t9"));
+    expect(reads.filter((r) => r.method === "POST")).toEqual([{ url: "/api/sessions/s5/unsettle", method: "POST", body: undefined }]);
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+  });
+
+  it("says why when the owner refuses to resume it", async () => {
+    fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => json(409, { error: "its branch is gone" }) });
+    const { input, onOpen } = await palette();
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not resume auth spike: its branch is gone.");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("names the row's actions button by the ended session's workspace and name", async () => {
+    daemon();
+    const { dialog } = await palette();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / auth spike" }));
+    expect(listed(dialog).getAllByRole("option")[0].textContent).toBe("Resume");
+  });
+});
+
 describe("settings in the palette", () => {
   const found = settingsToFind({
     factory: { paused: false, poll_seconds: 45, feedback_seconds: 900, max_runs: 4, max_gates: 3, model: "sonnet", effort: "medium" },

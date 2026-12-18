@@ -9,11 +9,11 @@ import { useReturnFocus, viewLook } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
 import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
 import { typed } from "./jumpMatch";
-import { hasActs, rowActs } from "./jumpActs";
+import { actsName, hasActs, rowActs } from "./jumpActs";
 import { HashIcon, RowBody } from "./JumpRow";
 import { brief, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
-import { Peek, useWide } from "./Peek";
+import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -309,7 +309,7 @@ function Panel({
     }
   };
 
-  const title = doing && (target ? `${target.workspace.name} / ${target.name}` : subject?.title);
+  const title = doing && (target ? `${target.workspace.name} / ${target.name}` : subject && actsName(subject));
   const label = title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
   const picked = doing ? doing[at]?.key : shown[at]?.key;
@@ -329,7 +329,7 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            {target ? <StateGlyph glyph={target.glyph} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            {target ? <StateGlyph glyph={target.glyph} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
             <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
@@ -399,6 +399,7 @@ function Panel({
               })}
             </nav>
           )}
+          {doing && !wide && subject?.kind === "settled" && <p className="shrink-0 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">{`Ended ${subject.ago}. ${resumeText(subject)}`}</p>}
           {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {doing.map((a, i) => (
@@ -446,7 +447,7 @@ function Panel({
                         <button
                           type="button"
                           tabIndex={-1}
-                          aria-label={`Actions for ${d.kind === "terminal" ? d.path : d.title}`}
+                          aria-label={`Actions for ${actsName(d)}`}
                           title="What can be done with it (Tab)"
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={(event) => {

@@ -452,9 +452,26 @@ describe("the jump palette's preview", () => {
       expect(within(peek).getByText("Its workspace now")).toBeDefined();
       expect(within(peek).getByText("Ready")).toBeDefined();
       expect(await within(peek).findByText("+3")).toBeDefined();
-      expect(within(peek).getByText("Opens its page, where Resume picks up its last conversation in a new terminal.")).toBeDefined();
+      expect(within(peek).getByText("Opens its page. Resume picks up its last conversation in a new terminal.")).toBeDefined();
       expect(urls).toContain("/api/workspaces/w1/changes");
       expect(urls.filter((u) => u.includes("s5"))).toEqual([]);
+    });
+
+    it("names what Tab lists for it, Resume first", async () => {
+      const shown = fleet(ended, two, briefs);
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <JumpPalette machines={shown} open onOpenChange={() => {}} onCreate={() => {}} />
+          </TerminalActions>,
+          { machines: shown },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "old copy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of old copy" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Resume", "Open its page"]);
     });
 
     it("says its workspace was archived, and reads nothing for it", async () => {

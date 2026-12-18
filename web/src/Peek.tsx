@@ -82,6 +82,7 @@ export function Peek({ at, machines, acts = [] }: { at: Destination | undefined;
     return (
       <Shell label={`Preview of ${at.title}`}>
         <SettledPreview at={at} machines={machines} here={here} read={ready} />
+        <TabLists acts={acts} />
       </Shell>
     );
   }
@@ -211,6 +212,10 @@ function TabLists({ acts }: { acts: Act[] }) {
   );
 }
 
+export function resumeText(at: Extract<Destination, { kind: "settled" }>): string {
+  return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
+}
+
 function SettledPreview({ at, machines, here, read }: { at: Extract<Destination, { kind: "settled" }>; machines: MachineView[]; here: string | undefined; read: boolean }) {
   const s = at.ended;
   const owner = machines.find((m) => m.settled?.some((e) => e.id === s.id));
@@ -236,12 +241,12 @@ function SettledPreview({ at, machines, here, read }: { at: Extract<Destination,
         {place && <p className="truncate font-mono text-[11px] text-neutral-500">{place}</p>}
       </header>
       <p className="text-xs leading-5 text-neutral-400">
-        {`${/^[aeiou]/i.test(s.model) ? "An" : "A"} ${s.model} session. ${at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(s.until)}.`}`}
+        {`${/^[aeiou]/i.test(s.model) ? "An" : "A"} ${s.model} session. ${resumeText(at)}`}
       </p>
       {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
       {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}
       {workspace && owner?.id === here && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
-      <p className="text-xs leading-5 text-neutral-500">Opens its page, where Resume picks up its last conversation in a new terminal.</p>
+      <p className="text-xs leading-5 text-neutral-500">Opens its page. Resume picks up its last conversation in a new terminal.</p>
     </>
   );
 }

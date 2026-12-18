@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
-import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
+import { closeTerminal, machineQuery, startShell, unsettleSession, type Blockers } from "./api";
 import { couldNot } from "./labels";
 import { FleetViewContext, useFleetView } from "./FleetView";
 import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
@@ -47,6 +47,7 @@ export interface Context extends Actions {
   shell: (workspace: string) => void;
   archive: (workspace: string, asks?: boolean) => void;
   shellFrom: (from: ShellFrom) => void;
+  resume: (session: string, name: string) => void;
 }
 
 export const ARCHIVED_FOR = 6000;
@@ -114,6 +115,11 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
+  const resuming = useMutation({
+    mutationFn: ({ session }: { session: string; name: string }) => unsettleSession(session),
+    onSuccess: (terminal) => latest.current.onOpen(terminal),
+    onError: (error, { name }) => setFailed(couldNot(`resume ${name}`, error)),
+  });
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();
   const { current } = actions;
@@ -172,6 +178,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   const clearMutate = clearing.mutate;
   const shellMutate = shell.mutate;
   const shellFromMutate = shellFromCard.mutate;
+  const resumeMutate = resuming.mutate;
   const context = useMemo<Context>(
     () => ({
       machines,
@@ -193,6 +200,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
         shellsFrom.current.add(key);
         shellFromMutate(from);
       },
+      resume: (session, name) => resumeMutate({ session, name }),
       archive: (workspace, asks = false) => {
         if (archive.archiving(workspace)) return;
         const found = machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
@@ -206,7 +214,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       },
       stopRenaming: () => setRenaming(undefined),
     }),
-    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate],
+    [machines, stale, current, handlers, offersNewTask, here, renaming, start, ask, archive, clearMutate, shellMutate, shellFromMutate, resumeMutate],
   );
   const contextRef = useRef(context);
   useEffect(() => {
@@ -387,6 +395,7 @@ export function startsIn(machine: MachineView, here: string | undefined): boolea
   return machine.id === here || machine.status === "online";
 }
 
+export const OPEN_ICON = "M3 3.5h10v9H3zM3 6h10";
 export const SESSION_ICON = "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z";
 export const SHELL_ICON = "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5";
 const CHANGES_ICON = "M8 2.5v6M5 5.5h6M5 12.5h6";
@@ -396,7 +405,7 @@ export function actsFor(id: string, at: Context, found: Located, roomy = wide())
   const kind = endOf(found.glyph);
   const shared = workspaceActs(found.workspace, found.machine, at, { cleared: kind === "clear" ? 1 : 0 });
   const acts: (Act | false | undefined)[] = [
-    id !== at.current && { key: "open", label: "Open", icon: "M3 3.5h10v9H3zM3 6h10", run: () => at.onOpen(id), group: "go" },
+    id !== at.current && { key: "open", label: "Open", icon: OPEN_ICON, run: () => at.onOpen(id), group: "go" },
     !!at.current && id !== at.current && roomy && { key: "beside", label: "Open beside", icon: "M2.5 3h11v10h-11zM8 3v10", run: () => at.onBeside(id), group: "go" },
     !!found.session && { key: "steps", label: "Steps", icon: "M3 4h2M3 8h2M3 12h2M7 4h6M7 8h6M7 12h4", run: () => at.onSteps(id), group: "go" },
     !!found.session && { key: "rename", label: "Rename", icon: "M10.5 2.5l3 3L6 13H3v-3z", run: () => at.rename(id), group: "go" },
