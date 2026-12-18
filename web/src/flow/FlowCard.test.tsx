@@ -522,14 +522,70 @@ describe("flow card title", () => {
   describe("a reason with a long unbroken word", () => {
     const token = "api::machine_add::tests::a_listing_the_coordinator_cannot_read_is_reported_to_the_person";
 
-    it("breaks long words in a Need you card's reason and shows the whole reason", async () => {
-      const said = `the session stopped and said it was stuck: ${token}`;
-      expect(token.length).toBeGreaterThanOrEqual(80);
-      const reason = (await showNeed(held(heldUp({ reason: said })))).querySelector("[data-reason]") as HTMLElement;
-      expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-err)", "break-words"]));
-      expect(reason.className).not.toMatch(/line-clamp|truncate/);
-      expect(reason.getAttribute("title")).toBeNull();
-      expect(reason.textContent).toBe(said);
+    describe("a long Need you reason", () => {
+      const sized = (length: number) => `${token} `.repeat(Math.ceil(length / (token.length + 1))).slice(0, length);
+      const whole = (card: HTMLElement) => within(card).queryByRole("button", { name: "Whole reason" });
+      const reasonOf = (card: HTMLElement) => card.querySelector("[data-reason]") as HTMLElement;
+
+      it("clamps a held run card's 3,500-character reason at 8 lines, breaking long words, with the whole reason as its text and a Whole reason button after it", async () => {
+        const said = sized(3500);
+        expect(token.length).toBeGreaterThanOrEqual(80);
+        expect(said).toHaveLength(3500);
+        const card = await showNeed(held(heldUp({ reason: said })));
+        const reason = reasonOf(card);
+        expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-err)", "break-words", "line-clamp-8"]));
+        expect(reason.getAttribute("title")).toBeNull();
+        expect(reason.textContent).toBe(said);
+        const button = whole(card) as HTMLButtonElement;
+        expect(button.type).toBe("button");
+        expect(button.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)", "underline", "underline-offset-2"]));
+        expect(reason.nextElementSibling).toBe(button);
+      });
+
+      it("clamps a reason of exactly 160 characters with no Whole reason button", async () => {
+        const card = await showNeed(held(heldUp({ reason: sized(160) })));
+        expect(reasonOf(card).textContent).toHaveLength(160);
+        expect(reasonOf(card).className.split(" ")).toContain("line-clamp-8");
+        expect(whole(card)).toBeNull();
+      });
+
+      it("shows the Whole reason button for a reason of 161 characters", async () => {
+        const card = await showNeed(held(heldUp({ reason: sized(161) })));
+        expect(reasonOf(card).textContent).toHaveLength(161);
+        expect(whole(card)).not.toBeNull();
+      });
+
+      it("clamps a manual card's reason too", async () => {
+        const said = sized(500);
+        const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "waiting_for_you", terminal: "t1", said }];
+        const lead = sessionRow("waiting_for_you");
+        const card = await showNeed(placed({ column: "need", workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }));
+        expect(reasonOf(card).textContent).toBe(said);
+        expect(reasonOf(card).className.split(" ")).toContain("line-clamp-8");
+        expect(whole(card)).not.toBeNull();
+      });
+
+      it("leaves an alert card's reason without the clamp or the button", async () => {
+        const said = sized(3500);
+        const one = { id: "i1", kind: "factory_stuck", machine: ME, machine_name: "foundry-studio", project: "p0", what: `Stuck: ${said}`, todo: "look", terminal: null, issue_url: null, pr_url: null, retryable: false };
+        const card = await showNeed(placed({ key: "a1", kind: "alert", column: "need", items: [one] }));
+        expect(reasonOf(card).textContent).toBe(said);
+        expect(reasonOf(card).className).not.toMatch(/line-clamp|truncate/);
+        expect(whole(card)).toBeNull();
+      });
+
+      it("hands a press of Whole reason to the card's onPick, as a click on the card does", async () => {
+        const onPick = vi.fn();
+        await renderApp(
+          <Shell.Provider value={noShell}>
+            <FlowCard card={held(heldUp({ reason: sized(400) }))} now={NOW} projects={projects} machines={[studio]} typical={undefined} onPick={onPick} />
+          </Shell.Provider>,
+          "/",
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Whole reason" }));
+        expect(onPick).toHaveBeenCalledTimes(1);
+        expect(onPick.mock.calls[0][0].type).toBe("click");
+      });
     });
 
     it("breaks long words in an Up next card's reason and shows the whole reason", () => {

@@ -81,16 +81,24 @@ vi.mock("@xterm/addon-fit", () => ({
   },
 }));
 
-vi.mock("./FlowPeek", () => ({
-  FlowPeek: ({ card, onClose }: { card: { key: string }; onClose: (held: boolean) => void }) => (
-    <aside aria-label="Peek">
-      <span>{card.key}</span>
-      <button type="button" onClick={(event) => onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
-        Close peek
-      </button>
-    </aside>
-  ),
-}));
+const peekMode = vi.hoisted(() => ({ real: false }));
+
+vi.mock("./FlowPeek", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./FlowPeek")>();
+  return {
+    FlowPeek: (props: Parameters<typeof actual.FlowPeek>[0]) =>
+      peekMode.real ? (
+        <actual.FlowPeek {...props} />
+      ) : (
+        <aside aria-label="Peek">
+          <span>{props.card.key}</span>
+          <button type="button" onClick={(event) => props.onClose(event.currentTarget.parentElement!.contains(document.activeElement))}>
+            Close peek
+          </button>
+        </aside>
+      ),
+  };
+});
 
 const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith(path));
 
@@ -1351,6 +1359,30 @@ describe("selecting a card and the peek", () => {
     expect(peeked()).toBeNull();
     press(" ");
     expect(peeked()).toBeNull();
+  });
+});
+
+describe("a long Need you reason", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
+
+  it("opens the card's peek from Whole reason, with the reason whole and unclamped there", async () => {
+    const said = `${"the gate failed again and printed its output: api::machine_add::tests::a_listing_the_coordinator_cannot_read_is_reported_to_the_person ".repeat(30)}`.trim();
+    const factory = { p1: status("p1", { held_up: [heldUp({ run: "o__r__5__1", title: "five", kind: "stuck", reason: said })] }) };
+    await showFlow(fleet({ factory }));
+    const card = await screen.findByRole("article", { name: "five" });
+    expect((card.querySelector("[data-reason]") as HTMLElement).className.split(" ")).toContain("line-clamp-8");
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Whole reason" }));
+    expect(card.getAttribute("aria-current")).toBe("true");
+    const peek = await screen.findByRole("complementary", { name: "Peek at five" });
+    const reason = peek.querySelector("[data-reason]") as HTMLElement;
+    expect(reason.textContent).toBe(said);
+    expect(reason.className).not.toMatch(/line-clamp|truncate/);
   });
 });
 
