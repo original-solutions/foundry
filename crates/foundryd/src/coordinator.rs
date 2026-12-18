@@ -11355,6 +11355,124 @@ mod tests {
             }
         }
     }
+
+    mod director {
+        use foundry_proto::messages::DIRECTOR_SINCE;
+        use foundry_proto::settings::{AnswersPerIssue, DirectorSettings, Family};
+
+        use super::*;
+
+        const BEFORE_DIRECTOR: u16 = DIRECTOR_SINCE - 1;
+
+        fn director(answers: u8, paused: bool) -> DirectorSettings {
+            DirectorSettings {
+                answers_per_issue: AnswersPerIssue::new(answers).unwrap(),
+                paused,
+                ..DirectorSettings::default()
+            }
+        }
+
+        fn set(settings: DirectorSettings) -> Edit {
+            Edit::SetDirector { settings }
+        }
+
+        fn held() -> SharedSettings {
+            numbered(&base(), &set(director(3, true)), id(A))
+        }
+
+        #[test]
+        fn a_copy_from_before_the_director_leaves_the_director_held_here_as_it_is() {
+            let held = held();
+            assert_eq!(held.director, director(3, true));
+            let mut copy = held.for_protocol(BEFORE_DIRECTOR);
+            assert_ne!(copy, held);
+            assert!(copy.director.is_default());
+            keep_family(&held, &mut copy, Family::Director);
+            assert_eq!(copy, held);
+            assert_eq!(
+                with_copy(&held, BEFORE_DIRECTOR, held.for_protocol(BEFORE_DIRECTOR)),
+                held
+            );
+
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_DIRECTOR);
+            let out = with_copy(&held, BEFORE_DIRECTOR, theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.director, held.director);
+            assert_eq!(out.director_seen, held.director_seen);
+            let key = StampKey::Setting(SettingKey::Director);
+            assert_eq!(out.stamps.get(&key), held.stamps.get(&key));
+        }
+
+        #[test]
+        fn put_carries_the_director_setting_and_none_puts_back_the_default() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let key = StampKey::Setting(SettingKey::Director);
+            let mut settings = base();
+            crate::coordinator::put(
+                &mut settings,
+                &key,
+                Some(Value::Setting(SettingValue::Director(director(4, true)))),
+                stamp,
+            );
+            assert_eq!(settings.director, director(4, true));
+            crate::coordinator::put(&mut settings, &key, None, stamp);
+            assert!(settings.director.is_default(), "{:?}", settings.director);
+        }
+
+        #[test]
+        fn a_split_that_sets_the_director_on_both_sides_keeps_the_later_and_leaves_an_overwritten_item()
+         {
+            let start = base();
+            let a = numbered(&start, &set(director(3, true)), id(A));
+            let b = numbered(
+                &numbered(&start, &set_project(1, "one"), id(B)),
+                &set(director(5, false)),
+                id(B),
+            );
+            let out = merged(&a, &b);
+            assert_eq!(out.director, director(5, false));
+            assert_eq!(project_named(&out, 1).as_deref(), Some("one"));
+            assert_eq!(
+                out.overwritten[&SettingKey::Director],
+                Overwritten {
+                    kept: Some(SettingValue::Director(director(5, false))),
+                    lost: Some(SettingValue::Director(director(3, true))),
+                    lost_stamp: Stamp { seq: 2, by: id(A) },
+                }
+            );
+        }
+
+        #[test]
+        fn a_split_whose_later_side_saved_back_to_the_defaults_reads_the_defaults() {
+            let start = base();
+            let a = numbered(&start, &set(director(3, true)), id(A));
+            let b = numbered(
+                &numbered(&start, &set_project(1, "one"), id(B)),
+                &set(DirectorSettings::default()),
+                id(B),
+            );
+            let out = merged(&a, &b);
+            assert!(out.director.is_default(), "{:?}", out.director);
+            assert_eq!(
+                out.overwritten[&SettingKey::Director],
+                Overwritten {
+                    kept: None,
+                    lost: Some(SettingValue::Director(director(3, true))),
+                    lost_stamp: Stamp { seq: 2, by: id(A) },
+                }
+            );
+
+            let paused_later = numbered(
+                &numbered(&start, &set_project(1, "one"), id(A)),
+                &set(director(1, true)),
+                id(A),
+            );
+            let cleared = numbered(&start, &set(DirectorSettings::default()), id(B));
+            let out = merged(&paused_later, &cleared);
+            assert_eq!(out.director, director(1, true));
+        }
+    }
 }
 
 #[cfg(test)]
