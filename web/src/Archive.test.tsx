@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type AnyRecord, type Blockers, type Changes } from "./api";
+import { ApiError, type AnyRecord, type Blockers, type Changes, type MachineStatus } from "./api";
 import { ArchiveDialog } from "./Archive";
 import { emptyState, fleet, withFactory, type WorkspaceView } from "./fleet";
 import { dangerButton, primaryButton } from "./Modal";
@@ -43,14 +43,14 @@ function fixLoginFleet() {
 
 const fixLogin = (): WorkspaceView => fixLoginFleet()[0].workspaces[0];
 
-function stub(read: () => Response | Promise<Response>, stop?: () => Response | Promise<Response>): Call[] {
+function stub(read: () => Response | Promise<Response>, stop?: () => Response | Promise<Response>, pr?: () => Response | Promise<Response>): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
       if (url === "/api/workspaces/w1/changes") return read();
-      if (url === "/api/workspaces/w1/pr") return json(200, { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false });
+      if (url === "/api/workspaces/w1/pr") return pr ? pr() : json(200, { branch: "fix-login", pushed: true, unpushed: 0, pr: null, unreachable: false });
       if (stop && url.startsWith("/api/factory/runs/") && url.endsWith("/stop")) return stop();
       throw new Error("unexpected request");
     }),
@@ -60,24 +60,26 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
 
 const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes") && !c.url.endsWith("/pr"));
 
-const studio = { id: ME, name: "studio" };
-const attic = { id: OTHER, name: "attic" };
+const studio = { id: ME, name: "studio", status: "online" as MachineStatus };
+const attic = { id: OTHER, name: "attic", status: "online" as MachineStatus };
+const atticOffline = { ...attic, status: "offline" as MachineStatus };
+const atticUnknown = { ...attic, status: "unknown" as MachineStatus };
 
 interface Shown {
   onClose?: () => void;
   onArchive?: (force: boolean) => void;
   machine?: typeof studio;
-  here?: string | null;
   held?: Blockers;
   failed?: unknown;
 }
 
-async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, here = ME, held, failed }: Shown = {}) {
-  await renderApp(<ArchiveDialog workspace={fixLogin()} machine={machine} here={here ?? undefined} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
+async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, held, failed }: Shown = {}) {
+  await renderApp(<ArchiveDialog workspace={fixLogin()} machine={machine} here={ME} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
   return screen.findByRole("dialog", { name: "Archive fix login?" });
 }
 
-const showElsewhere = (shown: Shown = {}) => show({ ...shown, machine: attic, here: ME });
+const showElsewhere = (shown: Shown = {}) => show({ ...shown, machine: attic });
+const showOffline = (shown: Shown = {}) => show({ ...shown, machine: atticOffline });
 
 const unsaved: Blockers = { error: "", uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false, factory_sessions: [] };
 const reads = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/changes"));
@@ -114,7 +116,7 @@ describe("ArchiveDialog", () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const records = [workspace(ME, "w1", "fix login"), terminal(ME, "t3", "w1", "exited", { exit_code: 0 })];
     const view = withFactory(fleet(records, settings()), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w1"], reason } }))[0].workspaces[0];
-    await renderApp(<ArchiveDialog workspace={view} machine={studio} here={ME} onClose={vi.fn()} onArchive={vi.fn()} />);
+    await renderApp(<ArchiveDialog workspace={view} machine={studio} onClose={vi.fn()} onArchive={vi.fn()} />);
     const stops = within(await screen.findByRole("dialog", { name: "Archive fix login?" })).getByRole("region", { name: "Stops" });
     expect(within(stops).getByText("Stuck · gate red: make check…").getAttribute("title")).toBe(`Stuck · ${reason}`);
   });
@@ -158,7 +160,7 @@ describe("ArchiveDialog", () => {
 
     stub(() => json(200, { ...changes, files: [file("src/login.ts", 30, 4)] }));
     const quiet = fleet([workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings())[0].workspaces[0];
-    await renderApp(<ArchiveDialog workspace={quiet} machine={studio} here={ME} onClose={vi.fn()} onArchive={vi.fn()} />);
+    await renderApp(<ArchiveDialog workspace={quiet} machine={studio} onClose={vi.fn()} onArchive={vi.fn()} />);
     dialog = await screen.findByRole("dialog", { name: "Archive fix login?" });
     expect(await within(dialog).findByText("Every change is committed.")).toBeDefined();
     expect(within(dialog).getByRole("button", { name: "Archive" }).className).toBe(primaryButton);
@@ -320,19 +322,72 @@ describe("ArchiveDialog", () => {
     expect(onArchive).toHaveBeenCalledWith(false);
   });
 
-  it("reads and shows the changes while the machine serving the UI is not known yet", async () => {
-    const calls = stub(() => json(200, changes));
-    const dialog = await show({ machine: attic, here: null });
-    const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
-    await waitFor(() => expect(kept.textContent).toContain("Check the session on login"));
-    expect(within(dialog).getByRole("region", { name: "Lost with the worktree" }).textContent).toContain("README.md");
-    expect(reads(calls)).toHaveLength(1);
+  describe("for a workspace on another machine", () => {
+    it("reads its changes and its pull request through the owner and shows what would be lost, as for this machine's workspace", async () => {
+      const calls = stub(
+        () => json(200, changes),
+        undefined,
+        () => json(200, { branch: "fix-login", pushed: true, unpushed: 2, pr: null, unreachable: false }),
+      );
+      const dialog = await showElsewhere();
+
+      const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+      await waitFor(() => expect(kept.textContent).toContain("Check the session on login"));
+      expect(kept.textContent).toContain("abc1234");
+      await waitFor(() => expect(kept.textContent).toContain("2 commits not pushed."));
+      expect(kept.textContent).not.toMatch(/can.t be read from here/);
+      expect(within(dialog).getByRole("region", { name: "Lost with the worktree" }).textContent).toContain("README.md");
+      expect(within(dialog).getByRole("button", { name: "Archive" }).className).toBe(dangerButton);
+      expect(reads(calls)).toHaveLength(1);
+      expect(calls.filter((c) => c.url === "/api/workspaces/w1/pr")).toHaveLength(1);
+      expect(posts(calls)).toEqual([]);
+    });
+
+    it("asks the owner when its status is not known, as the Changes sheet does", async () => {
+      const calls = stub(() => json(200, changes));
+      const dialog = await show({ machine: atticUnknown });
+      const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+      await waitFor(() => expect(kept.textContent).toContain("Check the session on login"));
+      expect(within(dialog).getByRole("region", { name: "Lost with the worktree" }).textContent).toContain("README.md");
+      expect(reads(calls)).toHaveLength(1);
+      expect(calls.filter((c) => c.url === "/api/workspaces/w1/pr")).toHaveLength(1);
+    });
+
+    it("says it could not read its changes when the read through the owner fails, and offers Archive as the risky choice", async () => {
+      const onArchive = vi.fn();
+      stub(() => json(502, { error: "attic did not answer" }));
+      const dialog = await showElsewhere({ onArchive });
+      const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
+      await waitFor(() => expect(kept.textContent).toContain("Could not read its changes: attic did not answer."));
+      expect(kept.textContent).not.toMatch(/can.t be read from here/);
+      const archive = within(dialog).getByRole("button", { name: "Archive" });
+      expect(archive.className).toBe(dangerButton);
+      fireEvent.click(archive);
+      expect(onArchive).toHaveBeenCalledWith(false);
+    });
+
+    it("lists what the owner held the archive up for beside what it read, and asks to archive anyway with force", async () => {
+      const onArchive = vi.fn();
+      const calls = stub(() => json(200, changes));
+      const dialog = await showElsewhere({ onArchive, held: unsaved });
+
+      const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
+      expect(held.textContent).toContain("src/a.rs");
+      expect(held.textContent).toContain("abc123 wip");
+      expect(held.textContent).toContain("vendor/x");
+      await waitFor(() => expect(within(dialog).getByRole("region", { name: "Lost with the worktree" }).textContent).toContain("README.md"));
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway" }));
+
+      expect(onArchive).toHaveBeenCalledWith(true);
+      expect(reads(calls)).toHaveLength(1);
+    });
   });
 
-  describe("for a workspace on another machine", () => {
+  describe("for a workspace on a machine that is offline", () => {
     it("reads no changes, says the owner lists what would be lost, and still lists what stops", async () => {
       const calls = stub(() => json(200, changes));
-      const dialog = await showElsewhere();
+      const dialog = await showOffline();
 
       const kept = within(dialog).getByRole("region", { name: "Kept on fix-login" });
       expect(kept.textContent).toBe("Kept on fix-loginIts changes can't be read from here. attic lists any work that would be lost before it archives.");
@@ -344,14 +399,13 @@ describe("ArchiveDialog", () => {
         expect.stringMatching(/shell.*Ended/),
       ]);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(reads(calls)).toEqual([]);
-      expect(posts(calls)).toEqual([]);
+      expect(calls).toEqual([]);
     });
 
     it("lists what the owner held the archive up for and asks to archive anyway with force", async () => {
       const onArchive = vi.fn();
       const calls = stub(() => json(200, changes));
-      const dialog = await showElsewhere({ onArchive, held: unsaved });
+      const dialog = await showOffline({ onArchive, held: unsaved });
 
       const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
       expect(held.textContent).toContain("src/a.rs");
@@ -361,7 +415,7 @@ describe("ArchiveDialog", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway" }));
 
       expect(onArchive).toHaveBeenCalledWith(true);
-      expect(reads(calls)).toEqual([]);
+      expect(calls).toEqual([]);
     });
   });
 
@@ -373,7 +427,7 @@ describe("ArchiveDialog", () => {
       return withFactory(fixLoginFleet(), status)[0].workspaces[0];
     };
     const showBuilt = async ({ onClose = vi.fn(), onArchive = vi.fn(), held, failed, view = built() }: Shown & { view?: WorkspaceView } = {}) => {
-      await renderApp(<ArchiveDialog workspace={view} machine={studio} here={ME} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
+      await renderApp(<ArchiveDialog workspace={view} machine={studio} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
       return screen.findByRole("dialog", { name: "Archive fix login?" });
     };
 
@@ -461,7 +515,7 @@ describe("ArchiveDialog", () => {
       function Shown() {
         const [view, setView] = useState(first);
         swap = setView;
-        return <ArchiveDialog workspace={view} machine={studio} here={ME} onClose={vi.fn()} onArchive={onArchive} />;
+        return <ArchiveDialog workspace={view} machine={studio} onClose={vi.fn()} onArchive={onArchive} />;
       }
       await renderApp(<Shown />);
       const dialog = await screen.findByRole("dialog", { name: "Archive fix login?" });
@@ -622,7 +676,7 @@ describe("the Archive dialog of a workspace with a session that can be resumed",
       { ...session(ME, "s1", "w1", "t1", "working"), body: { ...session(ME, "s1", "w1", "t1", "working").body, conversation } } as AnyRecord,
     ];
     await renderApp(
-      withFleet(<ArchiveDialog workspace={fixLogin()} machine={studio} here={ME} onClose={vi.fn()} onArchive={vi.fn()} />, {
+      withFleet(<ArchiveDialog workspace={fixLogin()} machine={studio} onClose={vi.fn()} onArchive={vi.fn()} />, {
         state: { ...emptyState, synced: true, records },
       }),
     );
