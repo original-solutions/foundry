@@ -398,7 +398,6 @@ pub struct Memo {
     /// run after it, so a run that always fails does not keep the runs after it unswept.
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
-    retired: Mutex<BTreeMap<RunId, u64>>,
     resent: Mutex<BTreeSet<RunId>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
@@ -626,7 +625,10 @@ fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::drafting(world.store, &world.project.repo),
+                directing::count_drafting(&directing::records_read(
+                    &world.ledger.director_records(),
+                    &world.project.repo,
+                )),
             ),
         ),
         Err(error) => tracing::warn!(
@@ -2719,8 +2721,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             resent: &self.memo.resent,
             director: self.ledger.director_records(),
             drafts: &self.drafts,
-            retired: &self.memo.retired,
-            touched: Default::default(),
         };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [

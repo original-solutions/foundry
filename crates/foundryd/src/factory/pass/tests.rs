@@ -10117,7 +10117,7 @@ mod director {
             let run = ready(&mut rig);
             rig.fleet_settings(|f| f.max_gates = 1);
             directed(&mut rig, DIRECTOR);
-            assert_eq!(super::super::directing::drafting(&rig.store, REPO), 1);
+            assert_eq!(drafting_now(&rig), 1);
             rig.hub.issue(6, &["factory:needs-info"]);
             let other = stopped(&rig, 6, 1, Stop::default());
             rig.clock.advance(SNAPSHOT_EVERY);
@@ -10130,7 +10130,7 @@ mod director {
             script(&rig, done(answer()));
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
-            assert_eq!(super::super::directing::drafting(&rig.store, REPO), 0);
+            assert_eq!(drafting_now(&rig), 0);
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &other).map(|s| s.0), Some("drafting"));
         }
@@ -10229,6 +10229,13 @@ mod director {
             let calls = rig.worker.inner.calls();
             assert!(calls.contains(&Call::EndSessions { workspace }));
             assert!(calls.contains(&Call::Archive { workspace }));
+        }
+
+        fn drafting_now(rig: &Rig) -> u32 {
+            super::super::directing::count_drafting(&super::super::directing::records_read(
+                &rig.ledger.director_records(),
+                REPO,
+            ))
         }
 
         fn archives_of(rig: &Rig, workspace: WorkspaceId) -> usize {

@@ -1,6 +1,6 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
@@ -416,14 +416,6 @@ fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<Sto
     }
 }
 
-pub fn records_of(store: &Mutex<Store>, repo: &str) -> Vec<StoredDirector> {
-    let read = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .director_records(repo);
-    or_none(read, repo)
-}
-
 pub fn records_read(director: &DirectorRecords, repo: &str) -> Vec<StoredDirector> {
     or_none(director.of_project(repo), repo)
 }
@@ -436,10 +428,6 @@ pub fn count_drafting(records: &[StoredDirector]) -> u32 {
             .count(),
     )
     .unwrap_or(u32::MAX)
-}
-
-pub fn drafting(store: &Mutex<Store>, repo: &str) -> u32 {
-    count_drafting(&records_of(store, repo))
 }
 
 pub trait Room {
@@ -478,8 +466,6 @@ pub struct Drafter<'a> {
     pub resent: &'a Mutex<BTreeSet<RunId>>,
     pub director: DirectorRecords,
     pub drafts: &'a RefCell<Vec<StoredDirector>>,
-    pub retired: &'a Mutex<BTreeMap<RunId, u64>>,
-    pub touched: Mutex<BTreeSet<RunId>>,
 }
 
 impl Drafter<'_> {
@@ -567,40 +553,17 @@ impl Drafter<'_> {
 
     pub fn cleanup(&self) -> Result<(), LeaseLost> {
         let records = self.drafts.borrow().clone();
-        let touched = self
-            .touched
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         for held in &records {
-            let run = &held.record.run;
-            if let DirectorState::Drafting { workspace, .. } = &held.record.state {
-                self.retired().remove(run);
-                self.retire(run, Some(*workspace))?;
-                continue;
-            }
-            let fresh = !touched.contains(run);
-            if fresh && self.retired().get(run) == Some(&held.version) {
-                continue;
-            }
-            let clean = self.retire(run, None)?;
-            if fresh && clean {
-                self.retired().insert(run.clone(), held.version);
-            }
+            let keep = match &held.record.state {
+                DirectorState::Drafting { workspace, .. } => Some(*workspace),
+                _ => None,
+            };
+            self.retire(&held.record.run, keep)?;
         }
         Ok(())
     }
 
-    fn retired(&self) -> MutexGuard<'_, BTreeMap<RunId, u64>> {
-        self.retired.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn upsert(&self, owner: MachineId, version: u64, record: DirectorRecord) {
-        self.retired().remove(&record.run);
-        self.touched
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(record.run.clone());
         let mut drafts = self.drafts.borrow_mut();
         let stored = StoredDirector {
             owner,
@@ -616,7 +579,7 @@ impl Drafter<'_> {
         }
     }
 
-    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<bool, LeaseLost> {
+    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<(), LeaseLost> {
         let name = gate::director_name(run);
         let ids: Vec<WorkspaceId> = self
             .view
@@ -625,11 +588,9 @@ impl Drafter<'_> {
             .map(|record| record.body.id)
             .filter(|id| Some(*id) != keep)
             .collect();
-        let mut clean = true;
         for id in ids {
             self.guard.check()?;
             if let Err(error) = self.worker.end_sessions(id) {
-                clean = false;
                 tracing::warn!(
                     project = %self.project.id,
                     run = %run,
@@ -637,7 +598,6 @@ impl Drafter<'_> {
                 );
             }
             if let Err(error) = self.worker.archive(id) {
-                clean = false;
                 tracing::warn!(
                     project = %self.project.id,
                     run = %run,
@@ -645,7 +605,7 @@ impl Drafter<'_> {
                 );
             }
         }
-        Ok(clean)
+        Ok(())
     }
 
     fn finished(&self, run: &RunId) {
