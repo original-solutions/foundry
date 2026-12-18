@@ -461,6 +461,99 @@ mod tests {
         read
     }
 
+    mod the_director {
+        use super::*;
+
+        const DIRECTOR: &str = "Foundry-Director";
+
+        fn list(items: &[&str]) -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        fn refusal(director: &str) -> Option<DirectorRefusal> {
+            director_refusal(
+                director,
+                &list(&["Softfac-Bot", "tomkaczocha-factory"]),
+                "Foundry-Arbiter",
+                &list(&["TomKaczocha", "rawphp"]),
+            )
+        }
+
+        #[test]
+        fn a_login_that_is_none_of_the_others_may_act() {
+            assert_eq!(refusal(DIRECTOR), None);
+            assert_eq!(refusal("softfac"), None);
+            assert_eq!(refusal("rawphp2"), None);
+        }
+
+        #[test]
+        fn no_login_named_is_refused() {
+            assert_eq!(refusal(""), Some(DirectorRefusal::NoneNamed));
+        }
+
+        #[test]
+        fn a_bot_login_is_refused_in_any_case() {
+            assert_eq!(refusal("foundry-app[bot]"), Some(DirectorRefusal::Bot));
+            assert_eq!(refusal("Foundry-App[BOT]"), Some(DirectorRefusal::Bot));
+        }
+
+        #[test]
+        fn a_factory_login_is_refused_in_any_case_naming_it() {
+            assert_eq!(
+                refusal("SOFTFAC-BOT"),
+                Some(DirectorRefusal::FactoryLogin("Softfac-Bot".to_owned()))
+            );
+            assert_eq!(
+                refusal("TomKaczocha-Factory"),
+                Some(DirectorRefusal::FactoryLogin("tomkaczocha-factory".to_owned()))
+            );
+        }
+
+        #[test]
+        fn the_arbiter_login_is_refused_in_any_case() {
+            assert_eq!(refusal("foundry-ARBITER"), Some(DirectorRefusal::Arbiter));
+        }
+
+        #[test]
+        fn an_instructor_is_refused_in_any_case_naming_them() {
+            assert_eq!(
+                refusal("tomkaczocha"),
+                Some(DirectorRefusal::Instructor("TomKaczocha".to_owned()))
+            );
+            assert_eq!(
+                refusal("RAWPHP"),
+                Some(DirectorRefusal::Instructor("rawphp".to_owned()))
+            );
+        }
+
+        #[test]
+        fn a_project_naming_no_arbiter_does_not_refuse_a_director_for_it() {
+            assert_eq!(director_refusal(DIRECTOR, &[], "", &[]), None);
+        }
+
+        #[test]
+        fn each_reason_says_why_in_a_sentence_naming_the_login_it_matched() {
+            let factory = DirectorRefusal::FactoryLogin("Softfac-Bot".to_owned()).to_string();
+            assert!(factory.contains("Softfac-Bot"), "{factory}");
+            let instructor = DirectorRefusal::Instructor("rawphp".to_owned()).to_string();
+            assert!(instructor.contains("rawphp"), "{instructor}");
+            assert!(instructor.contains(PATH), "{instructor}");
+            for reason in [DirectorRefusal::NoneNamed, DirectorRefusal::Bot, DirectorRefusal::Arbiter] {
+                assert!(!reason.to_string().is_empty(), "{reason:?}");
+            }
+        }
+
+        #[test]
+        fn a_failing_director_login_does_not_stop_a_config_loading() {
+            let yaml = "factory:\n  instructors: [foundry-director]\n  base: main\n  provision: []\n  gate: [cargo test]\n";
+            let config = parse(yaml).expect("the config loads");
+            assert_eq!(
+                director_refusal("foundry-director", &[], "", &config.instructors),
+                Some(DirectorRefusal::Instructor("foundry-director".to_owned()))
+            );
+        }
+    }
+
     #[test]
     fn read_at_says_a_missing_config_is_missing_and_gives_any_other_failure_as_an_error() {
         use crate::factory::github::Answer;

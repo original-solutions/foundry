@@ -119,6 +119,47 @@ describe("saveProjectFactory and the arbiter login", () => {
   });
 });
 
+describe("saveProjectFactory and the director login", () => {
+  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, arbiter: "•••", director: "•••" } });
+
+  it("sends the director login trimmed only when one is given", async () => {
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, director: "foundry-director" } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " foundry-director " });
+    await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false });
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], director: "foundry-director" });
+    expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["bot"] });
+  });
+
+  it("keeps the director login the caller holds when the answer is unreadable and none was sent", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("foundry-director");
+  });
+
+  it("gives the director login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " new-director " }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("new-director");
+  });
+
+  it("gives a cleared director login sent over the one held when the answer is unreadable", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: "" }, undefined, "normal", "foundry-arbiter", "foundry-director")).director).toBe("");
+  });
+
+  it("never shows the daemon's placeholder as the director login when nothing is sent or held", async () => {
+    mockFetch(unreadable());
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).director).toBe("");
+  });
+
+  it("keeps the director login past a paused overflow host", async () => {
+    mockFetch(unreadable());
+    expect((await saveFactoryPastHost("p1", undefined, { on: true, logins: ["bot"] }, { on: true, logins: ["bot"], paused: false }, "normal", undefined, undefined, "foundry-director")).director).toBe("foundry-director");
+  });
+
+  it("maps a refusal naming the director to the director field", () => {
+    expect(factoryRefusalField("director")).toBe("director");
+  });
+});
+
 describe("parseLogins and showLogins", () => {
   it("splits on commas and spaces, drops blanks and keeps the order", () => {
     expect(parseLogins(" tomkaczocha,rawphp  bot ,, ")).toEqual(["tomkaczocha", "rawphp", "bot"]);

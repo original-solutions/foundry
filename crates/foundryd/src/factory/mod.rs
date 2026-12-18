@@ -2306,6 +2306,47 @@ mod tests {
         }
     }
 
+    mod the_director_login {
+        use super::*;
+
+        fn one(director: &str) -> SharedSettings {
+            let mut settings = SharedSettings::default();
+            settings.projects.push(Project {
+                id: project(1),
+                name: "p1".into(),
+                repo: "https://github.com/o/one".into(),
+            });
+            settings.project_factory.insert(
+                project(1),
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["bot".into()],
+                    arbiter: "foundry-arbiter".into(),
+                    director: director.into(),
+                    ..Default::default()
+                },
+            );
+            settings
+        }
+
+        #[test]
+        fn a_watched_project_carries_the_director_login_its_setting_names() {
+            assert_eq!(
+                watched(&one("foundry-director"))[0].director,
+                "foundry-director"
+            );
+            assert_eq!(watched(&one(""))[0].director, "");
+        }
+
+        #[test]
+        fn a_changed_director_login_is_a_changed_project_the_service_restarts() {
+            assert_ne!(
+                watched(&one("foundry-director")),
+                watched(&one("other-director"))
+            );
+        }
+    }
+
     // ----- the service over fakes -----
 
     /// A lease that always holds, or holds no token, and counts its releases.

@@ -3538,6 +3538,57 @@ pub(crate) mod tests {
         }
     }
 
+    mod the_director_login {
+        use super::*;
+
+        #[test]
+        fn a_project_setting_carries_its_director_login_and_reads_it_back() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                arbiter: "foundry-arbiter".into(),
+                director: "foundry-director".into(),
+                ..ProjectFactory::default()
+            };
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(json["director"], "foundry-director");
+            assert_round_trip(&setting);
+        }
+
+        #[test]
+        fn a_project_setting_with_no_director_writes_no_field_and_reads_an_absent_one_as_empty() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                arbiter: "foundry-arbiter".into(),
+                ..ProjectFactory::default()
+            };
+            let json = serde_json::to_value(&setting).unwrap();
+            assert!(json.get("director").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal","arbiter":"foundry-arbiter"}"#,
+            )
+            .unwrap();
+            assert_eq!(read.director, "");
+            assert_eq!(read, setting);
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_its_director_is_unequal() {
+            let setting = ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                ..ProjectFactory::default()
+            };
+            let other = ProjectFactory {
+                director: "foundry-director".into(),
+                ..setting.clone()
+            };
+            assert_ne!(other, setting);
+            assert_ne!(other.with_legacy_login(), setting);
+        }
+    }
+
     #[test]
     fn a_held_up_run_from_an_older_peer_is_not_retryable() {
         let mut json = serde_json::to_value(status()).unwrap();

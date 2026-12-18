@@ -629,6 +629,86 @@ describe("SettingsProjects", () => {
     });
   });
 
+  describe("director", () => {
+    const DIR = "foundry-director";
+    const director = (name: string) => input(`Director login for ${name}`);
+    const help = "The GitHub login the Director posts answers and retries under. It must not be one of the project's GitHub logins, its arbiter or an instructor. Settings → Director turns the Director on.";
+
+    it("shows a Director column after Arbiter with what it does, and each project's login, blank for none", async () => {
+      await show({ factory: { ...both, p1: { ...both.p1, director: DIR } } });
+      const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+      expect(headers.indexOf("Director")).toBe(headers.indexOf("Arbiter") + 1);
+      expect(screen.getByRole("columnheader", { name: "Director" }).getAttribute("title")).toBe(help);
+      expect(within(block("demo")).getByRole("textbox", { name: "Director login for demo" })).toBe(director("demo"));
+      expect(director("demo").value).toBe(DIR);
+      expect(director("foundry").value).toBe("");
+      expect(bar()).toBeNull();
+    });
+
+    it("waits in the bar as the project's director, and leaves it when put back to what is saved", async () => {
+      await show();
+      type("Director login for demo", ` ${DIR} `);
+      expect(bar()!.textContent).toContain("1 change");
+      expect(within(bar()!).getByLabelText("demo director").textContent).toContain(`(none) → ${DIR}`);
+      expect(director("demo").closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
+      type("Director login for demo", " ");
+      expect(bar()).toBeNull();
+    });
+
+    it("sends the director only when it changed, and a blank as none", async () => {
+      const calls = mockFetch(
+        json(200, { factory: { ...both.p1, director: DIR } }),
+        json(200, { factory: { ...both.p1, director: DIR, paused: true } }),
+        json(200, { factory: { ...both.p1, paused: true } }),
+      );
+      await show();
+      type("Director login for demo", DIR);
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], director: DIR });
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, director: DIR } } }));
+      await waitFor(() => expect(bar()).toBeNull());
+
+      flip("demo");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect("director" in (posts(calls)[1] as unknown as { body: object }).body).toBe(false);
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, director: DIR, paused: true } } }));
+      await waitFor(() => expect(bar()).toBeNull());
+
+      type("Director login for demo", "");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(3));
+      expect(posts(calls)[2]).toMatchObject({ body: { on: true, paused: true, logins: ["bot"], director: "" } });
+    });
+
+    it("keeps the new login shown after an accepted save while the context still holds the old one", async () => {
+      mockFetch(json(200, { factory: { ...both.p1, director: DIR } }));
+      await show();
+      type("Director login for demo", DIR);
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(director("demo").value).toBe(DIR);
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, director: DIR } } }));
+      expect(director("demo").value).toBe(DIR);
+    });
+
+    it("shows a refusal that names the director beside it, not the arbiter, and keeps the edit in the bar", async () => {
+      const refusal = "The instructors in .dw/config.yml could not be read, so the Director login was not saved.";
+      mockFetch(json(422, { error: refusal, field: "director" }));
+      await show();
+      type("Director login for demo", DIR);
+      type("Arbiter login for demo", "foundry-arbiter");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+
+      const message = await within(block("demo")).findByText(refusal);
+      expect(director("demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(input("Arbiter login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(director("demo").value).toBe(DIR);
+      expect(bar()?.textContent).toContain("demo director");
+    });
+  });
+
   describe("leaving", () => {
     function WayOut() {
       const path = useRouterState({ select: (s) => s.location.pathname });
@@ -1692,10 +1772,10 @@ describe("SettingsProjects: the projects table", () => {
       "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   };
 
-  it("heads the table with the five columns, each titled with its setting's help, and explains priority under it", async () => {
+  it("heads the table with the six columns, each titled with its setting's help, and explains priority under it", async () => {
     await show();
     const headers = screen.getAllByRole("columnheader");
-    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Priority", "GitHub logins", "Arbiter"]);
+    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Priority", "GitHub logins", "Arbiter", "Director"]);
     for (const [name, text] of Object.entries(help)) expect(headers.find((h) => h.textContent === name)!.getAttribute("title")).toBe(text);
     expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
     expect(screen.getByRole("table").parentElement!.className).toContain("overflow-x-auto");
