@@ -42,7 +42,6 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
             "coordinator",
             "factory",
             "lessons",
-            "schedule",
             "sessions",
             "skills",
             "workspaces",
@@ -170,6 +169,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "coordinator",
         "lister",
         "the coordinator is the lister's Listing port, so the lister lists a joined machine without naming the coordinator",
+    ),
+    (
+        "coordinator",
+        "schedule",
+        "the coordinator is schedule's Fires port, so the firing loop asks who acts and records a slot without naming the coordinator",
     ),
     (
         "coordinator",
