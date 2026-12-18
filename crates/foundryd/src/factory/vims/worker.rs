@@ -3414,6 +3414,27 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn start_director(
+        &self,
+        _: WorkspaceId,
+        _: crate::factory::worker::DirectorStart,
+    ) -> Result<(), WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no director session".into(),
+        ))
+    }
+
+    fn director_state(
+        &self,
+        _: WorkspaceId,
+        _: &str,
+        _: &str,
+    ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no director session".into(),
+        ))
+    }
+
     /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
     /// per ledger message ([`turns`]).
     fn send(
