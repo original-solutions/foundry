@@ -9811,18 +9811,18 @@ mod director {
             workspaces: Vec<Record<Workspace>>,
             gone: Option<Duration>,
         ) -> StoreView {
-            let mut builder = StoreView::builder()
-                .online(me())
-                .online(builder_machine())
-                .sample(sample(builder_machine(), 0))
-                .held(
-                    builder_machine(),
-                    MachineHeld {
-                        logins: vec![LOGIN.into()],
-                        skill: true,
-                        ..Default::default()
-                    },
-                );
+            let mut builder = StoreView::builder().online(me());
+            if gone.is_none() {
+                builder = builder.online(builder_machine());
+            }
+            let mut builder = builder.sample(sample(builder_machine(), 0)).held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            );
             if let Some(since) = speaks {
                 builder = builder.speaks(builder_machine(), since);
             }
@@ -10014,7 +10014,7 @@ mod director {
                 Ok(DirectorRead {
                     state: Seen::Done { result: answer() },
                     head: SHA.into(),
-                    status: vec!["?? notes.md".into()],
+                    status: vec!["notes.md".into()],
                 }),
             );
             directed(&mut rig, DIRECTOR);
@@ -10097,6 +10097,7 @@ mod director {
             assert_eq!(super::super::directing::drafting(&rig.store, REPO), 1);
             rig.hub.issue(6, &["factory:needs-info"]);
             let other = stopped(&rig, 6, 1, Stop::default());
+            rig.clock.advance(SNAPSHOT_EVERY);
             directed(&mut rig, DIRECTOR);
             assert_eq!(
                 state_of(&rig, &other),
@@ -10180,6 +10181,7 @@ mod director {
             let (_, workspace) = session_of(&rig, &run);
             show(&mut rig, &run, None);
             rig.hub.issue(5, &[]);
+            rig.clock.advance(SNAPSHOT_EVERY);
             directed(&mut rig, DIRECTOR);
             assert_eq!(
                 state_of(&rig, &run),
@@ -10244,7 +10246,13 @@ mod director {
             },
         );
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10305,7 +10313,13 @@ mod director {
             },
         );
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10367,7 +10381,13 @@ mod director {
         );
         let run = stopped(&rig, 5, 2, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10417,6 +10437,7 @@ mod director {
             record(&rig, &run),
             Some(DirectorRecord {
                 generation: 1,
+                reason: Some(crate::factory::runs::directing::NO_SLOT.into()),
                 ..held(&run, 1, DirectorState::Waiting)
             })
         );
@@ -10442,7 +10463,13 @@ mod director {
             rig.worker.inner.calls()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10477,12 +10504,19 @@ mod director {
         assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
         rig.shared.director.paused = false;
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
     fn the_waiting_reason_is_the_pause_then_the_refusal_then_the_poster_that_can_never_post() {
         let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 0);
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
         rig.shared.director.paused = true;
         not_posting(&mut rig, true);
@@ -10509,7 +10543,13 @@ mod director {
         );
         posting(&mut rig);
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10535,12 +10575,19 @@ mod director {
             ))
         );
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
     fn a_director_that_can_never_post_leaves_the_stop_waiting_until_it_can() {
         let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 0);
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
         not_posting(&mut rig, true);
         rig.hub.issue(5, &["factory:needs-info"]);
@@ -10555,18 +10602,31 @@ mod director {
         );
         posting(&mut rig);
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
     fn a_director_that_cannot_post_for_now_is_no_reason_to_wait() {
         let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_gates = 0);
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
         not_posting(&mut rig, false);
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 1, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10576,7 +10636,13 @@ mod director {
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 1, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
         directed(&mut rig, DIRECTOR);
@@ -10717,7 +10783,10 @@ mod director {
         assert_eq!(held.owner, me());
         assert_eq!(held.record.generation, 2);
         assert_eq!(held.record.state, DirectorState::Waiting);
-        assert_eq!(held.record.reason, None);
+        assert_eq!(
+            held.record.reason,
+            Some(crate::factory::runs::directing::NO_SLOT.into())
+        );
         rig.hub.edit(5, |issue| issue.labels.clear());
         rig.clock.advance(SNAPSHOT_EVERY);
         directed(&mut rig, DIRECTOR);
@@ -10939,11 +11008,23 @@ mod director {
         rig.hub.issue(5, &["factory:needs-info"]);
         let older = stopped(&rig, 5, 1, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &older), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &older),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
         let newer = stopped(&rig, 5, 2, Stop::default());
         directed(&mut rig, DIRECTOR);
         assert_eq!(state_of(&rig, &older), Some(("dead", Some(NEWER.into()))));
-        assert_eq!(state_of(&rig, &newer), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &newer),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -10956,11 +11037,23 @@ mod director {
         rig.shared.director.needs_info = NeedsInfoMode::Off;
         let newer = stopped(&rig, 5, 2, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &older), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &older),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
         directed(&mut rig, DIRECTOR);
         assert_eq!(state_of(&rig, &older), Some(("dead", Some(NEWER.into()))));
-        assert_eq!(state_of(&rig, &newer), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &newer),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
     }
 
     #[test]
@@ -11037,7 +11130,13 @@ mod director {
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 2, Stop::default());
         directed(&mut rig, DIRECTOR);
-        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        assert_eq!(
+            state_of(&rig, &run),
+            Some((
+                "waiting",
+                Some(crate::factory::runs::directing::NO_SLOT.into())
+            ))
+        );
         let earlier = RunId::new(REPO, 5, 1).unwrap();
         put(
             &rig,
@@ -11076,6 +11175,7 @@ mod director {
             record(&rig, &run),
             Some(DirectorRecord {
                 generation: 1,
+                reason: Some(crate::factory::runs::directing::NO_SLOT.into()),
                 ..held(&run, 1, DirectorState::Waiting)
             })
         );
@@ -15980,6 +16080,7 @@ mod which_step_acts {
                 project_id(),
                 None,
                 None,
+                0,
             )
             .gates
         };
