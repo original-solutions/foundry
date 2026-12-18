@@ -1,6 +1,6 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use foundry_proto::factory::{
     DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
@@ -218,26 +218,12 @@ pub struct Director<'a> {
 }
 
 impl Director<'_> {
-    pub fn waiting(&self) -> Vec<DirectorRecord> {
-        let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records(&self.project.repo);
-        match read {
-            Ok(records) => records
-                .into_iter()
-                .map(|held| held.record)
-                .filter(waiting_on_the_label)
-                .collect(),
-            Err(error) => {
-                tracing::warn!(
-                    project = %self.project.id,
-                    "factory: the director records could not be read, so no waiting one is checked against its label: {error}"
-                );
-                Vec::new()
-            }
-        }
+    pub fn waiting(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
+        records
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(waiting_on_the_label)
+            .collect()
     }
 
     pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<bool, LeaseLost> {
@@ -417,11 +403,7 @@ pub fn waits_for_room(reason: &str) -> bool {
     reason == NO_SLOT || reason.starts_with(BUSY)
 }
 
-pub fn records_of(store: &Mutex<Store>, repo: &str) -> Vec<StoredDirector> {
-    let read = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .director_records(repo);
+fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
     match read {
         Ok(records) => records,
         Err(error) => {
@@ -432,6 +414,18 @@ pub fn records_of(store: &Mutex<Store>, repo: &str) -> Vec<StoredDirector> {
             Vec::new()
         }
     }
+}
+
+pub fn records_of(store: &Mutex<Store>, repo: &str) -> Vec<StoredDirector> {
+    let read = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .director_records(repo);
+    or_none(read, repo)
+}
+
+pub fn records_read(director: &DirectorRecords, repo: &str) -> Vec<StoredDirector> {
+    or_none(director.of_project(repo), repo)
 }
 
 pub fn count_drafting(records: &[StoredDirector]) -> u32 {
@@ -472,7 +466,6 @@ enum Launched {
 pub struct Drafter<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
-    pub store: &'a Mutex<Store>,
     pub me: MachineId,
     pub tracker: &'a dyn Commenting,
     pub worker: &'a dyn Worker,
@@ -484,15 +477,15 @@ pub struct Drafter<'a> {
     pub unseen: &'a Mutex<BTreeMap<RunId, u32>>,
     pub resent: &'a Mutex<BTreeSet<RunId>>,
     pub director: DirectorRecords,
+    pub drafts: &'a RefCell<Vec<StoredDirector>>,
+    pub retired: &'a Mutex<BTreeMap<RunId, u64>>,
+    pub touched: Mutex<BTreeSet<RunId>>,
 }
 
 impl Drafter<'_> {
-    pub fn records(&self) -> Vec<StoredDirector> {
-        records_of(self.store, &self.project.repo)
-    }
-
-    pub fn drafting(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
-        records
+    pub fn drafting(&self) -> Vec<DirectorRecord> {
+        self.drafts
+            .borrow()
             .iter()
             .map(|held| held.record.clone())
             .filter(|record| {
@@ -503,11 +496,7 @@ impl Drafter<'_> {
     }
 
     pub fn draft(&self, run: &RunId, seen: &Seen, ready: bool) -> Result<(), LeaseLost> {
-        let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_record(run);
+        let read = self.director.read(run);
         let record = match read {
             Ok(Some(held)) if matches!(held.record.stop, DirectorStop::NeedsInfo { .. }) => {
                 held.record
@@ -534,13 +523,9 @@ impl Drafter<'_> {
         }
     }
 
-    pub fn unvisited(
-        &self,
-        records: &[StoredDirector],
-        visited: &BTreeSet<RunId>,
-    ) -> Result<Vec<RunId>, LeaseLost> {
+    pub fn unvisited(&self, visited: &BTreeSet<RunId>) -> Result<Vec<RunId>, LeaseLost> {
         let mut ended = Vec::new();
-        for record in self.drafting(records) {
+        for record in self.drafting() {
             if !visited.contains(&record.run) {
                 self.guard.check()?;
                 if self.unread_ended(&record.run, &record.state)? {
@@ -580,18 +565,58 @@ impl Drafter<'_> {
         Ok(())
     }
 
-    pub fn cleanup(&self, records: &[StoredDirector]) -> Result<(), LeaseLost> {
-        for held in records {
-            let keep = match &held.record.state {
-                DirectorState::Drafting { workspace, .. } => Some(*workspace),
-                _ => None,
-            };
-            self.retire(&held.record.run, keep)?;
+    pub fn cleanup(&self) -> Result<(), LeaseLost> {
+        let records = self.drafts.borrow().clone();
+        let touched = self
+            .touched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for held in &records {
+            let run = &held.record.run;
+            if let DirectorState::Drafting { workspace, .. } = &held.record.state {
+                self.retired().remove(run);
+                self.retire(run, Some(*workspace))?;
+                continue;
+            }
+            let fresh = !touched.contains(run);
+            if fresh && self.retired().get(run) == Some(&held.version) {
+                continue;
+            }
+            let clean = self.retire(run, None)?;
+            if fresh && clean {
+                self.retired().insert(run.clone(), held.version);
+            }
         }
         Ok(())
     }
 
-    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<(), LeaseLost> {
+    fn retired(&self) -> MutexGuard<'_, BTreeMap<RunId, u64>> {
+        self.retired.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn upsert(&self, owner: MachineId, version: u64, record: DirectorRecord) {
+        self.retired().remove(&record.run);
+        self.touched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(record.run.clone());
+        let mut drafts = self.drafts.borrow_mut();
+        let stored = StoredDirector {
+            owner,
+            version,
+            record,
+        };
+        match drafts
+            .iter_mut()
+            .find(|held| held.record.run == stored.record.run)
+        {
+            Some(held) => *held = stored,
+            None => drafts.push(stored),
+        }
+    }
+
+    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<bool, LeaseLost> {
         let name = gate::director_name(run);
         let ids: Vec<WorkspaceId> = self
             .view
@@ -600,9 +625,11 @@ impl Drafter<'_> {
             .map(|record| record.body.id)
             .filter(|id| Some(*id) != keep)
             .collect();
+        let mut clean = true;
         for id in ids {
             self.guard.check()?;
             if let Err(error) = self.worker.end_sessions(id) {
+                clean = false;
                 tracing::warn!(
                     project = %self.project.id,
                     run = %run,
@@ -610,6 +637,7 @@ impl Drafter<'_> {
                 );
             }
             if let Err(error) = self.worker.archive(id) {
+                clean = false;
                 tracing::warn!(
                     project = %self.project.id,
                     run = %run,
@@ -617,7 +645,7 @@ impl Drafter<'_> {
                 );
             }
         }
-        Ok(())
+        Ok(clean)
     }
 
     fn finished(&self, run: &RunId) {
@@ -691,7 +719,10 @@ impl Drafter<'_> {
             },
         );
         match moved {
-            Ok(_) => Ok(true),
+            Ok(record) => {
+                self.upsert(self.me, held.version, record);
+                Ok(true)
+            }
             Err(
                 DirectorRecordError::Superseded { .. }
                 | DirectorRecordError::NotIn { .. }

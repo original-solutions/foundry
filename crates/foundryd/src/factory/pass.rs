@@ -194,6 +194,7 @@
 
 mod book;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -397,6 +398,7 @@ pub struct Memo {
     /// run after it, so a run that always fails does not keep the runs after it unswept.
     sweep_after: Option<RunId>,
     unseen: Mutex<BTreeMap<RunId, u32>>,
+    retired: Mutex<BTreeMap<RunId, u64>>,
     resent: Mutex<BTreeSet<RunId>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
@@ -722,7 +724,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         notes: BTreeMap::new(),
         ticket,
         claimed_on: None,
-        drafts: directing::records_of(world.store, &world.project.repo),
+        drafts: RefCell::new(directing::records_read(
+            &ledger.director_records(),
+            &world.project.repo,
+        )),
     };
     match one.go() {
         Ok(()) => {
@@ -758,7 +763,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         world.project.id,
                         Some(world.view),
                         Some(world.worker),
-                        directing::drafting(world.store, &world.project.repo),
+                        directing::count_drafting(&one.drafts.borrow()),
                     ),
                 );
             }
@@ -779,7 +784,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         world.project.id,
                         Some(world.view),
                         Some(world.worker),
-                        directing::drafting(world.store, &world.project.repo),
+                        directing::count_drafting(&one.drafts.borrow()),
                     ),
                 );
             }
@@ -1037,7 +1042,7 @@ struct Pass<'a, 'w> {
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
     claimed_on: Option<HostKind>,
-    drafts: Vec<StoredDirector>,
+    drafts: RefCell<Vec<StoredDirector>>,
 }
 
 const NOTE_CHARS: usize = 200;
@@ -1310,7 +1315,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
-            directing::count_drafting(&self.drafts),
+            directing::count_drafting(&self.drafts.borrow()),
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1401,7 +1406,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
-            directing::count_drafting(&self.drafts),
+            directing::count_drafting(&self.drafts.borrow()),
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1540,7 +1545,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::count_drafting(&self.drafts),
+                directing::count_drafting(&self.drafts.borrow()),
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
@@ -2702,7 +2707,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         let drafter = Drafter {
             project: world.project,
             guard: world.guard,
-            store: world.store,
             me: world.me,
             tracker: world.tracker,
             worker: world.worker,
@@ -2714,6 +2718,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             unseen: &self.memo.unseen,
             resent: &self.memo.resent,
             director: self.ledger.director_records(),
+            drafts: &self.drafts,
+            retired: &self.memo.retired,
+            touched: Default::default(),
         };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
@@ -2726,10 +2733,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .map(|(done, _)| *done)
                 .collect();
             let directing = director.as_ref().filter(|_| kind == HeldUpKind::NeedsInfo);
-            let mut left_waiting = directing.map(Director::waiting).unwrap_or_default();
+            let mut left_waiting = directing
+                .map(|director| director.waiting(&self.drafts.borrow()))
+                .unwrap_or_default();
             let mut drafting_now = Vec::new();
             if kind == HeldUpKind::NeedsInfo {
-                drafting_now = drafter.drafting(&self.drafts);
+                drafting_now = drafter.drafting();
                 left_waiting.extend(drafting_now.iter().cloned());
             }
             if of_kind.is_empty() && left_waiting.is_empty() {
@@ -2831,13 +2840,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .sweep(&drafting_now, &labelled, &newest)
                 .map_err(|_| Ended::Lost)?;
         }
-        let mut records = drafter.records();
-        let ended = drafter
-            .unvisited(&records, &visited)
-            .map_err(|_| Ended::Lost)?;
-        drafter.cleanup(&records).map_err(|_| Ended::Lost)?;
-        records.retain(|held| !ended.contains(&held.record.run));
-        self.drafts = records;
+        drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
+        drafter.cleanup().map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
