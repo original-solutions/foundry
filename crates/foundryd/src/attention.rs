@@ -7437,6 +7437,8 @@ mod tests {
             assert_eq!(items[0].title.as_deref(), Some(title));
             assert_eq!(items[0].detail.as_deref(), Some(detail));
             assert_eq!(items[0].what, format!("{title}: {detail}"));
+            assert_eq!(items[0].machine, world.peer);
+            assert_eq!(items[0].project, Some(project));
         }
 
         #[test]
