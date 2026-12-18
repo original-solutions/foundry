@@ -5842,6 +5842,22 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn the_director_fields_are_the_fields_of_the_struct_the_web_is_told_about() {
+            let decl = <DirectorSettings as ts_rs::TS>::decl(&ts_rs::Config::new());
+            let body = decl
+                .split_once('{')
+                .and_then(|(_, rest)| rest.rsplit_once('}'))
+                .map(|(body, _)| body)
+                .unwrap();
+            let declared: Vec<&str> = body
+                .split(',')
+                .filter_map(|field| field.split_once(':'))
+                .map(|(name, _)| name.trim())
+                .collect();
+            assert_eq!(declared, DirectorSettings::FIELDS, "{decl}");
+        }
+
+        #[test]
         fn the_director_fields_are_the_keys_every_value_is_written_with() {
             for settings in [DirectorSettings::default(), director_on()] {
                 let json = serde_json::to_value(&settings).unwrap();

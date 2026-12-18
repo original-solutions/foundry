@@ -78,7 +78,7 @@ describe("director", () => {
       fireEvent.click(pause());
       expect(pause().checked).toBe(true);
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, loaded: { ...defaults, answers_per_issue: 2 } } });
       expect(bar()).toBeNull();
       await waitFor(() => expect(pause().checked).toBe(true));
     });
@@ -89,7 +89,7 @@ describe("director", () => {
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
       fireEvent.click(pause());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(pause().checked).toBe(false));
       expect(answers().value).toBe("2");
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
@@ -114,7 +114,7 @@ describe("director", () => {
   });
 
   describe("the save bar", () => {
-    it("holds a stepper edit until saved, then posts the four values whole", async () => {
+    it("holds a stepper edit until saved, then posts the four values with the ones it loaded", async () => {
       const calls = await show(undefined, json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
       fireEvent.click(screen.getByRole("button", { name: "Raise Answers per issue" }));
@@ -125,7 +125,7 @@ describe("director", () => {
 
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false, loaded: defaults } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(answers().value).toBe("3");
     });
@@ -182,7 +182,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, paused: true } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(true);
       expect(answers().value).toBe("2");
@@ -201,7 +201,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, loaded: { ...defaults, answers_per_issue: 3 } });
       await waitFor(() => expect(pause().checked).toBe(true));
       expect(answers().value).toBe("3");
     });
@@ -214,7 +214,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await first.answer(json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, loaded: defaults });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(false);
     });
@@ -227,7 +227,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       const said = await screen.findAllByText("answers_per_issue takes a whole number from 1 to 5, not 2.5");
       expect(said.some((el) => row(answers()).contains(el))).toBe(true);
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false, loaded: defaults });
       expect(bar()).not.toBeNull();
     });
 

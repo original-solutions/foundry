@@ -315,6 +315,155 @@ mod tests {
             assert_eq!(serde_json::to_value(&after.director).unwrap(), body);
         }
 
+        fn loaded(body: Value, loaded: Value) -> Value {
+            let mut body = body;
+            body["loaded"] = loaded;
+            body
+        }
+
+        #[tokio::test]
+        async fn a_page_behind_the_fleet_lands_only_what_it_changed_from_the_values_it_loaded() {
+            let served = Served::new().await;
+            served.hold(DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(1).unwrap(),
+                true,
+            ));
+            let page = whole("paused", Value::Bool(false));
+
+            let body = loaded(whole("answers_per_issue", Value::from(2)), page.clone());
+            let (status, answer) = served.post(&body).await;
+
+            assert_eq!(status, 200, "{answer}");
+            let wanted = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(2).unwrap(),
+                true,
+            );
+            assert_eq!(served.settings().director, wanted);
+            assert_eq!(answer["settings"], serde_json::to_value(&wanted).unwrap());
+
+            let lift = loaded(whole("answers_per_issue", Value::from(2)), {
+                let mut was = page.clone();
+                was["answers_per_issue"] = Value::from(2);
+                was["paused"] = Value::Bool(true);
+                was
+            });
+            assert_eq!(served.post(&lift).await.0, 200);
+            assert!(!served.settings().director.paused);
+        }
+
+        #[tokio::test]
+        async fn a_press_the_copy_here_already_holds_still_lands_when_the_page_changed_it() {
+            let served = Served::new().await;
+            let paused = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(1).unwrap(),
+                true,
+            );
+            served.hold(paused.clone());
+            let before = served.settings();
+
+            let body = loaded(
+                whole("paused", Value::Bool(true)),
+                whole("paused", Value::Bool(false)),
+            );
+            let (status, answer) = served.post(&body).await;
+
+            assert_eq!(status, 200, "{answer}");
+            let after = served.settings();
+            assert!(
+                after.seq > before.seq,
+                "{body} was not sent to the coordinator"
+            );
+            assert_eq!(after.director, paused);
+        }
+
+        #[tokio::test]
+        async fn a_save_that_changes_nothing_from_the_values_it_loaded_sends_no_edit() {
+            let served = Served::new().await;
+            let held = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::new(3).unwrap(),
+                false,
+            );
+            served.hold(held.clone());
+            let before = served.settings();
+            let page = whole("paused", Value::Bool(false));
+
+            let (status, answer) = served.post(&loaded(page.clone(), page)).await;
+
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().seq, before.seq);
+            assert_eq!(answer["settings"], serde_json::to_value(&held).unwrap());
+        }
+
+        #[tokio::test]
+        async fn what_the_page_loaded_is_what_a_value_is_checked_against() {
+            let served = Served::new().await;
+            served.hold(
+                serde_json::from_value(serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 1,
+                    "paused": false,
+                    "budget": 5,
+                }))
+                .unwrap(),
+            );
+            let page = serde_json::json!({
+                "needs_info": "off",
+                "stuck_retry": "off",
+                "answers_per_issue": 9,
+                "paused": false,
+                "budget": 4,
+            });
+            let mut pause = page.clone();
+            pause["paused"] = Value::Bool(true);
+
+            let (status, answer) = served.post(&loaded(pause, page.clone())).await;
+
+            assert_eq!(status, 200, "{answer}");
+            let held = serde_json::to_value(&served.settings().director).unwrap();
+            assert_eq!(
+                held,
+                serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 1,
+                    "paused": true,
+                    "budget": 5,
+                })
+            );
+
+            let mut changed = page.clone();
+            changed["budget"] = Value::from(6);
+            let (error, _) = served.refused(loaded(changed, page.clone())).await;
+            assert!(
+                error.starts_with("budget is not a Director setting"),
+                "{error}"
+            );
+            let mut changed = page.clone();
+            changed["answers_per_issue"] = Value::from(8);
+            let (_, field) = served.refused(loaded(changed, page)).await;
+            assert_eq!(field, "answers_per_issue");
+        }
+
+        #[tokio::test]
+        async fn loaded_that_is_not_the_values_the_page_loaded_is_422() {
+            let served = Served::new().await;
+            for wrong in [Value::from(1), Value::from("off"), Value::Array(Vec::new())] {
+                let (error, _) = served
+                    .refused(loaded(whole("paused", Value::Bool(true)), wrong))
+                    .await;
+                assert!(error.starts_with("loaded takes"), "{error}");
+            }
+        }
+
         #[tokio::test]
         async fn a_save_back_to_the_defaults_reads_as_never_saved() {
             let served = Served::new().await;
