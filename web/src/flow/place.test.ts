@@ -300,17 +300,27 @@ describe("joins", () => {
     expect(card(board, RUN).column).toBe("need");
   });
 
-  it("joins an item through its issue url to the run card for that issue", () => {
-    const board = build({
-      statuses: statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck" })] })),
-      attention: [item("a1", { kind: "run_stuck", issue_url: ISSUE })],
-    });
-    expect(card(board, RUN).items.map((i) => i.id)).toEqual(["a1"]);
-    expect(all(board)).toHaveLength(1);
+  it("joins a run item to the card of the run its id names", () => {
+    const ids: [string, string][] = [
+      [`run_stuck:${RUN}`, "run_stuck"],
+      [`run_needs_info:${RUN}`, "run_needs_info"],
+      [`gate_infra:${RUN}`, "gate_infra"],
+      [`run_stuck:${RUN}:unreadable`, "run_stuck"],
+    ];
+    for (const [id, kind] of ids) {
+      for (const issue_url of [null, ISSUE, "https://github.com/o/r/issues/99"]) {
+        const board = build({
+          statuses: statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck" })] })),
+          attention: [item(id, { kind, issue_url })],
+        });
+        expect(card(board, RUN).items.map((i) => i.id)).toEqual([id]);
+        expect(all(board)).toHaveLength(1);
+      }
+    }
   });
 
-  it("prefers the terminal join over the issue url", () => {
-    const board = build({ records: manualWith("working"), statuses: runs(liveRun({ run: RUN })), attention: [item("a1", { terminal: "t-w1", issue_url: ISSUE })] });
+  it("prefers the terminal join over the run the id names", () => {
+    const board = build({ records: manualWith("working"), statuses: runs(liveRun({ run: RUN })), attention: [item(`run_stuck:${RUN}`, { kind: "run_stuck", terminal: "t-w1", issue_url: ISSUE })] });
     expect(card(board, "w1").items).toHaveLength(1);
     expect(card(board, RUN).items).toHaveLength(0);
   });
@@ -345,6 +355,41 @@ describe("joins", () => {
       attention: [item("setup_failed:vs:1", { kind: "setup_failed" })],
     });
     expect(card(board, "vw1").items).toHaveLength(1);
+  });
+
+  describe("a run item of another attempt of the same issue", () => {
+    const LATER = "o__r__12__2";
+
+    it("makes its own alert card and leaves the healthy run in Building", () => {
+      const id = "run_stuck:o__r__12__1:unreadable";
+      const board = build({ statuses: runs(liveRun({ run: LATER })), attention: [item(id, { kind: "run_stuck", issue_url: ISSUE })] });
+      const alert = card(board, id);
+      expect(alert.kind).toBe("alert");
+      expect(alert.column).toBe("need");
+      expect(alert.items.map((i) => i.id)).toEqual([id]);
+      expect(card(board, LATER).items).toEqual([]);
+      expect(card(board, LATER).column).toBe("building");
+    });
+
+    it("makes alert cards of its run_needs_info and gate_infra items", () => {
+      const ids: [string, string][] = [
+        ["run_needs_info:o__r__12__1", "run_needs_info"],
+        ["gate_infra:o__r__12__1", "gate_infra"],
+      ];
+      const board = build({ statuses: runs(liveRun({ run: LATER })), attention: ids.map(([id, kind]) => item(id, { kind, issue_url: ISSUE })) });
+      for (const [id] of ids) {
+        expect(card(board, id).kind).toBe("alert");
+        expect(card(board, id).column).toBe("need");
+      }
+      expect(card(board, LATER).items).toEqual([]);
+      expect(card(board, LATER).column).toBe("building");
+    });
+  });
+
+  it("joins no item of another kind through its issue url", () => {
+    const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item("foreign_claim:p1", { kind: "foreign_claim", project: "p1", issue_url: ISSUE })] });
+    expect(card(board, "foreign_claim:p1").kind).toBe("alert");
+    expect(card(board, RUN).items).toEqual([]);
   });
 
   it("makes an alert card of an item that joins nothing", () => {
