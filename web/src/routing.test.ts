@@ -44,6 +44,21 @@ describe("rootSearch", () => {
   it("leaves an absent key undefined", () => {
     expect(rootSearch({ lens: "shipping" }).share).toBeUndefined();
   });
+
+  describe("blocked", () => {
+    it("keeps blocked as the number 1 when given 1 or \"1\"", () => {
+      expect(rootSearch({ blocked: 1 }).blocked).toBe(1);
+      expect(rootSearch({ blocked: "1" }).blocked).toBe(1);
+    });
+
+    it("leaves blocked undefined when absent", () => {
+      expect(rootSearch({ share: "abc" }).blocked).toBeUndefined();
+    });
+
+    it("leaves blocked undefined for any other value", () => {
+      for (const raw of [0, 2, "0", "true", true, ""]) expect(rootSearch({ blocked: raw }).blocked).toBeUndefined();
+    });
+  });
 });
 
 describe("the root route's search", () => {
@@ -59,6 +74,28 @@ describe("the root route's search", () => {
     }
     await renderApp(createElement(Searched), "/?machine=123&share=42");
     expect(JSON.parse(screen.getByRole("status").textContent ?? "")).toMatchObject({ share: "42" });
+  });
+
+  describe("blocked in the URL", () => {
+    it("writes blocked as 1 in the app's router", async () => {
+      const app = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+      await app.load();
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }) });
+      expect(app.state.location.href).toBe("/?blocked=1");
+      expect(app.state.matches[0].search).toMatchObject({ blocked: 1 });
+    });
+
+    it("writes blocked as 1 in renderApp's router", async () => {
+      const { router: app } = await renderApp(createElement("p"), "/?share=x");
+      await app.navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }) });
+      expect(app.state.location.href).toBe("/?share=x&blocked=1");
+    });
+
+    it("keeps a loaded /?blocked=1 as it is", async () => {
+      const { router: app } = await renderApp(createElement("p"), "/?blocked=1");
+      expect(app.state.location.href).toBe("/?blocked=1");
+      expect(app.state.location.search).toMatchObject({ blocked: 1 });
+    });
   });
 });
 

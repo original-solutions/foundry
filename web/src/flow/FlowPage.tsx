@@ -1,5 +1,5 @@
 import "./flow.css";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
@@ -23,6 +23,12 @@ import { SlotsStrip } from "./SlotsStrip";
 import { useFlowAttention } from "./attention";
 import { useBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
+
+declare module "@tanstack/history" {
+  interface HistoryState {
+    blockedPushed?: true;
+  }
+}
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
   need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
@@ -159,13 +165,13 @@ export function FlowPage({
   const now = useNow(30_000);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
+  const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
   const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
-  const [blockedOpen, setBlockedOpen] = useState(false);
   const phone = !useMediaQuery(MD, true);
-  if (blockedOpen && (!phone || !board.columns.next.some((c) => c.blocked))) setBlockedOpen(false);
+  const anyBlocked = board.columns.next.some((c) => c.blocked);
   const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !c.blocked) : board.columns[id]);
   const cut = (id: Column) => {
     const cards = drawn(id);
@@ -174,7 +180,10 @@ export function FlowPage({
   };
   const order = launchpad ? [] : COLUMNS.flatMap(cut);
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
+  const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });
   const [took, setTook] = useState<string>();
+  const [tookBlocked, setTookBlocked] = useState<boolean>();
+  const [wasOpen, setWasOpen] = useState(() => blockedParam !== undefined && phone && anyBlocked);
   if (asked !== took && !remembering) {
     setTook(asked);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
@@ -182,17 +191,45 @@ export function FlowPage({
     if (card && phone && card.column === "next" && card.blocked) {
       setChosen(undefined);
       setPeekOpen(false);
-      setBlockedOpen(true);
+      setTookBlocked(true);
+      setWasOpen(true);
     } else if (card) {
-      setBlockedOpen(false);
+      setTookBlocked(false);
+      setWasOpen(false);
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
+    } else {
+      setTookBlocked(undefined);
     }
   }
+  const settling = asked !== undefined && asked === took && tookBlocked !== undefined;
+  const blockedOpen = (settling ? tookBlocked : blockedParam !== undefined) && phone && anyBlocked;
+  const [backs, setBacks] = useState(0);
+  if (wasOpen !== blockedOpen) {
+    setWasOpen(blockedOpen);
+    if (wasOpen) setBacks((n) => n + 1);
+  }
   useEffect(() => {
-    if (asked !== undefined && asked === took) void navigate({ to: ".", search: (s) => ({ ...s, card: undefined }), replace: true });
-  }, [asked, took, navigate]);
+    if (asked === undefined || asked !== took) return;
+    void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
+  }, [asked, took, tookBlocked, navigate]);
+  const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
+  const keepsBlocked = phone && (anyBlocked || !statusesIn);
+  useEffect(() => {
+    if (blockedParam !== undefined && !keepsBlocked && !settling && !remembering) void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
+  }, [blockedParam, keepsBlocked, settling, remembering, navigate]);
+  const closing = useRef(false);
+  useEffect(() => {
+    if (blockedParam === undefined) closing.current = false;
+  }, [blockedParam]);
+  const openBlocked = () => void navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }), state: { blockedPushed: true } });
+  const closeBlocked = () => {
+    if (closing.current) return;
+    closing.current = true;
+    if (router.history.location.state.blockedPushed === true) router.history.back();
+    else void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
+  };
   const selected = chosen === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === chosen);
   if (chosen !== undefined && selected === undefined) {
     setChosen(undefined);
@@ -309,7 +346,8 @@ export function FlowPage({
             board={board}
             phone={phone}
             blockedOpen={blockedOpen}
-            onBlocked={setBlockedOpen}
+            backs={backs}
+            onBlocked={(open) => (open ? openBlocked() : closeBlocked())}
             slots={<SlotsStrip factory={factory} machines={machines} held={held} settings={settings} max={overview.data?.settings.max_runs} paused={overview.data?.settings.paused ?? false} pool={poolMode(overview.data, settings)} />}
             filter={!launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />}
             launchpad={
