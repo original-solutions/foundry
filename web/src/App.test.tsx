@@ -1330,7 +1330,7 @@ describe("App", () => {
       expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
       expect(within(nav).getByRole("link", { name: /^Projects/ }).textContent).toContain("1 project · factory on 0");
-      expect(within(nav).getByRole("link", { name: /^Appearance/ }).textContent).toContain("dark");
+      expect(within(nav).getByRole("link", { name: /^Appearance/ }).textContent).toContain("system");
       expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).toContain("cards · catch-up");
       expect(within(nav).getByRole("link", { name: /^Machines/ }).textContent).toContain("1 machine");
 

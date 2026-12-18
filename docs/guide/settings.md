@@ -276,7 +276,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ## Appearance
 
-Under **Theme**, pick **Dark** or **Light**. Each is a small picture of Foundry in that theme's colours, and the theme you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other.
+Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the cards says which way the device is now. Each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
 
 ## Keyboard
 
