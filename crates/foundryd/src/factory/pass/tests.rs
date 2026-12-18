@@ -10491,6 +10491,155 @@ mod director {
         rig.pass();
         assert_eq!(draft_of(&rig, &run), None);
     }
+
+    const NEWER: &str = "A newer run of the issue started before a draft was made.";
+
+    #[test]
+    fn a_waiting_record_dies_once_a_newer_run_of_its_issue_stops() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let older = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &older), Some(("waiting", None)));
+        let newer = stopped(&rig, 5, 2, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &older), Some(("dead", Some(NEWER.into()))));
+        assert_eq!(state_of(&rig, &newer), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_waiting_record_left_while_the_mode_was_off_dies_once_a_newer_run_stops() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let older = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        rig.shared.director.needs_info = NeedsInfoMode::Off;
+        let newer = stopped(&rig, 5, 2, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &older), Some(("waiting", None)));
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &older), Some(("dead", Some(NEWER.into()))));
+        assert_eq!(state_of(&rig, &newer), Some(("waiting", None)));
+    }
+
+    #[test]
+    fn a_waiting_record_dies_once_a_newer_run_of_its_issue_is_building() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let older = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        let newer = rig.run_in(5, 2, State::Building);
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &older), Some(("dead", Some(NEWER.into()))));
+        assert_eq!(record(&rig, &newer), None);
+    }
+
+    #[test]
+    fn a_secret_in_a_waiting_reason_is_hidden_before_the_record_is_written() {
+        let mut rig = Rig::new();
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        rig.tracker = Hiding::new(
+            rig.hub.clone(),
+            Arc::new(|text: &str| text.replace("s3cret", "***")),
+        )
+        .with_director_poster(Arc::new(|| {
+            Err(NoPoster::Never("token s3cret refused".into()))
+        }));
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("waiting", Some("token *** refused".into())))
+        );
+        assert_eq!(
+            draft_of(&rig, &run).and_then(|draft| draft.reason),
+            Some("token *** refused".into())
+        );
+    }
+
+    #[test]
+    fn the_poster_is_asked_once_a_pass_however_many_stops_wait() {
+        let mut rig = Rig::new();
+        rig.shared.director.needs_info = NeedsInfoMode::Draft;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_director_poster(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(NoPoster::Never("the App is not installed on the repo".into()))
+            }));
+        rig.hub.issue(5, &["factory:needs-info"]);
+        rig.hub.issue(6, &["factory:needs-info"]);
+        let five = stopped(&rig, 5, 1, Stop::default());
+        let six = stopped(&rig, 6, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        for run in [&five, &six] {
+            assert_eq!(
+                state_of(&rig, run),
+                Some((
+                    "waiting",
+                    Some("the App is not installed on the repo".into())
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_stop_is_left_for_a_person_once_the_director_has_answered_enough() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        let run = stopped(&rig, 5, 2, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(state_of(&rig, &run), Some(("waiting", None)));
+        let earlier = RunId::new(REPO, 5, 1).unwrap();
+        put(
+            &rig,
+            builder_machine(),
+            DirectorRecord {
+                comment: Some(COMMENT.into()),
+                ..held(&earlier, 1, DirectorState::Posted)
+            },
+        );
+        directed(&mut rig, DIRECTOR);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(ANSWERED.into())))
+        );
+    }
+
+    #[test]
+    fn a_stop_whose_issue_is_not_in_a_cut_snapshot_is_recorded_from_the_issue_itself() {
+        let mut rig = Rig::new();
+        drafting(&mut rig);
+        rig.hub.issue(5, &["factory:needs-info"]);
+        directed(&mut rig, DIRECTOR);
+        let mut snapshot = (**rig.memo.snapshot.as_ref().expect("a snapshot")).clone();
+        snapshot.issues.retain(|issue| issue.number != 5);
+        snapshot.cut = true;
+        rig.memo.snapshot = Some(Arc::new(snapshot));
+        let run = stopped(&rig, 5, 1, Stop::default());
+        directed(&mut rig, DIRECTOR);
+        assert!(
+            rig.memo
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.issue(5).is_none())
+        );
+        assert_eq!(
+            record(&rig, &run),
+            Some(DirectorRecord {
+                generation: 1,
+                ..held(&run, 1, DirectorState::Waiting)
+            })
+        );
+    }
 }
 
 mod the_held_up_runs_of_the_status {

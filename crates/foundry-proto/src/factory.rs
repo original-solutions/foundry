@@ -3639,6 +3639,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_held_ups_draft_of_a_later_kind_or_citation_still_reads() {
+        let later: HeldUp = serde_json::from_value(held_json(serde_json::json!({
+            "draft": {
+                "kind": "some_later_kind",
+                "state": "drafted",
+                "answer": {
+                    "text": "This one.",
+                    "citations": [{"kind": "web", "url": "https://example.com"}, {"kind": "issue"}]
+                }
+            }
+        })))
+        .unwrap();
+        let draft = later.draft.expect("the draft reads");
+        assert_eq!(draft.kind, HeldDraftKind::Unknown);
+        assert_eq!(
+            draft.answer.map(|answer| answer.citations),
+            Some(vec![HeldCitation::Unknown, HeldCitation::Issue])
+        );
+    }
+
+    #[test]
     fn a_held_ups_session_is_written_as_a_list_of_at_most_one() {
         let id = SessionId::random();
         let none = serde_json::to_value(held_up(None, None)).unwrap();
