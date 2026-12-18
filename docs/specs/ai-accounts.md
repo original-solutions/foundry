@@ -108,7 +108,7 @@ Settings › AI accounts lists providers. Claude's section has "Add Claude accou
 
 When the terminal exits, the machine runs the start's login check (`claude auth status --json`, the five-case reading in [optional-gateway.md](optional-gateway.md), G5) under that directory. Only a logged-in answer writes an `AccountRecord`, and only after A15 and A16 are applied. Any other answer writes nothing. A directory that never produced a record is swept at the next daemon start. A directory a record names, including a removed one, is never swept.
 
-The terminal's output is not kept for replay, since the sign-in prints a one-time code and URL.
+The terminal's output is not kept for replay, since the sign-in prints a one-time code and URL. When the terminal exits, the dialog reads `Checking the sign-in on <machine>.` and cannot be closed until the check answers, unless 3 minutes pass with no answer, when its close button returns. The terminal in the dialog shows no `Ended` footer and no `Clear`.
 
 "Sign in on another machine" on an identity's row does the same on the machine the person picks. When it finishes on a different identity than the row's, A16 applies to that machine, and the new sign-in is listed under the identity it actually is.
 
