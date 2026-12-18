@@ -1176,7 +1176,7 @@ pub enum StoreError {
     /// The value holds a control character.
     #[error("the value holds a control character")]
     Control,
-    #[error("a gateway-url value is an http or https URL on one line")]
+    #[error("the gateway URL must be an http or https URL with a host, on one line")]
     NotUrl,
     #[error("only {GATEWAY_URL} can be cleared")]
     NotClearable,

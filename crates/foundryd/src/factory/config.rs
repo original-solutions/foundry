@@ -375,7 +375,7 @@ pub fn arbiter_refusal(
             .iter()
             .find(|login| login.eq_ignore_ascii_case(arbiter))?;
         format!(
-            "is true, but the arbiter login in Settings → Projects is `{login}`, a login of the project's factory, whose settles review-gate ignores"
+            "is true, but the arbiter login in Settings → Projects, {login}, is one of the project's factory logins, and review-gate ignores a settle by the factory's own logins"
         )
     };
     Some(ConfigError {
