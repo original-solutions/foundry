@@ -5910,6 +5910,30 @@ mod view_tests {
             .await;
             unchanged(alone, Some(stored)).await;
         }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_turn_on_taking_the_coordinators_default_equal_to_the_held_director_is_refused()
+         {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+            let (coordinator, other) = (&fleet[0], &fleet[1]);
+            instructors(coordinator, &["tomkaczocha"]);
+            instructors(other, &["tomkaczocha"]);
+            coordinator
+                .secrets
+                .set(GITHUB_DEFAULT, "coord-bot")
+                .unwrap();
+            saved(
+                other,
+                json!({ "on": false, "paused": false, "director": "coord-bot" }),
+            )
+            .await;
+            let stored = with_director("coord-bot");
+            holding(coordinator, stored.clone()).await;
+            holding(other, stored.clone()).await;
+            refused(other, json!({ "on": true, "paused": false }), "director").await;
+            unchanged(coordinator, Some(stored.clone())).await;
+            unchanged(other, Some(stored)).await;
+        }
     }
 
     // ----- POST /api/factory/settings -----
