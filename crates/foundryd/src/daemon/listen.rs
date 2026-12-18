@@ -611,6 +611,13 @@ mod tests {
                 && line.contains("no interface")),
             "{text}"
         );
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("no address is listened on"),
+            "{warnings:?}"
+        );
+        assert!(!warnings[0].contains("stay"), "{warnings:?}");
         assert!(stopped(tailscale).await);
     }
 
