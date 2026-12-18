@@ -723,6 +723,7 @@ pub fn apply_actions(
                                 recorded_text: None,
                                 branch: stop.branch.clone(),
                                 commits_ahead: stop.commits_ahead,
+                                api_error: stop.api_error.clone(),
                             },
                         };
                         let json = serde_json::to_string(&decision)
@@ -1296,6 +1297,8 @@ pub struct Stop {
     pub recorded_text: Option<String>,
     pub branch: Option<String>,
     pub commits_ahead: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_error: Option<String>,
 }
 
 impl Stop {

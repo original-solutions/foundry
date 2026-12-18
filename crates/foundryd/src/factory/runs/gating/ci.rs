@@ -8,7 +8,9 @@ use super::{
     end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest, TrackerError};
+use crate::factory::github::{
+    CheckState, CheckStatus, Mergeable, PullRequest, Tracker, TrackerError,
+};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -543,12 +545,13 @@ impl Gate<'_, '_> {
         sha: &str,
         names: &[String],
     ) -> Result<Vec<CheckStatus>, RunError> {
-        let (tracker, repo) = (self.ctx.tracker()?, self.ctx.repo());
-        Ok(if ci {
-            tracker.actions_checks(repo, sha, names)?
-        } else {
-            tracker.checks(repo, sha, names)?
-        })
+        Ok(read_required_checks(
+            self.ctx.tracker()?,
+            self.ctx.repo(),
+            sha,
+            names,
+            ci,
+        )?)
     }
 
     pub(super) fn wait_local(
@@ -1015,6 +1018,20 @@ impl Gate<'_, '_> {
             return Ok(Some(GateStep::NotReady));
         }
         Ok(None)
+    }
+}
+
+pub fn read_required_checks(
+    tracker: &(impl Tracker + ?Sized),
+    repo: &str,
+    sha: &str,
+    names: &[String],
+    gate_in_ci: bool,
+) -> Result<Vec<CheckStatus>, TrackerError> {
+    if gate_in_ci {
+        tracker.actions_checks(repo, sha, names)
+    } else {
+        tracker.checks(repo, sha, names)
     }
 }
 

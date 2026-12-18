@@ -776,10 +776,11 @@ impl Step<'_, '_> {
         if text.api_error.as_deref() == Some(SERVER_ERROR) {
             return self.retry_server_error(at, turn, streak, &message);
         }
-        if text.api_error.is_some() {
+        if let Some(kind) = text.api_error {
             let stop = Stop {
                 reason: messages::output_reason(messages::MODEL_REQUEST_FAILED, &message),
                 session_text: prepared(&message),
+                api_error: Some(kind),
                 ..Stop::default()
             };
             return self.stuck(at, StuckCode::SessionApiError, stop);
@@ -939,6 +940,7 @@ impl Step<'_, '_> {
                     message,
                 ),
                 session_text: prepared(message),
+                api_error: Some(SERVER_ERROR.into()),
                 ..Stop::default()
             };
             return self.stuck(at, StuckCode::SessionApiError, stop);
@@ -993,12 +995,14 @@ impl Step<'_, '_> {
             Err(RunError::Send(
                 refused @ (SendRefused::BodyWithoutPath | SendRefused::SecretsUnreadable),
             )) => {
-                let message = read_turn(self.ctx, self.session, retry.turn)?.message;
+                let text = read_turn(self.ctx, self.session, retry.turn)?;
+                let message = text.message;
                 let reason = messages::output_reason(messages::MODEL_REQUEST_FAILED, &message);
                 let stop = Stop {
                     detail: Some(format!("{reason}; Foundry refused the retry: {refused}")),
                     reason,
                     session_text: prepared(&message),
+                    api_error: Some(text.api_error.unwrap_or_else(|| SERVER_ERROR.into())),
                     ..Stop::default()
                 };
                 self.stuck(at, StuckCode::SessionApiError, stop)
