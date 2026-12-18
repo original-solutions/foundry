@@ -587,7 +587,8 @@ impl DirectorPoster for FakeDirector {
                 created_at: stamp(id),
             });
         Ok(format!(
-            "https://github.com/{repo}/issues/{issue}#issuecomment-{id}"
+            "{}#issuecomment-{id}",
+            crate::factory::issue_url(repo, issue)
         ))
     }
 
