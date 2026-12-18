@@ -342,7 +342,35 @@ mod shared_host_and_result {
         }
     }
 
-    fn live(dir: &Path, kind: Arc<Opens>) -> (LiveHost<Opens>, WorkspaceId) {
+    #[derive(Default)]
+    struct Refuses;
+
+    impl Kind for Refuses {
+        type Files = ();
+
+        const RESULT_PATH: &'static str = RESULT;
+        const RESULT_WRITING: &'static str = WRITING;
+        const STOPPED: &'static str = STOPPED;
+        const STOPPED_NOT_ENDED: &'static str = "a stopped kind's session did not end";
+        const NOT_ENDED: &'static str = "a kind's session did not end";
+
+        async fn write_files(_: &Path, _: &()) -> Result<(), String> {
+            Err("the kind's files could not be written".into())
+        }
+
+        async fn start_session(
+            &self,
+            _: &Sessions,
+            _: WorkspaceId,
+            _: &Path,
+            _: ArbiterStart,
+            _: Message,
+        ) -> Result<SessionId, SessionError> {
+            Ok(SessionId::random())
+        }
+    }
+
+    fn live<K: Kind>(dir: &Path, kind: Arc<K>) -> (LiveHost<K>, WorkspaceId) {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             crate::store::Store::open(dir.join("foundry.db")).expect("a store opens"),
@@ -405,6 +433,19 @@ mod shared_host_and_result {
                 body: None,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn files_that_cannot_be_written_keep_the_worktree_they_were_written_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, id) = live(dir.path(), Arc::new(Refuses));
+        let worktree = host.workspaces.worktree(id).await.unwrap();
+
+        let prepared = host.prepare_files(id, ()).await;
+
+        let unprepared = prepared.expect_err("files that cannot be written leave it unprepared");
+        assert_eq!(unprepared.worktree, Some(worktree));
+        assert_eq!(unprepared.why, "the kind's files could not be written");
     }
 
     #[tokio::test]
