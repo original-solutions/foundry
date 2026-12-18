@@ -5,7 +5,7 @@ import type { Column, FlowCard } from "./flow/place";
 import { busy, urgency, type Glyph } from "./labels";
 import type { FoundIssue, FoundState, Project } from "./api";
 import type { Setting } from "./settingSpots";
-import { typed } from "./jumpMatch";
+import { hides, typed } from "./jumpMatch";
 import { agoText } from "./trail";
 
 export interface Command {
@@ -26,11 +26,11 @@ export interface Facet {
 }
 
 export type Destination =
-  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string; facets: Facet[] }
+  | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string; facets: Facet[] }
-  | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string; facets: Facet[] }
+  | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string }
-  | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[] }
+  | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "command"; key: string; command: Command; title: string; machine: string; words: string }
   | { kind: "setting"; key: string; setting: Setting; title: string; machine: string; words: string; loose?: boolean }
   | { kind: "card"; key: string; card: FlowCard; title: string; subtitle: string; machine: string; words: string; numbers: string[] }
@@ -216,6 +216,17 @@ export function boardCards(all: Destination[], { project, state }: Narrow = {}):
   return all.filter((d) => d.kind === "card" && kept(d, project, state));
 }
 
+type Sinkable = Extract<Destination, { kind: "terminal" | "shell" | "archive" }>;
+
+function sunk(rest: Destination[], words: string[]): Destination[] {
+  const hidden = (d: Destination): d is Sinkable => (d.kind === "terminal" || d.kind === "shell" || d.kind === "archive") && hides(d, words);
+  const plain: Destination[] = rest.filter((d) => !hidden(d));
+  const kinds = new Set<Destination["kind"]>(plain.map((d) => d.kind));
+  const seen = new Set(plain.flatMap((d) => (d.kind === "terminal" ? [d.group] : [])));
+  const sinks = (d: Destination): d is Sinkable => hidden(d) && kinds.has(d.kind) && !(d.kind === "terminal" && seen.has(d.group));
+  return [...rest.filter((d) => !sinks(d)), ...rest.filter(sinks).map((d) => ({ ...d, loose: true }))];
+}
+
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
   const words = typed(query);
   if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");
@@ -226,7 +237,7 @@ export function search(all: Destination[], query: string, { found = [], project,
   const named = (d: Destination) => words.every((word) => d.title.toLowerCase().includes(word));
   const settings = local.flatMap((d) => (d.kind === "setting" ? [d] : []));
   const loose = settings.filter((d) => !named(d)).map((d) => ({ ...d, loose: true }));
-  const ranked = (rest: Destination[]) => [...of("command"), ...settings.filter(named), ...rest, ...loose];
+  const ranked = (rest: Destination[]) => [...of("command"), ...settings.filter(named), ...sunk(rest, words), ...loose];
   const rest = local.filter((d) => d.kind !== "command" && d.kind !== "setting");
   if (words.some((word) => NUMBER.test(word))) return [...of("card"), ...github, ...ranked(rest.filter((d) => d.kind !== "card"))];
   return [...ranked(rest), ...github];

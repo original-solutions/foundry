@@ -122,3 +122,4 @@
 - [120. The palette shows one part at a time, and its issue filters belong to Issues](0120-the-palette-shows-one-part-at-a-time-and-scopes-issue-filters-to-issues.md)
 - [121. The palette opens on a short list](0121-the-palette-opens-on-a-short-list.md)
 - [122. The palette shows why a row matched](0122-the-palette-shows-why-a-row-matched.md)
+- [123. The palette lists what shows the typed words first](0123-the-palette-lists-what-shows-the-typed-words-first.md)

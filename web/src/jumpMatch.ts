@@ -51,6 +51,10 @@ export function because(d: Destination, words: string[]): Facet[] {
   return named;
 }
 
+export function hides(d: Destination, words: string[]): boolean {
+  return because(d, words).some((f) => f.name !== "machine");
+}
+
 const LEAD = 24;
 
 export function clip(value: string, words: string[]): string {

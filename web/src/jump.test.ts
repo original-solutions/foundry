@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fleet, withFactory } from "./fleet";
 import type { Column, FlowCard } from "./flow/place";
 import { destinations, foundRows, joined, newWorkspace, search, settingRows, under, type Command, type Destination } from "./jump";
-import { tally } from "./jumpBrief";
+import { section, tally } from "./jumpBrief";
 import { settingsToFind } from "./settingSpots";
 import type { AnyRecord, FoundIssue } from "./api";
 import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -114,6 +114,76 @@ describe("search", () => {
     const titles = (query: string) => search(destinations(machines()), query).map((d) => d.title);
     expect(titles("tidy readme / opus")).toEqual(["tidy readme / opus"]);
     expect(titles("readme/opus")).toEqual(["tidy readme / opus"]);
+  });
+
+  describe("rows found only by what they do not show", () => {
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "fix login"),
+      terminal(ME, "t1", "w1"),
+      session(ME, "s1", "w1", "t1", "waiting_for_you"),
+      terminal(ME, "t2", "w1", "running"),
+      workspace(ME, "w2", "demo notes"),
+      terminal(ME, "t3", "w2"),
+      session(ME, "s3", "w2", "t3", "idle"),
+      workspace(ME, "w3", "tidy readme"),
+      workspace(ME, "w4", "fix demo copy", { project: "p2" }),
+      terminal(ME, "t4", "w4"),
+      session(ME, "s4", "w4", "t4", "idle"),
+    ];
+    const listed = (query: string, more: AnyRecord[] = []) => {
+      const all = destinations(fleet([...records, ...more], settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }, { id: "p2", name: "site", repo: "/tmp/site.git" }] })));
+      return search(all, query).map((d) => [d.title, section(d)]);
+    };
+
+    it("come after every row that shows the typed words, under Other matches, though one of them needs you", () => {
+      expect(listed("demo")).toEqual([
+        ["demo notes / opus", "Idle"],
+        ["fix demo copy / opus", "Idle"],
+        ["New shell in demo notes", "New shell"],
+        ["New shell in fix demo copy", "New shell"],
+        ["Archive tidy readme…", "Archive"],
+        ["fix login / opus", "Other matches"],
+        ["fix login / shell", "Other matches"],
+        ["New shell in fix login", "Other matches"],
+        ["New shell in tidy readme", "Other matches"],
+      ]);
+    });
+
+    it("sink only below rows of their own kind, so a project's cards leave its sessions under their headings", () => {
+      const card: FlowCard = { key: "o__r__12__1", kind: "run", column: "building", project: "p1", title: "tidy the readme", issue: 12, workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false };
+      const headings: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+      const projects = [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }];
+      const all = destinations(fleet(records.slice(0, 5), settings()), [], { cards: [card], projects, headings });
+      expect(search(all, "demo").map((d) => [d.title, section(d)])).toEqual([
+        ["fix login / opus", "Needs you"],
+        ["fix login / shell", "Needs you"],
+        ["New shell in fix login", "New shell"],
+        ["#12 tidy the readme", "Issues and pull requests"],
+      ]);
+    });
+
+    it("keep their own headings when nothing found shows the words", () => {
+      expect(listed("readme demo")).toEqual([
+        ["New shell in tidy readme", "New shell"],
+        ["Archive tidy readme…", "Archive"],
+      ]);
+      expect(listed("demo needs")).toEqual([["fix login / opus", "Needs you"]]);
+    });
+
+    it("stay with a piece of work whose other terminal shows the words", () => {
+      const renamed = [workspace(ME, "w5", "write guide"), terminal(ME, "t5", "w5"), session(ME, "s5", "w5", "t5", "idle", { name: "demo pass" }), terminal(ME, "t6", "w5", "running")];
+      const found = listed("demo", renamed);
+      const at = found.findIndex(([title]) => title === "write guide / shell");
+      expect(found[at - 1][0]).toMatch(/^write guide \/ /);
+      expect(found[at][1]).toBe("Idle");
+    });
+
+    it("count a machine's name as shown, since the machine column shows it", () => {
+      const heads = listed("studio").map(([, head]) => head);
+      expect(heads).toContain("Needs you");
+      expect(heads).not.toContain("Other matches");
+    });
   });
 });
 

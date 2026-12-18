@@ -11,7 +11,7 @@ import { destinations, foundRows, leadOf, newWorkspace, numberQuery, search, set
 import { typed } from "./jumpMatch";
 import { actsName, hasActs, rowActs } from "./jumpActs";
 import { HashIcon, RowBody } from "./JumpRow";
-import { brief, section, tally } from "./jumpBrief";
+import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
 import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
 import { ClockIcon, Peek, resumeText, useWide } from "./Peek";
 import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
@@ -412,7 +412,7 @@ function Panel({
                     {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
                       <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
                         {section(d)}
-                        {(d.kind === "terminal" || d.kind === "settled") && <span className="font-flow-mono tabular-nums text-neutral-500">{heads.get(section(d) ?? "")}</span>}
+                        {(d.kind === "terminal" || d.kind === "settled" || section(d) === OTHER_MATCHES) && <span className="font-flow-mono tabular-nums text-neutral-500">{heads.get(section(d) ?? "")}</span>}
                       </li>
                     )}
                     <li
@@ -510,7 +510,7 @@ function Panel({
 }
 
 function headTone(d: Destination): string {
-  if (d.kind !== "terminal") return "text-neutral-500";
+  if (d.kind !== "terminal" || d.loose) return "text-neutral-500";
   if (d.standing === "need") return glyphText.waiting;
   if (d.standing === "busy") return glyphText.working;
   return "text-neutral-500";

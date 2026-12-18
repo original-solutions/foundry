@@ -208,6 +208,22 @@ describe("live terminals by what they need", () => {
     fireEvent.change(input, { target: { value: "one opus" } });
     expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle1"]);
   });
+
+  it("lists what shows the typed words first, and what only its project holds under Other matches with its count, in a quiet head", async () => {
+    daemon();
+    const named = fleet(
+      [sample(ME, 1), workspace(ME, "w1", "asking one"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting_for_you"), workspace(ME, "w2", "demo copy"), terminal(ME, "t2", "w2", "running"), session(ME, "s2", "w2", "t2", "idle")],
+      settings(),
+      {},
+      [ME],
+    );
+    const { dialog, input } = await show(undefined, named);
+    fireEvent.change(input, { target: { value: "demo" } });
+    expect(heads(dialog)).toEqual(["Idle1", "New shell", "Other matches2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.id)).toEqual(["jump-t2", "jump-new-shell:w2", "jump-t1", "jump-new-shell:w1", "jump-new-workspace"]);
+    const other = Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).at(-1)!;
+    expect(other.className).toContain("text-neutral-500");
+  });
 });
 
 describe("why a row is listed", () => {

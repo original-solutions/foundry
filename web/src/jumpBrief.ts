@@ -2,12 +2,15 @@ import { joined, standingHeading, type Destination } from "./jump";
 
 const AT_MOST = 3;
 
+export const OTHER_MATCHES = "Other matches";
+
 const ROOM: Record<string, number> = { [standingHeading.need]: Infinity, "New shell": 0 };
 
 export function section(d: Destination | undefined): string | undefined {
   if (!d) return undefined;
   if (d.kind === "more") return d.section;
   if (d.kind === "command") return d.command.group;
+  if ((d.kind === "terminal" || d.kind === "shell" || d.kind === "archive") && d.loose) return OTHER_MATCHES;
   if (d.kind === "terminal") return standingHeading[d.standing];
   if (d.kind === "settled") return "Ended sessions";
   if (d.kind === "shell") return "New shell";
