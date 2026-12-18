@@ -8992,6 +8992,60 @@ mod tests {
         }
 
         #[test]
+        fn a_director_a_newer_machine_numbered_that_reaches_a_lagging_machine_through_an_older_peer_is_not_replaced_by_its_staler_one()
+         {
+            let stale = directed();
+            let at_a = numbered(&stale, &edit_of(factory(&["builder"], "", "amy")), id(A));
+            let at_c = with_copy(&stale, BEFORE_DIRECTOR, as_older(&at_a));
+            assert_ne!(director_of(&at_c), "boss");
+            let c_takes_a = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_a.clone());
+            let a_takes_c = with_copy(&at_a, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_a, a_takes_c] {
+                assert_eq!(director_of(&out), "amy");
+            }
+        }
+
+        #[test]
+        fn the_lost_side_of_an_item_a_newer_machine_numbered_does_not_take_a_staler_held_director()
+        {
+            let held = directed();
+            let key = SettingKey::ProjectFactory(portal().id);
+            let lost_stamp = Stamp {
+                seq: held.seq + 1,
+                by: id(A),
+            };
+            let mut older = as_older(&held);
+            older.seq = held.seq + 2;
+            older.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.overwritten.insert(
+                key.clone(),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(paused(""))),
+                    lost: Some(SettingValue::ProjectFactory(off(""))),
+                    lost_stamp,
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            let item = &out.overwritten[&key];
+            let Some(SettingValue::ProjectFactory(kept)) = &item.kept else {
+                panic!("{item:?}");
+            };
+            let Some(SettingValue::ProjectFactory(lost)) = &item.lost else {
+                panic!("{item:?}");
+            };
+            assert_eq!(kept.director, "boss");
+            assert_eq!(lost.director, "");
+        }
+
+        #[test]
         fn only_an_edit_that_changes_the_held_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
          {
             let (_dir, coordinator) = alone();
