@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, vimsOffered, whereOf, withPaths } from "./launch";
+import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, ShellNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
 import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -132,6 +132,32 @@ describe("new work from a card's issue and pull request", () => {
     );
     await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("The workspace issue-9-2 was made, but its shell did not start: the machine is busy.");
     expect(calls).toEqual(["/api/workspaces", "/api/workspaces", "/api/workspaces/w2/shells"]);
+  });
+
+  it("starts the shell in the workspace find names, asking it with the project and the name, and makes none", async () => {
+    const calls = daemon();
+    const find = vi.fn(async () => "w4");
+    expect(await shellFrom({ project: "p1", name: "issue-9" }, find)).toEqual({ shell: "s1", warning: null });
+    expect(find).toHaveBeenCalledWith("p1", "issue-9");
+    expect(calls).toEqual([{ url: "/api/workspaces/w4/shells", body: undefined }]);
+  });
+
+  it("makes the workspace when find names none", async () => {
+    const calls = daemon(json(201, { id: "w1" }));
+    expect(await shellFrom({ project: "p1", name: "pr-7", pr: 7 }, async () => undefined)).toEqual({ shell: "s1", warning: null });
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w1/shells"]);
+  });
+
+  it("passes on the refusal of a shell in the workspace find names as it is, with nothing made", async () => {
+    stub(json(503, { error: "the machine is busy" }));
+    const failure = shellFrom({ project: "p1", name: "pr-7", pr: 7 }, async () => "w4");
+    await expect(failure).rejects.toMatchObject({ status: 503 });
+    await expect(failure).rejects.not.toBeInstanceOf(ShellNotStarted);
+  });
+
+  it("words a session that does not start with one period after the daemon's reason", async () => {
+    stub(json(201, { id: "w1" }), json(503, { error: "the machine is busy." }));
+    await expect(makeWorkspace(input, new QueryClient())).rejects.toThrow(/its session did not start: the machine is busy\.$/);
   });
 
   it("tries no other name for a pull request, and passes on any other refusal at once", async () => {
