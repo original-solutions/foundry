@@ -469,7 +469,7 @@ impl FactoryBody {
             Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
-            Self::Director(_) => crate::messages::DIRECTOR_RECORDS_SINCE,
+            Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }

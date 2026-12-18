@@ -786,7 +786,7 @@ impl Family {
             Family::Skill => crate::messages::SKILLS_SINCE,
             Family::Lesson => crate::messages::LESSONS_SINCE,
             Family::Account => crate::messages::ACCOUNTS_SINCE,
-            Family::Director => crate::messages::DIRECTOR_SINCE,
+            Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
         }
     }
 
