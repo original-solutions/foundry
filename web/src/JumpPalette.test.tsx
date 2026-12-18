@@ -63,6 +63,25 @@ async function show(current?: string, shown: MachineView[] = machines) {
 }
 
 describe("JumpPalette", () => {
+  it.each([
+    ["with a terminal open behind it", "t1", 1],
+    ["on the board, with no terminal behind it", undefined, 0],
+  ])("names ⇧↵ open beside at its foot only while a terminal is open behind it: %s", async (_, current, hints) => {
+    daemon();
+    await renderApp(
+      withFleet(
+        <TerminalActions current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={vi.fn()} onBeside={vi.fn()} current={current ? { terminal: current, title: "fix login / sonnet" } : undefined} />
+        </TerminalActions>,
+        { machines },
+      ),
+      current ? `/terminals/${current}` : "/",
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    expect(within(dialog).queryAllByText("⇧↵ open beside")).toHaveLength(hints);
+    expect(within(dialog).getByText(/^(⌘↵|Ctrl ↵) new task$/)).toBeDefined();
+  });
+
   it("acts on a pick from the palette: Tab lists what can be done with it, typing narrows the list and Enter does it", async () => {
     daemon();
     const { dialog, input, onChanges } = await show("t1");
