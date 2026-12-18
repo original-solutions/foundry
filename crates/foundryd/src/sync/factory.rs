@@ -1360,6 +1360,7 @@ mod tests {
                 host_session(3).body,
                 host_workspace(4).body,
                 super::accounts::account(5).body,
+                super::director::director(6).body,
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
@@ -1654,6 +1655,100 @@ mod tests {
                 peer,
                 ACCOUNTS_SINCE,
                 vec![owned_by(peer, account(3))],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![2, 3]);
+        }
+    }
+
+    mod director {
+        use foundry_proto::factory::{DirectorRecord, DirectorState, DirectorStop, RunId};
+        use foundry_proto::messages::DIRECTOR_SINCE;
+        use foundry_proto::settings::NeedsInfoMode;
+
+        use super::*;
+
+        pub(super) fn director(version: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner: MachineId::random(),
+                version,
+                body: FactoryBody::Director(DirectorRecord {
+                    run: RunId::new("acme/app", version, 1).unwrap(),
+                    generation: 1,
+                    stop: DirectorStop::NeedsInfo {
+                        mode: NeedsInfoMode::Draft,
+                    },
+                    title_digest: "a".repeat(64),
+                    body_digest: "b".repeat(64),
+                    approved_at: "2026-12-18T09:00:00Z".into(),
+                    approved_by: "tomkaczocha".into(),
+                    state: DirectorState::Waiting,
+                    reason: None,
+                    draft: None,
+                    comment: None,
+                    decision: None,
+                }),
+            }
+        }
+
+        fn owned_by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            FactoryRecord { owner, ..record }
+        }
+
+        fn held(peers: &Peers, peer: MachineId) -> Vec<u64> {
+            lock(&peers.inner.store)
+                .factory_since(peer, 0, BATCH)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records {
+                let record = owned_by(me, record);
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn a_link_below_director_since_is_sent_no_director_record_but_the_others_and_the_cursor_moves_past()
+         {
+            let (_data, peers) = mine(vec![event(1, 10), director(2), event(3, 10)]);
+            assert_eq!(sent_to(&peers, DIRECTOR_SINCE - 1).await, (vec![1, 3], 3));
+            assert_eq!(sent_to(&peers, DIRECTOR_SINCE).await, (vec![1, 2, 3], 3));
+        }
+
+        #[tokio::test]
+        async fn a_director_record_that_arrives_on_a_link_below_director_since_is_dropped() {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            take(
+                &peers.inner,
+                peer,
+                DIRECTOR_SINCE - 1,
+                vec![
+                    owned_by(peer, director(1)),
+                    FactoryRecord {
+                        owner: peer,
+                        ..event(2, 10)
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), vec![2]);
+            take(
+                &peers.inner,
+                peer,
+                DIRECTOR_SINCE,
+                vec![owned_by(peer, director(3))],
             )
             .await
             .unwrap();

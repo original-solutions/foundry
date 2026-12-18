@@ -2761,6 +2761,212 @@ mod accounts {
 }
 
 #[cfg(test)]
+mod director_records {
+    use foundry_proto::factory::{
+        DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, RunId,
+    };
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::NeedsInfoMode;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn run(repo: &str, issue: u64, attempt: u32) -> RunId {
+        RunId::new(repo, issue, attempt).unwrap()
+    }
+
+    fn record(run: RunId, generation: u64, state: DirectorState) -> DirectorRecord {
+        DirectorRecord {
+            run,
+            generation,
+            stop: DirectorStop::NeedsInfo {
+                mode: NeedsInfoMode::Draft,
+            },
+            title_digest: "a".repeat(64),
+            body_digest: "b".repeat(64),
+            approved_at: "2026-12-18T09:00:00Z".into(),
+            approved_by: "tomkaczocha".into(),
+            state,
+            reason: None,
+            draft: None,
+            comment: None,
+            decision: None,
+        }
+    }
+
+    fn put(store: &mut Store, owner: MachineId, version: u64, record: DirectorRecord) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::Director(record),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    fn held(stored: &[super::StoredDirector]) -> Vec<(String, u64, u64)> {
+        stored
+            .iter()
+            .map(|held| {
+                (
+                    held.record.run.to_string(),
+                    held.record.generation,
+                    held.version,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_runs_director_record_is_the_one_of_its_highest_generation_and_the_older_is_never_read() {
+        let (_dir, mut store) = open();
+        let first = MachineId::random();
+        let second = MachineId::random();
+        let stopped = run("acme/app", 7, 1);
+        put(
+            &mut store,
+            first,
+            9,
+            record(stopped.clone(), 1, DirectorState::Drafted),
+        );
+        put(
+            &mut store,
+            second,
+            2,
+            record(stopped.clone(), 2, DirectorState::Sending),
+        );
+        let read = store.director_record(&stopped).unwrap().unwrap();
+        assert_eq!(read.owner, second);
+        assert_eq!(read.version, 2);
+        assert_eq!(read.record.generation, 2);
+        assert_eq!(read.record.state, DirectorState::Sending);
+        let of_issue = store.director_records_of_issue("acme/app", 7).unwrap();
+        assert_eq!(held(&of_issue), vec![("acme__app__7__1".to_owned(), 2, 2)]);
+        let of_project = store.director_records("acme/app").unwrap();
+        assert_eq!(held(&of_project), held(&of_issue));
+        assert!(
+            store
+                .director_record(&run("acme/app", 7, 2))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_issues_records_are_listed_across_its_attempts_and_no_other_issues_or_repos() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        let mut version = 0;
+        for stopped in [
+            run("acme/app", 7, 1),
+            run("acme/app", 7, 2),
+            run("acme/app", 7, 3),
+            run("acme/app", 70, 1),
+            run("acme/app", 8, 1),
+            run("acme/app_", 7, 1),
+            run("acme/apps", 7, 1),
+            run("other/app", 7, 1),
+        ] {
+            version += 1;
+            put(
+                &mut store,
+                me,
+                version,
+                record(stopped, 1, DirectorState::Waiting),
+            );
+        }
+        assert_eq!(
+            held(&store.director_records_of_issue("acme/app", 7).unwrap()),
+            vec![
+                ("acme__app__7__1".to_owned(), 1, 1),
+                ("acme__app__7__2".to_owned(), 1, 2),
+                ("acme__app__7__3".to_owned(), 1, 3),
+            ]
+        );
+        assert_eq!(
+            held(&store.director_records("acme/app").unwrap()),
+            vec![
+                ("acme__app__7__1".to_owned(), 1, 1),
+                ("acme__app__7__2".to_owned(), 1, 2),
+                ("acme__app__7__3".to_owned(), 1, 3),
+                ("acme__app__70__1".to_owned(), 1, 4),
+                ("acme__app__8__1".to_owned(), 1, 5),
+            ]
+        );
+        assert!(
+            store
+                .director_records_of_issue("acme/app", 9)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_newest_records_are_ordered_by_generation_then_version_and_never_by_run() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        put(
+            &mut store,
+            me,
+            5,
+            record(run("acme/app", 1, 1), 2, DirectorState::Waiting),
+        );
+        put(
+            &mut store,
+            me,
+            9,
+            record(run("acme/app", 2, 1), 1, DirectorState::Waiting),
+        );
+        put(
+            &mut store,
+            me,
+            3,
+            record(run("acme/app", 3, 1), 2, DirectorState::Waiting),
+        );
+        put(
+            &mut store,
+            me,
+            1,
+            record(run("acme/app", 4, 1), 1, DirectorState::Waiting),
+        );
+        assert_eq!(
+            held(&store.director_records("acme/app").unwrap()),
+            vec![
+                ("acme__app__4__1".to_owned(), 1, 1),
+                ("acme__app__2__1".to_owned(), 1, 9),
+                ("acme__app__3__1".to_owned(), 2, 3),
+                ("acme__app__1__1".to_owned(), 2, 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_director_row_this_build_cannot_read_is_an_error() {
+        let (_dir, store) = open();
+        store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('director', 'acme__app__7__1/1', ?1, 1, '{\"kind\":\"director\"}')",
+                [MachineId::random().to_string()],
+            )
+            .unwrap();
+        assert!(store.director_record(&run("acme/app", 7, 1)).is_err());
+        assert!(store.director_records_of_issue("acme/app", 7).is_err());
+        assert!(store.director_records("acme/app").is_err());
+    }
+}
+
+#[cfg(test)]
 mod perf_factory_batch {
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
     use foundry_proto::ids::MachineId;
