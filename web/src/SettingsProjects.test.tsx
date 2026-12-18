@@ -553,7 +553,7 @@ describe("SettingsProjects", () => {
   describe("arbiter", () => {
     const ARB = "foundry-arbiter";
     const arbiter = (name: string) => input(`Arbiter login for ${name}`);
-    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.";
+    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.";
 
     it("shows an Arbiter column after GitHub logins with what it does, and each project's login, blank for none", async () => {
       await show({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } });
