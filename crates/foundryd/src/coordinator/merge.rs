@@ -173,15 +173,21 @@ fn keep_directors(
             &StampKey::Setting(SettingKey::ProjectFactory(*project)),
         )
     };
-    let numbered_without = |at: Stamp| {
+    let held_seen = family_seen(held, Family::Factory);
+    let director_known = |by: &MachineId, seq: u64| {
         speaks
-            .get(&at.by)
+            .get(by)
             .is_some_and(|speak| *speak < DIRECTOR_SETTINGS_SINCE)
+            || held_seen.get(by).is_some_and(|held| *held >= seq)
     };
+    let covered = family_seen(copy, Family::Factory)
+        .iter()
+        .all(|(by, seq)| director_known(by, *seq));
     let kept = |project: &ProjectId, at: Stamp| {
-        (at <= held_at(project) || numbered_without(at))
+        (at <= held_at(project) || (covered && director_known(&at.by, at.seq)))
             .then(|| held_director(held, project).to_owned())
     };
+    let mut unknown = false;
     let stamps = copy.stamps.clone();
     let at = |project: &ProjectId| {
         stamps
@@ -190,8 +196,9 @@ fn keep_directors(
             .unwrap_or(Stamp::NONE)
     };
     for (project, theirs) in &mut copy.project_factory {
-        if let Some(director) = kept(project, at(project)) {
-            theirs.director = director;
+        match kept(project, at(project)) {
+            Some(director) => theirs.director = director,
+            None => unknown = true,
         }
     }
     for (key, theirs) in &mut copy.overwritten {
@@ -219,11 +226,17 @@ fn keep_directors(
                 Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
                 _ => guess,
             };
-            if let (Some(SettingValue::ProjectFactory(theirs)), Some(director)) = (theirs, director)
-            {
-                theirs.director = director;
+            match (theirs, director) {
+                (Some(SettingValue::ProjectFactory(theirs)), Some(director)) => {
+                    theirs.director = director;
+                }
+                (Some(SettingValue::ProjectFactory(_)), None) => unknown = true,
+                _ => {}
             }
         }
+    }
+    if unknown {
+        keep_family(held, copy, Family::Factory);
     }
 }
 
@@ -644,16 +657,12 @@ fn setting(value: &Option<Value>) -> Option<SettingValue> {
     }
 }
 
-fn rank(value: &Option<Value>) -> (Option<Stamp>, bool, String) {
+fn rank(value: &Option<Value>) -> (Option<Stamp>, String) {
     let lost = match value {
         Some(Value::Item(item)) => Some(item.lost_stamp),
         _ => None,
     };
-    let directed = matches!(
-        value,
-        Some(Value::Setting(SettingValue::ProjectFactory(factory))) if !factory.director.is_empty()
-    );
-    (lost, directed, text(value))
+    (lost, text(value))
 }
 
 fn text(value: &Option<Value>) -> String {
