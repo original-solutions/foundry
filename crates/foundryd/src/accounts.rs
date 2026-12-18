@@ -3728,6 +3728,26 @@ mod tests {
     mod sign_in_failure_words {
         use super::*;
 
+        #[test]
+        fn each_sign_in_failure_reads_as_the_spec_quotes_it() {
+            assert_eq!(
+                NOT_SIGNED_IN,
+                "The sign-in ended before Claude Code was logged in, so no account was added. Start it again and finish the login in its terminal."
+            );
+            assert_eq!(
+                NOT_CHECKED,
+                "The sign-in could not be checked, so no account was added. Start it again; if it fails again, this machine's daemon log says why."
+            );
+            assert_eq!(
+                NOT_KEPT,
+                "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why."
+            );
+            assert_eq!(
+                TOO_LATE,
+                "The sign-in was not finished within 15 minutes, so it was ended. Start it again."
+            );
+        }
+
         #[tokio::test]
         async fn a_failed_sign_in_says_what_happened_to_the_sign_in_not_that_sessions_cannot_start()
         {
