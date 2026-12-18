@@ -170,7 +170,8 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    FactoryFile, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState,
+    DirectorRead, DirectorStart, DirectorState, FactoryFile, Guard, ReviewRead, ReviewStart,
+    RulingRead, RulingStart, RulingState,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -221,6 +222,8 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ReviewState(id) => review_state(api, id, &body).await,
         Worker::Arbiter(id) => arbiter(api, id, &body).await,
         Worker::ArbiterState(id) => arbiter_state(api, id, &body).await,
+        Worker::Director(id) => director(api, id, &body).await,
+        Worker::DirectorState(id) => director_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -787,6 +790,96 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
         ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("the ruling's state could not be answered: {e}"),
+        )
+    })?;
+    let secrets = api.secrets.clone();
+    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    Ok(Json(value).into_response())
+}
+
+const DIRECTOR_FIELDS: &str = "run, project, effort, head and request";
+
+/// Starts the director's job on the workspace `id` owned here. A director workspace holds no
+/// review round, ruling or build session, so nothing else is stopped.
+async fn director(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: DirectorStart = read_fields(body, DIRECTOR_FIELDS)?;
+    one_word("an effort", &ask.effort)?;
+    if !is_commit_id(&ask.head) {
+        return Err(unprocessable("head is not a commit sha".to_owned()));
+    }
+    if !super::director::director_run(&ask.run) {
+        return Err(unprocessable(
+            "run is not a director run, such as 9-1-d1".to_owned(),
+        ));
+    }
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    if !api.directors.has(id, &ask.run, &ask.head) {
+        api.directors.begin(id, ask);
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    if !is_commit_id(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    let running = api.directors.running(id, &ask.commit);
+    let commit = ask.commit.clone();
+    let found = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(
+                file_read(
+                    &Git::new(),
+                    &worktree,
+                    FactoryFile::DirectorResult,
+                    &commit,
+                    super::carry::CARRIED_FILE,
+                )
+                .await,
+            )
+        })
+        .await;
+    let found = match found {
+        Ok(Ok(found)) => Some(found),
+        Ok(Err(ReadError::BadCommit)) | Err(ApiError::Workspace(WorkspaceError::Unknown(_))) => {
+            None
+        }
+        Ok(Err(ReadError::Failed(why))) => {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                why.to_owned(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let mut read = DirectorRead::from(if running {
+        DirectorState::Running
+    } else {
+        DirectorState::Lost
+    });
+    if let Some(found) = found {
+        read.head = found.head;
+        read.status = found.status;
+        if !running
+            && let Some(result) = found
+                .text
+                .and_then(|text| super::director::read_result(&text, &ask.commit))
+        {
+            read.state = DirectorState::Done { result };
+        }
+    }
+    let value = serde_json::to_value(read).map_err(|e| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the director's state could not be answered: {e}"),
         )
     })?;
     let secrets = api.secrets.clone();
@@ -3153,7 +3246,7 @@ mod arbiter {
     use crate::api::arbiter::RESULT_PATH;
 
     const TOKEN: &str = "ghs_arbiterRouteToken0123456789abcdefXYZ";
-    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    pub(super) const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
     struct NoDial;
@@ -3167,7 +3260,7 @@ mod arbiter {
         }
     }
 
-    fn owned(dir: &std::path::Path) -> (Api, WorkspaceId) {
+    pub(super) fn owned(dir: &std::path::Path) -> (Api, WorkspaceId) {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             Store::open(dir.join("foundry.db")).expect("a store opens"),
@@ -3217,7 +3310,7 @@ mod arbiter {
         (api, id)
     }
 
-    fn start(change: impl FnOnce(&mut Value)) -> Bytes {
+    pub(super) fn start(change: impl FnOnce(&mut Value)) -> Bytes {
         let mut body = serde_json::json!({
             "project": uuid::Uuid::from_u128(5).to_string(),
             "effort": "high",
@@ -3238,11 +3331,11 @@ mod arbiter {
         Bytes::from(body.to_string())
     }
 
-    fn state(commit: &str) -> Bytes {
+    pub(super) fn state(commit: &str) -> Bytes {
         Bytes::from(serde_json::json!({ "commit": commit }).to_string())
     }
 
-    async fn answer(api: &Api, worker: Worker, body: Bytes) -> (StatusCode, String) {
+    pub(super) async fn answer(api: &Api, worker: Worker, body: Bytes) -> (StatusCode, String) {
         let response = here(api, worker, body).await;
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -3251,7 +3344,7 @@ mod arbiter {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    pub(super) fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)
@@ -3266,7 +3359,7 @@ mod arbiter {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    async fn a_repo_in(api: &Api, id: WorkspaceId) -> (std::path::PathBuf, String) {
+    pub(super) async fn a_repo_in(api: &Api, id: WorkspaceId) -> (std::path::PathBuf, String) {
         let worktree = api.workspaces.worktree(id).await.unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
         git(&worktree, &["init", "-q", "-b", "main"]);
@@ -3453,7 +3546,7 @@ mod arbiter {
         assert!(!api.arbiters.has(id, "9-1-a1", HEAD));
     }
 
-    struct Held {
+    pub(super) struct Held {
         go: tokio::sync::Notify,
         elsewhere: std::path::PathBuf,
     }
@@ -3551,7 +3644,7 @@ mod arbiter {
         }
     }
 
-    fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
+    pub(super) fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
         let (mut api, id) = owned(dir);
         let elsewhere = dir.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
@@ -3749,6 +3842,361 @@ mod arbiter {
 
 /// The Factory view's routes, served for one or more machines on loopback ports over peers
 /// linked in memory, and called the way the UI calls them.
+#[cfg(test)]
+mod director {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+
+    use super::arbiter::{HEAD, a_repo_in, answer, held, owned, state};
+    use super::*;
+    use crate::api::director::{DirectorHost, Directors, Files, Unprepared};
+    use crate::factory::worker::{DirectorCitation, DirectorRead, DirectorResult, DirectorState};
+
+    const RESULT: &str = crate::factory::worker::FactoryFile::DirectorResult.path();
+    const TOKEN: &str = "ghs_directorRouteToken0123456789abcdefXYZ";
+
+    /// A host whose prepare never finishes, so a begun job stays running and the count says how
+    /// many jobs began.
+    #[derive(Default)]
+    struct Waits {
+        prepared: AtomicUsize,
+    }
+
+    impl DirectorHost for Arc<Waits> {
+        fn prepare(
+            &self,
+            _: WorkspaceId,
+            _: Files,
+        ) -> futures::future::BoxFuture<'static, Result<std::path::PathBuf, Unprepared>> {
+            self.prepared.fetch_add(1, Ordering::SeqCst);
+            Box::pin(futures::future::pending())
+        }
+
+        fn start(
+            &self,
+            _: WorkspaceId,
+            _: crate::sessions::factory::ArbiterStart,
+            _: crate::factory::messages::Message,
+            _: Arc<std::sync::atomic::AtomicBool>,
+        ) -> futures::future::BoxFuture<'static, Result<SessionId, String>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn look(
+            &self,
+            _: SessionId,
+        ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn waiting(api: &mut Api) -> Arc<Waits> {
+        let waits = Arc::new(Waits::default());
+        api.directors = Directors::new(Arc::new(waits.clone()));
+        waits
+    }
+
+    fn start(change: impl FnOnce(&mut Value)) -> Bytes {
+        let mut body = serde_json::json!({
+            "run": "9-1-d1",
+            "project": uuid::Uuid::from_u128(5).to_string(),
+            "effort": "high",
+            "head": HEAD,
+            "request": {
+                "issue": 9,
+                "title": "feat: the widget turns",
+                "issue_body": "Make the widget turn.",
+                "instructor_comments": [{ "author": "tom", "body": "turn it left" }],
+                "other_comments": [],
+                "pull_request": null,
+                "question": "Which way does it turn?",
+                "learnings": [{ "number": 1, "text": "widgets turn left" }],
+            },
+        });
+        change(&mut body);
+        Bytes::from(body.to_string())
+    }
+
+    fn write_result(worktree: &std::path::Path, head: &str, value: Value) -> String {
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        let text = format!("head {head}\nrun 9-1-d1\n{value}\n");
+        std::fs::write(worktree.join(RESULT), &text).unwrap();
+        text
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_owned_workspace_is_202_and_begins_one_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        let waits = waiting(&mut api);
+
+        let (status, said) = answer(&api, Worker::Director(id), start(|_| {})).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+        tokio::task::yield_now().await;
+        assert_eq!(waits.prepared.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_sent_twice_is_202_both_times_and_begins_one_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        let waits = waiting(&mut api);
+
+        let (first, _) = answer(&api, Worker::Director(id), start(|_| {})).await;
+        tokio::task::yield_now().await;
+        let (second, said) = answer(&api, Worker::Director(id), start(|_| {})).await;
+        tokio::task::yield_now().await;
+
+        assert_eq!(first, StatusCode::ACCEPTED);
+        assert_eq!(second, StatusCode::ACCEPTED, "{said}");
+        assert_eq!(waits.prepared.load(Ordering::SeqCst), 1);
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_start_with_another_run_stops_the_old_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+
+        answer(&api, Worker::Director(id), start(|_| {})).await;
+        let (status, said) = answer(
+            &api,
+            Worker::Director(id),
+            start(|body| body["run"] = "9-2-d1".into()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+        assert!(api.directors.has(id, "9-2-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_start_neither_stops_nor_waits_on_a_ruling_in_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, _held, id) = held(dir.path());
+        waiting(&mut api);
+        let (status, said) = answer(&api, Worker::Arbiter(id), super::arbiter::start(|_| {})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+
+        let (status, said) = answer(&api, Worker::Director(id), start(|_| {})).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.arbiters.has(id, "9-1-a1", HEAD));
+        assert!(api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_does_not_own_is_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, _) = owned(dir.path());
+        waiting(&mut api);
+        let id = WorkspaceId::random();
+
+        let (status, said) = answer(&api, Worker::Director(id), start(|_| {})).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_token_or_login_field_is_refused_and_never_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        type Change = Box<dyn Fn(&mut Value)>;
+        let sent: Vec<Change> = vec![
+            Box::new(|body| body["token"] = TOKEN.into()),
+            Box::new(|body| body["login"] = TOKEN.into()),
+            Box::new(|body| body["request"]["token"] = TOKEN.into()),
+            Box::new(|body| body["request"]["learnings"][0]["token"] = TOKEN.into()),
+        ];
+        for change in sent {
+            let (status, said) = answer(&api, Worker::Director(id), start(change)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+        assert!(!api.directors.has(id, "9-1-d1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_bad_head_run_or_effort_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        let waits = waiting(&mut api);
+        type Change = Box<dyn Fn(&mut Value)>;
+        let bad: Vec<Change> = vec![
+            Box::new(|body| body["head"] = "abc123".into()),
+            Box::new(|body| body["run"] = "9-1".into()),
+            Box::new(|body| body["run"] = "9-1-a1".into()),
+            Box::new(|body| body["run"] = "9-1-d1/..".into()),
+            Box::new(|body| body["effort"] = "two words".into()),
+        ];
+        for change in bad {
+            let (status, said) = answer(&api, Worker::Director(id), start(change)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(waits.prepared.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn the_state_of_a_begun_job_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        waiting(&mut api);
+        let (_, head) = a_repo_in(&api, id).await;
+        answer(
+            &api,
+            Worker::Director(id),
+            start(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+
+        let (status, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, DirectorState::Running);
+    }
+
+    #[tokio::test]
+    async fn the_state_with_no_job_and_no_workspace_is_lost_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let id = WorkspaceId::random();
+
+        let (status, said) = answer(&api, Worker::DirectorState(id), state(HEAD)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.state, DirectorState::Lost);
+        let (status, _) = answer(&api, Worker::DirectorState(id), state("HEAD")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_result_that_names_the_head_is_done_with_its_result_head_and_status()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        write_result(
+            &worktree,
+            &head,
+            serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it left.",
+                "citations": [{ "learning": 1 }, { "read": "a.rs" }, "issue"],
+            }),
+        );
+        std::fs::write(worktree.join("a.rs"), "fn a() { }\n").unwrap();
+
+        let (status, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read: DirectorRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            read.state,
+            DirectorState::Done {
+                result: DirectorResult::Answer {
+                    text: "Turn it left.".into(),
+                    citations: vec![
+                        DirectorCitation::Learning(1),
+                        DirectorCitation::Read("a.rs".into()),
+                        DirectorCitation::Issue,
+                    ],
+                },
+            }
+        );
+        assert_eq!(read.head, head);
+        assert_eq!(read.status, vec!["a.rs".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_person_or_failed_result_reads_back_as_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        for result in [
+            DirectorResult::Person { reason: "x".into() },
+            DirectorResult::Failed {
+                code: "timed-out".into(),
+            },
+            DirectorResult::Failed {
+                code: "no-last-message".into(),
+            },
+        ] {
+            write_result(&worktree, &head, serde_json::to_value(&result).unwrap());
+
+            let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+
+            let read: DirectorRead = serde_json::from_str(&said).unwrap();
+            assert_eq!(read.state, DirectorState::Done { result }, "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_for_another_head_none_or_one_that_does_not_read_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        let lost = |said: &str| {
+            let read: DirectorRead = serde_json::from_str(said).unwrap();
+            assert_eq!(read.state, DirectorState::Lost, "{said}");
+            read
+        };
+
+        let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+        lost(&said);
+
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        write_result(
+            &worktree,
+            other,
+            serde_json::json!({"kind": "person", "reason": "x"}),
+        );
+        let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+        assert_eq!(lost(&said).head, head);
+
+        std::fs::write(
+            worktree.join(RESULT),
+            format!("head {head}\nrun 9-1-d1\nnot json\n"),
+        )
+        .unwrap();
+        let (_, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+        lost(&said);
+    }
+
+    #[tokio::test]
+    async fn the_state_answer_hides_a_secret_in_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        write_result(
+            &worktree,
+            &head,
+            serde_json::json!({
+                "kind": "person",
+                "reason": "see https://bot:pw0123@github.com/a",
+            }),
+        );
+
+        let (status, said) = answer(&api, Worker::DirectorState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert!(!said.contains("pw0123"), "{said}");
+    }
+}
+
 #[cfg(test)]
 mod view_tests {
     use foundry_proto::hex::Hex;

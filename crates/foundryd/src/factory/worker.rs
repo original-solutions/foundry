@@ -85,6 +85,7 @@ pub enum FactoryFile {
     AcReceipt,
     ReviewResult,
     ArbiterResult,
+    DirectorResult,
 }
 
 impl FactoryFile {
@@ -93,6 +94,7 @@ impl FactoryFile {
             Self::AcReceipt => ".factory/ac-receipt.txt",
             Self::ReviewResult => crate::workspaces::REVIEW_RESULT,
             Self::ArbiterResult => ".factory/arbiter-result.txt",
+            Self::DirectorResult => crate::factory::director::RESULT_PATH,
         }
     }
 }
@@ -209,6 +211,105 @@ impl From<RulingState> for RulingRead {
     }
 }
 
+/// What the coordinator sends a machine to run one director session for a stopped run. It holds
+/// no token and no login: the director's session reads and never posts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorStart {
+    pub run: String,
+    pub project: ProjectId,
+    pub effort: String,
+    pub head: String,
+    pub request: DirectorRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorRequest {
+    pub issue: u64,
+    pub title: String,
+    pub issue_body: String,
+    pub instructor_comments: Vec<DirectorComment>,
+    pub other_comments: Vec<DirectorComment>,
+    pub pull_request: Option<DirectorPullRequest>,
+    pub question: String,
+    pub learnings: Vec<DirectorLearning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorComment {
+    pub author: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorPullRequest {
+    pub title: String,
+    pub body: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorLearning {
+    pub number: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorCitation {
+    Learning(u64),
+    Read(String),
+    Issue,
+}
+
+/// What one director session came to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorResult {
+    Answer {
+        text: String,
+        citations: Vec<DirectorCitation>,
+    },
+    Person {
+        reason: String,
+    },
+    Failed {
+        code: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorState {
+    Running,
+    Lost,
+    Done { result: DirectorResult },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorRead {
+    #[serde(flatten)]
+    pub state: DirectorState,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+}
+
+impl From<DirectorState> for DirectorRead {
+    fn from(state: DirectorState) -> Self {
+        Self {
+            state,
+            head: String::new(),
+            status: Vec::new(),
+        }
+    }
+}
+
 pub use foundry_proto::factory::Target;
 
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
@@ -312,6 +413,18 @@ pub trait Worker: Send + Sync {
         workspace: WorkspaceId,
         commit: &str,
     ) -> Result<RulingRead, WorkerError>;
+
+    fn start_director(
+        &self,
+        workspace: WorkspaceId,
+        start: DirectorStart,
+    ) -> Result<(), WorkerError>;
+
+    fn director_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<DirectorRead, WorkerError>;
 
     /// Sends `message` to `session`, only if it has had no more than `only_if_prompts` prompts
     /// when one is given. Answers the count of prompts before the send. A call that could not
@@ -918,6 +1031,24 @@ impl Worker for Routed<'_> {
             .arbiter_state(workspace, commit)
     }
 
+    fn start_director(
+        &self,
+        workspace: WorkspaceId,
+        start: DirectorStart,
+    ) -> Result<(), WorkerError> {
+        self.of_workspace(workspace)
+            .start_director(workspace, start)
+    }
+
+    fn director_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<DirectorRead, WorkerError> {
+        self.of_workspace(workspace)
+            .director_state(workspace, commit)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -1150,6 +1281,15 @@ pub enum Call {
         head: String,
     },
     ArbiterState {
+        workspace: WorkspaceId,
+        commit: String,
+    },
+    StartDirector {
+        workspace: WorkspaceId,
+        run: String,
+        head: String,
+    },
+    DirectorState {
         workspace: WorkspaceId,
         commit: String,
     },
@@ -1597,6 +1737,31 @@ impl Worker for FakeWorker {
             commit: commit.to_owned(),
         });
         Ok(RulingRead::from(RulingState::Running))
+    }
+
+    fn start_director(
+        &self,
+        workspace: WorkspaceId,
+        start: DirectorStart,
+    ) -> Result<(), WorkerError> {
+        self.lock().calls.push(Call::StartDirector {
+            workspace,
+            run: start.run,
+            head: start.head,
+        });
+        Ok(())
+    }
+
+    fn director_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<DirectorRead, WorkerError> {
+        self.lock().calls.push(Call::DirectorState {
+            workspace,
+            commit: commit.to_owned(),
+        });
+        Ok(DirectorRead::from(DirectorState::Running))
     }
 
     fn send(
@@ -3396,6 +3561,12 @@ mod tests {
         fn arbiter_state(&self, w: WorkspaceId, c: &str) -> Result<RulingRead, WorkerError> {
             self.worker.arbiter_state(w, c)
         }
+        fn start_director(&self, w: WorkspaceId, s: DirectorStart) -> Result<(), WorkerError> {
+            self.worker.start_director(w, s)
+        }
+        fn director_state(&self, w: WorkspaceId, c: &str) -> Result<DirectorRead, WorkerError> {
+            self.worker.director_state(w, c)
+        }
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
@@ -3994,6 +4165,12 @@ mod tests {
             fn arbiter_state(&self, _: WorkspaceId, _: &str) -> Result<RulingRead, WorkerError> {
                 Err(bare())
             }
+            fn start_director(&self, _: WorkspaceId, _: DirectorStart) -> Result<(), WorkerError> {
+                Err(bare())
+            }
+            fn director_state(&self, _: WorkspaceId, _: &str) -> Result<DirectorRead, WorkerError> {
+                Err(bare())
+            }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
             }
@@ -4227,6 +4404,99 @@ mod tests {
                 fake.on_review_read(Ok(said.clone()));
                 assert_eq!(fake.review_state(WorkspaceId(id(5)), HEAD), Ok(said));
             }
+        }
+    }
+
+    mod director {
+        use super::*;
+
+        fn start() -> serde_json::Value {
+            serde_json::json!({
+                "run": "9-1-d1",
+                "project": project(5),
+                "effort": "high",
+                "head": "0123456789abcdef0123456789abcdef01234567",
+                "request": {
+                    "issue": 9,
+                    "title": "feat: the widget turns",
+                    "issue_body": "Make the widget turn.",
+                    "instructor_comments": [],
+                    "other_comments": [],
+                    "pull_request": null,
+                    "question": "Which way?",
+                    "learnings": [{"number": 3, "text": "Clockwise."}],
+                },
+            })
+        }
+
+        #[test]
+        fn a_director_start_reads_with_its_learnings_as_numbers_and_texts() {
+            let read: DirectorStart = serde_json::from_value(start()).unwrap();
+            assert_eq!(read.run, "9-1-d1");
+            assert_eq!(
+                read.request.learnings,
+                vec![DirectorLearning {
+                    number: 3,
+                    text: "Clockwise.".into(),
+                }]
+            );
+        }
+
+        #[test]
+        fn a_director_start_with_a_token_or_a_login_is_refused_as_an_unknown_field() {
+            for field in ["token", "login"] {
+                let mut sent = start();
+                sent[field] = serde_json::json!("ghs_x");
+                let error = serde_json::from_value::<DirectorStart>(sent).unwrap_err();
+                assert!(error.to_string().contains("unknown field"), "{error}");
+                let mut sent = start();
+                sent["request"][field] = serde_json::json!("ghs_x");
+                let error = serde_json::from_value::<DirectorStart>(sent).unwrap_err();
+                assert!(error.to_string().contains("unknown field"), "{error}");
+            }
+        }
+
+        #[test]
+        fn a_done_state_carries_its_result_and_reads_back_the_same() {
+            for result in [
+                DirectorResult::Answer {
+                    text: "Turn it.\nperson x\nfailed timed-out".into(),
+                    citations: vec![
+                        DirectorCitation::Learning(3),
+                        DirectorCitation::Read("src/a.rs".into()),
+                        DirectorCitation::Issue,
+                    ],
+                },
+                DirectorResult::Person {
+                    reason: "a product call".into(),
+                },
+                DirectorResult::Failed {
+                    code: "timed-out".into(),
+                },
+            ] {
+                let read = DirectorRead {
+                    state: DirectorState::Done { result },
+                    head: "abc".into(),
+                    status: vec![" M a.rs".into()],
+                };
+                let sent = serde_json::to_string(&read).unwrap();
+                assert_eq!(serde_json::from_str::<DirectorRead>(&sent).unwrap(), read);
+            }
+            for state in [DirectorState::Running, DirectorState::Lost] {
+                let sent = serde_json::to_string(&DirectorRead::from(state.clone())).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<DirectorRead>(&sent).unwrap().state,
+                    state
+                );
+            }
+        }
+
+        #[test]
+        fn the_director_result_file_is_where_the_director_module_names_it() {
+            assert_eq!(
+                FactoryFile::DirectorResult.path(),
+                crate::factory::director::RESULT_PATH
+            );
         }
     }
 

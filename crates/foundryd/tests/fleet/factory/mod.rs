@@ -464,6 +464,22 @@ impl Worker for Recording {
         self.inner.arbiter_state(w, c)
     }
 
+    fn start_director(
+        &self,
+        w: WorkspaceId,
+        s: foundryd::factory::worker::DirectorStart,
+    ) -> Result<(), WorkerError> {
+        self.inner.start_director(w, s)
+    }
+
+    fn director_state(
+        &self,
+        w: WorkspaceId,
+        c: &str,
+    ) -> Result<foundryd::factory::worker::DirectorRead, WorkerError> {
+        self.inner.director_state(w, c)
+    }
+
     fn send(
         &self,
         session: SessionId,

@@ -830,6 +830,18 @@ impl Sessions {
             .await
     }
 
+    /// A director session: the arbiter's start, with the director's first message.
+    pub async fn start_director_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        self.start_arbiter_session(workspace, worktree, start, first)
+            .await
+    }
+
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
@@ -6847,6 +6859,68 @@ exec "$agent" "$@""#;
             let args = args(&seen);
             assert_eq!(flag(&args, "--model").as_deref(), Some(MODEL), "{args:?}");
             assert_eq!(flag(&args, "--tools").as_deref(), Some("Read"), "{args:?}");
+        }
+    }
+
+    mod director {
+        use super::*;
+
+        const DIRECTOR_SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- hook: {event: SessionStart}
+- wait_prompt
+- wait_input
+";
+
+        fn flag(args: &[String], name: &str) -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .map(|i| args[i + 1].clone())
+        }
+
+        #[tokio::test]
+        async fn a_director_starts_as_an_arbiter_does_with_its_own_first_message() {
+            let f = Fx::new(DIRECTOR_SCRIPT).await;
+            let project = ProjectId::random();
+            let line = crate::factory::director::first_message();
+
+            let id = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project,
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(&line),
+                )
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            assert_eq!(flag(&args, "--model").as_deref(), Some("fable"), "{args:?}");
+            assert_eq!(
+                flag(&args, "--tools").as_deref(),
+                Some("Read,Grep,Glob"),
+                "{args:?}"
+            );
+            assert_eq!(
+                flag(&args, "--setting-sources").as_deref(),
+                Some(""),
+                "{args:?}"
+            );
+            assert_eq!(flag(&args, "--effort").as_deref(), Some(EFFORT), "{args:?}");
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(!seen.contains(TOKEN), "{seen}");
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, line);
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            assert!(f.sessions.is_gate_session(id));
         }
     }
 

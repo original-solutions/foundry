@@ -19,7 +19,7 @@
 //! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
 //! report that host's token flag, which a build that refuses the name never writes),
 //! [`HOSTS_SINCE`] for a project's host setting, [`FACTORY_CONFIG_SINCE`] for its factory config,
-//! [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
+//! [`DIRECTOR_SINCE`] for a director's start or state, [`MIN_PROTOCOL`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -41,7 +41,7 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
+    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
     MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, SKILLS_SINCE,
     UPDATES_SINCE,
 };
@@ -100,8 +100,8 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
 /// which an older machine does not serve, except that a secret that may be a host's token
 /// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
-/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`MIN_PROTOCOL`] for
-/// every other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// project's host setting; [`FACTORY_CONFIG_SINCE`] for its factory config; [`DIRECTOR_SINCE`]
+/// for a director's start or state; [`MIN_PROTOCOL`] for every other route. A secret's body that does not read as `{name}` fails closed: it needs the
 /// highest protocol any host's token needs. A machine at that protocol may still be a build that
 /// refuses the name, so [`Peers::call`] also asks its own record whether it holds the token's flag.
 fn needs(path: &str, body: &[u8]) -> u16 {
@@ -123,6 +123,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
+        ["", "api", "workspaces", _, "factory", "director"]
+        | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         _ => MIN_PROTOCOL,
     }
 }
@@ -780,6 +782,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calling.await.unwrap().unwrap().status, 200);
+    }
+
+    #[test]
+    fn a_director_start_or_state_needs_director_since() {
+        use foundry_proto::messages::DIRECTOR_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/workspaces/{id}/factory/director"),
+            format!("/api/workspaces/{id}/factory/director/state"),
+        ] {
+            assert_eq!(needs(&path, b"{}"), DIRECTOR_SINCE, "{path}");
+        }
+        for other in [
+            format!("/api/workspaces/{id}/factory/arbiter"),
+            format!("/api/workspaces/{id}/factory/arbiter/state"),
+        ] {
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
     }
 
     #[test]

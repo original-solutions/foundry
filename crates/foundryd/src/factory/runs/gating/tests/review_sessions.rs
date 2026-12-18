@@ -147,6 +147,22 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 .unwrap_or(read)
         }
 
+        fn start_director(
+            &self,
+            workspace: WorkspaceId,
+            start: crate::factory::worker::DirectorStart,
+        ) -> Result<(), WorkerError> {
+            self.inner.start_director(workspace, start)
+        }
+
+        fn director_state(
+            &self,
+            workspace: WorkspaceId,
+            commit: &str,
+        ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
+            self.inner.director_state(workspace, commit)
+        }
+
         fn send(
             &self,
             session: SessionId,

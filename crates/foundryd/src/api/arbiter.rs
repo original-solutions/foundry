@@ -190,7 +190,7 @@ impl ArbiterHost for LiveHost {
     }
 }
 
-async fn plain_factory(worktree: &Path) -> Result<(), String> {
+pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
     let factory = worktree.join(".factory");
     match tokio::fs::symlink_metadata(&factory).await {
         Ok(found) if found.file_type().is_dir() => Ok(()),
@@ -204,7 +204,7 @@ async fn plain_factory(worktree: &Path) -> Result<(), String> {
     }
 }
 
-async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
+pub(super) async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     match tokio::fs::remove_file(worktree.join(path)).await {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{path} cannot be removed: {error}"))
@@ -213,7 +213,7 @@ async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     }
 }
 
-async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
     use tokio::io::AsyncWriteExt as _;
     remove_stale(worktree, path).await?;
     let written = async {

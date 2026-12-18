@@ -23,8 +23,9 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart,
-    Target, Worker, WorkerError, fleet_machine,
+    CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
+    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, Target, Worker,
+    WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -354,6 +355,60 @@ fn arbiter_state_read(answer: &Answer) -> Result<RulingRead, WorkerError> {
     })
 }
 
+fn director_start_request(workspace: WorkspaceId, start: &DirectorStart) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/director"),
+        body: Some(serde_json::to_value(start).unwrap_or_default()),
+    }
+}
+
+fn director_state_request(workspace: WorkspaceId, commit: &str) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/director/state"),
+        body: Some(serde_json::json!({ "commit": commit })),
+    }
+}
+
+fn director_started(answer: &Answer) -> Result<(), WorkerError> {
+    if success(answer) {
+        Ok(())
+    } else {
+        Err(WorkerError::Failed(reason(answer)))
+    }
+}
+
+/// The director's state a machine answered, with every text its result holds hidden again.
+fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    let read = serde_json::from_slice::<DirectorRead>(&answer.body).map_err(|e| {
+        WorkerError::Failed(format!("the machine's answer is not a director state: {e}"))
+    })?;
+    let state = match read.state {
+        DirectorState::Done { result } => DirectorState::Done {
+            result: match result {
+                DirectorResult::Answer { text, citations } => DirectorResult::Answer {
+                    text: redact(&text),
+                    citations: citations
+                        .into_iter()
+                        .map(|cited| match cited {
+                            DirectorCitation::Read(path) => DirectorCitation::Read(redact(&path)),
+                            other => other,
+                        })
+                        .collect(),
+                },
+                DirectorResult::Person { reason } => DirectorResult::Person {
+                    reason: redact(&reason),
+                },
+                failed @ DirectorResult::Failed { .. } => failed,
+            },
+        },
+        other => other,
+    };
+    Ok(DirectorRead { state, ..read })
+}
+
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -485,6 +540,24 @@ impl Worker for FleetWorker {
     ) -> Result<RulingRead, WorkerError> {
         let answer = self.answered(arbiter_state_request(workspace, commit))?;
         arbiter_state_read(&answer)
+    }
+
+    fn start_director(
+        &self,
+        workspace: WorkspaceId,
+        start: DirectorStart,
+    ) -> Result<(), WorkerError> {
+        let answer = self.answered(director_start_request(workspace, &start))?;
+        director_started(&answer)
+    }
+
+    fn director_state(
+        &self,
+        workspace: WorkspaceId,
+        commit: &str,
+    ) -> Result<DirectorRead, WorkerError> {
+        let answer = self.answered(director_state_request(workspace, commit))?;
+        director_state_read(&answer)
     }
 
     fn start_gate_session(
@@ -1559,6 +1632,143 @@ mod tests {
             let read = arbiter_state_read(&answer(200, &body)).unwrap();
             let result = read.result.unwrap();
             assert!(!result.contains("ghs_secret0123"), "{result}");
+        }
+    }
+
+    mod director {
+        use super::*;
+        use crate::factory::worker::{
+            DirectorCitation, DirectorLearning, DirectorRead, DirectorRequest, DirectorResult,
+            DirectorStart, DirectorState,
+        };
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        fn start() -> DirectorStart {
+            DirectorStart {
+                run: "9-1-d1".into(),
+                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(5)),
+                effort: "high".into(),
+                head: HEAD.into(),
+                request: DirectorRequest {
+                    issue: 9,
+                    title: "the title".into(),
+                    issue_body: "the issue".into(),
+                    instructor_comments: Vec::new(),
+                    other_comments: Vec::new(),
+                    pull_request: None,
+                    question: "which way?".into(),
+                    learnings: vec![DirectorLearning {
+                        number: 3,
+                        text: "clockwise".into(),
+                    }],
+                },
+            }
+        }
+
+        #[test]
+        fn a_director_start_is_the_director_route_with_the_start_and_no_token() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let request = director_start_request(WorkspaceId(id), &start());
+
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/director")
+            );
+            let body = request.body.unwrap();
+            let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["effort", "head", "project", "request", "run"]);
+            assert_eq!(
+                serde_json::from_value::<DirectorStart>(body).unwrap(),
+                start()
+            );
+        }
+
+        #[test]
+        fn a_director_state_read_is_the_state_route_with_the_commit() {
+            let id = uuid::Uuid::from_u128(0x55);
+            assert_eq!(
+                director_state_request(WorkspaceId(id), HEAD),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/director/state"),
+                    body: Some(serde_json::json!({ "commit": HEAD })),
+                }
+            );
+        }
+
+        #[test]
+        fn a_started_director_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
+            assert_eq!(director_started(&answer(202, "")), Ok(()));
+            assert_eq!(
+                director_started(&answer(404, r#"{"error":"no workspace here"}"#)),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+        }
+
+        #[test]
+        fn each_state_is_read_and_a_refused_or_unreadable_one_is_a_failure() {
+            assert_eq!(
+                director_state_read(&answer(200, r#"{"state":"running"}"#)),
+                Ok(DirectorRead::from(DirectorState::Running))
+            );
+            assert_eq!(
+                director_state_read(&answer(200, r#"{"state":"lost"}"#)),
+                Ok(DirectorRead::from(DirectorState::Lost))
+            );
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {"kind": "failed", "code": "timed-out"},
+                "head": HEAD,
+                "status": ["?? x"],
+            })
+            .to_string();
+            assert_eq!(
+                director_state_read(&answer(200, &body)),
+                Ok(DirectorRead {
+                    state: DirectorState::Done {
+                        result: DirectorResult::Failed {
+                            code: "timed-out".into()
+                        }
+                    },
+                    head: HEAD.into(),
+                    status: vec!["?? x".into()],
+                })
+            );
+            assert_eq!(
+                director_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
+                Err(WorkerError::Failed("no workspace".into()))
+            );
+            assert!(matches!(
+                director_state_read(&answer(200, "not json")),
+                Err(WorkerError::Failed(_))
+            ));
+        }
+
+        #[test]
+        fn a_done_answer_or_person_has_its_secrets_hidden() {
+            const SECRET: &str = "https://bot:ghs_secret0123@github.com/a/b";
+            for result in [
+                serde_json::json!({
+                    "kind": "answer",
+                    "text": format!("see {SECRET}"),
+                    "citations": [{"read": format!("src/{SECRET}")}, {"learning": 3}, "issue"],
+                }),
+                serde_json::json!({"kind": "person", "reason": format!("see {SECRET}")}),
+            ] {
+                let body = serde_json::json!({"state": "done", "result": result}).to_string();
+                let read = director_state_read(&answer(200, &body)).unwrap();
+                let shown = serde_json::to_string(&read).unwrap();
+                assert!(!shown.contains("ghs_secret0123"), "{shown}");
+                if let DirectorState::Done {
+                    result: DirectorResult::Answer { citations, .. },
+                } = read.state
+                {
+                    assert_eq!(citations.len(), 3);
+                    assert_eq!(citations[1], DirectorCitation::Learning(3));
+                    assert_eq!(citations[2], DirectorCitation::Issue);
+                }
+            }
         }
     }
 
