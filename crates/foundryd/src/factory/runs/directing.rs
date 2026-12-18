@@ -448,12 +448,21 @@ mod tests {
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::NeedsInfoMode;
 
-    use super::{First, NEWER, bury, settle};
-    use crate::factory::director_records::DirectorRecords;
+    use std::cell::OnceCell;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use foundry_proto::settings::DirectorSettings;
+
+    use super::{Director, First, LEFT_LABEL, NEWER, Rounds, bury, settle};
+    use crate::factory::director_records::{DirectorRecordError, DirectorRecords};
+    use crate::factory::github::fake::FakeGitHub;
+    use crate::factory::ledger::Ledger;
     use crate::factory::ledger::testing::{hiding, open_store, shown};
+    use crate::factory::runs::RunProject;
     use crate::factory::runs::progress::Seen;
-    use crate::store::Store;
+    use crate::factory::worker::AlwaysHeld;
     use crate::store::factory::StoredDirector;
+    use crate::store::{Applied, Store};
 
     const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -732,5 +741,102 @@ mod tests {
         .unwrap();
         let moved = held(&store, &run).record.reason.unwrap();
         assert!(!moved.contains(TOKEN), "{moved}");
+    }
+
+    #[test]
+    fn a_waiting_record_another_machine_holds_at_the_same_generation_is_an_error_not_unchanged() {
+        let (_dir, store) = open_store();
+        let owner = MachineId::random();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, owner, 3),
+            owner,
+            3,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let before = held(&store, &run);
+        let error = settle(
+            &records(&store, me, 3),
+            me,
+            3,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DirectorRecordError::NotStored {
+                    applied: Applied::NotOwner,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        let after = held(&store, &run);
+        assert_eq!(after.owner, owner);
+        assert_eq!(after.version, before.version);
+    }
+
+    #[test]
+    fn the_director_writes_at_the_generation_its_guard_answers_not_its_ledgers() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, me, 3),
+            me,
+            3,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let waiting = vec![held(&store, &run).record];
+        let ledger = Ledger::new(store.clone(), me, 2, shown());
+        let tracker = FakeGitHub::new("fleet", std::sync::Arc::new(|text: &str| text.to_owned()));
+        let settings = DirectorSettings::default();
+        let project = RunProject {
+            id: crate::factory::runs::testing::project_id(),
+            repo: "acme/app".into(),
+            fleet_login: "fleet".into(),
+            logins: vec!["fleet".into()],
+            bot: None,
+            host: None,
+            finishing: BTreeMap::new(),
+            host_login: None,
+            overflow: None,
+        };
+        let director = Director {
+            project: &project,
+            guard: &AlwaysHeld(5),
+            ledger: &ledger,
+            me,
+            tracker: &tracker,
+            settings: &settings,
+            refusal: None,
+            snapshot: None,
+            endings: Vec::new(),
+            rounds: Rounds {
+                stuck_rounds: 0,
+                window_hours: 0,
+                now_ms: 0,
+            },
+            never: OnceCell::new(),
+        };
+        director
+            .sweep(&waiting, &BTreeSet::new(), &BTreeMap::new())
+            .unwrap();
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(LEFT_LABEL));
+        assert_eq!(buried.record.generation, 5);
     }
 }
