@@ -1254,6 +1254,17 @@ describe("SettingsAccounts add account", () => {
         expect(within(terminalModal()).queryByText("Ended")).toBeNull();
       });
 
+      it("still says the terminal's link dropped while the sign-in runs", async () => {
+        daemon(() => json(200, { state: "pending" }));
+        await shown();
+        await startOn();
+        const socket = FakeSocket.last();
+        act(() => socket.open());
+        act(() => socket.end(1006));
+        expect(within(terminalModal()).getByText("Disconnected; reconnecting")).toBeDefined();
+        expect(terminalModal().textContent).toContain("Signing in on name-w5.");
+      });
+
       it("gives the Close back 3 minutes after the terminal ended with no answer, and it closes the dialog", async () => {
         daemon(() => json(200, { state: "pending" }));
         await shown();
