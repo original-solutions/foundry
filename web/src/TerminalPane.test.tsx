@@ -1508,6 +1508,28 @@ describe("Resume on a settled session's page", () => {
       expect(screen.getByRole("button", { name: "Forget" })).toBeTruthy();
       expect(router.state.location.pathname).toBe("/terminals/t1");
     });
+
+    it("shows Resume's reason again once Resume is pressed after a refused forget", async () => {
+      refusedThen(() => json(503, { error: "machine-2 is not answering" }));
+      await page(records());
+      fireEvent.click(within(await confirm()).getByRole("button", { name: "Forget" }));
+      await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe("machine-2 is not answering"));
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(branchGone));
+    });
+
+    it("stays open on Escape while the forget runs", async () => {
+      let answer: (r: Response) => void = () => {};
+      refusedThen(() => new Promise<Response>((resolve) => (answer = resolve)));
+      await page(records());
+      const dialog = await confirm();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Forget" }));
+      await within(dialog).findByRole("button", { name: "Forgetting…" });
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      await act(async () => answer(json(503, { error: "machine-2 is not answering" })));
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
   });
 });
 
