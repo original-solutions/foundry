@@ -321,6 +321,20 @@ describe("the jump palette's preview", () => {
     expect(urls).toContain("/api/workspaces/w9/changes");
   });
 
+  it("says a new shell on an unreachable machine has its changes unread, and asks that machine nothing", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME]));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(input, { target: { value: "new shell far" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of far away" });
+      expect(within(peek).getByText("Its machine, laptop, is unreachable, so its steps and changes can't be read until it is back.")).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+      expect(urls.filter((u) => u.includes("w9"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("previews an Archive row as an archive that asks first, never as a new task", async () => {
     const quiet = fleet([...records, workspace(ME, "w5", "quiet one")], settings(), briefs);
     await renderApp(
@@ -567,6 +581,26 @@ describe("the jump palette's preview", () => {
       const peek = within(dialog).getByRole("region", { name: "Preview of far spike" });
       expect(within(peek).getByText("An opus session. Its machine, laptop, is unreachable.")).toBeDefined();
       expect(within(peek).queryByText(/resume it until/)).toBeNull();
+    });
+
+    it("asks its unreachable machine nothing about its workspace", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME]));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        fireEvent.change(input, { target: { value: "far spike" } });
+        expect(within(dialog).getByRole("region", { name: "Preview of far spike" })).toBeDefined();
+        await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+        expect(urls.filter((u) => u.includes("w9"))).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads its workspace's changes through its machine when that machine is reachable", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME, OTHER]));
+      fireEvent.change(input, { target: { value: "far spike" } });
+      expect(await within(within(dialog).getByRole("region", { name: "Preview of far spike" })).findByText("+3")).toBeDefined();
+      expect(urls).toContain("/api/workspaces/w9/changes");
     });
   });
 
