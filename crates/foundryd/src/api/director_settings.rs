@@ -335,6 +335,36 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_director_saved_by_a_later_build_is_not_overwritten_and_the_refusal_says_why() {
+            let served = Served::new().await;
+            let later = serde_json::json!({
+                "needs_info": "ask",
+                "stuck_retry": "off",
+                "answers_per_issue": 9,
+                "paused": false,
+            });
+            let held: DirectorSettings = serde_json::from_value(later.clone()).unwrap();
+            served.hold(held.clone());
+            for body in [
+                whole("paused", Value::Bool(true)),
+                whole("answers_per_issue", 2.into()),
+                whole("needs_info", "draft".into()),
+            ] {
+                let (status, answer) = served.post(&body).await;
+                assert_eq!(status, 409, "{body} answered {answer}");
+                assert_eq!(
+                    answer["error"],
+                    "A newer build of Foundry saved these Director settings, so this machine \
+                     cannot change them. Update this machine first.",
+                    "{body}"
+                );
+                let kept = served.settings().director;
+                assert_eq!(kept, held);
+                assert_eq!(serde_json::to_value(&kept).unwrap(), later);
+            }
+        }
+
+        #[tokio::test]
         async fn answers_per_issue_outside_one_to_five_is_422_naming_it() {
             let served = Served::new().await;
             for value in [

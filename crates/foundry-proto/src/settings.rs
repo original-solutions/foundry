@@ -5794,8 +5794,65 @@ pub(crate) mod tests {
                 serde_json::json!({"stuck_retry": ""}),
             ] {
                 let read: DirectorSettings = serde_json::from_value(words.clone()).unwrap();
-                assert_eq!(read, DirectorSettings::default(), "{words}");
+                assert_eq!(read.needs_info, NeedsInfoMode::Off, "{words}");
+                assert_eq!(read.stuck_retry, StuckRetryMode::Off, "{words}");
+                assert!(read.from_later_build(), "{words}");
+                assert!(!read.is_default(), "{words}");
             }
+        }
+
+        #[test]
+        fn a_director_from_a_later_build_is_written_back_exactly_as_it_was_read() {
+            let sent = serde_json::json!({
+                "needs_info": "ask",
+                "stuck_retry": "draft",
+                "answers_per_issue": 9,
+                "paused": true,
+                "budget": 4,
+            });
+            let read: DirectorSettings = serde_json::from_value(sent.clone()).unwrap();
+            assert!(read.from_later_build());
+            assert_eq!(read.needs_info, NeedsInfoMode::Off);
+            assert_eq!(read.stuck_retry, StuckRetryMode::Draft);
+            assert_eq!(read.answers_per_issue.get(), 5);
+            assert!(read.paused);
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+            assert_eq!(read.clone(), read);
+
+            let mut settings = settings_with_director();
+            settings.director =
+                serde_json::from_value(serde_json::json!({"needs_info": "ask"})).unwrap();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["director"], serde_json::json!({"needs_info": "ask"}));
+            let again: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(again, settings);
+        }
+
+        #[test]
+        fn a_director_this_build_reads_whole_is_not_from_a_later_build() {
+            let all = serde_json::json!({
+                "needs_info": "draft",
+                "stuck_retry": "send",
+                "answers_per_issue": 4,
+                "paused": true,
+            });
+            let read: DirectorSettings = serde_json::from_value(all.clone()).unwrap();
+            assert!(!read.from_later_build());
+            assert_eq!(serde_json::to_value(&read).unwrap(), all);
+
+            let some: DirectorSettings =
+                serde_json::from_value(serde_json::json!({"paused": true})).unwrap();
+            assert!(!some.from_later_build());
+            assert_eq!(
+                serde_json::to_value(&some).unwrap(),
+                serde_json::json!({
+                    "needs_info": "off",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 1,
+                    "paused": true,
+                })
+            );
+            assert!(!DirectorSettings::default().from_later_build());
         }
 
         #[test]
@@ -5837,14 +5894,11 @@ pub(crate) mod tests {
                 "paused": true,
             });
             let read: SharedSettings = serde_json::from_value(json).unwrap();
-            assert_eq!(
-                read.director,
-                DirectorSettings {
-                    answers_per_issue: AnswersPerIssue::new(5).unwrap(),
-                    paused: true,
-                    ..DirectorSettings::default()
-                }
-            );
+            assert_eq!(read.director.needs_info, NeedsInfoMode::Off);
+            assert_eq!(read.director.stuck_retry, StuckRetryMode::Off);
+            assert_eq!(read.director.answers_per_issue.get(), 5);
+            assert!(read.director.paused);
+            assert!(read.director.from_later_build());
             assert_eq!(read.machines, held.machines);
             assert_eq!(read.stamps, held.stamps);
         }
