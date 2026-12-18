@@ -1410,4 +1410,22 @@ mod tests {
             assert_ne!(arbiter_name(&run, 2), review_name(&run, 2));
         }
     }
+
+    mod director {
+        use super::*;
+
+        #[test]
+        fn a_director_workspace_is_the_build_workspaces_name_with_d1_after_it() {
+            let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+            assert_eq!(director_name(&run), "fac/8-1-d1");
+            assert_eq!(
+                director_name(&RunId::new("rawphp/softfac", 1304, 3).unwrap()),
+                "fac/1304-3-d1"
+            );
+            assert_eq!(director_name(&run), format!("{}-d1", build_name(&run)));
+            assert_ne!(director_name(&run), arbiter_name(&run, 1));
+            assert_ne!(director_name(&run), name(&run, 1));
+            assert_ne!(director_name(&run), review_name(&run, 1));
+        }
+    }
 }

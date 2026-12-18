@@ -2530,4 +2530,171 @@ mod tests {
             assert!(could_take(&view, LOGIN, Need::Arbiter).is_empty());
         }
     }
+
+    mod director {
+        use super::*;
+        use crate::factory::worker::{HostSource, HostedView};
+        use foundry_proto::factory::HostKind;
+        use foundry_proto::ids::{ProjectId, TerminalId};
+        use foundry_proto::messages::{ARBITER_SINCE, DIRECTOR_SINCE};
+        use foundry_proto::record::Workspace;
+        use foundry_proto::state::TerminalState;
+        use std::time::Duration;
+
+        fn plain() -> MachineHeld {
+            holds(&[LOGIN], false)
+        }
+
+        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
+            StoreView::builder()
+                .sample(sample(machine, sessions, 0.1))
+                .held(machine, held)
+                .online(machine)
+                .speaks(machine, speaks)
+                .build()
+        }
+
+        fn director(view: &dyn FleetView, settings: &SharedSettings) -> Result<MachineId, Refused> {
+            place_check(
+                view,
+                settings,
+                LOGIN,
+                Need::Director,
+                &|_| 0,
+                &ForGates::default(),
+            )
+        }
+
+        struct VimsHost;
+
+        impl HostSource for VimsHost {
+            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+                Vec::new()
+            }
+            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+                None
+            }
+            fn online(&self) -> bool {
+                true
+            }
+            fn unreachable_for(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        #[test]
+        fn a_machine_below_director_since_is_skipped_with_a_reason_naming_it() {
+            let (mac, _, settings) = two();
+            let old = DIRECTOR_SINCE - 1;
+            assert!(old >= ARBITER_SINCE);
+            let view = one(mac, 0, plain(), old);
+            assert_eq!(
+                place_check(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    Need::Arbiter,
+                    &|_| 0,
+                    &ForGates::default()
+                ),
+                Ok(mac)
+            );
+            assert_eq!(
+                director(&view, &settings).map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: speaks protocol {old}, below DIRECTOR_SINCE"
+                )])
+            );
+            let unknown = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, plain())
+                .online(mac)
+                .build();
+            assert_eq!(
+                director(&unknown, &settings).map_err(|r| r.reasons),
+                Err(vec![
+                    "mac: its protocol is not known, so it may be below DIRECTOR_SINCE".to_owned()
+                ])
+            );
+            assert!(could_take(&view, LOGIN, Need::Director).is_empty());
+            let current = one(mac, 0, plain(), DIRECTOR_SINCE);
+            assert_eq!(director(&current, &settings), Ok(mac));
+            assert_eq!(could_take(&current, LOGIN, Need::Director), vec![mac]);
+        }
+
+        #[test]
+        fn max_sessions_0_refuses_it_and_1_with_a_session_running_does_not() {
+            let (mac, _, mut settings) = two();
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 1;
+            let running = one(mac, 1, plain(), DIRECTOR_SINCE);
+            assert_eq!(director(&running, &settings), Ok(mac));
+            assert_eq!(
+                place_check(
+                    &running,
+                    &settings,
+                    LOGIN,
+                    Need::Director,
+                    &|_| 2,
+                    &ForGates::default()
+                ),
+                Ok(mac)
+            );
+            let full = one(mac, 4, plain(), DIRECTOR_SINCE);
+            assert_eq!(director(&full, &settings), Ok(mac));
+            let paused = paused(settings, mac);
+            assert!(director(&running, &paused).is_err());
+            assert!(director(&one(mac, 0, plain(), DIRECTOR_SINCE), &paused).is_err());
+        }
+
+        #[test]
+        fn a_machine_without_the_project_logins_token_is_not_chosen() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 3, 0.9))
+                .held(mac, holds(&["someone-else"], true))
+                .held(vps, plain())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, DIRECTOR_SINCE)
+                .speaks(vps, DIRECTOR_SINCE)
+                .build();
+            assert_eq!(director(&view, &settings), Ok(vps));
+            let tokenless = one(mac, 0, holds(&["someone-else"], true), DIRECTOR_SINCE);
+            assert_eq!(
+                director(&tokenless, &settings).map_err(|r| r.reasons),
+                Err(vec!["mac: no token for rawphp".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_machine_with_no_review_gate_and_no_skill_is_chosen() {
+            let (mac, _, settings) = two();
+            let held = plain();
+            assert!(!held.review && !held.skill);
+            let view = one(mac, 0, held, DIRECTOR_SINCE);
+            assert_eq!(director(&view, &settings), Ok(mac));
+        }
+
+        #[test]
+        fn a_vims_host_is_never_chosen() {
+            let (mac, _, settings) = two();
+            let host = VimsHost;
+            let empty = StoreView::builder().build();
+            let hosted = HostedView {
+                fleet: &empty,
+                host: Some((HostKind::Vims, &host)),
+            };
+            assert!(hosted.online(Target::Host(HostKind::Vims)));
+            assert!(director(&hosted, &settings).is_err());
+            assert!(could_take(&hosted, LOGIN, Need::Director).is_empty());
+            let fleet = one(mac, 0, plain(), DIRECTOR_SINCE);
+            let hosted = HostedView {
+                fleet: &fleet,
+                host: Some((HostKind::Vims, &host)),
+            };
+            assert_eq!(director(&hosted, &settings), Ok(mac));
+            assert_eq!(could_take(&hosted, LOGIN, Need::Director), vec![mac]);
+        }
+    }
 }
