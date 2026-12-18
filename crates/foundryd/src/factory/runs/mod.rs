@@ -33,6 +33,7 @@ pub mod activity;
 mod binding;
 pub mod building;
 mod calls;
+pub mod directing;
 pub mod feedback;
 pub mod gating;
 pub mod progress;

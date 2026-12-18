@@ -412,6 +412,9 @@ pub struct Seen {
     /// pull request), the earlier attempt's for a resume from its branch.
     pub resumed_from_run: Option<String>,
     pub current: Option<Current>,
+    pub questions_cause: Option<String>,
+    pub questions: Option<String>,
+    pub sent_back_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -773,6 +776,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     let mut reads: BTreeMap<u32, (Option<String>, Vec<CheckStatus>)> = BTreeMap::new();
     let mut opened_by: BTreeMap<u32, u32> = BTreeMap::new();
     let mut open_rulings: BTreeSet<u32> = BTreeSet::new();
+    let mut failing: BTreeMap<u32, String> = BTreeMap::new();
 
     for event in events {
         let decoded = || Event::from_parts(&event.event, &event.data);
@@ -804,6 +808,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         seen.approved_by = cause_text(&event.cause, "actor")
                             .filter(|actor| !actor.is_empty())
                             .map(str::to_owned);
+                    }
+                    Step::GateFailing { attempt, kind } => {
+                        failing.insert(*attempt, kind.clone());
                     }
                     Step::ApprovalRechecked => seen.rechecked = true,
                     Step::ApprovalWithdrawn => seen.withdrawn = true,
@@ -1243,6 +1250,11 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.idle_forward_wait = None;
             }
             names::QUESTIONS_POSTED => {
+                seen.questions_cause = cause_text(&event.cause, "reason").map(str::to_owned);
+                seen.questions = match decoded() {
+                    Some(Event::QuestionsPosted { questions }) => Some(questions),
+                    _ => None,
+                };
                 seen.questions_ms = Some(ms);
                 seen.questions_posted = true;
                 seen.questions_commenting = None;
@@ -1386,6 +1398,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }) => (Some(attempt), Some(run_ordinal)),
                     _ => (None, None),
                 };
+                seen.sent_back_kind = attempt.and_then(|attempt| failing.get(&attempt).cloned());
                 if let Some(attempt) = attempt {
                     seen.sent_back_attempts.insert(attempt);
                     seen.passed_attempts.remove(&attempt);
@@ -2268,6 +2281,108 @@ mod tests {
                 !seen_of(&[posted.clone(), moved(2, "needs-info", "building")]).questions_posted
             );
             assert!(seen_of(&[posted, moved(2, "building", "needs-info")]).questions_posted);
+        }
+    }
+
+    mod the_director_stop {
+        use super::*;
+
+        fn posted(ms: u64, reason: Option<&str>) -> Line {
+            let line = line(ms, "questions_posted", json!({"questions": "q"}));
+            match reason {
+                Some(reason) => with_cause(line, json!({"step": "gate", "reason": reason})),
+                None => line,
+            }
+        }
+
+        fn sent_back(ms: u64, attempt: u32) -> Line {
+            line(
+                ms,
+                "gate_sent_back",
+                json!({"attempt": attempt, "run_ordinal": attempt}),
+            )
+        }
+
+        #[test]
+        fn the_questions_cause_is_the_reason_on_the_newest_questions_posted_line() {
+            assert_eq!(seen_of(&[]).questions_cause, None);
+            assert_eq!(seen_of(&[posted(1, None)]).questions_cause, None);
+            assert_eq!(
+                seen_of(&[posted(1, Some("no-acceptance-criteria"))])
+                    .questions_cause
+                    .as_deref(),
+                Some("no-acceptance-criteria")
+            );
+            assert_eq!(
+                seen_of(&[
+                    posted(1, Some("no-acceptance-criteria")),
+                    posted(2, Some("session-stopped"))
+                ])
+                .questions_cause
+                .as_deref(),
+                Some("session-stopped")
+            );
+            assert_eq!(
+                seen_of(&[posted(1, Some("no-acceptance-criteria")), posted(2, None)])
+                    .questions_cause,
+                None
+            );
+        }
+
+        #[test]
+        fn the_questions_are_the_whole_text_of_the_newest_questions_posted_line() {
+            assert_eq!(seen_of(&[]).questions, None);
+            let long = "q".repeat(400);
+            assert_eq!(
+                seen_of(&[
+                    posted(1, None),
+                    line(2, "questions_posted", json!({"questions": long}))
+                ])
+                .questions,
+                Some(long)
+            );
+        }
+
+        #[test]
+        fn the_last_send_back_names_the_failing_kind_of_its_attempt() {
+            assert_eq!(seen_of(&[]).sent_back_kind, None);
+            let review = [step(1, "gate-failing 1 review"), sent_back(2, 1)];
+            assert_eq!(seen_of(&review).sent_back_kind.as_deref(), Some("review"));
+            let then_command = plus(
+                &review,
+                vec![step(3, "gate-failing 2 command"), sent_back(4, 2)],
+            );
+            assert_eq!(
+                seen_of(&then_command).sent_back_kind.as_deref(),
+                Some("command")
+            );
+            let then_review = plus(
+                &[step(1, "gate-failing 1 command"), sent_back(2, 1)],
+                vec![step(3, "gate-failing 2 review"), sent_back(4, 2)],
+            );
+            assert_eq!(
+                seen_of(&then_review).sent_back_kind.as_deref(),
+                Some("review")
+            );
+        }
+
+        #[test]
+        fn a_send_back_with_no_failing_step_for_its_attempt_names_no_kind() {
+            let lines = [
+                step(1, "gate-failing 1 review"),
+                sent_back(2, 1),
+                sent_back(3, 2),
+            ];
+            assert_eq!(seen_of(&lines).sent_back_kind, None);
+            assert_eq!(seen_of(&[sent_back(1, 1)]).sent_back_kind, None);
+        }
+
+        #[test]
+        fn a_failing_step_with_no_send_back_names_no_kind() {
+            assert_eq!(
+                seen_of(&[step(1, "gate-failing 1 review")]).sent_back_kind,
+                None
+            );
         }
     }
 

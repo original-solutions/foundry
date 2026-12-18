@@ -204,7 +204,7 @@ use foundry_proto::factory::{
     TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{NeedsInfoMode, SharedSettings};
 
 use super::config::{self, ProjectConfig};
 use super::github::write::post_comment_if;
@@ -219,6 +219,7 @@ use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
+use super::runs::directing::{self, Director, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
@@ -2475,9 +2476,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                     } else {
                         HeldUpKind::NeedsInfo
                     };
+                    let reason = k.seen.stuck.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
+                        draft: directing::shown(
+                            world.store,
+                            &world.project.id,
+                            &run,
+                            k.seen.questions.clone(),
+                            world.shared,
+                        ),
                         kind,
-                        reason: k.seen.stuck.clone().unwrap_or_default(),
+                        reason,
                         code: held_code(kind, &k.seen),
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
@@ -2595,6 +2604,41 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
+        let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
+            project: world.project,
+            guard: world.guard,
+            store: world.store,
+            me: world.me,
+            tracker: world.tracker,
+            settings: &world.shared.director,
+            refusal: config::director_refusal(
+                world.director,
+                &world.project.identity().logins,
+                world.arbiter,
+                &self.config.instructors,
+            )
+            .map(|refusal| refusal.to_string()),
+            snapshot: self.memo.snapshot.as_deref(),
+            endings: self
+                .memo
+                .finished
+                .iter()
+                .map(|(id, done)| {
+                    let ending = done.as_ref().map(|done| stuck_rounds::Ending {
+                        run: id.clone(),
+                        outcome: done.run.outcome,
+                        ms: done.ms,
+                    });
+                    (id.issue(), ending)
+                })
+                .collect(),
+            rounds: Rounds {
+                stuck_rounds: self.config.limits.stuck_rounds,
+                window_hours: self.config.limits.stuck_window_hours,
+                now_ms,
+            },
+            never: Default::default(),
+        });
         for (kind, state) in [
             (HeldUpKind::Stuck, State::Stuck),
             (HeldUpKind::NeedsInfo, State::NeedsInfo),
@@ -2604,7 +2648,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .filter(|(_, k)| *k == kind)
                 .map(|(done, _)| *done)
                 .collect();
-            if of_kind.is_empty() {
+            let directing = director.as_ref().filter(|_| kind == HeldUpKind::NeedsInfo);
+            let left_waiting = directing.map(Director::waiting).unwrap_or_default();
+            if of_kind.is_empty() && left_waiting.is_empty() {
                 continue;
             }
             let repo = &world.project.repo;
@@ -2618,7 +2664,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 let missing: Vec<u64> = of_kind
                     .iter()
                     .map(|done| done.run.run.issue())
+                    .chain(left_waiting.iter().map(|record| record.run.issue()))
                     .filter(|issue| !labelled.contains(issue))
+                    .collect::<BTreeSet<u64>>()
+                    .into_iter()
                     .collect();
                 let read = world.tracker.issue_labels(repo, &missing)?;
                 labelled.extend(read.values().filter_map(|issue| {
@@ -2643,15 +2692,28 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
+                    if let (Some(director), Some(seen)) = (directing, &progress) {
+                        director
+                            .direct(&done.run.run, seen)
+                            .map_err(|_| Ended::Lost)?;
+                    }
                     let title = Some(done.run.title.clone())
                         .filter(|title| !title.is_empty())
                         .or_else(|| {
                             Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
                         });
+                    let reason = done.reason.clone().unwrap_or_default();
                     self.results.held_up.push(HeldUp {
+                        draft: directing::shown(
+                            world.store,
+                            &world.project.id,
+                            &done.run.run,
+                            progress.as_ref().and_then(|seen| seen.questions.clone()),
+                            world.shared,
+                        ),
                         run: done.run.run.clone(),
                         kind,
-                        reason: done.reason.clone().unwrap_or_default(),
+                        reason,
                         code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress
@@ -2667,6 +2729,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                         title,
                     });
                 }
+            }
+            if let Some(director) = directing {
+                director
+                    .sweep(&left_waiting, &labelled, &newest)
+                    .map_err(|_| Ended::Lost)?;
             }
         }
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
