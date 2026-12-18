@@ -5758,22 +5758,35 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_mode_word_it_does_not_know_and_an_answer_count_outside_one_to_five_are_refused() {
+        fn a_mode_word_from_a_later_build_reads_as_off() {
             for words in [
                 serde_json::json!({"needs_info": "send"}),
                 serde_json::json!({"needs_info": "Off"}),
                 serde_json::json!({"stuck_retry": "always"}),
                 serde_json::json!({"stuck_retry": ""}),
             ] {
-                assert!(
-                    serde_json::from_value::<DirectorSettings>(words.clone()).is_err(),
-                    "{words}"
-                );
+                let read: DirectorSettings = serde_json::from_value(words.clone()).unwrap();
+                assert_eq!(read, DirectorSettings::default(), "{words}");
+            }
+        }
+
+        #[test]
+        fn an_answer_count_outside_one_to_five_is_brought_within_it_when_read() {
+            for (sent, read) in [
+                ("0", 1u8),
+                ("6", 5),
+                ("255", 5),
+                ("1000", 5),
+                ("-1", 1),
+                ("2.5", 1),
+                (r#""3""#, 1),
+                ("null", 1),
+            ] {
+                let got: AnswersPerIssue = serde_json::from_str(sent).unwrap();
+                assert_eq!(got.get(), read, "{sent}");
             }
             for count in [0u8, 6, 255] {
                 assert_eq!(AnswersPerIssue::new(count), None);
-                let error = parse_error::<AnswersPerIssue>(&count.to_string());
-                assert!(error.contains("1 to 5"), "{error}");
             }
             for count in 1u8..=5 {
                 let read: AnswersPerIssue = serde_json::from_str(&count.to_string()).unwrap();
@@ -5782,6 +5795,45 @@ pub(crate) mod tests {
             }
             assert_eq!(AnswersPerIssue::FIRST, 1);
             assert_eq!(AnswersPerIssue::LAST, 5);
+        }
+
+        #[test]
+        fn settings_from_a_later_build_with_a_new_mode_and_a_higher_count_still_load_whole() {
+            let mut json = serde_json::to_value(settings_with_director()).unwrap();
+            json["director"] = serde_json::json!({
+                "needs_info": "send",
+                "stuck_retry": "always",
+                "answers_per_issue": 9,
+                "paused": true,
+            });
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                read.director,
+                DirectorSettings {
+                    answers_per_issue: AnswersPerIssue::new(5).unwrap(),
+                    paused: true,
+                    ..DirectorSettings::default()
+                }
+            );
+            assert_eq!(read.machines, settings_with_director().machines);
+        }
+
+        #[test]
+        fn each_mode_names_its_wire_word() {
+            for mode in [NeedsInfoMode::Off, NeedsInfoMode::Draft] {
+                assert_eq!(
+                    serde_json::to_value(mode).unwrap(),
+                    serde_json::Value::from(mode.as_str())
+                );
+            }
+            for mode in [StuckRetryMode::Off, StuckRetryMode::Draft, StuckRetryMode::Send] {
+                assert_eq!(
+                    serde_json::to_value(mode).unwrap(),
+                    serde_json::Value::from(mode.as_str())
+                );
+            }
+            assert_eq!(NeedsInfoMode::Draft.as_str(), "draft");
+            assert_eq!(StuckRetryMode::Send.as_str(), "send");
         }
 
         #[test]

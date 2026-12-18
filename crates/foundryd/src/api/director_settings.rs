@@ -134,7 +134,7 @@ mod tests {
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
-            let app = router(coordinator);
+            let app = router(coordinator, store.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -146,6 +146,14 @@ mod tests {
                 addr,
                 _server: server,
             }
+        }
+
+        fn hold(&self, director: DirectorSettings) {
+            let mut store = self.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.director = director;
+            store.apply_settings(held).unwrap();
         }
 
         fn settings(&self) -> SharedSettings {
@@ -278,6 +286,41 @@ mod tests {
                 assert_eq!(named, "stuck_retry", "{mode}");
                 assert_eq!(error, "The retry draft is not built yet.", "{mode}");
             }
+        }
+
+        #[tokio::test]
+        async fn a_mode_already_held_is_kept_so_pause_still_saves_beside_it() {
+            let served = Served::new().await;
+            let held = DirectorSettings {
+                needs_info: NeedsInfoMode::Draft,
+                stuck_retry: StuckRetryMode::Draft,
+                ..DirectorSettings::default()
+            };
+            served.hold(held);
+            let mut body = whole("paused", Value::Bool(true));
+            body["needs_info"] = "draft".into();
+            body["stuck_retry"] = "draft".into();
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().director,
+                DirectorSettings {
+                    paused: true,
+                    ..held
+                }
+            );
+
+            body["stuck_retry"] = "send".into();
+            let (error, named) = served.refused(body.clone()).await;
+            assert_eq!(named, "stuck_retry");
+            assert_eq!(error, "The retry draft is not built yet.");
+
+            let mut turned_on = whole("needs_info", "draft".into());
+            turned_on["stuck_retry"] = "draft".into();
+            served.hold(DirectorSettings::default());
+            let (error, named) = served.refused(turned_on).await;
+            assert_eq!(named, "needs_info");
+            assert_eq!(error, "The draft is not built yet.");
         }
 
         #[tokio::test]
