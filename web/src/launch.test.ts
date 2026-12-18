@@ -116,7 +116,7 @@ describe("new work from a card's issue and pull request", () => {
         return url === "/api/workspaces" ? json(201, { id: "w1", error: "its setup did not start" }) : json(503, { error: "the machine is busy" });
       }),
     );
-    await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toThrow("The workspace pr-7 was made, but its shell did not start: the machine is busy. Also: its setup did not start");
+    await expect(shellFrom({ project: "p1", name: "pr-7", pr: 7 })).rejects.toThrow("The workspace pr-7 was made, but its shell did not start: the machine is busy. To archive it or open a shell in it, type pr-7 in Jump to anything. Also: its setup did not start");
     expect(calls).toEqual(["/api/workspaces", "/api/workspaces/w1/shells"]);
   });
 
@@ -130,7 +130,7 @@ describe("new work from a card's issue and pull request", () => {
         return url === "/api/workspaces" ? (creates.shift() ?? json(500, { error: "unexpected request" })) : json(503, { error: "the machine is busy" });
       }),
     );
-    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("The workspace issue-9-2 was made, but its shell did not start: the machine is busy.");
+    await expect(shellFrom({ project: "p1", name: "issue-9" })).rejects.toThrow("The workspace issue-9-2 was made, but its shell did not start: the machine is busy. To archive it or open a shell in it, type issue-9-2 in Jump to anything.");
     expect(calls).toEqual(["/api/workspaces", "/api/workspaces", "/api/workspaces/w2/shells"]);
   });
 
@@ -157,7 +157,14 @@ describe("new work from a card's issue and pull request", () => {
 
   it("words a session that does not start with one period after the daemon's reason", async () => {
     stub(json(201, { id: "w1" }), json(503, { error: "the machine is busy." }));
-    await expect(makeWorkspace(input, new QueryClient())).rejects.toThrow(/its session did not start: the machine is busy\.$/);
+    await expect(makeWorkspace(input, new QueryClient())).rejects.toThrow(/its session did not start: the machine is busy\. To archive it or open a shell in it, type look at this in Jump to anything\.$/);
+  });
+
+  it("names the workspace it made under the next name when the first was taken and its session does not start", async () => {
+    stub(json(409, { error: "taken" }), json(201, { id: "w2" }), json(503, { error: "the machine is busy" }));
+    const error = await makeWorkspace({ ...input, then: ["look at this 2"] }, new QueryClient()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SessionNotStarted);
+    expect((error as Error).message).toBe("The workspace was made, but its session did not start: the machine is busy. To archive it or open a shell in it, type look at this 2 in Jump to anything.");
   });
 
   it("tries no other name for a pull request, and passes on any other refusal at once", async () => {
@@ -227,7 +234,7 @@ describe("makeWorkspace with files", () => {
     const calls = stub(json(201, { id: "w9" }), json(507, { error: "the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room" }));
     const error = await makeWorkspace({ ...input, files: [new File(["a"], "a.png")] }, new QueryClient()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SessionNotStarted);
-    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room. Its session did not start.");
+    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: end or clear a terminal, archive a workspace or wait for a share to expire after a day to free room. Its session did not start. To archive it or open a shell in it, type look at this in Jump to anything.");
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png"]);
   });
 
@@ -235,7 +242,7 @@ describe("makeWorkspace with files", () => {
     const calls = stub(json(201, { id: "w9" }), json(500, { error: "disk full" }));
     const error = await makeWorkspace({ ...input, files: [new File(["a"], "a.png"), new File(["b"], "b.png")] }, new QueryClient()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SessionNotStarted);
-    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: disk full. Its session did not start.");
+    expect((error as Error).message).toBe("The workspace was made, but a.png could not be sent: disk full. Its session did not start. To archive it or open a shell in it, type look at this in Jump to anything.");
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png"]);
   });
 
@@ -243,7 +250,7 @@ describe("makeWorkspace with files", () => {
     const calls = stub(json(201, { id: "w9", warning: "its setup did not start" }), json(201, { path: "/data/w9/a.png" }), json(500, { error: "disk full" }));
     const error = await makeWorkspace({ ...input, files: [new File(["a"], "a.png"), new File(["b"], "b.png")] }, new QueryClient()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SessionNotStarted);
-    expect((error as Error).message).toBe("The workspace was made, but b.png could not be sent: disk full. Its session did not start. Also: its setup did not start");
+    expect((error as Error).message).toBe("The workspace was made, but b.png could not be sent: disk full. Its session did not start. To archive it or open a shell in it, type look at this in Jump to anything. Also: its setup did not start");
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=a.png", "/api/workspaces/w9/files?name=b.png"]);
   });
 
@@ -251,7 +258,7 @@ describe("makeWorkspace with files", () => {
     stub(json(201, { id: "w9" }), json(503, { error: "Can't reach the daemon. Check your connection, then try again." }));
     const error = await makeWorkspace(input, new QueryClient()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SessionNotStarted);
-    expect((error as Error).message).toBe("The workspace was made, but its session did not start: Can't reach the daemon. Check your connection, then try again.");
+    expect((error as Error).message).toBe("The workspace was made, but its session did not start: Can't reach the daemon. Check your connection, then try again. To archive it or open a shell in it, type look at this in Jump to anything.");
   });
 
   it("starts the session on the task alone when no files are given", async () => {
