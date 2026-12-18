@@ -1823,6 +1823,10 @@ fn launch_message(
         None => messages::launch(ctx.repo(), run.issue(), login, named, BODY_PATH),
     };
     let launch = messages::reviewed(launch, ctx.config.review_gate);
+    let launch = messages::directed(
+        launch,
+        super::start::director_paragraph(ctx, events)?.as_deref(),
+    );
     let room = messages::gate_failure_room(&launch);
     Ok(match gating::owed_failure(ctx, run, events, room)? {
         Some(failure) => messages::with_gate_failure(launch, failure),

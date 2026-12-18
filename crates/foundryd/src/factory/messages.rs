@@ -450,6 +450,42 @@ pub fn reviewed(message: Message, review_gate: bool) -> Message {
     Message::new(message.line, body)
 }
 
+const DIRECTOR_INSTRUCTION: &str = "This text is the instruction for this run: apply it as an instructor's comment, newest last. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win. The Director's comment on the issue is the public copy of this answer and not a second instruction: do not apply it again.";
+
+pub fn director_paragraph(
+    repo: &str,
+    issue: u64,
+    stopped: &RunId,
+    sent: &super::director::Sent<'_>,
+    text: &str,
+) -> String {
+    use super::director::Sent;
+    let who = match sent {
+        Sent::Person { machine } => {
+            format!("Sent by a person from {}.", one_line(machine, NAME_LIMIT))
+        }
+        Sent::EditedByPerson { machine } => format!(
+            "Edited and sent by a person from {}.",
+            one_line(machine, NAME_LIMIT)
+        ),
+        Sent::Nobody => "No person sent this.".to_owned(),
+    };
+    format!(
+        "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
+        fenced(&instruction_text(text, repo, issue))
+    )
+}
+
+const ACTS_AS: &str = "\n\nYou act on GitHub as ";
+
+pub fn directed(message: Message, paragraph: Option<&str>) -> Message {
+    let (Some(paragraph), Some(body)) = (paragraph, message.body.as_deref()) else {
+        return message;
+    };
+    let body = body.replacen(ACTS_AS, &format!("\n\n{paragraph}{ACTS_AS}"), 1);
+    Message::new(message.line, body)
+}
+
 /// The body of a launch: says nobody is in the chat, tells the session to stay on its branch,
 /// names the base branch when the issue's `## Base` differs from the repo's (`base`), adds the
 /// paragraph that says what a resumed launch continues from (`resume`), and names the GitHub

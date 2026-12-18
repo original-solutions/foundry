@@ -211,6 +211,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 clock: &rig.clock,
                 snapshot: rig.snapshot.clone(),
                 reads: rig.reads.clone(),
+                director: rig.ledger.director_records(),
             }
         }
     }

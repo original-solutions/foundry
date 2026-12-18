@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::SessionId;
 use uuid::Uuid;
 
@@ -410,6 +411,9 @@ pub enum Step {
     },
     ApprovalWithdrawn,
     ApprovalRechecked,
+    DirectorAccepted {
+        run: RunId,
+    },
     StuckCommenting {
         above: Option<u64>,
     },
@@ -555,6 +559,11 @@ fn parse_gate(text: &str) -> Option<Step> {
                 count: lenient(count)?,
             })
         }
+        ("director-accepted", Some(rest)) => rest
+            .parse::<RunId>()
+            .ok()
+            .filter(|run| run.attempt() > 0 && run.to_string() == rest)
+            .map(|run| Step::DirectorAccepted { run }),
         ("send-refused", Some(rest)) => Some(Step::SendRefused {
             key: rest.to_owned(),
         }),
@@ -1498,6 +1507,7 @@ impl fmt::Display for Step {
             Step::Approved { at } => write!(f, "approved {at}"),
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
+            Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {

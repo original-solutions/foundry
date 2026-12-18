@@ -1574,7 +1574,7 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 2] = ["<!-- softfac", "<!-- foundry:"];
+const MARKER_PREFIXES: [&str; 3] = ["<!-- softfac", "<!-- foundry:", "<!-- foundry-director"];
 
 /// Whether `body` was written by the factory.
 fn is_factory_comment(body: &str) -> bool {

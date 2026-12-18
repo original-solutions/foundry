@@ -208,6 +208,7 @@ pub struct RunContext<'a> {
     pub snapshot: Option<Arc<IssueSnapshot>>,
     /// What the run steps keep from one pass to the next: held in the project's pass memo.
     pub reads: Arc<Mutex<RunReads>>,
+    pub director: crate::factory::director_records::DirectorRecords,
 }
 
 /// How long a building run's reads that repeat on a change of its issue (`text_stop`'s
@@ -2751,6 +2752,7 @@ pub(crate) mod testing {
                 clock: &self.clock,
                 snapshot: self.snapshot.clone(),
                 reads: self.reads.clone(),
+                director: self.ledger.director_records(),
             }
         }
 
