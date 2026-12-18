@@ -212,15 +212,21 @@ export function FlowPage({
   }
   useEffect(() => {
     if (asked === undefined || asked !== took) return;
-    void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? ("1" as const) : undefined }) }), replace: true });
+    void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
   const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
   const keepsBlocked = phone && (anyBlocked || !statusesIn);
   useEffect(() => {
     if (blockedParam !== undefined && !keepsBlocked && !settling && !remembering) void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   }, [blockedParam, keepsBlocked, settling, remembering, navigate]);
-  const openBlocked = () => void navigate({ to: ".", search: (s) => ({ ...s, blocked: "1" }), state: { blockedPushed: true } });
+  const closing = useRef(false);
+  useEffect(() => {
+    if (blockedParam === undefined) closing.current = false;
+  }, [blockedParam]);
+  const openBlocked = () => void navigate({ to: ".", search: (s) => ({ ...s, blocked: 1 }), state: { blockedPushed: true } });
   const closeBlocked = () => {
+    if (closing.current) return;
+    closing.current = true;
     if (router.history.location.state.blockedPushed === true) router.history.back();
     else void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   };

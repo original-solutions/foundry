@@ -12,7 +12,7 @@ import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import type { FactoryConfig, MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { makeQueryClient } from "./queryClient";
-import { paths, rootSearch, rootSearchMiddlewares } from "./routing";
+import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsRow";
 
 export function pageProps(over: Partial<PageProps> = {}): PageProps {
@@ -26,7 +26,7 @@ export function pageProps(over: Partial<PageProps> = {}): PageProps {
 }
 
 export async function renderApp(ui: ReactNode, path = "/") {
-  const root = createRootRoute({ validateSearch: rootSearch, search: { middlewares: rootSearchMiddlewares }, component: () => <>{ui}</> });
+  const root = createRootRoute({ validateSearch: rootSearch, component: () => <>{ui}</> });
   const router = createRouter({
     routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
     history: createMemoryHistory({ initialEntries: [path] }),
