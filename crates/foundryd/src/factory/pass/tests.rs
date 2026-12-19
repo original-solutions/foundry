@@ -12580,12 +12580,18 @@ mod director {
                 let mut rig = Rig::new();
                 let (run, _) = sendable(&mut rig);
                 gate(&mut rig);
+                let held = |rig: &Rig| {
+                    let held = rig.store.lock().unwrap().director_record(&run).unwrap();
+                    held.map(|held| (held.version, held.record))
+                };
+                let before = held(&rig);
 
                 let refused = at_desk(&rig, refusal, |desk, events| {
                     desk.send(&run, events, me(), "studio").unwrap()
                 });
 
                 assert_eq!(refused, Err(reason.into()), "{name}");
+                assert_eq!(held(&rig), before, "{name}");
                 let kept = record(&rig, &run).unwrap();
                 assert_eq!(kept.state, DirectorState::Drafted, "{name}");
                 assert_eq!(kept.decision, None, "{name}");

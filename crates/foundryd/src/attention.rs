@@ -3620,6 +3620,47 @@ mod tests {
                 assert!(desk.acts.lock().unwrap().is_empty());
             }
 
+            struct Mislabelled;
+
+            impl Source for Mislabelled {
+                fn items(&self, fleet: &Fleet) -> Vec<Item> {
+                    vec![Item {
+                        id: format!("run_stuck:{}", run(12)),
+                        ..fleet.item(
+                            Kind::GatewayUnhealthy,
+                            fleet.me,
+                            fleet.me,
+                            "mislabelled".into(),
+                            "nothing".into(),
+                        )
+                    }]
+                }
+            }
+
+            #[tokio::test]
+            async fn an_item_whose_id_names_a_stopped_run_but_whose_kind_does_not_is_refused() {
+                let data = tempfile::tempdir().unwrap();
+                let me = MachineId::random();
+                let store = Arc::new(Mutex::new(
+                    Store::open(data.path().join("foundry.db")).unwrap(),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+                let desk = desk(None);
+                let attention = Attention::new(me, store, peers, coordinator)
+                    .with_source(Arc::new(Mislabelled))
+                    .with_desk(desk.clone());
+                let id = format!("run_stuck:{}", run(12));
+                for (route, act) in acts() {
+                    let refused = attention.act(&id, act, false, me).await;
+                    assert!(
+                        matches!(&refused, Err(Refusal::Conflict(reason)) if reason.starts_with("only a")),
+                        "{route}: {refused:?}"
+                    );
+                }
+                assert!(desk.acts.lock().unwrap().is_empty());
+            }
+
             #[tokio::test]
             async fn without_a_desk_a_send_or_leave_is_503() {
                 let (served, id) = at_desk(None, HeldUpKind::NeedsInfo, MachineId::random()).await;
