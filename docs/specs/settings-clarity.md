@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P3's Settings: every setting that shapes a run says what it is, where its value comes from and what its default is. A control the fleet cannot change is disabled with its reason before anyone presses Save.
 
-Status: draft, written on 2026-12-19 against `main` at `35ce223d9`.
+Status: draft, written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
 
 - **Sources.** It weighs 16 ideas taken from the settings of two other agent-control apps, T3 Code (`pingdotgg/t3code`) and Cloudroom (`davidondrej/cloudroom`). Each idea was checked against Foundry's code.
 - **Council.** The same day, a council of five models (Claude, Gemini, Grok, Astra, GLMu) settled three calls unanimously over two rounds:
@@ -12,7 +12,7 @@ Status: draft, written on 2026-12-19 against `main` at `35ce223d9`.
 - **Review.** An Opus review against the code then corrected the gating, the placement paths, the effort paths and the config state.
 - **Fit with PR #1846.** A cross-spec review the same evening was settled with the session that wrote [one-director.md](one-director.md) and [director-thread.md](director-thread.md). The result is in "Fits with", SC4, SC5, SC8, SC9 and SC13.
 
-Ten changes are in. The ideas left out are listed under "Considered and left out", each with its reason. See [docs/specs/README.md](README.md) for build status.
+Ten changes are in. The ideas left out are listed under "Considered and left out", each with its reason.
 
 ## Why
 
