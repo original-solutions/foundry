@@ -7340,6 +7340,55 @@ mod forget {
     }
 }
 
+mod known_effort {
+    use super::*;
+
+    const PRINTS: &str = "- print_args\n- hook: {event: Stop}\n- wait_input\n";
+
+    #[tokio::test]
+    async fn a_start_sending_an_effort_outside_the_list_is_422_naming_the_field_and_the_list() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "unknown").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+        for effort in ["hihg", "High", "ultra"] {
+            let reply = daemon
+                .call(
+                    "POST",
+                    &sessions,
+                    Some(serde_json::json!({"model": MODEL, "effort": effort})),
+                )
+                .await;
+            assert_eq!(reply.status, 422, "{effort}: {}", reply.body);
+            assert_eq!(reply.json()["field"], "effort", "{}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "an effort is one of low, medium, high, xhigh or max",
+                "{}",
+                reply.body
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_sending_each_listed_effort_is_taken() {
+        let daemon = Daemon::new(PRINTS).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "known").await;
+        let sessions = format!("/api/workspaces/{workspace}/sessions");
+        for effort in foundry_proto::settings::EFFORTS {
+            let reply = daemon
+                .call(
+                    "POST",
+                    &sessions,
+                    Some(serde_json::json!({"model": MODEL, "effort": effort})),
+                )
+                .await;
+            assert_eq!(reply.status, 201, "{effort}: {}", reply.body);
+        }
+    }
+}
+
 mod start_choice {
     use super::*;
 

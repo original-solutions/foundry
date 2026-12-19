@@ -1519,6 +1519,30 @@ pub(crate) mod tests {
     };
     use crate::{assert_round_trip, parse_error};
 
+    mod known_efforts {
+        use super::*;
+
+        #[test]
+        fn the_efforts_are_the_five_claude_code_takes_in_order() {
+            assert_eq!(EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
+        }
+
+        #[test]
+        fn the_known_models_are_the_four_aliases() {
+            assert_eq!(KNOWN_MODELS, ["opus", "sonnet", "haiku", "fable"]);
+        }
+
+        #[test]
+        fn is_effort_takes_each_listed_effort_exactly() {
+            for effort in EFFORTS {
+                assert!(is_effort(effort), "{effort}");
+            }
+            for effort in ["", "High", " high", "high ", "hihg", "ultra", "auto"] {
+                assert!(!is_effort(effort), "{effort:?}");
+            }
+        }
+    }
+
     mod removed_machines {
         use super::*;
 

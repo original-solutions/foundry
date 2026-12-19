@@ -185,6 +185,21 @@ fn the_no_limit_values_of_a_machine_limit_reach_the_web() {
     }
 }
 
+mod known_efforts {
+    use super::build;
+
+    #[test]
+    fn the_effort_and_model_lists_reach_the_web_in_order() {
+        let text = build();
+        for line in [
+            "export const EFFORTS = [\"low\",\"medium\",\"high\",\"xhigh\",\"max\"];",
+            "export const KNOWN_MODELS = [\"opus\",\"sonnet\",\"haiku\",\"fable\"];",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+    }
+}
+
 mod login_pattern {
     use super::build;
     use crate::secrets::{LOGIN_RULE, is_login};

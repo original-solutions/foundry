@@ -705,6 +705,76 @@ mod tests {
         }
     }
 
+    mod effort_on_change {
+        use super::*;
+
+        fn stored(effort: &str) -> SessionDefaults {
+            SessionDefaults {
+                provider: "claude".into(),
+                model: "opus".into(),
+                effort: effort.into(),
+            }
+        }
+
+        async fn holding(effort: &str) -> Served {
+            let held = stored(effort);
+            Served::new(move |_, settings| settings.accounts.defaults = Some(held)).await
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_sent_back_unchanged_saves_the_new_model() {
+            let served = holding("hihg").await;
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "sonnet", "effort": "hihg" }),
+                )
+                .await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                served.settings().accounts.defaults,
+                Some(SessionDefaults {
+                    model: "sonnet".into(),
+                    ..stored("hihg")
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_changed_effort_outside_the_list_is_400_naming_the_list_over_a_legacy_one() {
+            let served = holding("hihg").await;
+            let before = served.settings();
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "opus", "effort": "ultra" }),
+                )
+                .await;
+
+            assert_eq!(status, 400, "{body}");
+            assert!(body.contains("low, medium, high, xhigh, max"), "{body}");
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_changed_to_a_listed_one_saves() {
+            let served = holding("hihg").await;
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "opus", "effort": "high" }),
+                )
+                .await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(served.settings().accounts.defaults, Some(stored("high")));
+        }
+    }
+
     mod remove_in_one_edit {
         use super::*;
 
