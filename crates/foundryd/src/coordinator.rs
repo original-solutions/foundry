@@ -66,7 +66,7 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
-    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -101,9 +101,9 @@ mod merge;
 
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    Held, breaks, changes_director, changes_pool, held_back_for_director, held_back_for_pool,
-    held_back_for_relay, held_pool, keep_director, passed_on_refusal_of, relay_refusal,
-    template_of, turns_relay_on,
+    Held, breaks, changes_director, changes_pool, changes_schedule, held_back_for_director,
+    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change, held_pool,
+    keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -676,6 +676,7 @@ impl Coordinator {
         if forwarded
             || held_back_for_pool(edit, speaks, held)
             || held_back_for_director(edit, speaks, held)
+            || held_back_for_schedule_change(edit, speaks)
         {
             return self.refused(&said);
         }
@@ -1252,6 +1253,11 @@ impl Coordinator {
         };
         let needs = if changes_director(edit, held) {
             needs.max(DIRECTOR_SETTINGS_SINCE)
+        } else {
+            needs
+        };
+        let needs = if changes_schedule(edit) {
+            needs.max(SCHEDULE_CHANGES_SINCE)
         } else {
             needs
         };
@@ -6938,7 +6944,7 @@ mod tests {
             ScheduleId(uuid::Uuid::from_u128(n))
         }
 
-        fn at(hour: i8) -> When {
+        fn at(hour: u8) -> When {
             When::Day {
                 hour: Hour::new(hour).unwrap(),
                 minute: Minute::new(0).unwrap(),
@@ -7068,7 +7074,7 @@ mod tests {
         fn a_time_change_rearms_the_schedule_at_now_and_keeps_fired_and_paused() {
             let held = sched(1);
             let out = made(
-                &holding(&[held.clone()]),
+                &holding(std::slice::from_ref(&held)),
                 &change(1, "opus", "Triage the new issues.", at(15)),
             );
             assert_eq!(out.armed, EpochMs(NOW));
@@ -7080,7 +7086,7 @@ mod tests {
         fn a_prompt_only_change_does_not_rearm() {
             let held = sched(1);
             let out = made(
-                &holding(&[held.clone()]),
+                &holding(std::slice::from_ref(&held)),
                 &change(1, "opus", "Sweep the dependencies.", at(9)),
             );
             assert_eq!(out.prompt, "Sweep the dependencies.");
@@ -7092,7 +7098,7 @@ mod tests {
         fn a_model_only_change_does_not_rearm() {
             let held = sched(1);
             let out = made(
-                &holding(&[held.clone()]),
+                &holding(std::slice::from_ref(&held)),
                 &change(1, "sonnet", "Triage the new issues.", at(9)),
             );
             assert_eq!(out.model, "sonnet");

@@ -1116,6 +1116,12 @@ pub enum Edit {
     RemoveSchedule {
         id: ScheduleId,
     },
+    ChangeSchedule {
+        id: ScheduleId,
+        model: String,
+        prompt: String,
+        when: When,
+    },
     PutSkill {
         skill: Skill,
     },
@@ -1202,7 +1208,8 @@ impl Edit {
                 Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
                 Self::PauseSchedule { id, .. }
                 | Self::ScheduleFired { id, .. }
-                | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
+                | Self::RemoveSchedule { id }
+                | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
                 Self::PutSkill { skill } => SettingKey::Skill(skill.id),
                 Self::RemoveSkill { id } => SettingKey::Skill(*id),
                 Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
@@ -1260,6 +1267,7 @@ impl Edit {
             }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
+            | Self::ChangeSchedule { .. }
             | Self::ExportLesson { .. }
             | Self::AppendAccount { .. }
             | Self::DisableAccount { .. }

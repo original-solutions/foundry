@@ -1460,7 +1460,7 @@ mod schedule_changes {
             .unwrap()
     }
 
-    fn at(hour: i8) -> When {
+    fn at(hour: u8) -> When {
         When::Day {
             hour: Hour::new(hour).unwrap(),
             minute: Minute::new(0).unwrap(),
@@ -1530,8 +1530,7 @@ mod schedule_changes {
             })
             .await
             .unwrap();
-        let out = store.lock().unwrap().settings().unwrap().schedules[&held.id].clone();
-        out
+        store.lock().unwrap().settings().unwrap().schedules[&held.id].clone()
     }
 
     #[tokio::test]
