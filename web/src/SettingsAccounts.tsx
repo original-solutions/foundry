@@ -29,6 +29,7 @@ import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
+import { LockedReason } from "./SettingsFactory";
 import { pageAction, type PageProps } from "./SettingsRow";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 
@@ -69,10 +70,6 @@ const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 tex
 
 const defaultControl = `flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`;
 
-function Reason({ reason, className }: { reason: string | undefined; className: string }) {
-  return reason ? <p className={`text-[11px] leading-[15px] text-(--set-muted) ${className}`}>{reason}</p> : null;
-}
-
 function DefaultShell({ id, label, sub, reason, children }: { id: string; label: string; sub: string; reason?: string; children: ReactNode }) {
   return (
     <div className={`mb-[-0.5px] box-content flex ${reason ? "min-h-[59.5px]" : "h-[59.5px]"} w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3`}>
@@ -84,7 +81,7 @@ function DefaultShell({ id, label, sub, reason, children }: { id: string; label:
       </div>
       <div className="flex w-[340px] flex-col items-end max-md:w-auto">
         {children}
-        <Reason reason={reason} className="pt-1 text-right max-md:text-left" />
+        <LockedReason reason={reason} className="pt-1 text-right max-md:text-left" />
       </div>
     </div>
   );
@@ -336,7 +333,7 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
           )}
         </div>
         <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine, email: identity.email })} />
-        <Reason reason={reason} className="max-md:w-full" />
+        <LockedReason reason={reason} className="max-md:w-full" />
       </div>
       <div className="flex items-center gap-2 max-md:w-full max-md:pl-[52px]">
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("disable")}>
@@ -365,7 +362,7 @@ function DisabledRow({ identity, act, pending, reason }: { identity: Identity; a
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
       </div>
-      <Reason reason={reason} className="w-full pl-[52px]" />
+      <LockedReason reason={reason} className="w-full pl-[52px]" />
     </li>
   );
 }

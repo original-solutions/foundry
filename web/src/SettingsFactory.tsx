@@ -35,13 +35,17 @@ export function UseDefault({ label, onUse }: { label: string; onUse: () => void 
   );
 }
 
+export function LockedReason({ reason, className = "mt-1" }: { reason: string | undefined; className?: string }) {
+  return reason ? <p className={`text-xs text-(--set-muted) ${className}`}>{reason}</p> : null;
+}
+
 export function Locked({ access, children }: { access: Access; children: ReactNode }) {
   return (
     <>
       <fieldset disabled={!access.editable} className="m-0 min-w-0 border-0 p-0">
         {children}
       </fieldset>
-      {!access.editable && <p className="mt-1 text-xs text-(--set-muted)">{access.reason}</p>}
+      <LockedReason reason={access.editable ? undefined : access.reason} />
     </>
   );
 }
