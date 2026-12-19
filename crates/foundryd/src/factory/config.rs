@@ -73,14 +73,24 @@ pub struct Limits {
 
 impl Limits {
     pub fn each(&self) -> [(&'static str, u64); 7] {
+        let Limits {
+            minutes,
+            gate_retries,
+            checks_minutes,
+            interruption_resumes,
+            review_rounds,
+            stuck_rounds,
+            stuck_window_hours,
+            present: _,
+        } = *self;
         [
-            ("minutes", self.minutes),
-            ("gate_retries", self.gate_retries),
-            ("checks_minutes", self.checks_minutes),
-            ("interruption_resumes", self.interruption_resumes),
-            ("review_rounds", self.review_rounds),
-            ("stuck_rounds", self.stuck_rounds),
-            ("stuck_window_hours", self.stuck_window_hours),
+            ("minutes", minutes),
+            ("gate_retries", gate_retries),
+            ("checks_minutes", checks_minutes),
+            ("interruption_resumes", interruption_resumes),
+            ("review_rounds", review_rounds),
+            ("stuck_rounds", stuck_rounds),
+            ("stuck_window_hours", stuck_window_hours),
         ]
     }
 }
@@ -260,33 +270,50 @@ impl Checker {
         }
     }
 
+    fn limit(
+        &mut self,
+        limits: Option<&Mapping>,
+        path: &str,
+        key: &'static str,
+        fallback: Option<u64>,
+        min: u64,
+        present: &mut BTreeSet<&'static str>,
+    ) -> Option<u64> {
+        if limits.is_some_and(|map| get(map, key).is_some()) {
+            present.insert(key);
+        }
+        match fallback {
+            Some(fallback) => self.optional_uint(limits, path, key, fallback, min),
+            None => {
+                let found = self.child(limits, path, key);
+                self.uint(found, &join(path, key), min)
+            }
+        }
+    }
+
     fn limits(&mut self, limits: Option<&Mapping>, path: &str) -> Option<Limits> {
-        let minutes = self.optional_uint(limits, path, "minutes", DEFAULT_MINUTES, 1);
-        let gate_retries = {
-            let found = self.child(limits, path, "gate_retries");
-            self.uint(found, &join(path, "gate_retries"), 0)
+        let mut present = BTreeSet::new();
+        let mut read = |checker: &mut Self, key, fallback, min| {
+            checker.limit(limits, path, key, fallback, min, &mut present)
         };
-        let checks_minutes =
-            self.optional_uint(limits, path, "checks_minutes", DEFAULT_CHECKS_MINUTES, 1);
-        let interruption_resumes = self.optional_uint(
-            limits,
-            path,
+        let minutes = read(self, "minutes", Some(DEFAULT_MINUTES), 1);
+        let gate_retries = read(self, "gate_retries", None, 0);
+        let checks_minutes = read(self, "checks_minutes", Some(DEFAULT_CHECKS_MINUTES), 1);
+        let interruption_resumes = read(
+            self,
             "interruption_resumes",
-            DEFAULT_INTERRUPTION_RESUMES,
+            Some(DEFAULT_INTERRUPTION_RESUMES),
             0,
         );
-        let review_rounds =
-            self.optional_uint(limits, path, "review_rounds", DEFAULT_REVIEW_ROUNDS, 1);
-        let stuck_rounds =
-            self.optional_uint(limits, path, "stuck_rounds", DEFAULT_STUCK_ROUNDS, 0);
-        let stuck_window_hours = self.optional_uint(
-            limits,
-            path,
+        let review_rounds = read(self, "review_rounds", Some(DEFAULT_REVIEW_ROUNDS), 1);
+        let stuck_rounds = read(self, "stuck_rounds", Some(DEFAULT_STUCK_ROUNDS), 0);
+        let stuck_window_hours = read(
+            self,
             "stuck_window_hours",
-            DEFAULT_STUCK_WINDOW_HOURS,
+            Some(DEFAULT_STUCK_WINDOW_HOURS),
             1,
         );
-        let mut read = Limits {
+        Some(Limits {
             minutes: minutes?,
             gate_retries: gate_retries?,
             checks_minutes: checks_minutes?,
@@ -294,15 +321,8 @@ impl Checker {
             review_rounds: review_rounds?,
             stuck_rounds: stuck_rounds?,
             stuck_window_hours: stuck_window_hours?,
-            present: BTreeSet::new(),
-        };
-        read.present = read
-            .each()
-            .into_iter()
-            .map(|(key, _)| key)
-            .filter(|key| limits.is_some_and(|map| get(map, key).is_some()))
-            .collect();
-        Some(read)
+            present,
+        })
     }
 
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
