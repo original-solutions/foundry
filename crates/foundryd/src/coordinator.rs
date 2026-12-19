@@ -9400,6 +9400,33 @@ mod tests {
         }
 
         #[test]
+        fn keeping_the_factory_family_keeps_the_held_factory_its_pool_stamp_and_every_project_as_held()
+         {
+            let pooled = |pool: PoolMode| Edit::SetFactory {
+                settings: foundry_proto::factory::FactorySettings {
+                    pool,
+                    ..factory_settings(3)
+                },
+            };
+            let held = numbered(&directed(), &pooled(PoolMode::Ignore), id(A));
+            let mut copy = numbered(&held, &pooled(PoolMode::DeferBulk), id(A));
+            copy = numbered(
+                &copy,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(B),
+            );
+            copy.project_factory.remove(&portal().id);
+            assert_ne!(copy.pool_stamp, held.pool_stamp);
+            keep_family(&held, &mut copy, Family::Factory);
+            assert_eq!(copy.factory, held.factory);
+            assert_eq!(copy.pool_stamp, held.pool_stamp);
+            assert_eq!(copy.project_factory, held.project_factory);
+        }
+
+        #[test]
         fn only_an_edit_that_changes_the_held_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
          {
             let (_dir, coordinator) = alone();
