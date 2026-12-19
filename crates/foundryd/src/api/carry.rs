@@ -883,6 +883,29 @@ mod tests {
     }
 
     #[test]
+    fn a_drafted_answers_send_and_leave_are_taken_from_a_peer_and_carried_by_their_handler() {
+        for kind in ["run_needs_info", "run_stuck"] {
+            for action in ["send", "leave"] {
+                let path = format!("/api/attention/{kind}:rawphp__softfac__8__1/{action}");
+                assert!(carries(&path), "{path} is taken from a peer");
+                assert!(matches!(target(&path), Some(Target::View)), "{path}");
+                assert!(worker(&path).is_none(), "{path}");
+            }
+        }
+        for path in [
+            "/api/attention/run_needs_info:not-a-run/send",
+            "/api/attention/run_stuck:not-a-run/leave",
+            "/api/attention/gateway_unhealthy:rawphp__softfac__8__1/send",
+            "/api/attention/run_failed:rawphp__softfac__8__1/leave",
+            "/api/attention/rawphp__softfac__8__1/send",
+            "/api/attention/run_needs_info:rawphp__softfac__8__1/send/more",
+            "/api/attention/run_stuck:rawphp__softfac__8__1/leave/more",
+        ] {
+            assert!(!carries(path), "{path}");
+        }
+    }
+
+    #[test]
     fn a_runs_call_is_answered_by_the_owner_of_a_live_record_and_here_for_its_own_or_a_gone_one() {
         let (me, other) = (
             MachineId(uuid::Uuid::new_v4()),
