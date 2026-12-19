@@ -1039,6 +1039,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         open_rulings.insert(*k);
                     }
                     Step::RulingSecretWaiting { .. } => worked.hold(ms),
+                    Step::RulingSecretHeld { k }
+                        if !open_rulings.contains(k)
+                            && working(seen.state)
+                            && worked.since.is_none() =>
+                    {
+                        worked.since = Some(ms);
+                    }
                     Step::RulingSaved { k, .. }
                         if open_rulings.remove(k)
                             && working(seen.state)

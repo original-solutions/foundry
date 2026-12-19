@@ -185,6 +185,7 @@ impl Log {
                     log.waiting = None;
                 }
                 Step::RulingSecretWaiting { k } => log.waiting = Some(k),
+                Step::RulingSecretHeld { .. } => log.waiting = None,
                 Step::RulingLogin { k, login } => {
                     if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
                         ask.login = Some(login);
@@ -617,7 +618,7 @@ impl Arbiter<'_, '_> {
         if let Some(why) = refusal(self.ctx) {
             return self.refused(&why);
         }
-        if let Err(step) = self.poster(log, log.next_k(), GateStep::NotReady)? {
+        if let Err(step) = self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
             return Ok(step);
         }
         if slots.gates_free == 0 {
@@ -664,19 +665,19 @@ impl Arbiter<'_, '_> {
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
         }
-        self.launch(seen, log, k, target, &pull.head_sha, findings)
+        self.launch(seen, None, k, target, &pull.head_sha, findings)
     }
 
     fn launch(
         &self,
         seen: &Seen,
-        log: &Log,
+        waiting: Option<u32>,
         k: u32,
         target: Target,
         head: &str,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
-        let poster = match self.poster(log, k, GateStep::Running)? {
+        let poster = match self.poster(waiting, k, GateStep::Running)? {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
@@ -765,14 +766,25 @@ impl Arbiter<'_, '_> {
 
     fn poster(
         &self,
-        log: &Log,
+        waiting: Option<u32>,
         k: u32,
         waits: GateStep,
     ) -> Result<Result<Poster, GateStep>, RunError> {
         match self.ctx.tracker()?.arbiter_poster() {
-            Ok(poster) => Ok(Ok(poster)),
+            Ok(poster) => {
+                if waiting == Some(k) {
+                    self.ctx.write_step(
+                        self.run,
+                        &Step::RulingSecretHeld { k },
+                        &self
+                            .cause("ruling-secret-held")
+                            .label(&format!("turn {}", self.turn)),
+                    )?;
+                }
+                Ok(Ok(poster))
+            }
             Err(NoPoster::Missing(_)) => {
-                if log.waiting != Some(k) {
+                if waiting != Some(k) {
                     self.ctx.write_step(
                         self.run,
                         &Step::RulingSecretWaiting { k },
@@ -845,7 +857,7 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            return self.launch(seen, log, ask.k, target, &ask.head, findings);
+            return self.launch(seen, log.waiting, ask.k, target, &ask.head, findings);
         };
         let resends = self
             .ctx
@@ -860,7 +872,7 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            let poster = match self.poster(log, ask.k, GateStep::Running)? {
+            let poster = match self.poster(log.waiting, ask.k, GateStep::Running)? {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };
