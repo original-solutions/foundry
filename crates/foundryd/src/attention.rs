@@ -1221,6 +1221,7 @@ impl Held {
 /// The attention list of one machine: the fleet's items and those of each [`Source`].
 pub struct Attention {
     retrier: Option<Arc<dyn Retrier>>,
+    desk: Option<Arc<dyn Desking>>,
     me: MachineId,
     store: Arc<Mutex<Store>>,
     peers: Peers,
@@ -1240,6 +1241,7 @@ impl Attention {
     ) -> Self {
         Self {
             retrier: None,
+            desk: None,
             me,
             store,
             peers,
@@ -1255,6 +1257,11 @@ impl Attention {
     /// `503`, as it cannot reach GitHub.
     pub fn with_retrier(mut self, retrier: Arc<dyn Retrier>) -> Self {
         self.retrier = Some(retrier);
+        self
+    }
+
+    pub fn with_desk(mut self, desk: Arc<dyn Desking>) -> Self {
+        self.desk = Some(desk);
         self
     }
 
@@ -1512,6 +1519,79 @@ impl Attention {
         }
         self.retry_here(&run, &approved_at)
             .await
+            .map(|()| Retry::Done)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Send,
+    Leave,
+}
+
+pub trait Desking: Send + Sync {
+    fn act(&self, run: &RunId, act: Act, machine: MachineId, name: &str) -> Result<(), Refusal>;
+}
+
+impl Attention {
+    pub async fn act(
+        &self,
+        id: &str,
+        act: Act,
+        carried: bool,
+        machine: MachineId,
+    ) -> Result<Retry, Refusal> {
+        let items = self
+            .items()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        let Some(item) = items.iter().find(|item| item.id == id) else {
+            return Err(Refusal::Missing(format!("no attention item {id:?}")));
+        };
+        let stopped = [
+            ("run_needs_info:", Kind::RunNeedsInfo),
+            ("run_stuck:", Kind::RunStuck),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| {
+            id.strip_prefix(prefix)
+                .filter(|_| item.kind == kind)
+                .and_then(|run| run.parse::<RunId>().ok())
+        });
+        let Some(run) = stopped else {
+            return Err(Refusal::Conflict(
+                "only a \"run needs info\" or \"run stuck\" item has a draft to send or leave"
+                    .to_owned(),
+            ));
+        };
+        let acting = self
+            .coordinator
+            .acting()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        match acting_for(acting, self.me, carried) {
+            Acting::Here => {}
+            Acting::Carry(acting) => return Ok(Retry::Carry(acting)),
+            Acting::NoLonger => {
+                return Err(Refusal::Unavailable(
+                    "this machine no longer acts as coordinator, so nothing was changed; try again"
+                        .to_owned(),
+                ));
+            }
+        }
+        let Some(desk) = self.desk.clone() else {
+            return Err(Refusal::Unavailable(format!(
+                "machine {} cannot reach GitHub for the Director, so nothing was changed",
+                self.me
+            )));
+        };
+        let name = on_store(&self.store, |store| store.settings())
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?
+            .machine_name(machine);
+        tokio::task::spawn_blocking(move || desk.act(&run, act, machine, &name))
+            .await
+            .map_err(|e| Refusal::Failed(format!("the Director's desk did not finish: {e}")))?
             .map(|()| Retry::Done)
     }
 }

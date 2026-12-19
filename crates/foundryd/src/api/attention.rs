@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use foundry_proto::ids::MachineId;
+use serde::{Deserialize, Serialize};
 
 use super::{answered, edit_status, not_carried};
-use crate::attention::{Attention, Refusal, Retry};
+use crate::attention::{Act, Attention, Refusal, Retry};
 use crate::raise::Item;
 use crate::secrets::redact;
 use crate::sync::Peers;
@@ -25,6 +27,8 @@ pub fn router(attention: Arc<Attention>, peers: Peers) -> Router {
         .route("/api/attention", get(list))
         .route("/api/attention/{id}/dismiss", post(dismiss))
         .route("/api/attention/{id}/retry", post(retry))
+        .route("/api/attention/{id}/send", post(send))
+        .route("/api/attention/{id}/leave", post(leave))
         .with_state(Served { attention, peers })
 }
 
@@ -61,6 +65,67 @@ async fn retry(
         Ok(Retry::Carry(acting)) => {
             let path = format!("/api/attention/{id}/retry");
             match served.peers.call(acting, &path, None, &[]).await {
+                Ok(answer) => answered(answer),
+                Err(refused) => not_carried(&refused),
+            }
+        }
+        Err(refusal) => refused(&refusal),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Carried {
+    machine: MachineId,
+}
+
+async fn send(
+    State(served): State<Served>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    act(served, &headers, &id, Act::Send, &body).await
+}
+
+async fn leave(
+    State(served): State<Served>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    act(served, &headers, &id, Act::Leave, &body).await
+}
+
+async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8]) -> Response {
+    let carried = headers.contains_key(CARRIED);
+    let machine = if carried {
+        match serde_json::from_slice::<Carried>(body) {
+            Ok(Carried { machine }) => machine,
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "a carried call names no machine it was made on, so nothing was changed"
+                        .to_owned(),
+                );
+            }
+        }
+    } else {
+        served.peers.me()
+    };
+    match served.attention.act(id, act, carried, machine).await {
+        Ok(Retry::Done) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Retry::Carry(acting)) => {
+            let route = match act {
+                Act::Send => "send",
+                Act::Leave => "leave",
+            };
+            let path = format!("/api/attention/{id}/{route}");
+            let body = serde_json::to_vec(&Carried { machine }).unwrap_or_default();
+            match served
+                .peers
+                .call(acting, &path, Some("application/json"), &body)
+                .await
+            {
                 Ok(answer) => answered(answer),
                 Err(refused) => not_carried(&refused),
             }
