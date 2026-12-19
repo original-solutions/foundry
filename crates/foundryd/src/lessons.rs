@@ -14,7 +14,6 @@ use foundry_proto::settings::{
 use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
-use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
 use crate::lock::lock;
 use crate::skills::deliver::{Prepare, plugin};
 
@@ -546,13 +545,17 @@ pub fn adds(
 }
 
 pub trait Edits: Send + Sync {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>>;
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>>;
 }
 
-impl Edits for Coordinator {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
-        Box::pin(Coordinator::edit(self, edit))
-    }
+#[derive(Debug, thiserror::Error)]
+pub enum NotAdded {
+    #[error("{0}")]
+    Again(String),
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    Failed(String),
 }
 
 struct Queued {
@@ -631,7 +634,7 @@ impl Queue {
             let id = queued.lesson.id;
             match sent {
                 Ok(_) => sender.settled(id),
-                Err(error) if again(&error) && queued.tries + 1 < TRIES => {
+                Err(error @ NotAdded::Again(_)) if queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
                     let again = sender.clone();
                     tokio::spawn(async move {
@@ -645,9 +648,7 @@ impl Queue {
                         }
                     });
                 }
-                Err(
-                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
-                ) if !again(&error) => {
+                Err(error @ NotAdded::Refused(_)) => {
                     sender.settled(id);
                     tracing::debug!(%skill, %error, "lessons: a lesson was refused");
                 }
@@ -660,16 +661,6 @@ impl Queue {
     }
 }
 
-fn again(error: &CoordinatorError) -> bool {
-    match error {
-        CoordinatorError::NoAnswer { .. }
-        | CoordinatorError::NotLinked(_)
-        | CoordinatorError::Refused { .. } => true,
-        CoordinatorError::Conflict { reason, .. } => reason.contains(LESSON_ROLLOUT),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod fixture {
     use std::sync::Mutex;
@@ -678,8 +669,7 @@ pub(crate) mod fixture {
     use foundry_proto::settings::{Edit, Lesson, Stamp};
     use futures::future::BoxFuture;
 
-    use super::{DELIVERED_BEGIN, DELIVERED_END, Edits, LESSONS_BEGIN, LESSONS_END};
-    use crate::coordinator::CoordinatorError;
+    use super::{DELIVERED_BEGIN, DELIVERED_END, Edits, LESSONS_BEGIN, LESSONS_END, NotAdded};
 
     pub(crate) fn harvest_output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
         format!(
@@ -717,7 +707,7 @@ pub(crate) mod fixture {
     }
 
     impl Edits for Recorder {
-        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
             if let Edit::AddLesson { lesson } = edit {
                 self.0.lock().unwrap().push(lesson);
             }
@@ -744,7 +734,7 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::coordinator::CoordinatorError;
+    use crate::coordinator::{CoordinatorError, LESSON_ROLLOUT};
     use crate::test_log::Logged;
 
     const SESSION: SessionId = SessionId(uuid::Uuid::from_u128(7));
@@ -1635,7 +1625,7 @@ mod tests {
         }
 
         impl Edits for Recorded {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
                 self.seen.lock().unwrap().push(edit);
                 let mut answers = self.answers.lock().unwrap();
                 let answer = if answers.is_empty() {
@@ -1646,7 +1636,7 @@ mod tests {
                 } else {
                     answers.remove(0)
                 };
-                Box::pin(async move { answer })
+                Box::pin(async move { answer.map_err(NotAdded::from) })
             }
         }
 

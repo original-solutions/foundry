@@ -89,6 +89,7 @@ use crate::factory::vims::relay::keys::{WorkspaceStep, create_key_of, workspace_
 use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering};
+use crate::lessons::{Edits, NotAdded};
 use crate::lock::lock;
 use crate::schedule::{Fires, NotFired};
 use crate::store::{Store, StoreError};
@@ -1739,6 +1740,31 @@ impl From<CoordinatorError> for NotOrdered {
             CoordinatorError::Refused { .. }
             | CoordinatorError::Conflict { .. }
             | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Edits for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map_err(NotAdded::from) })
+    }
+}
+
+impl From<CoordinatorError> for NotAdded {
+    fn from(error: CoordinatorError) -> Self {
+        match &error {
+            CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::NotLinked(_)
+            | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
+            CoordinatorError::Conflict { reason, .. } if reason.contains(LESSON_ROLLOUT) => {
+                Self::Again(error.to_string())
+            }
+            CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
+                Self::Refused(error.to_string())
+            }
+            CoordinatorError::Unwritable(_)
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Failed(error.to_string()),
         }
     }
 }
@@ -14692,6 +14718,87 @@ mod accounts_orders {
             };
             assert_eq!(sorted, class, "{text}");
             assert_eq!(not_ordered.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lessons_edits {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn conflict(reason: String) -> CoordinatorError {
+        CoordinatorError::Conflict {
+            reason,
+            field: None,
+            runs: Vec::new(),
+        }
+    }
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        let machine = MachineId::random();
+        vec![
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "again",
+            ),
+            (CoordinatorError::NotLinked(MachineId::random()), "again"),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "again",
+            ),
+            (
+                conflict(format!(
+                    "{LESSON_ROLLOUT} the protocol of machine {machine} is not known"
+                )),
+                "again",
+            ),
+            (
+                conflict(format!(
+                    "lesson x: {LESSON_ROLLOUT} machine {machine} speaks protocol 12"
+                )),
+                "again",
+            ),
+            (conflict("the skill is not held".into()), "refused"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "failed"),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "failed",
+            ),
+            (CoordinatorError::Store(store), "failed"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_lessons_queue_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_added = NotAdded::from(error);
+            let sorted = match &not_added {
+                NotAdded::Again(_) => "again",
+                NotAdded::Refused(_) => "refused",
+                NotAdded::Failed(_) => "failed",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_added.to_string(), text);
         }
     }
 }
