@@ -232,7 +232,7 @@ Filed with this spec, outside the table: a tracked issue for a session-permissio
 
 ## Fits with
 
-[one-director.md](one-director.md) and [director-thread.md](director-thread.md) (draft, PR #1846) touch the same pages. Whichever spec lands second takes these, as settled between the two specs' sessions on 2026-12-19.
+[one-director.md](one-director.md) (approved) and [director-thread.md](director-thread.md) (draft), both from PR #1846, touch the same pages. Whichever spec lands second takes these, as settled between the two specs' sessions on 2026-12-19.
 
 **A third Director kind.**
 - `disputed_finding` (Off or Rule, default Off) is a word in `DirectorSettings`.
