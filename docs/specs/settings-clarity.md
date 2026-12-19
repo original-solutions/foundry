@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P3's Settings: every setting that shapes a run says what it is, where its value comes from and what its default is. A control the fleet cannot change is disabled with its reason before anyone presses Save.
 
-Status: draft, written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2026-12-19 by Tom. Written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
 
 - **Sources.** It weighs 16 ideas taken from the settings of two other agent-control apps, T3 Code (`pingdotgg/t3code`) and Cloudroom (`davidondrej/cloudroom`). Each idea was checked against Foundry's code.
 - **Council.** The same day, a council of five models (Claude, Gemini, Grok, Astra, GLMu) settled three calls unanimously over two rounds:
