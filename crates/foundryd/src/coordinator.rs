@@ -81,6 +81,7 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use crate::accounts::{NotOrdered, Orders};
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
@@ -88,6 +89,7 @@ use crate::factory::vims::relay::keys::{WorkspaceStep, create_key_of, workspace_
 use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering};
+use crate::lessons::{Edits, NotAdded};
 use crate::lock::lock;
 use crate::schedule::{Fires, NotFired};
 use crate::store::{Store, StoreError};
@@ -99,11 +101,10 @@ use futures::future::BoxFuture;
 mod edit_rules;
 mod merge;
 
-pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    Held, breaks, changes_director, changes_pool, changes_schedule, held_back_for_director,
-    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change, held_pool,
-    keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
+    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
+    held_pool, keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -1712,6 +1713,57 @@ impl From<CoordinatorError> for NotFired {
         match error {
             CoordinatorError::NoAnswer { .. } => Self::Unanswered(error.to_string()),
             _ => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Orders for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+        Box::pin(async move {
+            Coordinator::edit(self, edit)
+                .await
+                .map(drop)
+                .map_err(NotOrdered::from)
+        })
+    }
+}
+
+impl From<CoordinatorError> for NotOrdered {
+    fn from(error: CoordinatorError) -> Self {
+        match error {
+            CoordinatorError::NotLinked(_)
+            | CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Passing(error.to_string()),
+            CoordinatorError::Older { .. } => Self::Older(error.to_string()),
+            CoordinatorError::Refused { .. }
+            | CoordinatorError::Conflict { .. }
+            | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Edits for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map_err(NotAdded::from) })
+    }
+}
+
+impl From<CoordinatorError> for NotAdded {
+    fn from(error: CoordinatorError) -> Self {
+        match &error {
+            CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::NotLinked(_)
+            | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
+            CoordinatorError::Conflict { reason, .. } if reason.contains(LESSON_ROLLOUT) => {
+                Self::Again(error.to_string())
+            }
+            CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
+                Self::Refused(error.to_string())
+            }
+            CoordinatorError::Unwritable(_)
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Failed(error.to_string()),
         }
     }
 }
@@ -11457,6 +11509,27 @@ mod tests {
                 assert!(why.contains("is not known"), "{why}");
             }
 
+            #[tokio::test(start_paused = true)]
+            async fn an_add_refused_for_the_rollout_reaches_the_lessons_queue_as_one_to_wait_out() {
+                for kept in [&[][..], &[(B, BEFORE_LESSONS)][..]] {
+                    let dir = seeded(kept);
+                    let (_store, coordinator) = reopened(&dir);
+                    match Edits::edit(&*coordinator, add(lesson(1))).await {
+                        Err(NotAdded::Again(text)) => {
+                            assert!(text.contains("cannot add a lesson while"), "{text}");
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn an_add_every_listed_machine_can_hold_passes_the_lessons_port() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                Edits::edit(&*coordinator, add(lesson(1))).await.unwrap();
+            }
+
             #[tokio::test]
             async fn a_copy_taken_before_a_restart_is_loaded_after_it() {
                 let dir = seeded(&[]);
@@ -12911,6 +12984,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(answers).unwrap(),
                 paused,
+                foundry_proto::settings::DisputedFindingMode::Off,
             )
         }
 
@@ -13099,6 +13173,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                foundry_proto::settings::DisputedFindingMode::Off,
             );
             coordinator
                 .edit(Edit::SetDirector {
@@ -14598,6 +14673,159 @@ mod schedule_fires {
             let not_fired = NotFired::from(error);
             assert!(matches!(&not_fired, NotFired::Refused(_)), "{not_fired:?}");
             assert_eq!(not_fired.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod accounts_orders {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        vec![
+            (CoordinatorError::NotLinked(MachineId::random()), "passing"),
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (CoordinatorError::Store(store), "passing"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "older",
+            ),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "refused",
+            ),
+            (
+                CoordinatorError::Conflict {
+                    reason: "no".into(),
+                    field: None,
+                    runs: Vec::new(),
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "refused"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_order_keeper_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_ordered = NotOrdered::from(error);
+            let sorted = match &not_ordered {
+                NotOrdered::Passing(_) => "passing",
+                NotOrdered::Older(_) => "older",
+                NotOrdered::Refused(_) => "refused",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_ordered.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lessons_edits {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn conflict(reason: String) -> CoordinatorError {
+        CoordinatorError::Conflict {
+            reason,
+            field: None,
+            runs: Vec::new(),
+        }
+    }
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        vec![
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "again",
+            ),
+            (CoordinatorError::NotLinked(MachineId::random()), "again"),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "again",
+            ),
+            (conflict("the skill is not held".into()), "refused"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "failed"),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "failed",
+            ),
+            (CoordinatorError::Store(store), "failed"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_lessons_queue_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_added = NotAdded::from(error);
+            let sorted = match &not_added {
+                NotAdded::Again(_) => "again",
+                NotAdded::Refused(_) => "refused",
+                NotAdded::Failed(_) => "failed",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_added.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn the_rollout_refusal_in_the_words_an_older_build_sends_is_waited_out() {
+        let (acting, machine) = (MachineId::random(), MachineId::random());
+        let older = LESSONS_SINCE - 1;
+        for reason in [
+            format!(
+                "{acting} cannot add a lesson while machine {machine} speaks protocol {older}, \
+                 below {LESSONS_SINCE}"
+            ),
+            format!(
+                "{acting} cannot add a lesson while the protocol of machine {machine} is not known"
+            ),
+        ] {
+            let sorted = NotAdded::from(conflict(reason.clone()));
+            assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
         }
     }
 }

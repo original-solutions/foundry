@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P3's Settings: every setting that shapes a run says what it is, where its value comes from and what its default is. A control the fleet cannot change is disabled with its reason before anyone presses Save.
 
-Status: draft, written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2026-12-19 by Tom. Written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
 
 - **Sources.** It weighs 16 ideas taken from the settings of two other agent-control apps, T3 Code (`pingdotgg/t3code`) and Cloudroom (`davidondrej/cloudroom`). Each idea was checked against Foundry's code.
 - **Council.** The same day, a council of five models (Claude, Gemini, Grok, Astra, GLMu) settled three calls unanimously over two rounds:
@@ -232,7 +232,7 @@ Filed with this spec, outside the table: a tracked issue for a session-permissio
 
 ## Fits with
 
-[one-director.md](one-director.md) and [director-thread.md](director-thread.md) (draft, PR #1846) touch the same pages. Whichever spec lands second takes these, as settled between the two specs' sessions on 2026-12-19.
+[one-director.md](one-director.md) (approved) and [director-thread.md](director-thread.md) (draft), both from PR #1846, touch the same pages. Whichever spec lands second takes these, as settled between the two specs' sessions on 2026-12-19.
 
 **A third Director kind.**
 - `disputed_finding` (Off or Rule, default Off) is a word in `DirectorSettings`.

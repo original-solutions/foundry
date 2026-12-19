@@ -3540,6 +3540,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
                 use foundry_proto::messages::{REVIEW_SESSION_SINCE, RULING_RESEND_SINCE};
+                use foundry_proto::settings::DisputedFindingMode;
 
                 const ARB: &str = "softfac-arbiter";
                 const ARB_TOKEN: &str = "ghs_arbiter0123456789abcdefghij";
@@ -3556,7 +3557,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 }
 
                 fn arbitrated_on(mut flow: Flow) -> Flow {
-                    flow.rig.config.arbiter = true;
+                    flow.rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
                     flow.rig.settings.project.arbiter = ARB.into();
                     flow.rig.tracker =
                         Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
@@ -3838,12 +3839,73 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn a_login_in_settings_with_the_arbiter_off_sticks_the_stop_as_today() {
                         let mut flow = arbitrated();
-                        flow.rig.config.arbiter = false;
+                        flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
                         sent_back(&mut flow);
                         let step = stops(&mut flow, STOP);
                         assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
                         assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
                         assert_eq!(arbiter_calls(&flow), 0);
+                    }
+                }
+
+                mod disputed_finding_mode {
+                    use super::*;
+                    use crate::factory::runs::testing::LOGIN;
+
+                    fn stuck_as_before_the_arbiter(mut flow: Flow) {
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
+                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        assert!(
+                            flow.rig
+                                .steps(&flow.run)
+                                .iter()
+                                .all(|step| !step.starts_with("ruling-requested ")),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                    }
+
+                    #[test]
+                    fn off_sticks_the_stop_even_with_the_config_key_on() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        flow.rig.config.arbiter = true;
+                        stuck_as_before_the_arbiter(flow);
+                    }
+
+                    #[test]
+                    fn rule_asks_for_a_ruling_with_the_config_key_off() {
+                        let mut flow = arbitrated();
+                        flow.rig.config.arbiter = false;
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        assert!(
+                            flow.rig
+                                .steps(&flow.run)
+                                .iter()
+                                .any(|step| step.starts_with("ruling-requested ")),
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert_eq!(flow.arbiter.arbiter_starts().len(), 1);
+                    }
+
+                    #[test]
+                    fn rule_with_the_director_paused_sticks_the_stop_and_asks_nothing() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.director.paused = true;
+                        stuck_as_before_the_arbiter(flow);
+                    }
+
+                    #[test]
+                    fn rule_with_an_arbiter_login_that_is_a_factory_login_sticks_the_stop() {
+                        for login in [LOGIN.to_owned(), LOGIN.to_uppercase()] {
+                            let mut flow = arbitrated();
+                            flow.rig.settings.project.arbiter = login;
+                            stuck_as_before_the_arbiter(flow);
+                        }
                     }
                 }
 

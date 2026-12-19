@@ -97,8 +97,8 @@ function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings
 }
 
 export function directorSummary(director: SharedSettings["director"]): string {
-  const { needs_info, stuck_retry, answers_per_issue, paused } = director ?? directorDefaults;
-  const line = `needs info: ${needs_info} · retry: ${stuck_retry} · ${plural(answers_per_issue, "answer")} per issue`;
+  const { needs_info, stuck_retry, answers_per_issue, paused, disputed_finding } = director ?? directorDefaults;
+  const line = `needs info: ${needs_info} · retry: ${stuck_retry} · disputed: ${disputed_finding ?? "off"} · ${plural(answers_per_issue, "answer")} per issue`;
   return paused ? `paused · ${line}` : line;
 }
 

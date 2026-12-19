@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE};
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
@@ -339,7 +339,14 @@ pub fn dispute(
     turn: u64,
     message: &str,
 ) -> Result<Dispute, RunError> {
-    if !ctx.config.review_gate || !ctx.config.arbiter || ctx.settings.project.arbiter.is_empty() {
+    let director = &ctx.settings.director;
+    let arbiter = &ctx.settings.project.arbiter;
+    if !ctx.config.review_gate
+        || director.disputed_finding != DisputedFindingMode::Rule
+        || director.paused
+        || arbiter.is_empty()
+        || ctx.project.identity().is_own_login(arbiter)
+    {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);

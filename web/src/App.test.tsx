@@ -1572,7 +1572,7 @@ describe("App", () => {
         const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
         expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Factory")) + 1);
         const director = within(nav).getByRole("link", { name: /^Director/ });
-        expect(director.textContent).toContain("needs info: off · retry: off · 1 answer per issue");
+        expect(director.textContent).toContain("needs info: off · retry: off · disputed: off · 1 answer per issue");
         fireEvent.click(director);
         await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
         expect(await screen.findByRole("heading", { name: "Director" })).toBeDefined();

@@ -4712,7 +4712,11 @@ exec "$agent" "$@""#;
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
         assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
-        assert!(settings.get("attribution").is_none(), "{settings}");
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{settings}"
+        );
         assert!(
             value(&seen, "ASKPASS=").is_none_or(|a| a.is_empty()),
             "{seen}"
@@ -6920,6 +6924,63 @@ exec "$agent" "$@""#;
             assert_eq!(typed, line);
             assert_eq!(f.sessions.is_factory(id), Some(project));
             assert!(f.sessions.is_gate_session(id));
+        }
+    }
+
+    mod agent_credit {
+        use super::*;
+
+        fn credit_once(f: &Fx, id: SessionId) {
+            let text = std::fs::read_to_string(f.settings_file(id)).unwrap();
+            assert_eq!(text.matches("\"attribution\"").count(), 1, "{text}");
+            let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                settings["attribution"],
+                serde_json::json!({"commit": "", "pr": "", "sessionUrl": false}),
+                "{settings}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_manual_start_writes_settings_that_credit_no_agent_once() {
+            let f = Fx::new("- wait_input\n").await;
+
+            let id = f
+                .sessions
+                .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+                .await
+                .unwrap();
+
+            credit_once(&f, id);
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_start_writes_settings_that_credit_no_agent_once() {
+            let f = Fx::new("- wait_input\n").await;
+
+            let id = f
+                .sessions
+                .start_with(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    Some("update the dependencies"),
+                )
+                .await
+                .unwrap();
+
+            credit_once(&f, id);
+        }
+
+        #[tokio::test]
+        async fn a_factory_start_writes_settings_that_credit_no_agent_once() {
+            let f = Fx::new("- wait_input\n").await;
+
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            credit_once(&f, id);
         }
     }
 
