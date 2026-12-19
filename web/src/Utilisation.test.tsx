@@ -149,6 +149,13 @@ describe("Utilisation", () => {
   });
 
   it("says the same for a carried call the owner does not carry", async () => {
+    stub((id) => (id === "m2" ? json(400, { error: "the other machine does not take this request", reason: "not_carried" }) : json(200, body([0]))));
+    await renderApp(<Utilisation machines={machines} />);
+    const row = await screen.findByRole("row", { name: "laptop" });
+    expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
+  });
+
+  it("says the same for an owner too old to name a reason, which answers a 400 with its own sentence", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "a carried call names a route that is not carried" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
@@ -253,10 +260,10 @@ describe("Utilisation", () => {
   });
 
   it("shows the daemon's message for another refusal", async () => {
-    stub((id) => (id === "m2" ? json(400, { error: "bad days" }) : json(200, body([0]))));
+    stub((id) => (id === "m2" ? json(400, { error: 'the body must be {"days": N}, N one of 1, 7, 30 or 90', reason: "bad_days" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
-    expect(within(row).getByText("Usage could not be loaded: bad days")).toBeDefined();
+    expect(within(row).getByText('Usage could not be loaded: the body must be {"days": N}, N one of 1, 7, 30 or 90')).toBeDefined();
   });
 
   it("lets a failed refresh win over the earlier answer", async () => {

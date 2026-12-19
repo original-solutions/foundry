@@ -1646,9 +1646,18 @@ impl Tracker for FakeGitHub {
     }
 }
 
+const NO_FAKE_DIRECTOR: &str = "this fake names no director to post as";
+
 impl Commenting for FakeGitHub {
     fn hide(&self, text: &str) -> String {
         (self.hider)(text)
+    }
+
+    fn director_could_post(&self) -> Result<(), NoPoster> {
+        match self.lock().director {
+            Some(_) => Ok(()),
+            None => Err(NoPoster::Never(NO_FAKE_DIRECTOR.into())),
+        }
     }
 
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
@@ -1657,9 +1666,7 @@ impl Commenting for FakeGitHub {
                 login,
                 hub: self.hub.clone(),
             })),
-            None => Err(NoPoster::Never(
-                "this fake names no director to post as".into(),
-            )),
+            None => Err(NoPoster::Never(NO_FAKE_DIRECTOR.into())),
         }
     }
 
@@ -3233,5 +3240,26 @@ mod fake_github_director {
         assert_eq!(hub.labels(REPO, 6), vec!["factory:needs-info", "bug"]);
         poster.post_comment(REPO, 6, "The answer.").unwrap();
         assert_eq!(hub.director_calls().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod director_without_its_token {
+    use std::sync::Arc;
+
+    use super::FakeGitHub;
+    use crate::factory::github::{Commenting, NoPoster};
+
+    #[test]
+    fn a_hub_naming_no_director_could_never_post_and_one_naming_a_director_could() {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        match hub.director_could_post() {
+            Err(NoPoster::Never(reason)) => {
+                assert_eq!(reason, "this fake names no director to post as")
+            }
+            other => panic!("{other:?}"),
+        }
+        hub.set_director(Some("foundry-director"));
+        hub.director_could_post().unwrap();
     }
 }

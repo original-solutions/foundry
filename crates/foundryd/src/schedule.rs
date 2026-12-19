@@ -1446,3 +1446,138 @@ mod firing {
         assert!(!text.contains("marmalade"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod schedule_changes {
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+    use foundry_proto::settings::{Edit, Hour, Minute, Project, Schedule, SharedSettings, When};
+
+    use super::*;
+    use crate::coordinator::Coordinator;
+    use crate::store::Store;
+    use crate::sync::Peers;
+    use crate::wall::WallClock;
+
+    fn ms(text: &str) -> u64 {
+        text.parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond()
+            .try_into()
+            .unwrap()
+    }
+
+    fn at(hour: u8) -> When {
+        When::Day {
+            hour: Hour::new(hour).unwrap(),
+            minute: Minute::new(0).unwrap(),
+        }
+    }
+
+    struct StillWall(u64);
+
+    impl WallClock for StillWall {
+        fn now(&self) -> u64 {
+            self.0
+        }
+    }
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn nine_in_brisbane(fired: &str) -> Schedule {
+        Schedule {
+            id: ScheduleId(uuid::Uuid::from_u128(1)),
+            project: ProjectId(uuid::Uuid::from_u128(1)),
+            base: Some("main".into()),
+            name: "morning".into(),
+            model: "opus".into(),
+            prompt: "Triage the new issues.".into(),
+            when: at(9),
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: EpochMs(ms("2026-11-20T20:00:00+10:00")),
+            fired: Some(EpochMs(ms(fired))),
+        }
+    }
+
+    async fn changed(held: Schedule, prompt: &str, when: When, now: &str) -> Schedule {
+        let dir = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let settings = SharedSettings {
+            seq: 1,
+            projects: vec![Project {
+                id: held.project,
+                name: "portal".into(),
+                repo: "https://example.invalid/portal.git".into(),
+            }],
+            schedules: [(held.id, held.clone())].into(),
+            ..SharedSettings::default()
+        };
+        assert!(store.apply_settings(settings).unwrap());
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let coordinator = Coordinator::new(me, store.clone(), peers)
+            .with_wall_clock(Arc::new(StillWall(ms(now))));
+        coordinator
+            .edit(Edit::ChangeSchedule {
+                id: held.id,
+                model: held.model.clone(),
+                prompt: prompt.into(),
+                when,
+            })
+            .await
+            .unwrap();
+        store.lock().unwrap().settings().unwrap().schedules[&held.id].clone()
+    }
+
+    #[tokio::test]
+    async fn a_time_moved_to_a_slot_already_past_today_is_not_due_until_tomorrow() {
+        let held = nine_in_brisbane("2026-12-01T09:00:00+10:00");
+        let prompt = held.prompt.clone();
+        let s = changed(held, &prompt, at(15), "2026-12-01T16:00:00+10:00").await;
+        assert_eq!(latest_due(&s, ms("2026-12-01T16:01:00+10:00")), None);
+        assert_eq!(
+            next(&s, ms("2026-12-01T16:01:00+10:00")),
+            Some(ms("2026-12-02T15:00:00+10:00"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_time_moved_to_a_slot_later_today_is_due_at_it() {
+        let held = nine_in_brisbane("2026-12-01T09:00:00+10:00");
+        let prompt = held.prompt.clone();
+        let s = changed(held, &prompt, at(15), "2026-12-01T10:00:00+10:00").await;
+        assert_eq!(
+            latest_due(&s, ms("2026-12-01T15:00:30+10:00")),
+            Some(ms("2026-12-01T15:00:00+10:00"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_change_a_minute_before_the_slot_leaves_the_slot_due() {
+        let held = nine_in_brisbane("2026-11-30T09:00:00+10:00");
+        let s = changed(
+            held,
+            "Sweep the dependencies.",
+            at(9),
+            "2026-12-01T08:59:00+10:00",
+        )
+        .await;
+        assert_eq!(s.prompt, "Sweep the dependencies.");
+        assert_eq!(
+            latest_due(&s, ms("2026-12-01T09:00:30+10:00")),
+            Some(ms("2026-12-01T09:00:00+10:00"))
+        );
+    }
+}

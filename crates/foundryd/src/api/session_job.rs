@@ -1,0 +1,588 @@
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use futures::future::BoxFuture;
+
+use super::jobs::Jobs;
+use crate::factory::messages::Message;
+use crate::secrets::redact;
+use crate::sessions::factory::ArbiterStart;
+use crate::sessions::{SessionError, Sessions};
+use crate::workspaces::{WorkspaceError, Workspaces};
+
+pub(super) type Running = Jobs<(String, String), Arc<AtomicBool>>;
+
+#[derive(Debug)]
+pub(crate) struct Unprepared {
+    pub(super) worktree: Option<PathBuf>,
+    pub(super) why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Ended(String),
+    Running,
+    Gone,
+}
+
+pub(crate) trait Kind: Send + Sync + 'static {
+    type Files: Send + 'static;
+
+    const RESULT_PATH: &'static str;
+    const RESULT_WRITING: &'static str;
+    const STOPPED: &'static str;
+    const STOPPED_NOT_ENDED: &'static str;
+    const NOT_ENDED: &'static str;
+
+    fn write_files(
+        worktree: &Path,
+        files: &Self::Files,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    fn start_session(
+        &self,
+        sessions: &Sessions,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> impl Future<Output = Result<SessionId, SessionError>> + Send;
+}
+
+pub(crate) struct LiveHost<K> {
+    kind: Arc<K>,
+    workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
+}
+
+enum Failed {
+    Workspace(WorkspaceError),
+    Session(SessionError),
+    Unwritten(PathBuf, String),
+    Stopped,
+}
+
+impl From<WorkspaceError> for Failed {
+    fn from(error: WorkspaceError) -> Self {
+        Failed::Workspace(error)
+    }
+}
+
+impl Failed {
+    fn said(&self, stopped: &str) -> String {
+        match self {
+            Failed::Workspace(error) => redact(&error.to_string()),
+            Failed::Session(error) => redact(&error.to_string()),
+            Failed::Unwritten(_, why) => why.clone(),
+            Failed::Stopped => stopped.to_owned(),
+        }
+    }
+}
+
+impl<K: Kind + Default> LiveHost<K> {
+    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
+        Self {
+            kind: Arc::new(K::default()),
+            workspaces,
+            sessions,
+        }
+    }
+}
+
+impl<K: Kind> LiveHost<K> {
+    pub(super) fn prepare_files(
+        &self,
+        workspace: WorkspaceId,
+        files: K::Files,
+    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
+        let workspaces = self.workspaces.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    match K::write_files(&worktree, &files).await {
+                        Ok(()) => Ok(worktree),
+                        Err(why) => Err(Failed::Unwritten(worktree, why)),
+                    }
+                })
+                .await
+                .map_err(|failed: Failed| match failed {
+                    Failed::Unwritten(worktree, why) => Unprepared {
+                        worktree: Some(worktree),
+                        why,
+                    },
+                    other => Unprepared {
+                        worktree: None,
+                        why: other.said(K::STOPPED),
+                    },
+                })
+        })
+    }
+
+    pub(super) fn open_session(
+        &self,
+        workspace: WorkspaceId,
+        start: ArbiterStart,
+        first: Message,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<SessionId, String>> {
+        let kind = self.kind.clone();
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err(Failed::Stopped);
+                    }
+                    let session = kind
+                        .start_session(&sessions, workspace, &worktree, start, first)
+                        .await
+                        .map_err(Failed::Session)?;
+                    if stopped.load(Ordering::SeqCst) {
+                        if let Err(error) = sessions.end_factory(workspace).await {
+                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::STOPPED_NOT_ENDED);
+                        }
+                        return Err(Failed::Stopped);
+                    }
+                    Ok(session)
+                })
+                .await
+                .map_err(|failed: Failed| failed.said(K::STOPPED))
+        })
+    }
+
+    pub(super) fn look_session(&self, session: SessionId) -> BoxFuture<'static, Look> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            look_at(
+                || async {
+                    sessions
+                        .turn_text(session, 1)
+                        .await
+                        .map(|turn| turn.message)
+                },
+                || sessions.all_factory_sessions().contains(&session),
+            )
+            .await
+        })
+    }
+
+    pub(super) fn end_sessions(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            if let Err(error) = sessions.end_factory(workspace).await {
+                tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::NOT_ENDED);
+            }
+        })
+    }
+}
+
+async fn look_at<T>(first_turn: impl Fn() -> T, running: impl FnOnce() -> bool) -> Look
+where
+    T: Future<Output = Option<String>>,
+{
+    if let Some(message) = first_turn().await {
+        return Look::Ended(message);
+    }
+    if running() {
+        return Look::Running;
+    }
+    match first_turn().await {
+        Some(message) => Look::Ended(message),
+        None => Look::Gone,
+    }
+}
+
+pub(super) fn begin<Fut>(
+    jobs: &Running,
+    workspace: WorkspaceId,
+    key: (String, String),
+    job: impl FnOnce(Arc<AtomicBool>) -> Fut,
+) where
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = done.clone();
+    let held = jobs.clone();
+    jobs.begin(workspace, key, done, |stopped| {
+        let run = job(stopped.clone());
+        tokio::spawn(async move {
+            let mut forget = Forget {
+                jobs: held,
+                workspace,
+                mine: stopped,
+                armed: true,
+            };
+            let recorded = run.await;
+            finished.store(true, Ordering::SeqCst);
+            forget.armed = !recorded;
+        })
+    });
+}
+
+struct Forget {
+    jobs: Running,
+    workspace: WorkspaceId,
+    mine: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        if self.armed {
+            self.jobs.forget(self.workspace, &self.mine);
+        }
+    }
+}
+
+pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
+    let factory = worktree.join(".factory");
+    match tokio::fs::symlink_metadata(&factory).await {
+        Ok(found) if found.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(".factory is not a folder".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::create_dir(&factory)
+                .await
+                .map_err(|error| format!(".factory cannot be made: {error}"))
+        }
+        Err(error) => Err(format!(".factory cannot be read: {error}")),
+    }
+}
+
+pub(super) async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
+    match tokio::fs::remove_file(worktree.join(path)).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{path} cannot be removed: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(super) async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt as _;
+    remove_stale(worktree, path).await?;
+    let written = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(worktree.join(path))
+            .await?;
+        file.write_all(bytes).await?;
+        file.flush().await
+    };
+    written
+        .await
+        .map_err(|error| format!("{path} cannot be written: {error}"))
+}
+
+pub(super) async fn write_result<K: Kind>(worktree: &Path, result: &str) -> Result<(), String> {
+    plain_factory(worktree).await?;
+    write_new(worktree, K::RESULT_WRITING, result.as_bytes()).await?;
+    tokio::fs::rename(
+        worktree.join(K::RESULT_WRITING),
+        worktree.join(K::RESULT_PATH),
+    )
+    .await
+    .map_err(|error| format!("{} cannot be written: {error}", K::RESULT_PATH))
+}
+
+#[cfg(test)]
+mod shared_host_and_result {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+
+    use super::{Kind, LiveHost, Look, look_at, write_result};
+    use crate::factory::messages::Message;
+    use crate::sessions::factory::ArbiterStart;
+    use crate::sessions::{SessionError, Sessions};
+
+    const RESULT: &str = ".factory/kind-result.txt";
+    const WRITING: &str = ".factory/kind-result.txt.part";
+    const STOPPED: &str = "the kind's job was stopped";
+
+    #[derive(Default)]
+    struct Opens {
+        stops: Mutex<Option<Arc<AtomicBool>>>,
+        opened: Mutex<Option<SessionId>>,
+    }
+
+    impl Kind for Opens {
+        type Files = ();
+
+        const RESULT_PATH: &'static str = RESULT;
+        const RESULT_WRITING: &'static str = WRITING;
+        const STOPPED: &'static str = STOPPED;
+        const STOPPED_NOT_ENDED: &'static str = "a stopped kind's session did not end";
+        const NOT_ENDED: &'static str = "a kind's session did not end";
+
+        async fn write_files(_: &Path, _: &()) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn start_session(
+            &self,
+            _: &Sessions,
+            _: WorkspaceId,
+            _: &Path,
+            _: ArbiterStart,
+            _: Message,
+        ) -> Result<SessionId, SessionError> {
+            let session = SessionId::random();
+            *self.opened.lock().unwrap() = Some(session);
+            if let Some(stop) = self.stops.lock().unwrap().as_ref() {
+                stop.store(true, Ordering::SeqCst);
+            }
+            Ok(session)
+        }
+    }
+
+    #[derive(Default)]
+    struct Refuses;
+
+    impl Kind for Refuses {
+        type Files = ();
+
+        const RESULT_PATH: &'static str = RESULT;
+        const RESULT_WRITING: &'static str = WRITING;
+        const STOPPED: &'static str = STOPPED;
+        const STOPPED_NOT_ENDED: &'static str = "a stopped kind's session did not end";
+        const NOT_ENDED: &'static str = "a kind's session did not end";
+
+        async fn write_files(_: &Path, _: &()) -> Result<(), String> {
+            Err("the kind's files could not be written".into())
+        }
+
+        async fn start_session(
+            &self,
+            _: &Sessions,
+            _: WorkspaceId,
+            _: &Path,
+            _: ArbiterStart,
+            _: Message,
+        ) -> Result<SessionId, SessionError> {
+            Ok(SessionId::random())
+        }
+    }
+
+    fn live<K: Kind>(dir: &Path, kind: Arc<K>) -> (LiveHost<K>, WorkspaceId) {
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            crate::store::Store::open(dir.join("foundry.db")).expect("a store opens"),
+        ));
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            me,
+            store.clone(),
+            dir,
+            dir.join("no-holder"),
+        ));
+        let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+            me,
+            store.clone(),
+            dir,
+            terminals.clone(),
+        ));
+        let sessions = Arc::new(Sessions::new(
+            me,
+            store.clone(),
+            terminals,
+            dir,
+            crate::sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: dir.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+            },
+        ));
+        let id = WorkspaceId::random();
+        let record = foundry_proto::record::AnyRecord::Workspace(foundry_proto::record::Record {
+            owner: me,
+            version: 1,
+            deleted: false,
+            body: foundry_proto::record::Workspace {
+                id,
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                name: "fac/9-1-g1".into(),
+                branch: String::new(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        crate::lock::lock(&store).apply(&record, me).unwrap();
+        let host = LiveHost {
+            kind,
+            workspaces,
+            sessions,
+        };
+        (host, id)
+    }
+
+    fn first() -> (ArbiterStart, Message) {
+        (
+            ArbiterStart {
+                project: ProjectId(uuid::Uuid::from_u128(5)),
+                effort: "high".into(),
+            },
+            Message {
+                line: "rule".into(),
+                body: None,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn files_that_cannot_be_written_keep_the_worktree_they_were_written_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, id) = live(dir.path(), Arc::new(Refuses));
+        let worktree = host.workspaces.worktree(id).await.unwrap();
+
+        let prepared = host.prepare_files(id, ()).await;
+
+        let unprepared = prepared.expect_err("files that cannot be written leave it unprepared");
+        assert_eq!(unprepared.worktree, Some(worktree));
+        assert_eq!(unprepared.why, "the kind's files could not be written");
+    }
+
+    #[tokio::test]
+    async fn a_start_stopped_while_it_opens_ends_the_session_it_opened_and_says_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = Arc::new(Opens::default());
+        let stopped = Arc::new(AtomicBool::new(false));
+        *kind.stops.lock().unwrap() = Some(stopped.clone());
+        let (host, id) = live(dir.path(), kind.clone());
+        let (start, message) = first();
+
+        let started = host.open_session(id, start, message, stopped).await;
+
+        assert_eq!(started, Err(STOPPED.to_owned()));
+        assert!(kind.opened.lock().unwrap().is_some());
+        assert_eq!(host.sessions.factory_ends(id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_already_stopped_opens_nothing_and_ends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = Arc::new(Opens::default());
+        let (host, id) = live(dir.path(), kind.clone());
+        let (start, message) = first();
+
+        let started = host
+            .open_session(id, start, message, Arc::new(AtomicBool::new(true)))
+            .await;
+
+        assert_eq!(started, Err(STOPPED.to_owned()));
+        assert!(kind.opened.lock().unwrap().is_none());
+        assert_eq!(host.sessions.factory_ends(id), 0);
+    }
+
+    #[tokio::test]
+    async fn a_start_left_running_answers_the_session_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let kind = Arc::new(Opens::default());
+        let (host, id) = live(dir.path(), kind.clone());
+        let (start, message) = first();
+
+        let started = host
+            .open_session(id, start, message, Arc::new(AtomicBool::new(false)))
+            .await;
+
+        assert_eq!(started.ok(), *kind.opened.lock().unwrap());
+        assert_eq!(host.sessions.factory_ends(id), 0);
+    }
+
+    #[tokio::test]
+    async fn a_finished_first_turn_is_read_as_ended_without_asking_whether_it_runs() {
+        let looked = look_at(
+            || async { Some("the last message".to_owned()) },
+            || panic!("a finished turn needs no running check"),
+        )
+        .await;
+
+        assert_eq!(looked, Look::Ended("the last message".into()));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_finishes_as_its_session_leaves_is_read_as_ended() {
+        let asked = AtomicBool::new(false);
+
+        let looked = look_at(
+            || async {
+                asked
+                    .swap(true, Ordering::SeqCst)
+                    .then(|| "late".to_owned())
+            },
+            || false,
+        )
+        .await;
+
+        assert_eq!(looked, Look::Ended("late".into()));
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_turn_that_still_runs_is_read_as_running() {
+        let looked = look_at(|| async { None }, || true).await;
+
+        assert_eq!(looked, Look::Running);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_session_is_read_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _) = live(dir.path(), Arc::new(Opens::default()));
+
+        assert_eq!(host.look_session(SessionId::random()).await, Look::Gone);
+    }
+
+    #[tokio::test]
+    async fn a_result_is_written_through_its_part_file_and_renamed_over_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".factory")).unwrap();
+        std::fs::write(dir.path().join(RESULT), "head old\n").unwrap();
+        std::fs::write(dir.path().join(WRITING), "half a stale write").unwrap();
+
+        write_result::<Opens>(dir.path(), "head new\n")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(RESULT)).unwrap(),
+            "head new\n"
+        );
+        assert!(!dir.path().join(WRITING).exists());
+    }
+
+    #[tokio::test]
+    async fn a_result_whose_part_file_cannot_be_written_leaves_the_last_result_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(WRITING).join("held")).unwrap();
+        std::fs::write(dir.path().join(RESULT), "head old\n").unwrap();
+
+        let written = write_result::<Opens>(dir.path(), "head new\n").await;
+
+        let said = written.unwrap_err();
+        assert!(said.starts_with(WRITING), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(RESULT)).unwrap(),
+            "head old\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_makes_the_factory_folder_it_is_written_in() {
+        let dir = tempfile::tempdir().unwrap();
+
+        write_result::<Opens>(dir.path(), "head new\n")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(RESULT)).unwrap(),
+            "head new\n"
+        );
+    }
+}

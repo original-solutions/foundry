@@ -186,6 +186,7 @@ pub mod projects;
 mod review_round;
 pub mod schedules;
 pub mod search;
+mod session_job;
 pub mod shares;
 pub mod skills;
 pub mod terminals;
@@ -262,14 +263,12 @@ impl Api {
             workspaces.clone(),
             sessions.clone(),
         )));
-        let arbiters = arbiter::Rulings::new(Arc::new(arbiter::LiveHost::new(
-            workspaces.clone(),
-            sessions.clone(),
-        )));
-        let directors = director::Directors::new(Arc::new(director::LiveHost::new(
-            workspaces.clone(),
-            sessions.clone(),
-        )));
+        let ruling_host: session_job::LiveHost<arbiter::Arbiter> =
+            session_job::LiveHost::new(workspaces.clone(), sessions.clone());
+        let arbiters = arbiter::Rulings::new(Arc::new(ruling_host));
+        let director_host: session_job::LiveHost<director::Director> =
+            session_job::LiveHost::new(workspaces.clone(), sessions.clone());
+        let directors = director::Directors::new(Arc::new(director_host));
         Self {
             store,
             peers,

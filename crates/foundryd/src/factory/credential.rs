@@ -384,8 +384,23 @@ impl Trackers {
     }
 
     pub(crate) fn director_posting(&self, login: &str) -> github::DirectorPosting {
+        let (asked, asked_login) = (self.clone(), login.to_owned());
         let (trackers, login) = (self.clone(), login.to_owned());
-        Arc::new(move || trackers.director_poster(&login))
+        github::DirectorPosting::new(
+            move || asked.director_could_post(&asked_login),
+            move || trackers.director_poster(&login),
+        )
+    }
+
+    fn director_could_post(&self, login: &str) -> Result<(), github::NoPoster> {
+        if login.is_empty() {
+            return Err(no_director_login());
+        }
+        match crate::secrets::github_logins(&*self.secrets) {
+            Ok(held) if held.iter().any(|held| held == login) => Ok(()),
+            Ok(_) => Err(no_director_secret(login)),
+            Err(_) => Err(unreadable_store()),
+        }
     }
 
     fn director_poster(
@@ -393,23 +408,12 @@ impl Trackers {
         login: &str,
     ) -> Result<Arc<dyn github::DirectorPoster>, github::NoPoster> {
         if login.is_empty() {
-            return Err(github::NoPoster::Never(
-                "the project names no director login in Settings → Projects".into(),
-            ));
+            return Err(no_director_login());
         }
         let token = match usable_token(&*self.secrets, login) {
             Ok(Some(token)) => token,
-            Ok(None) => {
-                return Err(github::NoPoster::Never(format!(
-                    "the fleet holds no secret github:{login} for the director"
-                )));
-            }
-            Err(_) => {
-                return Err(github::NoPoster::Later(github::TrackerError::Other {
-                    kind: github::OtherKind::NoAnswer,
-                    message: "the secret store could not be read".into(),
-                }));
-            }
+            Ok(None) => return Err(no_director_secret(login)),
+            Err(_) => return Err(unreadable_store()),
         };
         let gh = github::GhCli::new(
             login.to_owned(),
@@ -473,6 +477,23 @@ impl Trackers {
             self.budgets.of(login),
         ))
     }
+}
+
+fn no_director_login() -> github::NoPoster {
+    github::NoPoster::Never("the project names no director login in Settings → Projects".into())
+}
+
+fn no_director_secret(login: &str) -> github::NoPoster {
+    github::NoPoster::Never(format!(
+        "the fleet holds no secret github:{login} for the director"
+    ))
+}
+
+fn unreadable_store() -> github::NoPoster {
+    github::NoPoster::Later(github::TrackerError::Other {
+        kind: github::OtherKind::NoAnswer,
+        message: "the secret store could not be read".into(),
+    })
 }
 
 fn given(credential: Credential) -> (String, String) {
@@ -739,7 +760,10 @@ mod director {
 
     #[test]
     fn the_director_posts_as_the_login_its_setting_names_and_shows_no_token() {
-        let poster = trackers(held()).director_posting("foundry-director")().unwrap();
+        let poster = trackers(held())
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         assert_eq!(poster.login(), "foundry-director");
         let shown = format!("{poster:?}");
         assert!(shown.contains("foundry-director"), "{shown}");
@@ -749,7 +773,10 @@ mod director {
     #[test]
     fn the_posting_bound_to_the_settings_login_reads_no_other_login_s_secret() {
         let (secrets, read) = both_held();
-        let poster = trackers(secrets).director_posting("foundry-director")().unwrap();
+        let poster = trackers(secrets)
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         assert_eq!(poster.login(), "foundry-director");
         let read = read.lock().unwrap().clone();
         assert!(!read.is_empty());
@@ -762,7 +789,7 @@ mod director {
     #[test]
     fn a_project_naming_no_director_login_never_posts_and_reads_no_secret() {
         let (secrets, read) = both_held();
-        match trackers(secrets).director_posting("")() {
+        match trackers(secrets).director_posting("").poster() {
             Err(NoPoster::Never(why)) => assert_eq!(
                 why,
                 "the project names no director login in Settings → Projects"
@@ -776,7 +803,10 @@ mod director {
     fn a_director_login_with_no_secret_never_posts_and_names_the_secret() {
         let secrets = MemorySecrets::default();
         secrets.set("github:other-login", "ghp_other").unwrap();
-        match trackers(secrets).director_posting("foundry-director")() {
+        match trackers(secrets)
+            .director_posting("foundry-director")
+            .poster()
+        {
             Err(NoPoster::Never(why)) => assert_eq!(
                 why,
                 "the fleet holds no secret github:foundry-director for the director"
@@ -787,7 +817,10 @@ mod director {
 
     #[test]
     fn a_store_that_cannot_be_read_is_a_later_and_quotes_no_error() {
-        match trackers(Unreadable).director_posting("foundry-director")() {
+        match trackers(Unreadable)
+            .director_posting("foundry-director")
+            .poster()
+        {
             Err(NoPoster::Later(error)) => {
                 let text = format!("{error:?} {error}");
                 assert!(!text.contains("ghp_leak"), "{text}");
@@ -805,8 +838,9 @@ mod director {
         );
         let poster = trackers(held())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         let text = "The answer.\n\n<!-- foundry-director 6-1 -->";
         let url = poster.post_comment("o/r", 6, text).unwrap();
         assert_eq!(url, "https://github.com/o/r/issues/6#issuecomment-41");
@@ -832,8 +866,9 @@ mod director {
         );
         let poster = trackers(held())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         poster
             .move_label("o/r", 6, State::NeedsInfo, State::Ready)
             .unwrap();
@@ -853,8 +888,9 @@ mod director {
         );
         let poster = trackers(held())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         let comments = poster.issue_comments("o/r", 6).unwrap();
         assert_eq!(
             comments,
@@ -877,8 +913,9 @@ mod director {
         );
         let poster = trackers(held())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         let errors = [
             poster.post_comment("o/r", 6, "x").unwrap_err(),
             poster.issue_comments("o/r", 6).unwrap_err(),
@@ -902,8 +939,9 @@ mod director {
         );
         let poster = trackers(fleet())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         poster
             .post_comment("o/r", 6, "it said ghp_otherLoginToken012345 back")
             .unwrap();
@@ -922,8 +960,9 @@ mod director {
         );
         let poster = trackers(fleet())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         let error = poster.post_comment("o/r", 6, "x").unwrap_err();
         let text = format!("{error} {error:?}");
         assert!(!text.contains("ghp_otherLoginToken012345"), "{text}");
@@ -935,8 +974,143 @@ mod director {
         let program = recording_gh(dir.path(), "echo \"https://x/$GH_TOKEN\"");
         let poster = trackers(held())
             .with_program(&program)
-            .director_posting("foundry-director")()
-        .unwrap();
+            .director_posting("foundry-director")
+            .poster()
+            .unwrap();
         assert_eq!(poster.post_comment("o/r", 6, "x").unwrap(), "https://x/***");
+    }
+}
+
+#[cfg(test)]
+mod director_without_its_token {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::Trackers;
+    use crate::clock::FakeClock;
+    use crate::factory::github::NoPoster;
+    use crate::secrets::{Edit, MemorySecrets, Secrets, SecretsError};
+
+    struct Counting {
+        inner: MemorySecrets,
+        values: Arc<AtomicUsize>,
+    }
+
+    impl Secrets for Counting {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.update(name, edit)
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.inner.names()
+        }
+        fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.entries()
+        }
+        fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+            self.values.fetch_add(1, Ordering::SeqCst);
+            self.inner.hidden()
+        }
+    }
+
+    fn counting(held: &[&str]) -> (Trackers, Arc<AtomicUsize>) {
+        let inner = MemorySecrets::default();
+        for name in held {
+            inner.set(name, "ghp_directorTokenValue0123456789").unwrap();
+        }
+        let values = Arc::new(AtomicUsize::new(0));
+        let secrets = Counting {
+            inner,
+            values: values.clone(),
+        };
+        (
+            Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new())),
+            values,
+        )
+    }
+
+    fn never(answer: Result<(), NoPoster>) -> String {
+        match answer {
+            Err(NoPoster::Never(reason)) => reason,
+            other => panic!("expected a never, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_project_naming_no_director_login_never_posts_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:other-login"]);
+        assert_eq!(
+            never(trackers.director_posting("").could_post()),
+            "the project names no director login in Settings → Projects"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_director_login_with_no_secret_never_posts_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:other-login"]);
+        assert_eq!(
+            never(trackers.director_posting("foundry-director").could_post()),
+            "the fleet holds no secret github:foundry-director for the director"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_director_login_whose_secret_is_held_can_post_and_reads_no_secret_value() {
+        let (trackers, values) = counting(&["github:foundry-director", "github:other-login"]);
+        trackers
+            .director_posting("foundry-director")
+            .could_post()
+            .unwrap();
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_login_that_is_no_github_login_never_posts_and_names_the_secret() {
+        let (trackers, values) = counting(&["github:bad login"]);
+        assert_eq!(
+            never(trackers.director_posting("bad login").could_post()),
+            "the fleet holds no secret github:bad login for the director"
+        );
+        assert_eq!(values.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_its_names_is_a_later_and_quotes_no_error() {
+        struct Unlistable;
+        impl Secrets for Unlistable {
+            fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+                unreachable!()
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+                unreachable!()
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                Err(SecretsError::Unreadable {
+                    path: std::path::PathBuf::from("/secret/ghp_leak"),
+                })
+            }
+        }
+        let trackers = Trackers::new(Arc::new(Unlistable), Arc::new(FakeClock::new()));
+        match trackers.director_posting("foundry-director").could_post() {
+            Err(NoPoster::Later(error)) => {
+                let text = format!("{error:?} {error}");
+                assert!(!text.contains("ghp_leak"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

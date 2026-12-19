@@ -892,10 +892,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
         {
             Some(watched) => self.trackers.director_posting(&watched.director),
-            None => {
-                let reason = format!("no project whose factory is on works {repo}");
-                Arc::new(move || Err(crate::factory::github::NoPoster::Never(reason.clone())))
-            }
+            None => crate::factory::github::DirectorPosting::never(format!(
+                "no project whose factory is on works {repo}"
+            )),
         }
     }
 }
@@ -1383,7 +1382,7 @@ mod tests {
         }
 
         fn never(posting: crate::factory::github::DirectorPosting) -> String {
-            match posting() {
+            match posting.poster() {
                 Err(NoPoster::Never(reason)) => reason,
                 other => panic!("expected a never, got {other:?}"),
             }
@@ -1391,9 +1390,10 @@ mod tests {
 
         #[test]
         fn beside_the_retrier_the_director_posts_as_the_login_the_repos_project_names() {
-            let poster =
-                retrier().director_posting(&settings("foundry-director", true), "RawPHP/softfac")()
-                    .unwrap();
+            let poster = retrier()
+                .director_posting(&settings("foundry-director", true), "RawPHP/softfac")
+                .poster()
+                .unwrap();
             assert_eq!(poster.login(), "foundry-director");
         }
 

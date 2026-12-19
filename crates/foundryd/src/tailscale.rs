@@ -115,9 +115,9 @@ fn choose_cli(set: Option<OsString>, taken: bool, known: &[&str]) -> PathBuf {
 }
 
 /// How long a `tailscale` ask may take before it is stopped. An ask that runs past it is
-/// [`AskError::TimedOut`]. The daemon's watch keeps the served addresses through the first two
-/// timeouts in a row and stops them at the third (`TIMEOUTS_BEFORE_AWAY` in daemon.rs); any
-/// other failure it acts on at once.
+/// [`AskError::TimedOut`]. However many timeouts come in a row, the daemon's watch keeps each
+/// served address an interface on this machine still has and stops only one no interface has;
+/// a timeout never marks Tailscale away. Any other failure it acts on at once.
 const ASK_WITHIN: Duration = Duration::from_secs(3);
 
 /// Why an ask of the Tailscale CLI got no answer. A timeout is told apart from every other
