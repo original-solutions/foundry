@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director.md](director.md) and [arbiter.md](arbiter.md). The arbiter becomes a kind of work the Director does. The Director's thread, where a person reads what it did and writes to it, is its own spec, [director-thread.md](director-thread.md).
 
-Status: draft, 2026-12-19, version 4. Drafted by Claude from Tom's decisions in chat, against `main` at `df221c411`. The council (claude, gemini, grok, astra and glmu) settled its shape over five rounds on 2026-12-19 and then read version 1 as written: version 2 had the text fixes that reading found and moved the thread to its own spec, as every seat asked, and version 3 has the corrections their reading of version 2 found (see "Where the council stands"). Version 4 adds six points from a review by the session that wrote the settings-clarity spec, made after the council's last round: where the wait's clock is recorded, what a long wait costs, when the mode may be turned on, the wire rule for the mode, issue #1848, and a note for an ignored key. Not yet approved by Tom. See [docs/specs/README.md](README.md) for build status.
+Status: draft, 2026-12-19, version 5. Drafted by Claude from Tom's decisions in chat, against `main` at `9e2b8bf63`. The council (claude, gemini, grok, astra and glmu) settled its shape over five rounds on 2026-12-19 and then read version 1 as written: version 2 had the text fixes that reading found and moved the thread to its own spec, as every seat asked, and version 3 has the corrections their reading of version 2 found (see "Where the council stands"). Version 4 adds six points from a review by the session that wrote the settings-clarity spec, made after the council's last round: where the wait's clock is recorded, what a long wait costs, when the mode may be turned on, the wire rule for the mode, issue #1848, and a note for an ignored key. Version 5 is aligned with the settings-clarity spec (PR #1851), point by point with its author: see "Fits with". Not yet approved by Tom. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -47,7 +47,7 @@ Out:
 | # | Question | Decision |
 |---|---|---|
 | M1 | The kinds | Three. `disputed_finding` joins `needs_info` and `stuck_retry` ([director.md](director.md), D1). It is the stop [arbiter.md](arbiter.md) A1 names, with A24's limit on a stop after a ruling's own send-back: a build session answers a review send-back with `FACTORY-STOP: stuck` and names open finding ids. Its mode is `off` or `rule`, default `off`. In `rule` the ruling runs with no person, as built: `wrong`, `stands` or `unsure`, one ruling per finding per run, 30 minutes. D2's line that the Director never takes a stop that answers a review send-back now means its two drafting kinds |
-| M2 | The switch | The mode, a fleet setting in Settings → Director. `factory.arbiter` in `.dw/config.yml` is read and ignored: `true`, `false` and absent mean the same. It is never a config error, so a project's runs no longer stop on it. A project whose file still sets it gets a note, not an error, where its config is shown (settings-clarity, SC7): "`factory.arbiter` is ignored. Turn rulings on in Settings → Director." `review_gate` must still be on for a ruling to be asked |
+| M2 | The switch | The mode, a fleet setting in Settings → Director. `factory.arbiter` in `.dw/config.yml` is read and ignored: `true`, `false`, any other value and absent mean the same, and the loader's "must be true or false" refusal goes. It is never a config error, so a project's runs no longer stop on it. A project whose file still sets it gets a note, not an error, where its config is shown: "`factory.arbiter` is ignored. Turn rulings on in Settings → Director." The loader's `ProjectConfig` gains `arbiter_set`, true whenever the key is present, as `owner_set` is, and the answer of `GET /api/projects/{id}/factory-config` (`FactoryConfig`) carries it, left out when false. The browser parses no YAML `review_gate` must still be on for a ruling to be asked |
 | M3 | The login | One per project: its **Director** field in Settings → Projects. It posts the settle comment on the pull request as well as the answer on the issue, so it needs write access to the repo ([arbiter.md](arbiter.md), A12), where [director.md](director.md) asked only for its issues. The **Arbiter** field is retired, and the rule that the arbiter is not the Director goes with it. The Director login is still never a factory login, because review-gate ignores a settle by the factory's own logins, and never an instructor, because an instructor's comment instructs a build ([director.md](director.md), D10). A stored arbiter login still parses and is not read |
 | M4 | The token | `github:<login>`, read from the acting coordinator's secret store. For a ruling it travels in the worker's call body and lives in that worker's memory for its post step, as the arbiter's did ([arbiter.md](arbiter.md), A12). D10's "never leaves the coordinator" becomes: it is held on every machine that can coordinate, and travels to a worker only for a ruling's post. A person sets it on each such machine |
 | M5 | Who holds it | Beside the Director login, Settings shows the line the factory logins already get ([P3-settings.md](P3-settings.md)): `held on N/M machines`, each machine named when not all hold it. It is amber when the acting coordinator does not hold it, even if another machine does |
@@ -63,10 +63,10 @@ In this order, because a build from before this change refuses a project whose a
 
 1. Remove `factory.arbiter: true` from foundry's `.dw/config.yml`. No ruling has been posted, so nothing is lost.
 2. Merge cut items 2 to 6, and bring all seven machines to a build that has all of them. The mode's default is `off`, so no ruling is asked between the login change and the waiting rule landing.
-3. Name `foundry-arbiter` as foundry's Director login, and set its token on every machine. Issue #1848 stores a token on every chosen machine from one form; without it this is seven machine pages by hand, which is how the token was missed on 2026-12-19. The coverage line (M5) shows when that is done.
+3. Name `foundry-arbiter` as foundry's Director login, and set its token on every machine. Settings → Machines stores a token on every chosen machine from one form (#1848, on `main`). Setting it page by page is how the token was missed on 2026-12-19. The coverage line (M5) shows when that is done.
 4. Set **Disputed finding** to `Rule`, and not before every machine has items 5 and 6. On a build without them a missing token is still a failed ruling and the run goes stuck.
 
-Issue #1842, which shows a ruling on the card and in the peek, lands as it was written. M10's change of words follows it.
+The card and the peek already show a ruling (#1842, on `main`). M10's change of words follows it.
 
 ## Changes to other documents
 
@@ -78,10 +78,22 @@ Issue #1842, which shows a ruling on the card and in the peek, lands as it was w
 - `.dw/config.yml`: the `arbiter` key goes.
 - `docs/guide/factory.md`, `docs/guide/board.md`, `docs/guide/settings.md` and the feature map's `settings-director.md` and `flow.md`.
 
+## Fits with
+
+`settings-clarity.md` (PR #1851) touches the same pages and has the matching section. Whichever spec lands second takes these.
+
+- **Defaults (SC9).** Disputed finding is an offered mode, so it shows `Default: Off` and "Use default".
+- **Search (SC15).** The Disputed finding mode gets an entry in `settingSpots.ts`.
+- **Refused before Save (SC12).** Nothing to add: the mode has no gate of its own (Cut 2).
+- **The note (SC7, SC8).** M2's sentence shows in SC7's "In effect" block, read from `FactoryConfig.arbiter_set`. `foundryd factory check` prints it as `note: factory.arbiter: …` and exits 0.
+- **Model (SC4, SC5).** Every Director session, a ruling among them, runs on `ARBITER_MODEL` (`fable`) at Settings → Factory's effort.
+- **Words.** Where settings-clarity's person-facing text says "arbiter" (SC4, SC10, its acceptance criterion 5 and its Pause test), it says Director.
+- **Shared files.** Cut 2, 3 and 4 here and issue 6 there edit `web/src/SettingsProjects.tsx`. Cut 2 and 3 here and issue 6 there edit `crates/foundryd/src/factory/config.rs`. Cut 2 here and issues 2, 3, 4 and 10 there edit `web/src/SettingsDirector.tsx`. These are chained with blocked-by links, not built side by side.
+
 ## Risks
 
 - **One token in more places.** The token that readies an issue now also travels to a worker for a ruling's post. Every fleet machine can already become coordinator and hold it at rest, and the factory accepts the Director's `factory:ready` only against a director record ([director.md](director.md), D9c). Moving the settle post to the coordinator, which Scope leaves out, is the fix if this must change.
-- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token by hand on seven machines is the likely cause, and #1848 removes it.
+- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token machine by machine is the likely cause, and the one form in Settings → Machines (#1848) removes it.
 
 ## Where the council stands, 2026-12-19
 
@@ -103,9 +115,9 @@ They then read version 2 against the code. Every seat held M1 to M10 and the Cut
 Not cut. After approval, in this order, each blocked by the one before unless it says otherwise:
 
 1. `.dw/config.yml` loses `factory.arbiter` (a person's change, before any code).
-2. The `disputed_finding` mode in the Director's settings and page; the key ignored; the pass reads the mode. The mode survives an older machine saving the Director's settings again, and a test shows it: by the words `DirectorSettings` already carries unread, or else by its own `*_SINCE` with the edit rules the Director login has.
+2. The `disputed_finding` mode in the Director's settings and page; the key ignored; the pass reads the mode. The mode is a field of `DirectorSettings` and travels as its fields do: a build that cannot read it keeps it unread, and an edit lands only the fields it names. That path came with the type, under `DIRECTOR_SETTINGS_SINCE`, so there is no new `*_SINCE`, no rise in `PROTOCOL` and no keep rule. A test beside the existing ones in `crates/foundry-proto/src/settings.rs` shows the mode survives an older machine saving the Director's settings again. An older acting coordinator stores `rule` and does not act on it, which "Bringing it in" prevents. This item also adds `arbiter_set` and renders M2's note: in `FactoryConfigBlock` (`web/src/SettingsProjects.tsx`) if it lands before settings-clarity, in that spec's "In effect" block if after.
 3. One login: rulings post as the Director login; the Arbiter field and its refusals go.
 4. The coverage line for the Director login. Not blocked by 2 or 3.
 5. A missing token waits (M6), for rulings. After 2, since the pass must be reading the mode.
 6. Pause and `off` end a ruling in flight (M7).
-7. Words (M10), after #1842, #1730 and #1735.
+7. Words (M10), after #1730 and #1735.
