@@ -249,4 +249,186 @@ describe("director", () => {
       expect(said.some((el) => row(answers()).contains(el))).toBe(false);
     });
   });
+
+  describe("learnings", () => {
+    type Held = { number: number; text: string };
+    const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
+    const other = { id: "p2", name: "other", repo: "/tmp/other.git" };
+
+    async function open(projects: { id: string; name: string; repo: string }[], lists: Record<string, Held[]>, over: Parameters<typeof fakeDaemon>[0] = {}) {
+      const daemon = fakeDaemon({
+        "GET /api/director/learnings": (_init, url) => json(200, { learnings: lists[new URL(url, "http://x").searchParams.get("project") ?? ""] ?? [] }),
+        ...over,
+      });
+      const state = { ...emptyState, synced: true, settings: settings({ projects }) };
+      await renderApp(<SettingsDirector {...pageProps({ state })} />);
+      await screen.findByRole("heading", { name: "Director" });
+      return daemon;
+    }
+
+    const section = () => screen.findByRole("region", { name: "Learnings" });
+    const rows = async () => within(await section()).queryAllByRole("listitem");
+    const field = () => screen.getByRole("textbox", { name: "Learning" }) as HTMLTextAreaElement;
+    const many = (n: number): Held[] => Array.from({ length: n }, (_, i) => ({ number: i + 1, text: `rule ${i + 1}` }));
+
+    it("shows a select Project under the Pause switch when the fleet has two projects, and none with one", async () => {
+      await open([demo, other], { p1: [], p2: [] });
+      const select = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["demo", "other"]);
+      expect(select.value).toBe("p1");
+      expect(pause().compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("hides the select with one project and chooses that project", async () => {
+      const daemon = await open([demo], { p1: [{ number: 1, text: "Prefer small steps" }] });
+      expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
+      await screen.findByText("Prefer small steps");
+      expect(daemon.reads.some((c) => c.url === "/api/director/learnings?project=p1")).toBe(true);
+    });
+
+    it("omits the section when the fleet has no project", async () => {
+      await open([], {});
+      expect(screen.queryByRole("region", { name: "Learnings" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
+    });
+
+    it("sits between What it may answer and Limits", async () => {
+      await open([demo], { p1: [] });
+      const names = screen.getAllByRole("region").map((r) => r.getAttribute("aria-labelledby") && document.getElementById(r.getAttribute("aria-labelledby")!)?.textContent);
+      expect(names.filter((n) => ["What it may answer", "Learnings", "Limits"].includes(n ?? ""))).toEqual(["What it may answer", "Learnings", "Limits"]);
+    });
+
+    it("loads the chosen project's list when the select changes", async () => {
+      await open([demo, other], { p1: [{ number: 1, text: "demo rule" }], p2: [{ number: 4, text: "other rule" }] });
+      await screen.findByText("demo rule");
+      fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "p2" } });
+      await screen.findByText("other rule");
+      expect(screen.queryByText("demo rule")).toBeNull();
+    });
+
+    it("lists each learning with its number and text, highest first, under the count line", async () => {
+      await open([demo], { p1: [{ number: 1, text: "first rule" }, { number: 3, text: "third rule" }] });
+      const box = await section();
+      await within(box).findByText("third rule");
+      expect(within(box).getByText("2 learnings · you wrote each one")).toBeDefined();
+      const items = await rows();
+      expect(items).toHaveLength(2);
+      expect(items[0].textContent).toContain("3");
+      expect(items[0].textContent).toContain("third rule");
+      expect(items[1].textContent).toContain("first rule");
+      expect(within(items[0]).getByRole("button", { name: "Edit" })).toBeDefined();
+      expect(within(items[0]).getByRole("button", { name: "Discard" })).toBeDefined();
+    });
+
+    it("says 1 learning for one", async () => {
+      await open([demo], { p1: [{ number: 1, text: "only rule" }] });
+      expect(await within(await section()).findByText("1 learning · you wrote each one")).toBeDefined();
+    });
+
+    it("says what an empty list is", async () => {
+      await open([demo], { p1: [] });
+      expect(await screen.findByText("No learnings yet. Add one, or add one after you edit an answer.")).toBeDefined();
+    });
+
+    it("adds a learning through its route and reloads the list", async () => {
+      const lists: Record<string, Held[]> = { p1: [] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings": (init) => {
+          const { text } = JSON.parse(init.body as string);
+          lists.p1 = [{ number: 1, text }];
+          return json(200, { number: 1 });
+        },
+      });
+      await screen.findByText("No learnings yet. Add one, or add one after you edit an answer.");
+      fireEvent.click(screen.getByRole("button", { name: "Add a learning" }));
+      fireEvent.change(field(), { target: { value: "Ask before adding a dependency" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("Ask before adding a dependency");
+      expect(daemon.reads.find((c) => c.method === "POST")?.body).toEqual({ project: "p1", text: "Ask before adding a dependency" });
+      expect(screen.queryByRole("textbox", { name: "Learning" })).toBeNull();
+      expect(bar()).toBeNull();
+    });
+
+    it("cancels an add without calling a route", async () => {
+      const daemon = await open([demo], { p1: [] });
+      fireEvent.click(await screen.findByRole("button", { name: "Add a learning" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("textbox", { name: "Learning" })).toBeNull();
+      expect(daemon.reads.filter((c) => c.method === "POST")).toHaveLength(0);
+    });
+
+    it("shows a 422 on add beside the field and keeps the text", async () => {
+      await open([demo], { p1: [] }, { "POST /api/director/learnings": () => json(422, { error: "text takes 1 to 500 characters", field: "text" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Add a learning" }));
+      fireEvent.change(field(), { target: { value: "x" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      const said = await screen.findByText("text takes 1 to 500 characters");
+      expect(said.parentElement?.contains(field())).toBe(true);
+      expect(field().value).toBe("x");
+    });
+
+    it("turns a row into the field to edit, and saves its text through the route", async () => {
+      const lists: Record<string, Held[]> = { p1: [{ number: 2, text: "old text" }] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings/:project/:n": (init) => {
+          lists.p1 = [{ number: 2, text: JSON.parse(init.body as string).text }];
+          return json(200, {});
+        },
+      });
+      await screen.findByText("old text");
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(field().value).toBe("old text");
+      fireEvent.change(field(), { target: { value: "new text" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("new text");
+      const call = daemon.reads.find((c) => c.method === "POST")!;
+      expect(call.url).toBe("/api/director/learnings/p1/2");
+      expect(call.body).toEqual({ text: "new text" });
+      expect(screen.queryByText("old text")).toBeNull();
+    });
+
+    it("shows a 422 on edit beside the field", async () => {
+      await open([demo], { p1: [{ number: 2, text: "old text" }] }, { "POST /api/director/learnings/:project/:n": () => json(422, { error: "text takes 1 to 500 characters", field: "text" }) });
+      await screen.findByText("old text");
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(), { target: { value: "" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      const said = await screen.findByText("text takes 1 to 500 characters");
+      expect(said.parentElement?.contains(field())).toBe(true);
+    });
+
+    it("asks once before discarding, focuses Cancel, keeps the learning on Cancel and removes it on confirm", async () => {
+      const lists: Record<string, Held[]> = { p1: [{ number: 5, text: "to go" }] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings/:project/:n/remove": () => {
+          lists.p1 = [];
+          return json(200, {});
+        },
+      });
+      await screen.findByText("to go");
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(screen.getByText("Discard learning 5? Drafts that used it keep its text.")).toBeDefined();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      fireEvent.click(cancel);
+      expect(screen.getByText("to go")).toBeDefined();
+      expect(daemon.reads.filter((c) => c.method === "POST")).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Discard learning" })));
+      await screen.findByText("No learnings yet. Add one, or add one after you edit an answer.");
+      expect(daemon.reads.find((c) => c.method === "POST")?.url).toBe("/api/director/learnings/p1/5/remove");
+    });
+
+    it("shows the 20 highest numbers and an N more control that reveals the rest", async () => {
+      await open([demo], { p1: many(25) });
+      await screen.findByText("rule 25");
+      expect(await rows()).toHaveLength(20);
+      expect(screen.getByText("rule 6")).toBeDefined();
+      expect(screen.queryByText("rule 5")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "5 more" }));
+      expect(await rows()).toHaveLength(25);
+      expect(screen.getByText("rule 1")).toBeDefined();
+      expect(screen.queryByRole("button", { name: "5 more" })).toBeNull();
+    });
+  });
 });
