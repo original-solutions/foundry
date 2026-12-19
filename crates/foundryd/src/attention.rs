@@ -3554,6 +3554,37 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn a_send_or_leave_is_acted_here_or_carried_to_the_acting_peer() {
+                for (_, act) in acts() {
+                    let (served, id) =
+                        at_desk(Some(desk(None)), HeldUpKind::NeedsInfo, MachineId::random()).await;
+                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    assert!(matches!(acted, Ok(Acted::Done)), "{acted:?}");
+
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(NoDial),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering(peer, numbered).await;
+                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    assert!(
+                        matches!(acted, Ok(Acted::Carry(acting)) if acting == peer),
+                        "{acted:?}"
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+            }
+
+            #[tokio::test]
             async fn a_carried_send_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
                 let peer = MachineId::random();
                 let desk = desk(None);
