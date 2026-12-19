@@ -10063,6 +10063,7 @@ mod director {
             DirectorResult::Answer {
                 text: "Use the shared login.".into(),
                 citations: vec![Cited::Issue, Cited::Read("src/lib.rs".into())],
+                learnings: Vec::new(),
             }
         }
 
@@ -11257,6 +11258,7 @@ mod director {
                 done(DirectorResult::Answer {
                     text: "Use the shared login.".into(),
                     citations: vec![Cited::Read(format!("docs/{SECRET}.md"))],
+                    learnings: Vec::new(),
                 }),
             );
             directed(&mut rig, DIRECTOR);
@@ -11270,6 +11272,84 @@ mod director {
             };
             assert!(!path.contains(SECRET), "{path}");
             assert!(path.starts_with("docs/"), "{path}");
+        }
+
+        mod director_learnings {
+            use super::*;
+            use crate::factory::worker::DirectorLearning;
+            use foundry_proto::settings::Learning;
+
+            fn hold(rig: &mut Rig, number: u64, text: &str) {
+                rig.shared
+                    .learnings
+                    .entry(project_id())
+                    .or_default()
+                    .insert(number, Learning { text: text.into() });
+            }
+
+            #[test]
+            fn a_start_carries_the_projects_learnings_as_the_shared_settings_hold_them() {
+                let mut rig = Rig::new();
+                hold(&mut rig, 7, "Ask before turning.");
+                hold(&mut rig, 3, "Widgets turn left.");
+                rig.shared
+                    .learnings
+                    .entry(ProjectId(uuid::Uuid::from_u128(99)))
+                    .or_default()
+                    .insert(
+                        1,
+                        Learning {
+                            text: "Elsewhere.".into(),
+                        },
+                    );
+                started(&mut rig);
+                assert_eq!(
+                    sends(&rig)[0].request.learnings,
+                    vec![
+                        DirectorLearning {
+                            number: 3,
+                            text: "Widgets turn left.".into(),
+                        },
+                        DirectorLearning {
+                            number: 7,
+                            text: "Ask before turning.".into(),
+                        },
+                    ]
+                );
+            }
+
+            #[test]
+            fn a_draft_keeps_the_text_its_start_gave_after_the_learning_is_changed() {
+                let mut rig = Rig::new();
+                hold(&mut rig, 3, "Widgets turn left.");
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                hold(&mut rig, 3, "Widgets turn right.");
+                script(
+                    &rig,
+                    done(DirectorResult::Answer {
+                        text: "Turn it left.".into(),
+                        citations: vec![Cited::Learning(3)],
+                        learnings: vec![DirectorLearning {
+                            number: 3,
+                            text: "Widgets turn left.".into(),
+                        }],
+                    }),
+                );
+                directed(&mut rig, DIRECTOR);
+                let Some(DirectorDraft::Answer { learnings, .. }) =
+                    record(&rig, &run).unwrap().draft
+                else {
+                    panic!("no answer");
+                };
+                assert_eq!(
+                    learnings,
+                    vec![foundry_proto::factory::DirectorLearning {
+                        number: 3,
+                        text: "Widgets turn left.".into(),
+                    }]
+                );
+            }
         }
     }
 

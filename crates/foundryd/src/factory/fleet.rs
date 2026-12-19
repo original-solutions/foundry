@@ -23,9 +23,9 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
-    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, Target, Worker,
-    WorkerError, fleet_machine,
+    CreateWorkspace, DirectorCitation, DirectorLearning, DirectorRead, DirectorResult,
+    DirectorStart, DirectorState, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead,
+    RulingStart, Target, Worker, WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -387,7 +387,11 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
     let state = match read.state {
         DirectorState::Done { result } => DirectorState::Done {
             result: match result {
-                DirectorResult::Answer { text, citations } => DirectorResult::Answer {
+                DirectorResult::Answer {
+                    text,
+                    citations,
+                    learnings,
+                } => DirectorResult::Answer {
                     text: redact(&text),
                     citations: citations
                         .into_iter()
@@ -397,6 +401,13 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                                 DirectorCitation::Unknown(serde_json::Value::Null)
                             }
                             other => other,
+                        })
+                        .collect(),
+                    learnings: learnings
+                        .into_iter()
+                        .map(|learning| DirectorLearning {
+                            number: learning.number,
+                            text: redact(&learning.text),
                         })
                         .collect(),
                 },
@@ -1797,6 +1808,7 @@ mod tests {
                             DirectorCitation::Unknown(serde_json::Value::Null),
                             DirectorCitation::Learning(2),
                         ],
+                        learnings: Vec::new(),
                     }
                 }
             );

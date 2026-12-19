@@ -1423,7 +1423,9 @@ impl Drafter<'_> {
             }
             Reading::Done { result } => {
                 let (to, reason, draft) = match result {
-                    DirectorResult::Answer { text, citations } => (
+                    DirectorResult::Answer {
+                        text, citations, ..
+                    } => (
                         DirectorState::Drafted,
                         None,
                         Some(DirectorDraft::Answer {

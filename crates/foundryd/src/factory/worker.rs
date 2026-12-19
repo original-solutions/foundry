@@ -272,6 +272,8 @@ pub enum DirectorResult {
     Answer {
         text: String,
         citations: Vec<DirectorCitation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        learnings: Vec<DirectorLearning>,
     },
     Person {
         reason: String,
@@ -4463,6 +4465,25 @@ mod tests {
         }
 
         #[test]
+        fn an_answer_without_learnings_still_reads_and_an_empty_list_is_not_written() {
+            let read: DirectorResult = serde_json::from_value(serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [{"learning": 3}],
+            }))
+            .unwrap();
+            assert_eq!(
+                read,
+                DirectorResult::Answer {
+                    text: "Turn it.".into(),
+                    citations: vec![DirectorCitation::Learning(3)],
+                    learnings: Vec::new(),
+                }
+            );
+            assert!(!serde_json::to_string(&read).unwrap().contains("learnings"));
+        }
+
+        #[test]
         fn a_director_start_with_a_token_or_a_login_is_refused_as_an_unknown_field() {
             for field in ["token", "login"] {
                 let mut sent = start();
@@ -4486,6 +4507,10 @@ mod tests {
                         DirectorCitation::Read("src/a.rs".into()),
                         DirectorCitation::Issue,
                     ],
+                    learnings: vec![DirectorLearning {
+                        number: 3,
+                        text: "Clockwise.".into(),
+                    }],
                 },
                 DirectorResult::Person {
                     reason: "a product call".into(),
