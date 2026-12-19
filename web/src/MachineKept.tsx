@@ -128,7 +128,7 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function heldSpelling(logins: string[], defaultLogin: string | null, login: string): string | undefined {
+export function heldSpelling(logins: string[], defaultLogin: string | null, login: string): string | undefined {
   if (login === "") return undefined;
   if (logins.includes(login)) return login;
   if (login === defaultLogin) return undefined;

@@ -7,6 +7,7 @@ import { addMachine, movePriority } from "./machineApi";
 import { MachinesSideBySide } from "./MachinesSideBySide";
 import { button, field, Modal, primaryButton } from "./Modal";
 import { Page, pageAction, Section, type PageProps } from "./SettingsRow";
+import { TokenEverywhere } from "./TokenEverywhere";
 import { UpdateChecklist } from "./UpdateChecklist";
 
 export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
@@ -14,6 +15,9 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
     <div className="flex flex-col gap-8">
       <MachinesSideBySide machines={machines} held={state.held} />
       <CoordinatorOrder machines={machines} />
+      <Section title="Token on every machine" sub="Store one GitHub login's token on the machines you choose. A machine's own page still sets a token for that machine alone.">
+        <TokenEverywhere machines={machines} held={state.held} capabilities={state.capabilities} here={here} />
+      </Section>
       <UpdateChecklist machines={machines} here={here} />
     </div>
   </Page>
