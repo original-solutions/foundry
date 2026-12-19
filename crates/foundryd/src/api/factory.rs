@@ -6001,7 +6001,9 @@ mod view_tests {
             let mut store = machine.store.lock().unwrap();
             let mut settings = store.settings().unwrap();
             settings.seq += 1;
-            settings.project_factory.insert(project_id(), stored.clone());
+            settings
+                .project_factory
+                .insert(project_id(), stored.clone());
             assert!(store.apply_settings(settings).unwrap());
             stored
         }
@@ -6057,7 +6059,10 @@ mod view_tests {
                 json!({ "on": true, "paused": false, "login": "solo-bot", "arbiter": "Solo-Bot" }),
             ] {
                 let answer = saved(alone, body.clone()).await;
-                assert!(answer["factory"].get("arbiter").is_none(), "{body}: {answer}");
+                assert!(
+                    answer["factory"].get("arbiter").is_none(),
+                    "{body}: {answer}"
+                );
             }
         }
 
@@ -8141,8 +8146,7 @@ mod view_tests {
             assert_eq!(answer["factory"]["logins"], json!(["octo_acme"]));
             assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
             until(|| {
-                factory_of(alone)
-                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
+                factory_of(alone).is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
             })
             .await;
         }

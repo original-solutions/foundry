@@ -2172,11 +2172,7 @@ impl Desk<'_> {
     }
 }
 
-pub fn refusal(
-    director: &str,
-    logins: &[String],
-    instructors: &[String],
-) -> Option<String> {
+pub fn refusal(director: &str, logins: &[String], instructors: &[String]) -> Option<String> {
     crate::factory::config::director_refusal(director, logins, instructors)
         .map(|refusal| refusal.to_string())
 }
@@ -2285,11 +2281,7 @@ impl Counter<'_> {
             tracker: &tracker,
             records: &records,
             settings: &settings.director,
-            refusal: refusal(
-                &watched.director,
-                &watched.logins,
-                &instructors,
-            ),
+            refusal: refusal(&watched.director, &watched.logins, &instructors),
             instructors: &instructors,
             bot: bot.as_deref(),
         };

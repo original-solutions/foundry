@@ -2317,7 +2317,10 @@ mod tests {
         fn a_stored_arbiter_login_is_not_read_into_the_watched_project() {
             assert_eq!(watched(&one("foundry-arbiter")), watched(&one("")));
             assert_eq!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
-            assert_eq!(watched(&one("foundry-arbiter"))[0].director, "foundry-director");
+            assert_eq!(
+                watched(&one("foundry-arbiter"))[0].director,
+                "foundry-director"
+            );
         }
     }
 

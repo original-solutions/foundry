@@ -3908,7 +3908,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn rule_with_a_director_login_that_is_a_factory_login_says_why_no_ruling_was_asked()
-                    {
+                     {
                         for login in [LOGIN.to_owned(), LOGIN.to_uppercase()] {
                             let mut flow = arbitrated();
                             flow.rig.settings.project.director = login;
@@ -3942,11 +3942,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn rule_with_the_director_login_equal_to_the_stored_arbiter_asks_for_a_ruling() {
+                    fn rule_with_the_director_login_equal_to_the_stored_arbiter_asks_for_a_ruling()
+                    {
                         let mut flow = arbitrated();
                         flow.rig.settings.project.arbiter = ARB.into();
                         assert_eq!(asked(&mut flow), GateStep::Running);
-                        assert!(has_step(&flow.rig, &flow.run, &format!("ruling-login 1 {ARB}")));
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ARB}")
+                        ));
                         assert_eq!(flow.arbiter.arbiter_starts().len(), 1);
                     }
                 }
