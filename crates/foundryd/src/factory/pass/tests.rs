@@ -13240,6 +13240,252 @@ mod director {
             assert_eq!(director_comments(&rig).len(), 1);
             assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
         }
+
+        mod counter {
+            use super::*;
+            use crate::factory::github::Hider;
+            use crate::factory::runs::directing::{Asked, Counter, Reach, Refused};
+            use crate::factory::testing::Fixed;
+            use crate::factory::{Leased, Leases};
+
+            const NO_LEASE: &str = "this machine lost the lease of rawphp/softfac, so the draft was left as it stood; try again";
+
+            struct Reaching {
+                hub: Arc<Hub>,
+                hand: Hand,
+                held: bool,
+            }
+
+            impl Reach for Reaching {
+                fn tracker(&self, _: &crate::factory::Watched, hide: Hider) -> Option<Hiding> {
+                    if !self.held {
+                        return None;
+                    }
+                    let poster = self.hand.clone();
+                    let gh = Arc::new(Reworded {
+                        hub: self.hub.clone(),
+                        clean: AtomicUsize::new(usize::MAX),
+                    });
+                    Some(
+                        Hiding::new(gh, hide).with_director_poster(DirectorPosting::new(
+                            || Ok(()),
+                            move || Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                        )),
+                    )
+                }
+
+                fn bot(&self, _: &str) -> Option<String> {
+                    None
+                }
+            }
+
+            struct At {
+                guard: Arc<dyn Guard>,
+                hide: Hider,
+                held: bool,
+            }
+
+            impl Default for At {
+                fn default() -> Self {
+                    At {
+                        guard: Arc::new(AlwaysHeld(1)),
+                        hide: Arc::new(|text: &str| text.to_string()),
+                        held: true,
+                    }
+                }
+            }
+
+            fn counted(rig: &mut Rig) -> (RunId, Hand) {
+                let (run, hand) = sendable(rig);
+                let mut settings = rig.shared.clone();
+                settings.projects.push(foundry_proto::settings::Project {
+                    id: project_id(),
+                    name: "softfac".into(),
+                    repo: format!("https://github.com/{REPO}"),
+                });
+                settings
+                    .project_factory
+                    .get_mut(&project_id())
+                    .expect("the rig's project")
+                    .director = DIRECTOR.into();
+                let mut store = rig.store.lock().unwrap();
+                settings.seq = store.settings().unwrap().seq + 1;
+                assert!(store.apply_settings(settings).unwrap());
+                (run, hand)
+            }
+
+            fn act(rig: &Rig, hand: &Hand, asked: Asked<'_>, at: At) -> Result<(), Refused> {
+                let leases = Leases::default();
+                leases.put(
+                    project_id(),
+                    Leased {
+                        repo: REPO.into(),
+                        lease: Arc::new(Fixed {
+                            state: LeaseState::Held { generation: 1 },
+                            guard: at.guard,
+                        }),
+                        state: Arc::new(Mutex::new(Some(LeaseState::Held { generation: 1 }))),
+                    },
+                );
+                let reach = Reaching {
+                    hub: rig.hub.clone(),
+                    hand: hand.clone(),
+                    held: at.held,
+                };
+                Counter {
+                    me: me(),
+                    store: &rig.store,
+                    leases: &leases,
+                    reach: &reach,
+                    hide: at.hide,
+                }
+                .act(&RunId::new(REPO, 5, 1).unwrap(), asked, builder_machine())
+            }
+
+            fn untouched(rig: &Rig, run: &RunId, hand: &Hand) {
+                assert_eq!(hand.log(), Vec::<String>::new());
+                assert_eq!(rig.hub.writes(), Vec::<String>::new());
+                assert_eq!(record(rig, run).unwrap().state, DirectorState::Drafted);
+                assert_eq!(record(rig, run).unwrap().decision, None);
+            }
+
+            #[test]
+            fn a_send_at_the_counter_posts_the_draft_and_readies_the_issue() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+
+                let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                assert_eq!(sent, Ok(()));
+                assert_eq!(hand.posts(), 1);
+                assert_eq!(record(&rig, &run).unwrap().state, readied());
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn a_leave_at_the_counter_stores_the_decision_of_the_machine_that_asked() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+
+                let left = act(&rig, &hand, Asked::Leave, At::default());
+
+                assert_eq!(left, Ok(()));
+                let record = record(&rig, &run).unwrap();
+                assert_eq!(record.state, DirectorState::Left);
+                assert_eq!(
+                    record.decision,
+                    Some(DirectorDecision::Left {
+                        machine: builder_machine()
+                    })
+                );
+                assert_eq!(hand.log(), Vec::<String>::new());
+            }
+
+            #[test]
+            fn an_unreadable_factory_config_is_a_conflict_and_nothing_is_posted() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                rig.hub.lock().config = "factory: [not, a, map]\n".into();
+
+                for asked in [Asked::Send { name: "laptop" }, Asked::Leave] {
+                    match act(&rig, &hand, asked, At::default()) {
+                        Err(Refused::Conflict(reason)) => {
+                            assert!(reason.contains("could not be read"), "{reason}")
+                        }
+                        other => panic!("expected a conflict, got {other:?}"),
+                    }
+                }
+                untouched(&rig, &run, &hand);
+            }
+
+            #[test]
+            fn a_github_error_reading_the_config_is_upstream_and_nothing_is_posted() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                rig.hub.fail("git/ref/heads/main", 2);
+
+                for asked in [Asked::Send { name: "laptop" }, Asked::Leave] {
+                    match act(&rig, &hand, asked, At::default()) {
+                        Err(Refused::Upstream(reason)) => {
+                            assert!(reason.contains("could not be read"), "{reason}")
+                        }
+                        other => panic!("expected an upstream error, got {other:?}"),
+                    }
+                }
+                untouched(&rig, &run, &hand);
+            }
+
+            #[test]
+            fn a_counter_without_a_github_login_of_the_repo_is_unavailable() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+
+                let refused = act(
+                    &rig,
+                    &hand,
+                    Asked::Send { name: "laptop" },
+                    At {
+                        held: false,
+                        ..At::default()
+                    },
+                );
+
+                assert!(
+                    matches!(refused, Err(Refused::Unavailable(ref reason)) if reason.contains(REPO)),
+                    "{refused:?}"
+                );
+                untouched(&rig, &run, &hand);
+            }
+
+            #[test]
+            fn a_lease_lost_after_the_counter_checks_it_leaves_the_draft_and_says_to_try_again() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+
+                for asked in [Asked::Send { name: "laptop" }, Asked::Leave] {
+                    let refused = act(
+                        &rig,
+                        &hand,
+                        asked,
+                        At {
+                            guard: Arc::new(HeldFor::new(1)),
+                            ..At::default()
+                        },
+                    );
+                    assert_eq!(refused, Err(Refused::Conflict(NO_LEASE.into())));
+                }
+                untouched(&rig, &run, &hand);
+            }
+
+            #[test]
+            fn a_refusal_from_the_desk_is_a_conflict_its_text_hidden() {
+                let mut rig = Rig::new();
+                let (_, hand) = counted(&mut rig);
+                rig.hub
+                    .lock()
+                    .issues
+                    .get_mut(&5)
+                    .expect("issue 5")
+                    .labels
+                    .clear();
+
+                let refused = act(
+                    &rig,
+                    &hand,
+                    Asked::Send { name: "laptop" },
+                    At {
+                        hide: Arc::new(|text: &str| text.replace("issue", "[hidden]")),
+                        ..At::default()
+                    },
+                );
+
+                assert_eq!(
+                    refused,
+                    Err(Refused::Conflict(LABEL_GONE.replace("issue", "[hidden]")))
+                );
+                assert_eq!(hand.posts(), 0);
+            }
+        }
     }
 }
 
