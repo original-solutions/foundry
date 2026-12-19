@@ -993,7 +993,9 @@ mod tests {
 
     mod director_learnings {
         use foundry_proto::ids::ProjectId;
-        use foundry_proto::settings::{Learning, Project, SettingKey, Stamp, StampKey};
+        use foundry_proto::settings::{
+            LEARNING_TEXT_RULE, Learning, Project, SettingKey, Stamp, StampKey,
+        };
 
         use super::super::wait_for_added;
         use super::*;
@@ -1309,9 +1311,11 @@ mod tests {
                 let (status, answer) = served.add(project, text).await;
                 assert_eq!(status, 422, "{answer}");
                 assert_eq!(answer["field"], "text", "{answer}");
+                assert_eq!(answer["error"], LEARNING_TEXT_RULE, "{answer}");
                 let (status, answer) = served.change(project, 1, text).await;
                 assert_eq!(status, 422, "{answer}");
                 assert_eq!(answer["field"], "text", "{answer}");
+                assert_eq!(answer["error"], LEARNING_TEXT_RULE, "{answer}");
             }
             assert_eq!(served.settings().seq, before);
             assert_eq!(served.texts(project), vec![(1, "kept".to_owned())]);
@@ -1324,7 +1328,7 @@ mod tests {
         async fn a_coordinator_refusal_naming_text_is_422_naming_text_and_one_naming_number_is_404()
         {
             let response = learning_refusal(CoordinatorError::Refused {
-                reason: "a learning is 1 to 500 characters".into(),
+                reason: format!("mac {LEARNING_TEXT_RULE}"),
                 field: Some("text".into()),
             })
             .into_response();
@@ -1334,7 +1338,7 @@ mod tests {
                 .unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["field"], "text", "{body}");
-            assert_eq!(body["error"], "a learning is 1 to 500 characters", "{body}");
+            assert_eq!(body["error"], LEARNING_TEXT_RULE, "{body}");
             let response = learning_refusal(CoordinatorError::Refused {
                 reason: "no learning 4 here".into(),
                 field: Some("number".into()),

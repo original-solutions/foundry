@@ -6722,6 +6722,18 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_learning_text_is_trimmed_and_1_to_500_characters_with_one_rule_to_say_so() {
+            assert_eq!(learning_text("  Read the thread.\n"), Ok("Read the thread."));
+            let longest = "é".repeat(LEARNING_MAX_CHARS);
+            assert_eq!(learning_text(&format!(" {longest} ")), Ok(longest.as_str()));
+            let too_long = "x".repeat(LEARNING_MAX_CHARS + 1);
+            for bad in ["", "   ", "\n\t ", too_long.as_str()] {
+                assert_eq!(learning_text(bad), Err(LEARNING_TEXT_RULE), "{bad:?}");
+            }
+            assert_eq!(LEARNING_TEXT_RULE, "a learning is 1 to 500 characters");
+        }
+
+        #[test]
         fn each_learning_edit_names_its_setting_and_the_value_it_leaves() {
             let project = ProjectId(uuid::Uuid::from_u128(7));
             let text = "Ask for the log.".to_owned();

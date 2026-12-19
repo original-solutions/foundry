@@ -10746,7 +10746,7 @@ mod tests {
 
     mod director_learnings {
         use foundry_proto::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
-        use foundry_proto::settings::LEARNING_MAX_CHARS;
+        use foundry_proto::settings::{LEARNING_MAX_CHARS, LEARNING_TEXT_RULE};
 
         use super::*;
 
@@ -10874,6 +10874,17 @@ mod tests {
             );
             let wide = "é".repeat(LEARNING_MAX_CHARS);
             assert!(judged(&held, &add(&wide)).is_ok());
+        }
+
+        #[test]
+        fn a_text_refusal_gives_the_one_rule_the_route_gives() {
+            let held = added(&holding(), "first");
+            assert_eq!(refusal_of(&held, &add(""), "text").why, LEARNING_TEXT_RULE);
+            let long = "x".repeat(LEARNING_MAX_CHARS + 1);
+            assert_eq!(
+                refusal_of(&held, &set(1, &long), "text").why,
+                LEARNING_TEXT_RULE
+            );
         }
 
         #[test]
