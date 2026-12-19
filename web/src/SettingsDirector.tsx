@@ -70,7 +70,11 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
     queue.current = run.catch(() => undefined);
     return run;
   };
-  const projects = state.settings.projects;
+  const named = state.settings.projects;
+  const removed = Object.entries(state.settings.learnings ?? {})
+    .filter(([id, held]) => !named.some((p) => p.id === id) && Object.keys(held).length > 0)
+    .map(([id]) => ({ id, name: `${id} (removed)`, removed: true }));
+  const projects = [...named.map((p) => ({ id: p.id, name: p.name, removed: false })), ...removed];
   const [picked, setPicked] = useState<string>();
   const project = projects.find((p) => p.id === picked) ?? projects[0];
   return (
@@ -87,7 +91,7 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
           </select>
         </Row>
       )}
-      <Form saved={saved} send={send} between={project && <Learnings key={project.id} project={project.id} seq={seq} />} />
+      <Form saved={saved} send={send} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} />} />
     </Page>
   );
 };
@@ -230,7 +234,7 @@ function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; b
 const SHOWN = 20;
 const learningsKey = ["director-learnings"];
 
-function Learnings({ project, seq }: { project: string; seq: number }) {
+function Learnings({ project, removed, seq }: { project: string; removed: boolean; seq: number }) {
   const client = useQueryClient();
   const list = useQuery({ queryKey: [...learningsKey, project, seq], queryFn: () => listLearnings(project), retry: false, placeholderData: (previous) => previous });
   const [adding, setAdding] = useState(false);
@@ -246,7 +250,8 @@ function Learnings({ project, seq }: { project: string; seq: number }) {
       sub={`${plural(held.length, "learning")} · you wrote each one`}
       className="mt-8"
       action={
-        !adding && (
+        !adding &&
+        !removed && (
           <button type="button" onClick={() => setAdding(true)} className={button}>
             Add a learning
           </button>
@@ -281,7 +286,7 @@ function Learnings({ project, seq }: { project: string; seq: number }) {
       {list.data && held.length === 0 && !adding && <p className="mt-3 text-[13px] text-(--set-muted)">No learnings yet. Add one, or add one after you edit an answer.</p>}
       <ul className="mt-2 divide-y divide-(--set-border)">
         {shown.map((l) => (
-          <LearningItem key={l.number} project={project} learning={l} reload={reload} />
+          <LearningItem key={l.number} project={project} removed={removed} learning={l} reload={reload} />
         ))}
       </ul>
       {rest > 0 && (
@@ -293,7 +298,7 @@ function Learnings({ project, seq }: { project: string; seq: number }) {
   );
 }
 
-function LearningItem({ project, learning, reload }: { project: string; learning: DirectorLearning; reload: () => Promise<unknown> }) {
+function LearningItem({ project, removed, learning, reload }: { project: string; removed: boolean; learning: DirectorLearning; reload: () => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -333,9 +338,11 @@ function LearningItem({ project, learning, reload }: { project: string; learning
           </>
         ) : (
           <>
-            <button type="button" onClick={() => setEditing(true)} className={button}>
-              Edit
-            </button>
+            {!removed && (
+              <button type="button" onClick={() => setEditing(true)} className={button}>
+                Edit
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
