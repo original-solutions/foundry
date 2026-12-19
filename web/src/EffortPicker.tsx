@@ -28,7 +28,7 @@ export function EffortPicker({
   const unknown = value !== undefined && value !== "" && !EFFORTS.includes(value);
   const dim = disabled || ariaDisabled ? "opacity-50" : "";
   return (
-    <div className={`relative flex items-center ${dim} ${className ?? ""}`}>
+    <div className={`flex items-center ${dim} ${className ?? ""}`}>
       <select
         id={id}
         aria-label={label}
@@ -49,7 +49,7 @@ export function EffortPicker({
         ))}
         {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
       </select>
-      <ChevronIcon className="pointer-events-none absolute right-2.5 text-(--set-muted)" />
+      <ChevronIcon className="pointer-events-none mr-2.5 -ml-6 text-(--set-muted)" />
     </div>
   );
 }
