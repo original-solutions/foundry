@@ -3,7 +3,7 @@ import { refusedField } from "./api";
 import { numberIn } from "./dial";
 import { directorDefaults, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
-import type { DirectorSettings, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import type { DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
@@ -13,15 +13,17 @@ import { Switch } from "./Switch";
 interface DirectorTexts {
   needs_info: NeedsInfoMode;
   stuck_retry: StuckRetryMode;
+  disputed_finding: DisputedFindingMode;
   answers_per_issue: string;
 }
 
-type Mode = NeedsInfoMode | StuckRetryMode;
+type Mode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
 
-const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send" };
+const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
 
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
 const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off"];
+const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
 
 const ANSWERS_MIN = 1;
 const ANSWERS_MAX = 5;
@@ -29,10 +31,11 @@ const ANSWERS_MAX = 5;
 const fields: Field<DirectorTexts>[] = [
   { key: "needs_info", label: "Run needs info", show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "stuck_retry", label: "Stuck on a fault that is not the run's", show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "disputed_finding", label: "Disputed finding", show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "answers_per_issue", label: "Answers per issue", numeric: true },
 ];
 
-const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, answers_per_issue: String(s.answers_per_issue) });
+const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, disputed_finding: s.disputed_finding ?? "off", answers_per_issue: String(s.answers_per_issue) });
 
 const answersWithin = (text: string) => {
   const n = numberIn(text);
@@ -63,7 +66,7 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
     return run;
   };
   return (
-    <Page title="Director" intro="Drafts the answer to a run that stopped for you. You send, edit or leave each draft.">
+    <Page title="Director" intro="Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.">
       <Pause saved={saved} send={send} />
       <Form saved={saved} send={send} />
     </Page>
@@ -88,7 +91,7 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
   return (
     <Row
       label="Pause Director"
-      help="Drafts stay. Nothing is sent."
+      help="Drafts stay. Nothing is sent, and no ruling is asked."
       note={
         error && (
           <p role="alert" className="mt-1 text-xs text-red-400">
@@ -152,6 +155,7 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
       stuck_retry: values.stuck_retry,
       answers_per_issue: numberIn(values.answers_per_issue),
       paused: held.paused,
+      disputed_finding: values.disputed_finding,
     });
     const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
     const settle = draft.send(sent);
@@ -188,6 +192,9 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
         </Row>
         <Row label="Stuck on a fault that is not the run's" help="A server error from the model, or a required check that is red on main too. The factory writes the retry itself." {...mark("stuck_retry")}>
           <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+        </Row>
+        <Row label="Disputed finding" help="When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." {...mark("disputed_finding")}>
+          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
         </Row>
       </Section>
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">

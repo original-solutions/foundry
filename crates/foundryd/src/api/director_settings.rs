@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, NeedsInfoMode, StuckRetryMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -96,18 +96,31 @@ fn values(
         .find(|(name, value)| !fields.contains(&name.as_str()) && base.get(*name) != Some(value))
         .map(|(name, _)| name)
     {
-        let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+        let [
+            needs_info,
+            stuck_retry,
+            answers_per_issue,
+            paused,
+            disputed_finding,
+        ] = fields;
         return Err(unprocessable(format!(
             "{other} is not a Director setting; send {needs_info}, {stuck_retry}, \
-             {answers_per_issue} and {paused}"
+             {answers_per_issue}, {paused} and {disputed_finding}"
         )));
     }
-    let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+    let [
+        needs_info,
+        stuck_retry,
+        answers_per_issue,
+        paused,
+        disputed_finding,
+    ] = fields;
     Ok(vec![
         field::<NeedsInfoMode>(base, sent, needs_info, "off or draft")?,
         field::<StuckRetryMode>(base, sent, stuck_retry, "off, draft or send")?,
         field::<AnswersPerIssue>(base, sent, answers_per_issue, "a whole number from 1 to 5")?,
         field::<bool>(base, sent, paused, "true or false")?,
+        field::<DisputedFindingMode>(base, sent, disputed_finding, "off or rule")?,
     ])
 }
 
@@ -718,9 +731,7 @@ mod tests {
         #[tokio::test]
         async fn rule_and_off_are_saved_through_the_coordinator_naming_the_field() {
             let served = Served::new().await;
-            let (status, answer) = served
-                .post(&whole("disputed_finding", "rule".into()))
-                .await;
+            let (status, answer) = served.post(&whole("disputed_finding", "rule".into())).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["settings"]["disputed_finding"], "rule", "{answer}");
             assert_eq!(
@@ -785,10 +796,7 @@ mod tests {
             body.as_object_mut().unwrap().remove("disputed_finding");
             let (error, named) = served.refused(body).await;
             assert_eq!(named, "disputed_finding", "{error}");
-            assert!(
-                error.starts_with("disputed_finding is missing"),
-                "{error}"
-            );
+            assert!(error.starts_with("disputed_finding is missing"), "{error}");
         }
     }
 }

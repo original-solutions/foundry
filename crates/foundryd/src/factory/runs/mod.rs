@@ -53,7 +53,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-use foundry_proto::settings::Machine;
+use foundry_proto::settings::{DirectorSettings, Machine};
 
 use super::config::ProjectConfig;
 use super::github::read::factory_state;
@@ -178,6 +178,7 @@ pub struct RunSettings {
     /// The fleet's machines as the shared settings name them.
     pub machines: Vec<Machine>,
     pub claim_mode: TurnMode,
+    pub director: DirectorSettings,
 }
 
 pub fn turn_mode(events: &[RunEvent]) -> TurnMode {
@@ -2713,6 +2714,7 @@ pub(crate) mod testing {
                     },
                     machines: Vec::new(),
                     claim_mode: TurnMode::Headless,
+                    director: DirectorSettings::default(),
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
                 snapshot: None,

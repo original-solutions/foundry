@@ -1269,14 +1269,14 @@ mod disputed_finding {
     use super::*;
     use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
     use foundry_proto::settings::{
-        DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode,
+        AnswersPerIssue, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode,
     };
 
     fn ruling() -> DirectorSettings {
         DirectorSettings::new(
             NeedsInfoMode::Draft,
             StuckRetryMode::Off,
-            2,
+            AnswersPerIssue::new(2).unwrap(),
             false,
             DisputedFindingMode::Rule,
         )
@@ -21187,8 +21187,7 @@ mod a_dispute_the_arbiter_rules_on {
     pub(super) fn disputing(rig: &mut Rig) -> RunId {
         rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
         rig.project_settings(|p| p.arbiter = ARB.into());
-        rig.shared.director.disputed_finding =
-            foundry_proto::settings::DisputedFindingMode::Rule;
+        rig.shared.director.disputed_finding = foundry_proto::settings::DisputedFindingMode::Rule;
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_arbiter_poster(Arc::new(|| {
                 Ok(Poster {

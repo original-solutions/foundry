@@ -167,6 +167,25 @@ impl StuckRetryMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DisputedFindingMode {
+    Rule,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl DisputedFindingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Rule => "rule",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(into = "u8")]
@@ -234,6 +253,11 @@ pub struct DirectorSettings {
     pub stuck_retry: StuckRetryMode,
     pub answers_per_issue: AnswersPerIssue,
     pub paused: bool,
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<DisputedFindingMode>")
+    )]
+    pub disputed_finding: DisputedFindingMode,
     #[serde(skip)]
     #[cfg_attr(any(test, feature = "ts"), ts(skip))]
     unread: Option<std::sync::Arc<DirectorWords>>,
@@ -242,22 +266,29 @@ pub struct DirectorSettings {
 type DirectorWords = serde_json::Map<String, serde_json::Value>;
 
 impl DirectorSettings {
-    const COUNT: usize = 4;
+    const COUNT: usize = 5;
 
-    pub const FIELDS: [&str; Self::COUNT] =
-        ["needs_info", "stuck_retry", "answers_per_issue", "paused"];
+    pub const FIELDS: [&str; Self::COUNT] = [
+        "needs_info",
+        "stuck_retry",
+        "answers_per_issue",
+        "paused",
+        "disputed_finding",
+    ];
 
     pub const fn new(
         needs_info: NeedsInfoMode,
         stuck_retry: StuckRetryMode,
         answers_per_issue: AnswersPerIssue,
         paused: bool,
+        disputed_finding: DisputedFindingMode,
     ) -> Self {
         Self {
             needs_info,
             stuck_retry,
             answers_per_issue,
             paused,
+            disputed_finding,
             unread: None,
         }
     }
@@ -288,13 +319,20 @@ impl DirectorSettings {
                 .and_then(|value| T::deserialize(value).ok())
                 .unwrap_or_default()
         }
-        let [needs_info, stuck_retry, answers_per_issue, paused] = Self::FIELDS;
+        let [
+            needs_info,
+            stuck_retry,
+            answers_per_issue,
+            paused,
+            disputed_finding,
+        ] = Self::FIELDS;
         Self::new(
             word(sent, needs_info),
             word(sent, stuck_retry),
             word(sent, answers_per_issue),
             sent.get(paused)
                 .is_some_and(|paused| paused.as_bool() != Some(false)),
+            word(sent, disputed_finding),
         )
     }
 
@@ -304,6 +342,7 @@ impl DirectorSettings {
             stuck_retry,
             answers_per_issue,
             paused,
+            disputed_finding,
             unread: _,
         } = self;
         let values: [serde_json::Value; Self::COUNT] = [
@@ -311,6 +350,7 @@ impl DirectorSettings {
             stuck_retry.as_str().into(),
             answers_per_issue.get().into(),
             (*paused).into(),
+            disputed_finding.as_str().into(),
         ];
         Self::FIELDS
             .into_iter()
