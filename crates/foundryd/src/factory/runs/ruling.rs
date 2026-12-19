@@ -51,6 +51,7 @@ pub enum Dispute {
     Ask(Vec<String>),
     RuledAgain(Vec<arbiter::Ruling>),
     Refused(String),
+    Ended(&'static str),
     None,
 }
 
@@ -106,9 +107,12 @@ struct Log {
     review_failing: BTreeSet<u32>,
     queued: Option<(u32, u64)>,
     last_queued: Option<(u32, u64)>,
+    waiting: Option<u32>,
 }
 
 const QUEUED_LABEL: &str = "ruling";
+const PAUSED: &str = "the Director was paused";
+const TURNED_OFF: &str = "Disputed finding was turned off";
 
 fn cause_label(event: &RunEvent) -> Option<&str> {
     event
@@ -128,6 +132,7 @@ impl Log {
         for event in events {
             if resume_interrupted(event) {
                 log.queued = None;
+                log.waiting = None;
                 if log
                     .asks
                     .last()
@@ -157,6 +162,7 @@ impl Log {
                     });
                     log.read_after_ask = false;
                     log.queued = None;
+                    log.waiting = None;
                 }
                 Step::RulingSaved {
                     k,
@@ -165,6 +171,7 @@ impl Log {
                 } => {
                     log.saved.insert(k, (comment, rulings));
                     log.queued = None;
+                    log.waiting = None;
                 }
                 Step::GateQueued { attempt, ms, .. }
                     if cause_label(event) == Some(QUEUED_LABEL) =>
@@ -175,7 +182,9 @@ impl Log {
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                    log.waiting = None;
                 }
+                Step::RulingSecretWaiting { k } => log.waiting = Some(k),
                 Step::RulingLogin { k, login } => {
                     if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
                         ask.login = Some(login);
@@ -184,6 +193,7 @@ impl Log {
                 Step::TurnRead { .. } => {
                     log.read_after_ask = true;
                     log.queued = None;
+                    log.waiting = None;
                 }
                 Step::ReviewSaved { ids, .. } => {
                     log.review = Some(Review { ids });
@@ -341,13 +351,25 @@ pub fn dispute(
     message: &str,
 ) -> Result<Dispute, RunError> {
     let director = &ctx.settings.director;
-    if !ctx.config.review_gate
-        || director.disputed_finding != DisputedFindingMode::Rule
-        || director.paused
-    {
+    if !ctx.config.review_gate {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);
+    let ended = if director.paused {
+        Some(PAUSED)
+    } else if director.disputed_finding != DisputedFindingMode::Rule {
+        Some(TURNED_OFF)
+    } else {
+        None
+    };
+    if let Some(why) = ended {
+        let waited = log.waiting.is_some() && log.owned().is_none();
+        return Ok(if waited {
+            Dispute::Ended(why)
+        } else {
+            Dispute::None
+        });
+    }
     let answers_review = log.sending.is_some_and(|(attempt, ordinal)| {
         u64::from(ordinal) < turn && log.review_failing.contains(&attempt)
     });
@@ -394,6 +416,14 @@ fn refusal(ctx: &RunContext<'_>) -> Option<String> {
 pub fn refused_stop(reason: &str, why: &str, session_text: Option<&str>) -> Stop {
     Stop {
         reason: format!("{reason}; no ruling was asked: {why}"),
+        session_text: session_text.and_then(prepared),
+        ..Stop::default()
+    }
+}
+
+pub fn ended_stop(reason: &str, why: &str, session_text: Option<&str>) -> Stop {
+    Stop {
+        reason: format!("{reason}; {why}"),
         session_text: session_text.and_then(prepared),
         ..Stop::default()
     }
@@ -588,7 +618,7 @@ impl Arbiter<'_, '_> {
         if let Some(why) = refusal(self.ctx) {
             return self.refused(&why);
         }
-        if let Err(step) = self.poster()? {
+        if let Err(step) = self.poster(log, log.next_k(), GateStep::NotReady)? {
             return Ok(step);
         }
         if slots.gates_free == 0 {
@@ -635,18 +665,19 @@ impl Arbiter<'_, '_> {
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
         }
-        self.launch(seen, k, target, &pull.head_sha, findings)
+        self.launch(seen, log, k, target, &pull.head_sha, findings)
     }
 
     fn launch(
         &self,
         seen: &Seen,
+        log: &Log,
         k: u32,
         target: Target,
         head: &str,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
-        let poster = match self.poster()? {
+        let poster = match self.poster(log, k, GateStep::Running)? {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
@@ -733,9 +764,26 @@ impl Arbiter<'_, '_> {
         Ok(GateStep::Running)
     }
 
-    fn poster(&self) -> Result<Result<Poster, GateStep>, RunError> {
+    fn poster(
+        &self,
+        log: &Log,
+        k: u32,
+        waits: GateStep,
+    ) -> Result<Result<Poster, GateStep>, RunError> {
         match self.ctx.tracker()?.arbiter_poster() {
             Ok(poster) => Ok(Ok(poster)),
+            Err(NoPoster::Missing(_)) => {
+                if log.waiting != Some(k) {
+                    self.ctx.write_step(
+                        self.run,
+                        &Step::RulingSecretWaiting { k },
+                        &self
+                            .cause("ruling-secret-waiting")
+                            .label(&format!("turn {}", self.turn)),
+                    )?;
+                }
+                Ok(Err(waits))
+            }
             Err(NoPoster::Never(_)) => Ok(Err(self.could_not_rule(&Failure::TokenMissing, None)?)),
             Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
         }
@@ -798,7 +846,7 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            return self.launch(seen, ask.k, target, &ask.head, findings);
+            return self.launch(seen, log, ask.k, target, &ask.head, findings);
         };
         let resends = self
             .ctx
@@ -813,7 +861,7 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            let poster = match self.poster()? {
+            let poster = match self.poster(log, ask.k, GateStep::Running)? {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };

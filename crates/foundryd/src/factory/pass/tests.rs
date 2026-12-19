@@ -21396,7 +21396,7 @@ mod a_dispute_the_arbiter_rules_on {
 }
 
 mod a_ruling_waits_for_the_directors_secret {
-    use super::a_dispute_the_arbiter_rules_on::{arbiter_starts, disputing, ARB};
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
     use super::*;
     use crate::factory::github::{NoPoster, Poster};
     use crate::factory::messages::TIME_LIMIT;
@@ -21433,7 +21433,7 @@ mod a_ruling_waits_for_the_directors_secret {
 
     #[test]
     fn a_wait_past_the_time_limit_is_not_charged_and_a_later_pass_asks_once_the_secret_is_held() {
-        let t0 = system_ms() - 4 * 60 * MINUTE_MS;
+        let t0 = system_ms() - 90 * MINUTE_MS + 1_500;
         let wall = Arc::new(AtomicU64::new(t0));
         let read = wall.clone();
         let mut rig = Rig::new();
@@ -21461,12 +21461,19 @@ mod a_ruling_waits_for_the_directors_secret {
         wall.store(t0 + 89 * MINUTE_MS, Ordering::SeqCst);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
-        assert_eq!(count(&rig, &run, "ruling-secret-waiting 1"), 1, "{report:?}");
+        assert_eq!(
+            count(&rig, &run, "ruling-secret-waiting 1"),
+            1,
+            "{report:?}"
+        );
         assert_eq!(count(&rig, &run, "ruling-requested"), 0, "{report:?}");
         assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
         assert_eq!(rig.hub.labels(5), ["factory:building"], "{report:?}");
 
-        wall.store(t0 + 89 * MINUTE_MS + 5 * MINUTE_MS, Ordering::SeqCst);
+        while system_ms() <= t0 + 90 * MINUTE_MS + 200 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        wall.store(system_ms(), Ordering::SeqCst);
         rig.memo = Memo::default();
         held.store(true, Ordering::SeqCst);
         let report = rig.pass();

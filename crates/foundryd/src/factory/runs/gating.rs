@@ -1726,7 +1726,10 @@ impl Log {
                 self.last_ruling = Some((k, wrong));
                 self.ruled_gate = None;
             }
-            Step::RulingUnseen { .. } | Step::RulingStarted { .. } | Step::RulingLogin { .. } => {}
+            Step::RulingUnseen { .. }
+            | Step::RulingStarted { .. }
+            | Step::RulingLogin { .. }
+            | Step::RulingSecretWaiting { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

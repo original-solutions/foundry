@@ -76,6 +76,7 @@ impl std::fmt::Debug for Poster {
 #[derive(Debug)]
 pub enum NoPoster {
     Never(String),
+    Missing(String),
     Later(TrackerError),
 }
 

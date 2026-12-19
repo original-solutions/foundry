@@ -1379,6 +1379,7 @@ pub enum RunActivity {
     Archiving,
     WaitingOnMachine,
     WaitingForTurn,
+    WaitingForDirectorToken,
     #[serde(other)]
     Unknown,
 }

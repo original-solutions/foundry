@@ -444,7 +444,7 @@ impl Trackers {
                 login: login.to_owned(),
                 token,
             }),
-            Ok(None) => Err(github::NoPoster::Never(format!(
+            Ok(None) => Err(github::NoPoster::Missing(format!(
                 "the fleet holds no secret github:{login} for the Director"
             ))),
             Err(_) => Err(github::NoPoster::Later(github::TrackerError::Other {

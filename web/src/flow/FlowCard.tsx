@@ -93,8 +93,14 @@ const ACTIVITY: Record<RunActivity, string | null> = {
   archiving: "Archiving workspace",
   waiting_on_machine: "Waiting for machine",
   waiting_for_turn: "Waiting for session turn",
+  waiting_for_director_token: null,
   unknown: null,
 };
+
+export function directorTokenWait(machines: MachineView[]): string {
+  const acting = machines.find((machine) => machine.acting === true);
+  return `Waiting: the Director's token is not set on ${acting?.name ?? "the acting coordinator"}`;
+}
 
 const KINDS = ["wrong", "stands", "unsure"] as const;
 
@@ -105,10 +111,10 @@ function ArbiterCount({ card }: { card: Placed }) {
   return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Arbiter: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
 }
 
-function Activity({ card, now }: { card: Placed; now: number }) {
+function Activity({ card, machines, now }: { card: Placed; machines: MachineView[]; now: number }) {
   const live = liveOf(card);
   if (!live || (card.column !== "building" && card.column !== "gate")) return null;
-  const text = live.activity && ACTIVITY[live.activity];
+  const text = live.activity === "waiting_for_director_token" ? directorTokenWait(machines) : live.activity && ACTIVITY[live.activity];
   if (!text) return null;
   const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
   const checks = live.activity === "checks";
@@ -432,7 +438,7 @@ export function FlowCard({
                 ))}
             </ul>
           )}
-          <Activity card={card} now={now} />
+          <Activity card={card} machines={machines} now={now} />
           <ArbiterCount card={card} />
           <Meta card={card} machines={machines} />
           <DirectorLine card={card} />

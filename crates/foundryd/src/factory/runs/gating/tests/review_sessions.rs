@@ -6315,8 +6315,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     mod secret_wait {
                         use super::*;
-                        use crate::factory::placing::Slots;
                         use crate::factory::lifecycle::result_line::SAID_STUCK;
+                        use crate::factory::placing::Slots;
 
                         const MISSING: &str =
                             "the fleet holds no secret github:softfac-arbiter for the Director";
@@ -6409,7 +6409,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             let step = stops(&mut flow, STOP);
                             assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
                             assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
-                            says_reason(&flow.rig, &format!("{SAID_STUCK}; the Director was paused"));
+                            says_reason(
+                                &flow.rig,
+                                &format!("{SAID_STUCK}; the Director was paused"),
+                            );
                             assert_eq!(arbiter_calls(&flow), 0);
                         }
 
@@ -6446,7 +6449,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
-                        fn a_resend_with_no_secret_waits_keeping_its_ask_and_slot_and_sends_once_held() {
+                        fn a_resend_with_no_secret_waits_keeping_its_ask_and_slot_and_sends_once_held()
+                         {
                             let mut flow = arbitrated();
                             started_unanswered(&mut flow);
                             fleet(&mut flow, 2, &[1], None);
@@ -6487,7 +6491,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
-                        fn a_relaunch_with_its_workspace_gone_and_no_secret_waits_and_makes_nothing() {
+                        fn a_relaunch_with_its_workspace_gone_and_no_secret_waits_and_makes_nothing()
+                         {
                             let mut flow = arbitrated();
                             let ruled = stopped(&mut flow);
                             let name = gate::arbiter_name(&flow.run, 1);
