@@ -138,7 +138,7 @@ function Form({ saved }: { saved: FactorySettings }) {
                   )}
                 />
               ) : def.kind === "effort" ? (
-                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} font-mono text-sm focus-within:border-neutral-400`} />
+                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`} />
               ) : def.numeric ? (
                 <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (

@@ -39,7 +39,7 @@ export function EffortPicker({
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
         onMouseDown={onMouseDown}
-        className="h-full w-full min-w-0 appearance-none bg-transparent py-1 pr-8 pl-2.5 disabled:cursor-not-allowed"
+        className="h-full w-full min-w-0 appearance-none bg-transparent pr-8 pl-2.5 disabled:cursor-not-allowed"
       >
         {value === undefined && <option value="">auto</option>}
         {EFFORTS.map((effort) => (
