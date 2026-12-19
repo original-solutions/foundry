@@ -162,6 +162,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
     ),
     (
         "coordinator",
+        "accounts",
+        "the coordinator is accounts' Orders port and says which of its refusals pass, so a sign-in keeps the shared account order without naming the coordinator",
+    ),
+    (
+        "coordinator",
         "factory",
         "the coordinator checks factory settings with the factory's rules, and the factory asks who acts and for room on Vims through its ActingCoordinator port",
     ),

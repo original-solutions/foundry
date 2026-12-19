@@ -81,6 +81,7 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use crate::accounts::{NotOrdered, Orders};
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
@@ -1712,6 +1713,32 @@ impl From<CoordinatorError> for NotFired {
         match error {
             CoordinatorError::NoAnswer { .. } => Self::Unanswered(error.to_string()),
             _ => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Orders for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+        Box::pin(async move {
+            Coordinator::edit(self, edit)
+                .await
+                .map(drop)
+                .map_err(NotOrdered::from)
+        })
+    }
+}
+
+impl From<CoordinatorError> for NotOrdered {
+    fn from(error: CoordinatorError) -> Self {
+        match error {
+            CoordinatorError::NotLinked(_)
+            | CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Passing(error.to_string()),
+            CoordinatorError::Older { .. } => Self::Older(error.to_string()),
+            CoordinatorError::Refused { .. }
+            | CoordinatorError::Conflict { .. }
+            | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
         }
     }
 }
@@ -14598,6 +14625,73 @@ mod schedule_fires {
             let not_fired = NotFired::from(error);
             assert!(matches!(&not_fired, NotFired::Refused(_)), "{not_fired:?}");
             assert_eq!(not_fired.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod accounts_orders {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        vec![
+            (CoordinatorError::NotLinked(MachineId::random()), "passing"),
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (CoordinatorError::Store(store), "passing"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "older",
+            ),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "refused",
+            ),
+            (
+                CoordinatorError::Conflict {
+                    reason: "no".into(),
+                    field: None,
+                    runs: Vec::new(),
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "refused"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_order_keeper_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_ordered = NotOrdered::from(error);
+            let sorted = match &not_ordered {
+                NotOrdered::Passing(_) => "passing",
+                NotOrdered::Older(_) => "older",
+                NotOrdered::Refused(_) => "refused",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_ordered.to_string(), text);
         }
     }
 }
