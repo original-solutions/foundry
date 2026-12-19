@@ -1121,6 +1121,29 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_coordinator_refusal_naming_text_is_422_naming_text_and_one_naming_number_is_404()
+        {
+            let response = learning_refusal(CoordinatorError::Refused {
+                reason: "a learning is 1 to 500 characters".into(),
+                field: Some("text".into()),
+            })
+            .into_response();
+            assert_eq!(response.status(), 422);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["field"], "text", "{body}");
+            assert_eq!(body["error"], "a learning is 1 to 500 characters", "{body}");
+            let response = learning_refusal(CoordinatorError::Refused {
+                reason: "no learning 4 here".into(),
+                field: Some("number".into()),
+            })
+            .into_response();
+            assert_eq!(response.status(), 404);
+        }
+
+        #[tokio::test]
         async fn an_unknown_project_is_404_on_every_route() {
             let served = Served::new().await;
             let nobody = ProjectId::random();

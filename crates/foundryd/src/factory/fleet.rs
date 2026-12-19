@@ -1839,6 +1839,35 @@ mod tests {
                 }
             }
         }
+
+        #[test]
+        fn a_done_answers_cited_learning_has_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "answer",
+                    "text": "Turn it left.",
+                    "citations": [{"learning": 3}],
+                    "learnings": [{
+                        "number": 3,
+                        "text": "see https://bot:ghs_secret0123@github.com/a/b",
+                    }],
+                },
+            })
+            .to_string();
+            let read = director_state_read(&answer(200, &body)).unwrap();
+            let shown = serde_json::to_string(&read).unwrap();
+            assert!(!shown.contains("ghs_secret0123"), "{shown}");
+            let DirectorState::Done {
+                result: DirectorResult::Answer { learnings, .. },
+            } = read.state
+            else {
+                panic!("{shown}");
+            };
+            assert_eq!(learnings.len(), 1, "{shown}");
+            assert_eq!(learnings[0].number, 3);
+            assert_eq!(learnings[0].text, "see https://***@github.com/a/b");
+        }
     }
 
     mod factory_file {
