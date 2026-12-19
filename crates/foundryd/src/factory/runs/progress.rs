@@ -7066,6 +7066,31 @@ mod tests {
             ]
         }
 
+        mod secret_wait {
+            use super::*;
+
+            #[test]
+            fn the_clock_is_held_from_the_wait_and_the_later_ask_adds_none_of_it() {
+                let waiting = seen_of(&plus(
+                    &building(),
+                    vec![step(10 * MINUTE, "ruling-secret-waiting 1")],
+                ));
+                assert_eq!(waiting.worked_ms, 10 * MINUTE);
+                assert_eq!(waiting.working_since, None);
+                let seen = seen_of(&plus(
+                    &building(),
+                    vec![
+                        step(10 * MINUTE, "ruling-secret-waiting 1"),
+                        requested(40 * MINUTE, 1),
+                        saved(55 * MINUTE, 1),
+                    ],
+                ));
+                assert_eq!(seen.worked_ms, 10 * MINUTE);
+                assert_eq!(seen.working_since, Some(55 * MINUTE));
+                assert_eq!(seen.worked_periods, [(0, 10 * MINUTE)]);
+            }
+        }
+
         #[test]
         fn the_clock_is_held_from_ruling_requested_to_ruling_saved() {
             let seen = seen_of(&plus(

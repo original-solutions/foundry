@@ -1685,6 +1685,7 @@ mod tests {
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingLogin { .. } => "RulingLogin",
+                Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
@@ -2429,6 +2430,10 @@ mod tests {
                     },
                 ),
                 (
+                    "ruling-secret-waiting 1".to_owned(),
+                    Step::RulingSecretWaiting { k: 1 },
+                ),
+                (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
                         attempt: 2,
@@ -2507,6 +2512,10 @@ mod tests {
                 "ruling-login 1 a.b".to_owned(),
                 "ruling-login 1 a/b".to_owned(),
                 "ruling-login 1 foundry-arbiter x".to_owned(),
+                "ruling-secret-waiting".to_owned(),
+                "ruling-secret-waiting 01".to_owned(),
+                "ruling-secret-waiting x".to_owned(),
+                "ruling-secret-waiting 1 2".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2599,6 +2608,7 @@ mod tests {
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
+                    | Step::RulingSecretWaiting { k: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2644,6 +2654,7 @@ mod tests {
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
                             | Step::RulingLogin { .. }
+                            | Step::RulingSecretWaiting { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

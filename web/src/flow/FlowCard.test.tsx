@@ -1831,3 +1831,19 @@ describe("flow card arbiter ruling", () => {
     expect(within(show(arbiterCard(undefined, "unknown"))).queryByRole("status")).toBeNull();
   });
 });
+
+describe("flow card waiting for the Director's token", () => {
+  const forge: MachineView = { ...studio, id: "m-forge", name: "forge", acting: true };
+  const waiting = () => runCard(liveRun({ activity: "waiting_for_director_token", activity_since: NOW - 4 * MIN }), "building", { terminals: [sessionRow("idle")] });
+
+  it("names the acting coordinator in its activity line", () => {
+    const row = within(show(waiting(), { machines: [studio, forge] })).getByRole("status");
+    expect(row.textContent).toContain("Waiting: the Director's token is not set on forge");
+  });
+
+  it("says the acting coordinator when no machine is acting", () => {
+    const row = within(show(waiting(), { machines: [studio, { ...forge, acting: false }] })).getByRole("status");
+    expect(row.textContent).toContain("Waiting: the Director's token is not set on the acting coordinator");
+    expect(row.textContent).not.toContain("forge");
+  });
+});

@@ -750,6 +750,18 @@ mod arbiter_ruling {
         );
     }
 
+    mod secret_wait {
+        use super::*;
+
+        #[test]
+        fn a_ruling_waiting_for_the_directors_secret_gives_its_own_activity() {
+            assert_eq!(
+                activity_of(&Step::RulingSecretWaiting { k: 1 }),
+                Some(RunActivity::WaitingForDirectorToken)
+            );
+        }
+    }
+
     #[test]
     fn a_requested_ruling_gives_its_number_ids_machine_and_workspace() {
         let events = [step(10, &requested(1, &["f1", "f2"]))];

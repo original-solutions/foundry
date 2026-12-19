@@ -634,11 +634,11 @@ mod arbiter {
     }
 
     #[test]
-    fn a_director_login_with_no_secret_never_posts_a_ruling_and_names_the_secret() {
+    fn a_director_login_with_no_secret_is_a_missing_secret_and_names_it() {
         let secrets = MemorySecrets::default();
         secrets.set("github:tomkaczocha", "ghp_other").unwrap();
         match trackers(secrets).arbiter_posting("foundry-arbiter")() {
-            Err(NoPoster::Never(why)) => assert_eq!(
+            Err(NoPoster::Missing(why)) => assert_eq!(
                 why,
                 "the fleet holds no secret github:foundry-arbiter for the Director"
             ),
