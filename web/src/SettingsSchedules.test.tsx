@@ -746,6 +746,23 @@ describe("SettingsSchedules edit", () => {
     expect(day(on)!.value).toBe("mon");
   });
 
+  it("counts a weekly schedule's day alone as a change, and sends it", async () => {
+    const thursday: Entry = { ...paused, when: { every: "week", day: "thu", hour: 8, minute: 30 } };
+    const calls = mockFetch(listed(thursday), noContent(), listed(thursday));
+    await renderApp(<Harness />);
+    const weekly = await screen.findByRole("listitem", { name: "Triage the new issues" });
+    fireEvent.click(edit(weekly)!);
+    expect(save(weekly).disabled).toBe(true);
+    fireEvent.change(day(weekly)!, { target: { value: "fri" } });
+    expect(save(weekly).disabled).toBe(false);
+    fireEvent.change(day(weekly)!, { target: { value: "thu" } });
+    expect(save(weekly).disabled).toBe(true);
+    fireEvent.change(day(weekly)!, { target: { value: "fri" } });
+    fireEvent.click(save(weekly));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Triage the new issues", when: { every: "week", day: "fri", hour: 8, minute: 30 } });
+  });
+
   it("keeps Save off while nothing differs, the task or model is blank, or the time is not a time", async () => {
     const { on } = await opened(listed(active));
     expect(save(on).disabled).toBe(true);
