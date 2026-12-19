@@ -1332,6 +1332,9 @@ pub struct LiveRun {
     pub activity_since: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub ruling: Option<RunRuling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
@@ -1356,6 +1359,7 @@ pub enum RunActivity {
     Checks,
     Reviewing,
     SendingBack,
+    Ruling,
     Finishing,
     BackingOff,
     Archiving,
@@ -1363,6 +1367,35 @@ pub enum RunActivity {
     WaitingForTurn,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunRuling {
+    pub k: u32,
+    pub ids: Vec<String>,
+    pub machine: String,
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub login: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<RunRulingFinding>>")
+    )]
+    pub findings: Vec<RunRulingFinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub comment: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunRulingFinding {
+    pub id: String,
+    pub ruling: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2401,6 +2434,7 @@ pub(crate) mod tests {
                 gate_at: None,
                 activity: None,
                 activity_since: None,
+                ruling: None,
                 note: None,
                 limits_minutes: None,
                 stop_requested: false,

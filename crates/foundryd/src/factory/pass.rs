@@ -2589,6 +2589,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         }
                     });
                     let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
+                    let ruling = super::runs::activity::ruling_now(&k.events);
                     let used = gating::gate_retries_used(
                         &k.events,
                         super::runs::progress::next_gate_attempt(&k.seen),
@@ -2631,6 +2632,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         gate_at: k.seen.gate_checkout_ms,
                         activity,
                         activity_since,
+                        ruling,
                         note,
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,

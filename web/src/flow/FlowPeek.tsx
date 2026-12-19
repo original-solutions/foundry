@@ -15,6 +15,7 @@ import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
 import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
+import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
 import { useCopied } from "./CopyLink";
 import { Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
@@ -374,6 +375,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
           <TerminalRows card={card} here={here} gating={live?.gating === true} />
         )}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
+        {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
         {lead !== undefined && (

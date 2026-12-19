@@ -1,7 +1,7 @@
-use foundry_proto::factory::{RunActivity, RunEvent};
+use foundry_proto::factory::{RunActivity, RunEvent, RunRuling, RunRulingFinding};
 
 use super::progress::step_text;
-use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{Ruled, Step};
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
     let mut steps = events.iter().rev().filter_map(|event| {
@@ -18,6 +18,62 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
         since = ms;
     }
     (Some(activity), Some(since))
+}
+
+pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
+    let steps: Vec<(&RunEvent, Step)> = events
+        .iter()
+        .filter_map(|event| Some((event, Step::parse(&step_text(event)?))))
+        .collect();
+    let (event, k, machine, ids) = steps.iter().rev().find_map(|(event, step)| match step {
+        Step::RulingRequested {
+            k, machine, ids, ..
+        } => Some((*event, *k, machine, ids)),
+        _ => None,
+    })?;
+    let login = steps.iter().rev().find_map(|(_, step)| match step {
+        Step::RulingLogin { k: at, login } if *at == k => Some(login.clone()),
+        _ => None,
+    });
+    let (findings, comment) = steps
+        .iter()
+        .rev()
+        .find_map(|(_, step)| match step {
+            Step::RulingSaved {
+                k: at,
+                comment,
+                rulings,
+            } if *at == k => Some((rulings, comment.clone())),
+            _ => None,
+        })
+        .map_or((Vec::new(), None), |(rulings, comment)| {
+            let findings = rulings
+                .iter()
+                .map(|ruling| RunRulingFinding {
+                    id: ruling.id.clone(),
+                    ruling: ruled_text(ruling.ruling).to_owned(),
+                    reason: ruling.reason.clone(),
+                })
+                .collect();
+            (findings, comment)
+        });
+    Some(RunRuling {
+        k,
+        ids: ids.clone(),
+        machine: machine.clone(),
+        workspace: crate::factory::gate::arbiter_name(&event.run, k),
+        login,
+        findings,
+        comment,
+    })
+}
+
+fn ruled_text(ruled: Ruled) -> &'static str {
+    match ruled {
+        Ruled::Stands => "stands",
+        Ruled::Wrong => "wrong",
+        Ruled::Unsure => "unsure",
+    }
 }
 
 fn aside(step: &Step) -> bool {
@@ -101,6 +157,10 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewSaved { .. }
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
+        Step::RulingRequested { .. }
+        | Step::RulingLogin { .. }
+        | Step::RulingStarted { .. }
+        | Step::RulingUnseen { .. } => Some(RunActivity::Ruling),
         Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
             Some(RunActivity::SendingBack)
         }
@@ -146,11 +206,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::BodyEditForwarded { .. }
         | Step::ClaimRepairedFinished
         | Step::ClaimRepairedReleased
-        | Step::RulingRequested { .. }
         | Step::RulingSaved { .. }
-        | Step::RulingUnseen { .. }
-        | Step::RulingStarted { .. }
-        | Step::RulingLogin { .. }
         | Step::RulingGateRequested { .. }
         | Step::Unknown(_) => None,
     }
@@ -668,7 +724,10 @@ mod arbiter_ruling {
         assert_eq!(
             activity_of(&Step::RulingGateRequested {
                 attempt: 1,
+                k: 1,
                 head: HEAD.into(),
+                target: "fleet".into(),
+                from: 1,
             }),
             None
         );

@@ -3017,6 +3017,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             gate_at: None,
             activity: None,
             activity_since: None,
+            ruling: None,
             note: None,
             limits_minutes: None,
             stop_requested: false,
