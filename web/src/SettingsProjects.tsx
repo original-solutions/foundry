@@ -683,7 +683,13 @@ const proposeKey = (project: string) => ["factory-config-propose", project];
 async function readFactoryConfig(project: string): Promise<FactoryConfig> {
   const json = await get(configPath(project));
   if (typeof json.text !== "string" || typeof json.head !== "string" || typeof json.branch !== "string") throw new Error("This daemon gives no factory config.");
-  return { text: json.text, head: json.head, branch: json.branch, errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [] };
+  return {
+    text: json.text,
+    head: json.head,
+    branch: json.branch,
+    errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [],
+    ...(json.arbiter_set === true ? { arbiter_set: true } : {}),
+  };
 }
 
 async function proposeFactoryConfig(project: string, proposal: Proposal): Promise<ConfigProposed> {
@@ -717,6 +723,11 @@ function FactoryConfigBlock({ project }: { project: Project }) {
   return (
     <div data-testid="factory-config-block" className="mt-1 border-t border-neutral-800 pt-3">
       <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
+      {read.data?.arbiter_set && (
+        <p className="mt-2 text-xs text-neutral-400">
+          <code>factory.arbiter</code> is ignored. Turn rulings on in Settings → Director.
+        </p>
+      )}
       {read.isError && (
         <p role="alert" className="mt-2 text-xs text-red-400">
           {read.error.message}

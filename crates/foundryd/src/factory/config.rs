@@ -9,8 +9,6 @@ use super::github::{Tracker, TrackerError};
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
-const ARBITER: &str = "factory.arbiter";
-
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
@@ -85,7 +83,7 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
-    pub arbiter: bool,
+    pub arbiter_set: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -283,20 +281,6 @@ impl Checker {
         })
     }
 
-    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<bool> {
-        match get(factory?, "arbiter") {
-            None => Some(false),
-            Some(Value::Bool(on)) => Some(*on),
-            Some(_) => {
-                self.err(
-                    ARBITER,
-                    "must be true or false: the arbiter's login is set in Settings → Projects",
-                );
-                None
-            }
-        }
-    }
-
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
         let found = self.child(Some(root), "", "factory");
         let factory = self.mapping(found, "factory");
@@ -327,7 +311,7 @@ impl Checker {
         }
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
-        let arbiter = self.arbiter(factory);
+        let arbiter_set = factory.map(|f| get(f, "arbiter").is_some());
 
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
@@ -353,36 +337,11 @@ impl Checker {
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
             review_gate: review_gate?,
-            arbiter: arbiter?,
+            arbiter_set: arbiter_set?,
             limits: limits?,
             owner_set: owner_set?,
         })
     }
-}
-
-pub fn arbiter_refusal(
-    config: &ProjectConfig,
-    arbiter: &str,
-    logins: &[String],
-) -> Option<ConfigError> {
-    if !config.arbiter {
-        return None;
-    }
-    let message = if arbiter.is_empty() {
-        "is true, but the project names no arbiter login in Settings → Projects".to_string()
-    } else {
-        let login = logins
-            .iter()
-            .find(|login| login.eq_ignore_ascii_case(arbiter))?;
-        format!(
-            "is true, but the arbiter login in Settings → Projects, {login}, is one of the project's factory logins, and review-gate ignores a settle by the factory's own logins"
-        )
-    };
-    Some(ConfigError {
-        file: PATH.to_string(),
-        field: Some(ARBITER.to_string()),
-        message,
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

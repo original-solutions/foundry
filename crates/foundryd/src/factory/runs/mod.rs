@@ -2661,7 +2661,7 @@ pub(crate) mod testing {
             required_checks: vec![],
             gate_in_ci: false,
             review_gate: false,
-            arbiter: false,
+            arbiter_set: false,
             limits: Limits {
                 minutes: 90,
                 gate_retries: 2,

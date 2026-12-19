@@ -1127,13 +1127,14 @@ mod the_arbiter {
     }
 
     #[test]
-    fn a_login_the_project_takes_on_later_leaves_the_key_true_project_claiming() {
+    fn a_login_the_project_takes_on_later_leaves_the_key_true_project_not_idle() {
         let mut rig = Rig::new();
         turned_on(&mut rig, "second-login");
-        rig.pass();
-        assert_eq!(rig.status().idle, None);
-        rig.project.logins = vec![LOGIN.into(), "second-login".into()];
         claims(&mut rig);
+        rig.project.logins = vec![LOGIN.into(), "second-login".into()];
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
     }
 
     #[test]

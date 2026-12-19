@@ -139,7 +139,7 @@ mod tests {
             required_checks: Vec::new(),
             gate_in_ci: false,
             review_gate: false,
-            arbiter: false,
+            arbiter_set: false,
             limits: Limits {
                 minutes: 180,
                 gate_retries: 2,

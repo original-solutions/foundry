@@ -203,6 +203,9 @@ pub(crate) struct FactoryConfig {
     head: String,
     branch: String,
     errors: Vec<ConfigProblem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    arbiter_set: bool,
 }
 
 #[derive(Serialize)]
@@ -406,19 +409,21 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 }],
                 head,
                 branch,
+                arbiter_set: false,
             });
         }
         Err(e) => return Err(e),
     };
-    let errors = match config::parse(&text) {
-        Ok(_) => Vec::new(),
-        Err(refused) => problems(&refused),
+    let (errors, arbiter_set) = match config::parse(&text) {
+        Ok(config) => (Vec::new(), config.arbiter_set),
+        Err(refused) => (problems(&refused), false),
     };
     Ok(FactoryConfig {
         text,
         head,
         branch,
         errors,
+        arbiter_set,
     })
 }
 
