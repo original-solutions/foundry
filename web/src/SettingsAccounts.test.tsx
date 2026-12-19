@@ -1364,9 +1364,9 @@ describe("SettingsAccounts setting access", () => {
   const reason = `An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`;
   const two = [account("w4", "a@x.dev"), account("w4", "b@x.dev")];
 
-  async function behind(coordinator: number) {
+  async function behind(coordinator: number, accounts = two, shared?: Partial<SharedSettings>) {
     const calls = mockFetch(new Response(null, { status: 200 }));
-    const state = { ...emptyState, synced: true, accounts: two, settings: settings(), protocol: 33, protocols: { w5: coordinator } };
+    const state = { ...emptyState, synced: true, accounts, settings: settings(shared), protocol: 33, protocols: { w5: coordinator } };
     const machines = [machine("w4"), { ...machine("w5"), acting: true }];
     await renderApp(<SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />, "/settings/accounts");
     return calls;
@@ -1402,6 +1402,27 @@ describe("SettingsAccounts setting access", () => {
     expect(screen.getByRole("button", { name: /^Provider/ }).getAttribute("aria-disabled")).toBe("true");
     expect(effortControl().getAttribute("aria-disabled")).toBe("true");
     expect(screen.getAllByText(reason)).toHaveLength(two.length + 3);
+  });
+
+  it("disables Enable and Remove on a disabled account and says why on its row, and clicks send nothing", async () => {
+    const calls = await behind(ACCOUNTS_SINCE - 1, [...two, account("w4", "old@x.dev")], { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } });
+    const row = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem")[0];
+    const enable = within(row).getByRole("button", { name: "Enable" });
+    const remove = within(row).getByRole("button", { name: "Remove" });
+    expect(enable.getAttribute("aria-disabled")).toBe("true");
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(within(row).getByText(reason)).toBeDefined();
+    fireEvent.click(enable);
+    fireEvent.click(remove);
+    await act(async () => {});
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(listed("Disabled accounts")).toEqual(["old@x.dev"]);
+  });
+
+  it("writes the reason in the same type the Factory and Director rows use", async () => {
+    await behind(ACCOUNTS_SINCE - 1);
+    for (const line of screen.getAllByText(reason)) expect(line.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--set-muted)"]));
   });
 
   it("leaves Disable editable when the acting coordinator speaks the accounts' protocol", async () => {
