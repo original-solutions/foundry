@@ -36,6 +36,7 @@ A status is one of:
 | [Unattended work](unattended-work.md) | draft | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx` |
 | [The arbiter](arbiter.md) | built | none | `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/api/carry.rs`, `crates/foundryd/src/api/factory.rs`, `crates/foundryd/src/api/mod.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/runs/progress.rs`, `crates/foundryd/src/factory/ledger/steps.rs`, `crates/foundryd/src/factory/runs/building.rs`, `crates/foundryd/src/factory/github/read.rs`, `crates/foundryd/src/factory/credential.rs`, `crates/foundryd/src/factory/review.rs`, `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/runs/gating/reviewing.rs`, `crates/foundryd/src/factory/arbiter.rs`, `crates/foundryd/src/api/arbiter.rs`, `crates/foundryd/src/factory/runs/ruling.rs` |
 | [The Director](director.md) | building | none | `crates/foundryd/src/factory/`, `crates/foundryd/src/sessions/factory.rs`, `web/src/flow/NeedYou.tsx`, `web/src/SettingsPage.tsx` |
+| [One Director](one-director.md) | draft | none | `crates/foundryd/src/factory/`, `crates/foundryd/src/api/director_settings.rs`, `web/src/SettingsDirector.tsx`, `web/src/flow/` |
 
 Steps that are not code and are still open:
 
