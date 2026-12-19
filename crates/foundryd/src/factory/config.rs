@@ -1352,15 +1352,24 @@ factory:
             }
 
             #[test]
-            fn every_key_set_inline_is_present() {
+            fn the_keys_the_loader_reads_are_the_keys_each_lists() {
                 let t = PROJECT.replace(
                     "limits: { minutes: 90, gate_retries: 2 }",
                     "limits: { minutes: 90, gate_retries: 2, checks_minutes: 5, interruption_resumes: 1, review_rounds: 3, stuck_rounds: 2, stuck_window_hours: 6 }",
                 );
                 let limits = project(&t).limits;
-                assert_eq!(limits.present.len(), 7);
-                for (key, _) in limits.each() {
-                    assert!(limits.present.contains(key), "{key}");
+                let mut listed: Vec<&str> = limits.each().into_iter().map(|(key, _)| key).collect();
+                listed.sort_unstable();
+                assert_eq!(keys(&limits), listed);
+                for (key, value) in limits.each() {
+                    let bad = t.replace(&format!("{key}: {value}"), &format!("{key}: nope"));
+                    let errors = project_err(&bad);
+                    assert!(
+                        errors
+                            .iter()
+                            .any(|e| e.field.as_deref() == Some(&format!("factory.limits.{key}"))),
+                        "{key}"
+                    );
                 }
             }
         }
