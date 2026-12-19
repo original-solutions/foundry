@@ -2354,5 +2354,20 @@ mod tests {
             drop(held);
             assert!(Sending::process().hold(me, &run()).is_some());
         }
+
+        #[test]
+        fn the_doctest_that_refuses_a_second_set_names_the_path_sending_is_at() {
+            let source = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(file!()),
+            )
+            .unwrap();
+            let doctest = format!(
+                "/// ```compile_fail,E0599\n/// let _ = {}::default();\n/// ```\n#[derive(Clone)]\n#[cfg_attr(test, derive(Default))]\npub struct Sending(",
+                std::any::type_name::<Sending>()
+            );
+            assert!(source.contains(&doctest), "{doctest}");
+        }
     }
 }
