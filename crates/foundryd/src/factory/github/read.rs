@@ -1577,7 +1577,7 @@ pub const HISTORY_PAGE: usize = 100;
 const MARKER_PREFIXES: [&str; 3] = ["<!-- softfac", "<!-- foundry:", "<!-- foundry-director"];
 
 /// Whether `body` was written by the factory.
-fn is_factory_comment(body: &str) -> bool {
+pub(crate) fn is_factory_comment(body: &str) -> bool {
     MARKER_PREFIXES.iter().any(|prefix| body.contains(prefix))
 }
 
