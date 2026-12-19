@@ -309,6 +309,7 @@ pub struct World<'a> {
     pub store: &'a Mutex<Store>,
     /// This machine.
     pub me: MachineId,
+    pub sending: &'a directing::Sending,
     /// The shared settings: the fleet's and the project's factory settings, the limits.
     pub shared: &'a SharedSettings,
     /// What every project's pass shares: the fleet's slots and reservations.
@@ -2725,6 +2726,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let desk = directing::Desk {
             repo: &world.project.repo,
             me: world.me,
+            sending: world.sending,
             guard: world.guard,
             tracker: world.tracker,
             records: &sent,

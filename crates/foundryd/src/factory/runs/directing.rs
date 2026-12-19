@@ -1236,6 +1236,7 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
 pub struct Desk<'a> {
     pub repo: &'a str,
     pub me: MachineId,
+    pub sending: &'a Sending,
     pub guard: &'a dyn Guard,
     pub tracker: &'a dyn Commenting,
     pub records: &'a DirectorRecords,
@@ -1253,26 +1254,42 @@ enum Read {
 
 type Flight = (MachineId, RunId);
 
-static SENDING: Mutex<BTreeSet<Flight>> = Mutex::new(BTreeSet::new());
+#[derive(Clone, Default)]
+pub struct Sending(Arc<Mutex<BTreeSet<Flight>>>);
 
-struct InFlight(Flight);
+impl Sending {
+    pub fn process() -> &'static Sending {
+        static PROCESS: std::sync::LazyLock<Sending> = std::sync::LazyLock::new(Sending::default);
+        &PROCESS
+    }
 
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        SENDING
+    fn hold(&self, me: MachineId, run: &RunId) -> Option<InFlight<'_>> {
+        let flight = (me, run.clone());
+        let taken = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+            .insert(flight.clone());
+        taken.then(|| InFlight {
+            sending: self,
+            flight,
+        })
     }
 }
 
-fn in_flight(me: MachineId, run: &RunId) -> Option<InFlight> {
-    let flight = (me, run.clone());
-    SENDING
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(flight.clone())
-        .then(|| InFlight(flight))
+struct InFlight<'a> {
+    sending: &'a Sending,
+    flight: Flight,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.sending
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.flight);
+    }
 }
 
 pub fn stop_label(stop: &DirectorStop) -> State {
@@ -1360,7 +1377,7 @@ impl Desk<'_> {
         else {
             return Ok(Err(RETRY_NOT_BUILT.into()));
         };
-        let Some(_flight) = in_flight(self.me, run) else {
+        let Some(_flight) = self.sending.hold(self.me, run) else {
             return Ok(Err(BEING_SENT.into()));
         };
         if let Err(reason) = self.gate(&record.stop) {
@@ -1414,7 +1431,7 @@ impl Desk<'_> {
         if !self.record(run).is_ok_and(|record| carried(&record)) {
             return Ok(());
         }
-        let Some(_flight) = in_flight(self.me, run) else {
+        let Some(_flight) = self.sending.hold(self.me, run) else {
             return Ok(());
         };
         self.guard.check()?;
@@ -1817,6 +1834,7 @@ pub enum Refused {
 
 pub struct Counter<'a> {
     pub me: MachineId,
+    pub sending: &'a Sending,
     pub store: &'a Arc<Mutex<Store>>,
     pub leases: &'a crate::factory::Leases,
     pub reach: &'a dyn Reach,
@@ -1880,6 +1898,7 @@ impl Counter<'_> {
         let desk = Desk {
             repo: &watched.repo,
             me: self.me,
+            sending: self.sending,
             guard: &*guard,
             tracker: &tracker,
             records: &records,

@@ -926,10 +926,11 @@ impl crate::attention::Desking for FactoryDesk {
         name: &str,
     ) -> Result<(), crate::attention::Refusal> {
         use crate::attention::{Act, Refusal};
-        use crate::factory::runs::directing::{Asked, Counter, Refused};
+        use crate::factory::runs::directing::{Asked, Counter, Refused, Sending};
         let secrets = self.secrets.clone();
         let counter = Counter {
             me: self.me,
+            sending: Sending::process(),
             store: &self.store,
             leases: &self.leases,
             reach: &self.trackers,

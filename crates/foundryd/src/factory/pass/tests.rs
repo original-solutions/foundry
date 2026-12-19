@@ -20,6 +20,7 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::ledger::testing::open_store;
 use crate::factory::messages::Message;
 use crate::factory::runs::RunProject;
+use crate::factory::runs::directing::Sending;
 use crate::factory::runs::testing::{HeldFor, Revise, sample, session_record, workspace_record};
 use crate::factory::worker::{
     AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, HostWorker, LeaseLost, Lost,
@@ -286,6 +287,7 @@ struct Rig {
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
     watched_arbiter: Option<String>,
+    sending: Sending,
 }
 
 struct FlipsToFree(AtomicUsize);
@@ -450,6 +452,7 @@ impl Rig {
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
             watched_arbiter: None,
+            sending: Sending::default(),
         }
     }
 
@@ -499,6 +502,7 @@ impl Rig {
             ledger: &self.ledger,
             store: &self.store,
             me: me(),
+            sending: &self.sending,
             shared: &self.shared,
             book: &self.book,
             clock: &*self.clock,
@@ -3905,6 +3909,7 @@ mod a_comment_made_while_the_gate_waits {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &rig.book,
             clock: &*rig.clock,
@@ -6672,6 +6677,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &rig.book,
             clock: &*rig.clock,
@@ -7265,6 +7271,7 @@ mod the_book_and_the_lease {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &book,
             clock: &*rig.clock,
@@ -9638,6 +9645,7 @@ mod director {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &rig.book,
             clock: &*rig.clock,
@@ -12400,6 +12408,7 @@ mod director {
             let desk = Desk {
                 repo: REPO,
                 me: me(),
+                sending: &rig.sending,
                 guard: rig.guard.as_ref(),
                 tracker: &rig.tracker,
                 records: &records,
@@ -12415,6 +12424,7 @@ mod director {
 
         struct Beside {
             me: MachineId,
+            sending: Sending,
             records: DirectorRecords,
             tracker: Hiding,
             settings: DirectorSettings,
@@ -12435,6 +12445,7 @@ mod director {
                 let generation = rig.ledger.director_records().generation();
                 Beside {
                     me: mine,
+                    sending: rig.sending.clone(),
                     records: Ledger::new(
                         store,
                         mine,
@@ -12457,6 +12468,7 @@ mod director {
                 let desk = Desk {
                     repo: REPO,
                     me: self.me,
+                    sending: &self.sending,
                     guard: &AlwaysHeld(1),
                     tracker: &self.tracker,
                     records: &self.records,
@@ -13414,6 +13426,7 @@ mod director {
                 };
                 Counter {
                     me: me(),
+                    sending: &rig.sending,
                     store: &rig.store,
                     leases: &leases,
                     reach: &reach,
@@ -14778,6 +14791,7 @@ mod feedback_and_the_fleets_slots {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &book,
             clock: &*rig.clock,
@@ -14831,6 +14845,7 @@ mod feedback_and_the_fleets_slots {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book,
             clock: &*rig.clock,
@@ -15207,6 +15222,7 @@ mod the_book_follows_the_ledger {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book,
             clock: &*rig.clock,
@@ -15859,6 +15875,7 @@ mod one_machine_s_session_limit_across_projects {
             ledger: &rig.ledger,
             store: &rig.store,
             me: me(),
+            sending: &rig.sending,
             shared: &rig.shared,
             book: &rig.book,
             clock: &*rig.clock,
