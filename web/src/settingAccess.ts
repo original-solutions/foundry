@@ -1,0 +1,37 @@
+import type { MachineView } from "./fleet";
+import { ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+
+export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director";
+
+export type Access = { editable: true } | { editable: false; reason: string };
+
+export interface Acting {
+  machine: string;
+  here: boolean;
+}
+
+const families: Record<Family, { since: number; noun: string }> = {
+  factory: { since: MIN_PROTOCOL, noun: "A factory setting" },
+  host: { since: HOSTS_SINCE, noun: "A host setting" },
+  schedule: { since: SCHEDULES_SINCE, noun: "A schedule" },
+  skill: { since: SKILLS_SINCE, noun: "A skill" },
+  lesson: { since: LESSONS_SINCE, noun: "A lesson" },
+  account: { since: ACCOUNTS_SINCE, noun: "An account setting" },
+  director: { since: DIRECTOR_SETTINGS_SINCE, noun: "A Director setting" },
+};
+
+export const FAMILIES = Object.keys(families) as Family[];
+
+export function settingAccess(family: Family, acting: Acting | undefined, protocols: Record<string, number> | undefined, protocol: number | undefined): Access {
+  if (!acting) return { editable: true };
+  const speaks = acting.here ? protocol : protocols?.[acting.machine];
+  const { since, noun } = families[family];
+  if (speaks === undefined || speaks >= since) return { editable: true };
+  return { editable: false, reason: `${noun} can be edited once the acting coordinator speaks protocol ${since}` };
+}
+
+export function actingCoordinator(machines: MachineView[], here: string | undefined): Acting | undefined {
+  const acting = machines.find((m) => m.acting);
+  if (!acting || acting.status !== "online") return undefined;
+  return { machine: acting.id, here: acting.id === here };
+}

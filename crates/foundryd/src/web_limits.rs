@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
 use foundry_proto::factory::{FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+use foundry_proto::messages::{
+    ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL,
+    SCHEDULES_SINCE, SKILLS_SINCE,
+};
 use foundry_proto::settings::{
     DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES,
     SKILL_MAX_FILES, SKILL_NAME_MAX,
@@ -53,6 +57,17 @@ fn build() -> String {
             "NO_MAX_LOAD_PER_CORE",
             None,
             json!(Limits::NO_MAX_LOAD_PER_CORE),
+        ),
+        ("MIN_PROTOCOL", None, json!(MIN_PROTOCOL)),
+        ("HOSTS_SINCE", None, json!(HOSTS_SINCE)),
+        ("SCHEDULES_SINCE", None, json!(SCHEDULES_SINCE)),
+        ("SKILLS_SINCE", None, json!(SKILLS_SINCE)),
+        ("LESSONS_SINCE", None, json!(LESSONS_SINCE)),
+        ("ACCOUNTS_SINCE", None, json!(ACCOUNTS_SINCE)),
+        (
+            "DIRECTOR_SETTINGS_SINCE",
+            None,
+            json!(DIRECTOR_SETTINGS_SINCE),
         ),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
