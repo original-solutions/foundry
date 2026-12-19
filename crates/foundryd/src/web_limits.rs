@@ -401,3 +401,16 @@ mod setting_access {
         }
     }
 }
+
+mod the_director_model {
+    use super::*;
+
+    #[test]
+    fn the_model_a_director_session_starts_on_reaches_the_web() {
+        let line = format!(
+            "export const DIRECTOR_MODEL = \"{}\";\n",
+            crate::sessions::claude::ARBITER_MODEL
+        );
+        assert!(build().contains(&line), "{}", build());
+    }
+}
