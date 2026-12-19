@@ -10,6 +10,7 @@ Status: draft, written on 2026-12-19 against `main` at `35ce223d9`.
   - no command guard in this spec, with a session-permissions spec tracked as a follow-up;
   - agent credit is removed from every session Foundry starts, with no switch.
 - **Review.** An Opus review against the code then corrected the gating, the placement paths, the effort paths and the config state.
+- **Fit with PR #1846.** A cross-spec review the same evening was settled with the session that wrote [one-director.md](one-director.md) and [director-thread.md](director-thread.md). The result is in "Fits with", SC4, SC5, SC8, SC9 and SC13.
 
 Ten changes are in. The ideas left out are listed under "Considered and left out", each with its reason. See [docs/specs/README.md](README.md) for build status.
 
@@ -32,7 +33,7 @@ P3 put every control on one page. It did not make the controls explain themselve
   - You set Max load per core to 0.001 to stop gates too.
   - You note the old values first, because Foundry forgets them (`docs/guide/settings.md`, "Pause a machine").
 - **Some saves are refused only after Save.** A field the acting coordinator is too old for is refused by `uncarried` (`coordinator.rs`), although the events state already carries each peer's protocol.
-- **The Director offers selects with one choice.** "Run needs info" and "Stuck on a fault that is not the run's" each offer only Off (`NEEDS_INFO_OFFERED`, `STUCK_RETRY_OFFERED`), because the settings route still refuses Draft and Send (`api/director_settings.rs`).
+- **The Director offers mode buttons with one choice.** "Run needs info" and "Stuck on a fault that is not the run's" each offer only Off (`NEEDS_INFO_OFFERED`, `STUCK_RETRY_OFFERED`), because the settings route still refuses Draft and Send (`api/director_settings.rs`).
 - **Agent credit depends on how a session started.** Factory sessions start with `attribution` emptied (`factory_settings_around`), so their commits carry no co-author trailer. Manual and scheduled sessions keep Claude Code's default, so theirs do.
 - **The jump palette finds only some settings.** It finds Factory fields, machine limits, Vims, notifications and the theme (`settingSpots.ts`). The Director and AI accounts are not in it.
 
@@ -66,16 +67,16 @@ Out: see "Considered and left out".
 | SC1 | Lists | `EFFORTS` moves from `api/accounts.rs` to `foundry_proto::settings`, beside a new `KNOWN_MODELS` (`opus`, `sonnet`, `haiku`, `fable`) and `is_effort(&str) -> bool`. Both lists reach the web through `web/src/generated/limits.ts`. `accounts.ts` imports them and drops its own `MODELS` and `EFFORTS` |
 | SC2 | Model picker | `ModelPicker` moves out of `NewSession.tsx` into its own file and is used everywhere a model is chosen: Factory, AI accounts, New session, the Composer, and New task and Edit in Schedules. It offers the `KNOWN_MODELS` and its existing "Custom model…" choice for an id Foundry does not list. A stored value outside the list opens as Custom with the value filled in. The daemon keeps `one_word` for models and adds no catalogue, because Claude Code accepts ids Foundry cannot know |
 | SC3 | Effort picker | `EffortPicker`, a select of `EFFORTS`, in the same places. A route that takes an effort refuses one outside the list **only when the effort is being changed**. This covers factory settings, a schedule's create and change, a session start, and the account defaults. A stored legacy value never blocks saving other fields. The Factory route refuses with `422`, naming the field. The account defaults route keeps its `400` and its test. A stored effort outside the list shows as its own option, marked "not a known effort", until it is changed |
-| SC4 | Which model applies | Two sources, unchanged. A factory session uses Settings → Factory. A manual session or a schedule starts with the AI accounts defaults, which the person can change in the form. The arbiter keeps `ARBITER_MODEL`. No project override |
-| SC5 | Copy for SC4 | Settings → Factory, under Model: "Every factory run starts with this model and effort. Manual sessions and schedules start with Settings → AI accounts → Defaults." AI accounts' heading "Defaults for new sessions" becomes "Manual sessions and schedules start with" |
+| SC4 | Which model applies | Two sources, unchanged. A factory session uses Settings → Factory. A manual session or a schedule starts with the AI accounts defaults, which the person can change in the form. Arbiter and Director sessions start on `ARBITER_MODEL` (`fable`) at Settings → Factory's effort. Only build, round, review and CI sessions take Factory's model. No project override |
+| SC5 | Copy for SC4 | Settings → Factory, under Model: "Factory runs build, review and gate on this model and effort. The arbiter and Director always use `fable`, at this effort. Manual sessions and schedules start with Settings → AI accounts → Defaults." AI accounts' heading "Defaults for new sessions" becomes "Manual sessions and schedules start with" |
 | SC6 | Effort on schedules and the Composer | <ul><li>`Schedule` gains `effort: Option<String>`.</li><li>`Want` (`placement.rs`) and `start_on` (`placements.rs`) gain `effort`, so a schedule's task and the Composer's "Any machine" start carry it to `--effort`.</li><li>The schedule change route (`POST /api/schedules/{id}/change`) takes an optional `effort`. Absent keeps the stored value and `""` clears it.</li><li>The Composer sends `effort` on every path: a named machine with `start_choices`, as New session does, any machine, and repeating.</li><li>A schedule or start with no effort runs as today, with no `--effort`</li></ul> |
 | SC7 | "In effect" | <ul><li>**Where:** an open project row in Settings → Projects shows one block above the config editor.</li><li>**Model and effort:** the fleet values, each marked `fleet`, linking to Settings → Factory.</li><li>**Limits:** each `limits` key the loader reads, in loader order, with its value and `default` when the file leaves it out. `gate_retries` is required and so never reads `default`.</li><li>**State:** "Loads" when `FactoryConfig.errors` is empty, else those errors. `FactoryConfig` is the parse of the default branch's tip. `FactoryStatus.idle` is not used, because it also carries reasons that have nothing to do with the config</li></ul> |
-| SC8 | The check command | <ul><li>`foundryd factory check [<path>]`, defaulting to `.dw/config.yml`, runs the factory's loader on the file's text. It prints each `ConfigError` as its `Display` already renders it (`<file>: <field>: <message>`), with fields such as `factory.limits.stuck_rounds`.</li><li>A missing or unreadable file prints `<path>: cannot be read` and exits 1. Otherwise it exits 0 when the file loads and 1 when it does not.</li><li>It cannot check rules that need the fleet's settings, such as `arbiter: true` needing an arbiter login, and its help says so.</li><li>It reads no network and no secret</li></ul> |
-| SC9 | Defaults | <ul><li>Each Factory and Director field with a default shows `Default: <value>` at the end of its help.</li><li>When a field differs from its default, a "Use default" button beside it puts the default in the review bar, as any edit would.</li><li>The defaults reach the web through `generated/limits.ts`, built from `FactorySettings::default()` and `DirectorSettings::default()`, so they cannot drift. `web_limits.rs` already writes strings through `serde_json`, and its fixed `u64` array becomes a list of named JSON values.</li><li>Machine limits keep "Clear limits", since their default is no limit.</li><li>No page gets a "restore everything" button</li></ul> |
+| SC8 | The check command | <ul><li>`foundryd factory check [<path>]`, defaulting to `.dw/config.yml`, runs the factory's loader on the file's text. It prints each `ConfigError` as its `Display` already renders it (`<file>: <field>: <message>`), with fields such as `factory.limits.stuck_rounds`.</li><li>A missing or unreadable file prints `<path>: cannot be read` and exits 1. Otherwise it exits 0 when the file loads and 1 when it does not.</li><li>An ignored key, such as `factory.owner`, prints `note: <field>: <note>`. A note never changes the exit code.</li><li>It cannot check rules that compare the file with the fleet's settings, such as a project's logins against its `instructors`, and its help says so.</li><li>It reads no network and no secret</li></ul> |
+| SC9 | Defaults | <ul><li>Each Factory and Director field with a default shows `Default: <value>` at the end of its help.</li><li>When a field differs from its default, a "Use default" button beside it puts the default in the review bar, as any edit would.</li><li>The defaults reach the web through `generated/limits.ts`, built from `FactorySettings::default()` and `DirectorSettings::default()`, so they cannot drift. `web_limits.rs` already writes strings through `serde_json`, and its fixed `u64` array becomes a list of named JSON values.</li><li>"Use default" belongs to fields saved through the review bar. Factory's claims switch is one, with default Claiming. Pause Director and the machine pause save at once and have none.</li><li>A Director mode with mode buttons shows `Default: Off` and "Use default". A mode shown as text under SC13 shows neither until it is offered.</li><li>Machine limits keep "Clear limits", since their default is no limit.</li><li>No page gets a "restore everything" button</li></ul> |
 | SC10 | Machine pause | <ul><li>A machine's shared settings gain a pause, separate from its limits. A paused machine gets no new factory run, no task Foundry chooses a machine for, and no gate, review, arbiter or Director session.</li><li>A task started on it by name still starts, and work already on it carries on. Its limits are untouched.</li><li>A paused machine is not "busy" for overflow, as `Over::Sessions { limit: 0 }` is not today (`placing.rs`). A pause never sends work to Vims.</li><li>`max_sessions: 0` keeps its meaning</li></ul> |
 | SC11 | Pause control | <ul><li>A switch at the top of the machine's page reads "Taking work" or an amber "Paused". It reflects only the pause.</li><li>A machine whose Max sessions is 0 shows "Paused (Max sessions 0)" beside its limits instead.</li><li>The switch saves the moment it changes, like Pause Director, because a pause is wanted now. This amends P3's Saving rule (see "Changes to other documents").</li><li>The machines board and Side by side mark a paused machine `paused`. The nav chip's order becomes offline, paused, update ready, coordinator</li></ul> |
 | SC12 | Refused before Save | <ul><li>The web keeps `protocols` from `UiMessage::State` in its fleet state. It reads the serving machine's own protocol from the top-level `protocol`, since `protocols` lists only peers.</li><li>A pure function `settingAccess(field, acting, protocols, protocol)` covers each field whose edit is gated by a family or a field alone. When the acting coordinator is too old, the control is disabled and its row reads the daemon's own sentence (`coordinator.rs`): "<noun> can be edited once the acting coordinator speaks protocol N". The acting coordinator is the machine the Machines page marks `coordinator`.</li><li>Gates that depend on the value sent (`POOL_SINCE` only when the pool changes, `RELAY_TURNS_SINCE` only when relay turns on, and the Director, schedule-change and re-add gates) stay refusals at Save, as today.</li><li>The `*_SINCE` constants the function needs reach the web through `generated/limits.ts`. The daemon's refusal stays the last word</li></ul> |
-| SC13 | Director modes | <ul><li>A mode whose offered list is only Off shows as text: "Off · not offered yet". A mode whose stored value is not Off keeps its select, so it can be set back.</li><li>The offered lists follow `api/director_settings.rs`: when that route stops refusing a mode, the build that changes it also adds the mode to the list, and the select returns</li></ul> |
+| SC13 | Director modes | <ul><li>A mode whose offered list is only Off shows as text: "Off · not offered yet". A mode whose stored value is not Off keeps its mode buttons, so it can be set back.</li><li>The offered lists follow `api/director_settings.rs`: when that route stops refusing a mode, the build that changes it also adds the mode to the list, and the buttons return</li></ul> |
 | SC14 | Agent credit | Every session Foundry starts carries `"attribution": {"commit": "", "pr": "", "sessionUrl": false}`, whether manual, scheduled or factory. The block moves from `factory_settings_around` into `settings_around`, so it is written once. No setting |
 | SC15 | Search | <ul><li>`settingsToFind` adds the Director's pause, modes and answers per issue; AI accounts' default model and effort; and each machine's pause.</li><li>Each entry lands as P3's entries do, at `#<field>`</li></ul> |
 | SC16 | Wire and gating | <ul><li>Each new field is `#[serde(default)]`, skipped when empty, and optional in TypeScript.</li><li>**Machine pause:** `SettingKey::Paused(MachineId)` sits in a new `Family` whose `since` is `MACHINE_PAUSE_SINCE`. It has the family's `for_protocol`, `clear_family`, `keep_family` and `seen_mut` arms (`settings.rs`, `merge.rs`), so an older coordinator refuses the edit and an older peer's copy does not wipe it.</li><li>**Schedule effort:** it lives inside the existing schedule family, so it follows the pattern `pool` and `director` already use. `changes_schedule_effort` and `held_back_for_schedule_effort` in `edit_rules.rs` refuse a change below `SCHEDULE_EFFORT_SINCE`. `keep_schedule_effort` keeps the stored value when an older sender's schedule edit omits it, and `keep_schedule_efforts` in `merge.rs` does the same for an older peer's copy.</li><li>Each constant is added by its issue as `PROTOCOL + 1`, and raises `PROTOCOL`</li></ul> |
@@ -188,7 +189,7 @@ Tests first, per `AGENTS.md`.
 **Web component tests**
 
 - Factory, Director, Projects, Schedules, AI accounts, New session, the Composer and the machine page each render the new controls, and send what "Backend" names.
-- The Director shows text for an Off-only mode and a select for a stored Draft.
+- The Director shows text for an Off-only mode and mode buttons for a stored Draft.
 - A disabled control shows its reason and sends nothing.
 - The machine page shows the switch and "Paused (Max sessions 0)" independently.
 
@@ -223,13 +224,52 @@ Filed with this spec, outside the table: a tracked issue for a session-permissio
 
 ## Fits with
 
-[one-director.md](one-director.md) and [director-thread.md](director-thread.md) (draft, PR #1846) touch the same pages. Whichever spec lands second takes these:
+[one-director.md](one-director.md) and [director-thread.md](director-thread.md) (draft, PR #1846) touch the same pages. Whichever spec lands second takes these, as settled between the two specs' sessions on 2026-12-19.
 
-- **A third Director kind.** `disputed_finding` (off or rule, default off) joins SC9's defaults and SC15's search entries. Its offered list is Off and Rule, so SC13 keeps its select.
-- **Words.** Where this spec's person-facing text says "arbiter" (SC4, SC10), it says Director. The constant `ARBITER_MODEL` keeps its name. `factory.arbiter` becomes a key that is read and ignored, so SC7's state and SC8's check never report it as an error. SC7's block shows a note when the key is set: "`factory.arbiter` is ignored. Turn rulings on in Settings → Director."
-- **The thread's settings.** "Compact at" and "Days kept" (default 7) get SC9's shown default and "Use default", an SC15 entry, and SC16's wire and gating rule.
-- **Pause and the standing session.** A paused machine (SC10) does not host the Director's standing conversation session. That session goes to another fleet machine.
-- **Shared files.** Issue 6 here and One Director's cut items 3 to 5 edit the Projects row in `web/src/SettingsProjects.tsx`. Issue 4 here and One Director's item 2 edit `web/src/SettingsDirector.tsx`. These issues are chained with blocked-by links, not built side by side.
+**A third Director kind.**
+- `disputed_finding` (Off or Rule, default Off) is a word in `DirectorSettings`.
+- It shows `Default: Off` and "Use default" (SC9), and gets an SC15 entry.
+- Its offered list is Off and Rule, so SC13 keeps its mode buttons.
+
+**Words.**
+- Person-facing text that says "arbiter" says Director: SC4, SC5, SC10, acceptance criterion 5, and Testing → Pause. SC4 and SC5 then read "The Director always uses `fable`, at this effort".
+- All four Director sessions, the drafts, the rulings, the standing conversation and the hand-off, start on `ARBITER_MODEL` at Settings → Factory's effort.
+- The constant `ARBITER_MODEL` keeps its name.
+
+**The ignored key.**
+- `factory.arbiter` is read and ignored, whatever its value, and is never a config error. `Checker::arbiter`'s refusal goes.
+- One Director adds `arbiter_set: bool` to `ProjectConfig`, carried on `FactoryConfig` as `#[serde(default, skip_serializing_if = "is_false")]`. It is true for any value present.
+- Whichever spec lands second shows the note "`factory.arbiter` is ignored. Turn rulings on in Settings → Director." If One Director lands first, it shows in `FactoryConfigBlock`. If this spec lands first, it shows in SC7's block.
+- SC8 prints it as `note: factory.arbiter: <note>` and exits 0.
+- `factory.owner`'s note stays where it shows today (`FactoryStatus.owner_ignored`).
+
+**Wire for the Director's words.**
+- `disputed_finding`, `Compact at` and `Days kept` use `DirectorSettings`' existing `unread` and `fields` path under `DIRECTOR_SETTINGS_SINCE`. There is no new `*_SINCE`, no `PROTOCOL` bump, and none of SC16's `keep_*` guards.
+- SC12 already covers them through the Director family's gate, with no new entries.
+- Each issue that adds one adds a test beside the `DirectorSettings` tests in `crates/foundry-proto/src/settings.rs`, showing the word survives an older machine re-saving the Director's settings.
+- The thread's records and routes keep the thread spec's own `*_SINCE`.
+
+**The thread's settings.**
+
+| Setting | Unit | Default | Minimum |
+|---|---|---|---|
+| `Compact at` | whole tokens | 150000 | 50000 |
+| `Days kept` | whole days | 7 | 1 |
+
+- Each gets a shown default, "Use default" and an SC15 entry. Their maximums are still to be written in the thread spec.
+- `Keep` is fixed at 20 messages and replies, and is not a setting.
+
+**Pause and the thread's sessions.**
+- Neither the standing conversation session nor the hand-off session runs on a paused machine (SC10).
+- If every eligible machine is paused, a person's message waits, and its entry says no machine is taking work.
+
+**Shared files.** These issues are chained with blocked-by links, not built side by side. Within each file, the spec that is cut second takes the later slots.
+
+| File | Issues in this spec | One Director cut items |
+|---|---|---|
+| `web/src/SettingsProjects.tsx` | 6 | 2, 3 and 4 |
+| `crates/foundryd/src/factory/config.rs` | 6 | 2 and 3 |
+| `web/src/SettingsDirector.tsx` | 2, 3, 4 and 10 | 2 |
 
 ## Changes to other documents
 
