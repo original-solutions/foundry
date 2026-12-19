@@ -54,10 +54,10 @@
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
 //! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
-//! acting machine before it. [`breaks`] judges their four edits, and reads the wall clock the
-//! coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted
-//! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
-//! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
+//! acting machine before it. [`breaks`] judges their five edits, reads the [`WallClock`] for a
+//! create, a resume and a change of time, and rewrites each accepted create, pause, fired or
+//! change edit to a [`Edit::CreateSchedule`] with the whole value, and [`merge()`] keeps the
+//! later `fired` of two copies and never brings a removed schedule back.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
@@ -7171,6 +7171,30 @@ mod tests {
                 paused: true,
             };
             assert!(!held_back_for_schedule_change(&pause, BEFORE_CHANGES));
+        }
+
+        #[test]
+        fn a_raw_change_numbered_leaves_the_held_schedule_in_place_and_never_removes_it() {
+            let held = holding(&[sched(1)]);
+            let after = numbered(&held, &change(1, "sonnet", "Triage.", at(15)), id(B));
+            assert_eq!(after.schedules, held.schedules);
+            assert_eq!(after.seq, held.seq + 1);
+            assert_eq!(
+                after.stamps[&StampKey::Setting(SettingKey::Schedule(sid(1)))],
+                Stamp {
+                    seq: after.seq,
+                    by: id(B)
+                }
+            );
+            let after = numbered(&held, &change(2, "sonnet", "Triage.", at(15)), id(B));
+            assert_eq!(after.schedules, held.schedules);
+            assert!(
+                !after
+                    .stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Schedule(sid(2)))),
+                "{:?}",
+                after.stamps
+            );
         }
 
         #[tokio::test]
