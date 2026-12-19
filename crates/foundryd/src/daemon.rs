@@ -986,6 +986,7 @@ impl crate::attention::Desking for FactoryDesk {
         let records = ledger.director_records();
         let desk = crate::factory::runs::directing::Desk {
             repo: &watched.repo,
+            store: &self.store,
             guard: &*guard,
             tracker: &tracker,
             records: &records,

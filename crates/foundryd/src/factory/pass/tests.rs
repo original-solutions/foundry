@@ -12389,6 +12389,7 @@ mod director {
             let instructors = vec!["tom".to_string()];
             let desk = Desk {
                 repo: REPO,
+                store: &rig.store,
                 guard: rig.guard.as_ref(),
                 tracker: &rig.tracker,
                 records: &records,
@@ -12403,6 +12404,7 @@ mod director {
         }
 
         struct Beside {
+            store: Arc<Mutex<Store>>,
             records: DirectorRecords,
             tracker: Hiding,
             settings: DirectorSettings,
@@ -12417,6 +12419,7 @@ mod director {
                     clean: AtomicUsize::new(usize::MAX),
                 });
                 Beside {
+                    store: rig.store.clone(),
                     records: rig.ledger.director_records(),
                     tracker: Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
                         .with_director_poster(DirectorPosting::new(
@@ -12432,6 +12435,7 @@ mod director {
                 let instructors = vec!["tom".to_string()];
                 let desk = Desk {
                     repo: REPO,
+                    store: &self.store,
                     guard: &AlwaysHeld(1),
                     tracker: &self.tracker,
                     records: &self.records,
