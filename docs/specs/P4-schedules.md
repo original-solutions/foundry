@@ -204,6 +204,7 @@ The routes live in `crates/foundryd/src/api/schedules.rs`. They are built as `sc
   - An unknown zone, or an hour or minute out of range, is `422`, naming the field.
   - `next` comes from the schedule in the local copy if it has arrived, and otherwise from the request with `armed` set to this machine's clock. On a machine that is not acting, the stamp can arrive before the copy.
 - `POST /api/schedules/{id}/pause` takes `{"paused": bool}` and answers `204`.
+- `POST /api/schedules/{id}/change` takes `{model, prompt, when}`, with `when` in the three shapes a create takes, sends `Edit::ChangeSchedule` and answers `204` with no body. Name, base, zone and project are not editable, and the route does no rearming of its own: the coordinator's change rule does. Its checks are the create's for the same fields, made by the same code: a blank prompt is `422` `a schedule needs a prompt`, the prompt must pass `check_prompt`, the model must pass `one_word`, and an hour or minute out of range is `422`, naming the field.
 - `POST /api/schedules/{id}/remove` answers `204`.
 
 An unknown id is `404`. Coordinator refusals go through `edit_status` (`api/mod.rs:554-566`), so a conflict is `409`.
