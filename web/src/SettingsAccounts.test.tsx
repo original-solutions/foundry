@@ -1384,6 +1384,19 @@ describe("SettingsAccounts setting access", () => {
     expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev"]);
   });
 
+  it("sends nothing when an account is dropped on another while the acting coordinator is too old", async () => {
+    const calls = await behind(ACCOUNTS_SINCE - 1);
+    const grip = within(rows()[1]).getByLabelText("Drag to reorder");
+    expect(grip.getAttribute("draggable")).toBe("false");
+    fireEvent.dragStart(grip);
+    fireEvent.dragOver(rows()[0]);
+    fireEvent.drop(rows()[0]);
+    fireEvent.dragEnd(grip);
+    await act(async () => {});
+    expect(calls).toEqual([]);
+    expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev"]);
+  });
+
   it("disables the session defaults and says why on each of their rows", async () => {
     await behind(ACCOUNTS_SINCE - 1);
     expect(screen.getByRole("button", { name: /^Provider/ }).getAttribute("aria-disabled")).toBe("true");
