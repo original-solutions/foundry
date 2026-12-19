@@ -2,6 +2,8 @@
 
 Settings holds what you can change in Foundry, in one place. Some settings belong to the whole fleet, such as a machine's limits or the factory's model, and every machine sees the change. Others belong to the browser you have open, such as the theme, and change nothing for anyone else.
 
+No session Foundry starts credits the agent in commits or pull requests, whether you, a schedule or the factory started it. There is no setting for this.
+
 ![Settings open on Factory: the categories on the left with a line of values under each, and the factory's settings on the right](images/settings-overview.png)
 
 ## Open Settings
