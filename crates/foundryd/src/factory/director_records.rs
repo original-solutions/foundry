@@ -299,6 +299,25 @@ impl DirectorRecords {
     }
 }
 
+pub const DECIDED_SAMPLE: usize = 20;
+
+pub fn newest_decided(
+    store: &Store,
+    repo: &str,
+    of: impl Fn(&DirectorStop) -> bool,
+    sample: usize,
+) -> Result<Vec<DirectorDecision>, StoreError> {
+    Ok(store
+        .director_records(repo)?
+        .into_iter()
+        .rev()
+        .filter(|held| of(&held.record.stop))
+        .filter_map(|held| held.record.decision)
+        .filter(|decision| !matches!(decision, DirectorDecision::Director))
+        .take(sample)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

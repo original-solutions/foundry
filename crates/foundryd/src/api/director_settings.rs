@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::factory::DirectorLearning;
+use foundry_proto::factory::{DirectorDecision, DirectorLearning, DirectorStop};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
     AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_TEXT_RULE,
@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::factory::director_records::{DECIDED_SAMPLE, newest_decided};
 use crate::store::Store;
 
 struct Held {
@@ -27,6 +28,7 @@ struct Held {
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/director/settings", post(save))
+        .route("/api/director/counts", get(counts))
         .route(
             "/api/director/learnings",
             get(list_learnings).post(add_learning),
@@ -253,6 +255,67 @@ fn same_add(added: Option<Added>, project: ProjectId, text: &str) -> Result<u64,
             runs: Vec::new(),
         }),
     }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorCount {
+    decided: u32,
+    unchanged: u32,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorCounts {
+    needs_info: DirectorCount,
+    stuck_retry: DirectorCount,
+}
+
+fn counted(decisions: &[DirectorDecision]) -> DirectorCount {
+    let unchanged = decisions
+        .iter()
+        .filter(|decision| matches!(decision, DirectorDecision::Sent { .. }))
+        .count();
+    DirectorCount {
+        decided: u32::try_from(decisions.len()).unwrap_or(u32::MAX),
+        unchanged: u32::try_from(unchanged).unwrap_or(u32::MAX),
+    }
+}
+
+async fn counts(
+    State(held): State<Arc<Held>>,
+    Query(of): Query<LearningsOf>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &of.project)?;
+    let repo = settings
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .map(|p| p.repo.clone())
+        .unwrap_or_default();
+    let (needs_info, stuck_retry) = on_store(&held.store, move |store| {
+        Ok((
+            newest_decided(
+                store,
+                &repo,
+                |stop| matches!(stop, DirectorStop::NeedsInfo { .. }),
+                DECIDED_SAMPLE,
+            )?,
+            newest_decided(
+                store,
+                &repo,
+                |stop| matches!(stop, DirectorStop::StuckRetry { .. }),
+                DECIDED_SAMPLE,
+            )?,
+        ))
+    })
+    .await?;
+    Ok(Json(DirectorCounts {
+        needs_info: counted(&needs_info),
+        stuck_retry: counted(&stuck_retry),
+    })
+    .into_response())
 }
 
 async fn list_learnings(
