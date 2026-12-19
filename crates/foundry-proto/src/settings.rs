@@ -125,7 +125,11 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub director_seen: Box<BTreeMap<MachineId, u64>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "numbered_learnings"
+    )]
     #[cfg_attr(
         any(test, feature = "ts"),
         ts(optional, as = "Option<BTreeMap<ProjectId, BTreeMap<u64, Learning>>>")
@@ -396,6 +400,24 @@ impl AccountSettings {
                 effort: "high".into(),
             })
     }
+}
+
+fn numbered_learnings<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<ProjectId, BTreeMap<u64, Learning>>, D::Error> {
+    let read = BTreeMap::<ProjectId, BTreeMap<String, Learning>>::deserialize(input)?;
+    let mut numbered = BTreeMap::new();
+    for (project, learnings) in read {
+        let mut held = BTreeMap::new();
+        for (number, learning) in learnings {
+            let number = number.parse::<u64>().map_err(|_| {
+                serde::de::Error::custom(format!("{number:?} is not a learning number"))
+            })?;
+            held.insert(number, learning);
+        }
+        numbered.insert(project, held);
+    }
+    Ok(numbered)
 }
 
 fn known_providers<'de, D: Deserializer<'de>>(
