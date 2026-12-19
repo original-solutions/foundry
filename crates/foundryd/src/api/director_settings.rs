@@ -214,37 +214,56 @@ fn learning_refusal(error: CoordinatorError) -> ApiError {
     ApiError::Rejected(edit_status(&error), error.to_string())
 }
 
-fn number_of(settings: &SharedSettings, project: ProjectId, stamp: Stamp) -> Option<u64> {
-    settings
-        .learnings
-        .get(&project)?
-        .keys()
-        .copied()
-        .find(|number| {
-            settings
-                .stamps
-                .get(&StampKey::Setting(SettingKey::Learning(project, *number)))
-                == Some(&stamp)
-        })
+struct Added {
+    project: ProjectId,
+    number: u64,
+    text: String,
 }
 
-async fn wait_for_number(
+fn added_under(settings: &SharedSettings, stamp: Stamp) -> Option<Added> {
+    settings.learnings.iter().find_map(|(project, learnings)| {
+        learnings.iter().find_map(|(number, learning)| {
+            (settings
+                .stamps
+                .get(&StampKey::Setting(SettingKey::Learning(*project, *number)))
+                == Some(&stamp))
+            .then(|| Added {
+                project: *project,
+                number: *number,
+                text: learning.text.clone(),
+            })
+        })
+    })
+}
+
+async fn wait_for_added(
     store: &Arc<Mutex<Store>>,
-    project: ProjectId,
     stamp: Stamp,
     within: Duration,
-) -> Option<u64> {
+) -> Option<Added> {
     let mut changes = store.lock().ok()?.changes();
     let look = async {
         loop {
             let settings = on_store(store, |store| store.settings()).await.ok()?;
-            if let Some(number) = number_of(&settings, project, stamp) {
-                return Some(number);
+            if let Some(added) = added_under(&settings, stamp) {
+                return Some(added);
             }
             changes.changed().await.ok()?;
         }
     };
     tokio::time::timeout(within, look).await.ok().flatten()
+}
+
+fn same_add(added: Option<Added>, project: ProjectId, text: &str) -> Result<u64, ApiError> {
+    match added {
+        Some(added) if added.project == project && added.text == text.trim() => Ok(added.number),
+        _ => Err(ApiError::Refused {
+            status: axum::http::StatusCode::CONFLICT,
+            message: "this id was used for another learning; send the add under a new id".into(),
+            field: Some("id".into()),
+            runs: Vec::new(),
+        }),
+    }
 }
 
 async fn list_learnings(
@@ -273,18 +292,29 @@ async fn add_learning(
     let settings = held_settings(&held).await?;
     let project = known_project(&settings, &add.project)?;
     learning_text(&add.text)?;
+    let id = add.id.unwrap_or_else(EditId::random);
+    if let Some(stamp) = settings.numbered.get(&id) {
+        let number = same_add(added_under(&settings, *stamp), project, &add.text)?;
+        return Ok(Json(DirectorLearningAdded {
+            number: Some(number),
+        })
+        .into_response());
+    }
     let stamp = held
         .coordinator
         .edit_as(
-            add.id.unwrap_or_else(EditId::random),
+            id,
             Edit::AddLearning {
                 project,
-                text: add.text,
+                text: add.text.clone(),
             },
         )
         .await
         .map_err(learning_refusal)?;
-    let number = wait_for_number(&held.store, project, stamp, NUMBER_WAIT).await;
+    let number = match wait_for_added(&held.store, stamp, NUMBER_WAIT).await {
+        Some(added) => Some(same_add(Some(added), project, &add.text)?),
+        None => None,
+    };
     Ok(Json(DirectorLearningAdded { number }).into_response())
 }
 
@@ -965,7 +995,7 @@ mod tests {
         use foundry_proto::ids::ProjectId;
         use foundry_proto::settings::{Learning, Project, SettingKey, Stamp, StampKey};
 
-        use super::super::wait_for_number;
+        use super::super::wait_for_added;
         use super::*;
 
         impl Served {
@@ -1358,13 +1388,16 @@ mod tests {
                 seq: 500,
                 by: MachineId::random(),
             };
-            let waiting = wait_for_number(&served.store, project, stamp, Duration::from_secs(5));
+            let waiting = wait_for_added(&served.store, stamp, Duration::from_secs(5));
             let arriving = async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 stamped(&served, project, 7, stamp);
             };
             let (found, ()) = tokio::join!(waiting, arriving);
-            assert_eq!(found, Some(7));
+            assert_eq!(
+                found.map(|added| (added.project, added.number)),
+                Some((project, 7))
+            );
         }
 
         #[tokio::test]
@@ -1375,9 +1408,8 @@ mod tests {
                 seq: 500,
                 by: MachineId::random(),
             };
-            let found =
-                wait_for_number(&served.store, project, stamp, Duration::from_millis(150)).await;
-            assert_eq!(found, None);
+            let found = wait_for_added(&served.store, stamp, Duration::from_millis(150)).await;
+            assert!(found.is_none());
         }
     }
 
