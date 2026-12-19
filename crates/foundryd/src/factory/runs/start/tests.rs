@@ -23,6 +23,7 @@ fn settings(fleet_paused: bool, project_paused: bool) -> super::super::RunSettin
         },
         machines: Vec::new(),
         claim_mode: foundry_proto::factory::TurnMode::Headless,
+        director: foundry_proto::settings::DirectorSettings::default(),
     }
 }
 

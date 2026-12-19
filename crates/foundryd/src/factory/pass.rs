@@ -996,6 +996,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
         },
         machines: world.shared.machines.clone(),
         claim_mode: claim_mode(world.shared, world.project.claims_on()),
+        director: world.shared.director.clone(),
     }
 }
 

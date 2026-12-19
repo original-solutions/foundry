@@ -8,7 +8,7 @@ import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const defaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false };
+const defaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off" };
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const pause = () => screen.getByRole("switch", { name: "Pause Director" }) as HTMLInputElement;
@@ -32,7 +32,7 @@ describe("director", () => {
       await show(undefined);
       const page = screen.getByRole("region", { name: "Director" });
       expect(page.getAttribute("aria-describedby")).toBeTruthy();
-      expect(screen.getByText("Drafts the answer to a run that stopped for you. You send, edit or leave each draft.")).toBeDefined();
+      expect(screen.getByText("Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.")).toBeDefined();
 
       const answer = screen.getByRole("region", { name: "What it may answer" });
       expect(within(answer).getByText("Each kind of stop earns its own trust. Draft shows you the answer first.")).toBeDefined();
@@ -59,19 +59,61 @@ describe("director", () => {
       expect(stuck[0].getAttribute("aria-checked")).toBe("true");
     });
 
+    it("shows Disputed finding with Off and Rule directly after the stuck row, with its help", async () => {
+      await show(undefined);
+      const answer = screen.getByRole("region", { name: "What it may answer" });
+      const groups = within(answer).getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"));
+      expect(groups).toEqual(["Run needs info", "Stuck on a fault that is not the run's", "Disputed finding"]);
+      expect(within(answer).getByText("Disputed finding")).toBeDefined();
+      const help = within(answer).getByText("When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.");
+      expect(row(kind("Disputed finding")).contains(help)).toBe(true);
+      const disputed = within(kind("Disputed finding")).getAllByRole("radio");
+      expect(disputed.map((o) => o.textContent)).toEqual(["Off", "Rule"]);
+      expect(disputed.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    });
+
+    it("reads a saved Rule", async () => {
+      await show({ ...defaults, disputed_finding: "rule" });
+      expect(within(kind("Disputed finding")).getByRole("radio", { name: "Rule" }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("reads settings that never named the mode as Off", async () => {
+      await show({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false });
+      expect(within(kind("Disputed finding")).getByRole("radio", { name: "Off" }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("saves Rule for a disputed finding through the save bar", async () => {
+      const calls = await show(undefined, json(200, { settings: { ...defaults, disputed_finding: "rule" } }));
+      fireEvent.click(within(kind("Disputed finding")).getByRole("radio", { name: "Rule" }));
+      expect(bar()?.textContent).toContain("Disputed finding Off → Rule");
+      expect(posted(calls)).toHaveLength(0);
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "rule", loaded: defaults });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(within(kind("Disputed finding")).getByRole("radio", { name: "Rule" }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("keeps a saved Rule when Pause is pressed", async () => {
+      const calls = await show({ ...defaults, disputed_finding: "rule" }, json(200, { settings: { ...defaults, disputed_finding: "rule", paused: true } }));
+      fireEvent.click(pause());
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true, disputed_finding: "rule", loaded: { ...defaults, disputed_finding: "rule" } });
+    });
+
     it("saves Draft for a run that needs info", async () => {
       const calls = await show(undefined, json(200, { settings: { ...defaults, needs_info: "draft" } }));
       fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, loaded: defaults });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", loaded: defaults });
     });
 
     it("reads a fleet that never saved as off, off, 1 and not paused", async () => {
       await show(undefined);
       expect(answers().value).toBe("1");
       expect(pause().checked).toBe(false);
-      expect(screen.getByText("Drafts stay. Nothing is sent.")).toBeDefined();
+      expect(screen.getByText("Drafts stay. Nothing is sent, and no ruling is asked.")).toBeDefined();
     });
 
     it("reads the fleet's saved values", async () => {
@@ -87,7 +129,7 @@ describe("director", () => {
       fireEvent.click(pause());
       expect(pause().checked).toBe(true);
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, loaded: { ...defaults, answers_per_issue: 2 } } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", loaded: { ...defaults, answers_per_issue: 2 } } });
       expect(bar()).toBeNull();
       await waitFor(() => expect(pause().checked).toBe(true));
     });
@@ -98,7 +140,7 @@ describe("director", () => {
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
       fireEvent.click(pause());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, loaded: { ...defaults, paused: true } });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(pause().checked).toBe(false));
       expect(answers().value).toBe("2");
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
@@ -134,7 +176,7 @@ describe("director", () => {
 
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false, loaded: defaults } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false, disputed_finding: "off", loaded: defaults } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(answers().value).toBe("3");
     });
@@ -191,7 +233,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, paused: true } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, loaded: { ...defaults, paused: true } });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(true);
       expect(answers().value).toBe("2");
@@ -210,7 +252,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, loaded: { ...defaults, answers_per_issue: 3 } });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, disputed_finding: "off", loaded: { ...defaults, answers_per_issue: 3 } });
       await waitFor(() => expect(pause().checked).toBe(true));
       expect(answers().value).toBe("3");
     });
@@ -223,7 +265,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await first.answer(json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, loaded: defaults });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, disputed_finding: "off", loaded: defaults });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(false);
     });
@@ -236,7 +278,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       const said = await screen.findAllByText("answers_per_issue takes a whole number from 1 to 5, not 2.5");
       expect(said.some((el) => row(answers()).contains(el))).toBe(true);
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false, loaded: defaults });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false, disputed_finding: "off", loaded: defaults });
       expect(bar()).not.toBeNull();
     });
 

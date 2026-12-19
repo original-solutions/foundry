@@ -22,7 +22,9 @@ export type Capabilities = { machine_settings: boolean, hosts: boolean, start_ch
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
-export type DirectorSettings = { needs_info: NeedsInfoMode, stuck_retry: StuckRetryMode, answers_per_issue: AnswersPerIssue, paused: boolean, };
+export type DirectorSettings = { needs_info: NeedsInfoMode, stuck_retry: StuckRetryMode, answers_per_issue: AnswersPerIssue, paused: boolean, disputed_finding?: DisputedFindingMode, };
+
+export type DisputedFindingMode = "rule" | "off";
 
 export type EditId = string;
 

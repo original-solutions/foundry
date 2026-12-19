@@ -3318,12 +3318,14 @@ mod tests {
                         StuckRetryMode::Off,
                         AnswersPerIssue::default(),
                         true,
+                        foundry_proto::settings::DisputedFindingMode::Off,
                     )),
                     SettingValue::Director(DirectorSettings::new(
                         NeedsInfoMode::Draft,
                         StuckRetryMode::Send,
                         AnswersPerIssue::new(3).unwrap(),
                         false,
+                        foundry_proto::settings::DisputedFindingMode::Off,
                     )),
                 ),
             );
