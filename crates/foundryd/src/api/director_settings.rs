@@ -1116,6 +1116,45 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_add_under_an_id_already_used_for_another_text_or_project_is_refused_naming_id()
+        {
+            let served = Served::new().await;
+            let project = served.project();
+            let other = served.project();
+            let id = uuid::Uuid::new_v4().to_string();
+            let body = |project: ProjectId, text: &str| serde_json::json!({ "project": project.to_string(), "text": text, "id": id });
+            let (status, first) = served
+                .call(
+                    "POST",
+                    "/api/director/learnings",
+                    Some(&body(project, "Read the whole thread.")),
+                )
+                .await;
+            assert_eq!(status, 200, "{first}");
+            for (project, text) in [
+                (project, "Name the file."),
+                (other, "Read the whole thread."),
+            ] {
+                let started = std::time::Instant::now();
+                let (status, answer) = served
+                    .call(
+                        "POST",
+                        "/api/director/learnings",
+                        Some(&body(project, text)),
+                    )
+                    .await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(answer["field"], "id", "{answer}");
+                assert!(started.elapsed() < Duration::from_secs(2), "{answer}");
+            }
+            assert_eq!(
+                served.texts(project),
+                vec![(1, "Read the whole thread.".to_owned())]
+            );
+            assert_eq!(served.texts(other), Vec::new());
+        }
+
+        #[tokio::test]
         async fn an_add_with_an_id_that_is_not_a_uuid_is_refused() {
             let served = Served::new().await;
             let project = served.project();
