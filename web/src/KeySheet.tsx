@@ -13,7 +13,7 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [[mod, "J"], "Go to the next terminal that needs you"],
       [[mod, "F"], "Find in the open terminal"],
       [[mod, "\\"], "Open a terminal beside this one, or close the split"],
-      [[mod, ","], "Settings"],
+      [[mod, ","], "Settings, while the keyboard is not in a field or a terminal"],
       [["Esc"], "Close what is on top: a dialog, sheet or card"],
       [["?"], "This list, while the keyboard is not in a field or a terminal"],
     ],

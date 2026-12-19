@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = FORGET_SINCE;
+pub const PROTOCOL: u16 = SCHEDULE_CHANGES_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -77,6 +77,8 @@ pub const DIRECTOR_SETTINGS_SINCE: u16 = 30;
 pub const DIRECTOR_SINCE: u16 = 31;
 
 pub const FORGET_SINCE: u16 = 32;
+
+pub const SCHEDULE_CHANGES_SINCE: u16 = 33;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -729,7 +731,17 @@ mod tests {
         fn forgetting_a_settled_session_needs_the_protocol_after_director_and_this_build_speaks_it()
         {
             assert_eq!(FORGET_SINCE, DIRECTOR_SINCE + 1);
-            assert_eq!(PROTOCOL, FORGET_SINCE);
+            const { assert!(PROTOCOL >= FORGET_SINCE) };
+        }
+    }
+
+    mod schedule_changes {
+        use super::super::*;
+
+        #[test]
+        fn changing_a_schedule_needs_the_protocol_after_forget_and_this_build_speaks_it() {
+            assert_eq!(SCHEDULE_CHANGES_SINCE, FORGET_SINCE + 1);
+            assert_eq!(PROTOCOL, SCHEDULE_CHANGES_SINCE);
         }
     }
 

@@ -66,6 +66,7 @@ pub struct Move {
     pub draft: Option<DirectorDraft>,
     pub comment: Option<String>,
     pub decision: Option<DirectorDecision>,
+    pub digests: Option<(String, String)>,
 }
 
 impl Move {
@@ -76,6 +77,7 @@ impl Move {
             draft: None,
             comment: None,
             decision: None,
+            digests: None,
         }
     }
 }
@@ -96,6 +98,10 @@ impl DirectorRecords {
             generation,
             hide,
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn read(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
@@ -192,6 +198,10 @@ impl DirectorRecords {
         }
         if let Some(comment) = to.comment {
             record.comment = Some(self.hidden(&comment));
+        }
+        if let Some((title, body)) = to.digests {
+            record.title_digest = title;
+            record.body_digest = body;
         }
         record.reason = to.reason.map(|reason| self.hidden(&reason));
         record.state = to.to;

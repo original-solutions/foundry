@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
@@ -7,18 +7,30 @@ use foundry_proto::factory::{
     DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
     HostKind, RunId,
 };
-use foundry_proto::ids::ProjectId;
+use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 
 use super::RunProject;
+use super::gating::UNSEEN_PASSES;
 use super::progress::Seen;
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
+use crate::factory::gate;
+use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
 use crate::factory::ledger::Ledger;
+use crate::factory::placing;
+use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
-use crate::factory::worker::{Guard, LeaseLost, Target};
-use crate::store::Store;
+use crate::factory::text::sha256;
+use crate::factory::worker::{
+    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRead,
+    DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
+    LeaseLost, Target, Worker, WorkerError,
+};
 use crate::store::factory::StoredDirector;
+use crate::store::{Store, StoreError};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
 pub const REVIEW_KIND: &str = "review";
@@ -32,6 +44,14 @@ pub const ON_VIMS: &str = "The run was built on a Vims host.";
 pub const PAUSED: &str = "The Director is paused.";
 pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
 pub const NEWER: &str = "A newer run of the issue started before a draft was made.";
+pub const NO_SLOT: &str = "Waits for a free gate slot.";
+pub const BUSY: &str = "No machine is free to run the director session: ";
+pub const NO_MACHINE: &str = "No machine can run the director session.";
+pub const NO_ANSWER: &str = "The director session ended with no answer.";
+pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
+pub const TIMED_OUT_CODE: &str = "timed-out";
+pub const WROTE: &str = "The director session wrote in its workspace.";
+pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
 
 pub struct Stopped<'a> {
     pub seen: &'a Seen,
@@ -170,28 +190,15 @@ pub struct Director<'a> {
 }
 
 impl Director<'_> {
-    pub fn waiting(&self) -> Vec<DirectorRecord> {
-        let read = self
-            .ledger
-            .director_records()
-            .of_project(&self.project.repo);
-        match read {
-            Ok(records) => records
-                .into_iter()
-                .map(|held| held.record)
-                .filter(waiting_on_the_label)
-                .collect(),
-            Err(error) => {
-                tracing::warn!(
-                    project = %self.project.id,
-                    "factory: the director records could not be read, so no waiting one is checked against its label: {error}"
-                );
-                Vec::new()
-            }
-        }
+    pub fn waiting(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
+        records
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(waiting_on_the_label)
+            .collect()
     }
 
-    pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+    pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<bool, LeaseLost> {
         let issue = run.issue();
         let read = self
             .ledger
@@ -205,12 +212,12 @@ impl Director<'_> {
                     run = %run,
                     "factory: the issue's director records could not be read, so the stop is not directed this pass: {error}"
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         let own = records.iter().find(|held| held.record.run == *run);
         if own.is_some_and(|held| held.record.state != DirectorState::Waiting) {
-            return Ok(());
+            return Ok(false);
         }
         let stopped = Stopped {
             seen,
@@ -225,12 +232,18 @@ impl Director<'_> {
                 waiting_reason(self.settings.paused, self.refusal.clone(), || self.never()),
             ),
         };
+        let ready = state == DirectorState::Waiting && reason.is_none();
+        if ready
+            && own.is_some_and(|held| held.record.reason.as_deref().is_some_and(waits_for_room))
+        {
+            return Ok(true);
+        }
         let text = if own.is_some() {
             None
         } else {
             match self.text(run) {
                 Some(text) => Some(text),
-                None => return Ok(()),
+                None => return Ok(false),
             }
         };
         let first = First {
@@ -250,7 +263,7 @@ impl Director<'_> {
                 "factory: the stop's director record was not written: {error}"
             );
         }
-        Ok(())
+        Ok(ready)
     }
 
     pub fn sweep(
@@ -306,9 +319,9 @@ impl Director<'_> {
 
     fn never(&self) -> Option<String> {
         self.never
-            .get_or_init(|| match self.tracker.director_poster() {
+            .get_or_init(|| match self.tracker.director_could_post() {
                 Err(NoPoster::Never(reason)) => Some(reason),
-                Ok(_) | Err(NoPoster::Later(_)) => None,
+                Ok(()) | Err(NoPoster::Later(_)) => None,
             })
             .clone()
     }
@@ -353,6 +366,771 @@ pub fn shown(
             );
             None
         }
+    }
+}
+
+pub fn waits_for_room(reason: &str) -> bool {
+    reason == NO_SLOT || reason.starts_with(BUSY)
+}
+
+fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
+    match read {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(
+                repo = %repo,
+                "factory: the director records could not be read, so no drafting session is counted: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+pub fn records_read(director: &DirectorRecords, repo: &str) -> Vec<StoredDirector> {
+    or_none(director.of_project(repo), repo)
+}
+
+pub fn count_drafting(records: &[StoredDirector]) -> u32 {
+    u32::try_from(
+        records
+            .iter()
+            .filter(|held| matches!(held.record.state, DirectorState::Drafting { .. }))
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+pub trait Room {
+    fn take(&self, run: &RunId) -> bool;
+
+    fn give(&self);
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused>;
+}
+
+enum Launched {
+    Started(WorkspaceId, (String, String)),
+    Later,
+    Failed,
+}
+
+pub struct Drafter<'a> {
+    pub project: &'a RunProject,
+    pub guard: &'a dyn Guard,
+    pub me: MachineId,
+    pub tracker: &'a dyn Commenting,
+    pub worker: &'a dyn Worker,
+    pub view: &'a dyn FleetView,
+    pub shared: &'a SharedSettings,
+    pub effort: String,
+    pub instructors: &'a [String],
+    pub room: &'a dyn Room,
+    pub unseen: &'a Mutex<BTreeMap<RunId, u32>>,
+    pub resent: &'a Mutex<BTreeSet<RunId>>,
+    pub director: DirectorRecords,
+    pub drafts: &'a RefCell<Vec<StoredDirector>>,
+}
+
+impl Drafter<'_> {
+    pub fn drafting(&self) -> Vec<DirectorRecord> {
+        self.drafts
+            .borrow()
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(|record| {
+                matches!(record.state, DirectorState::Drafting { .. })
+                    && matches!(record.stop, DirectorStop::NeedsInfo { .. })
+            })
+            .collect()
+    }
+
+    pub fn draft(&self, run: &RunId, seen: &Seen, ready: bool) -> Result<(), LeaseLost> {
+        let read = self.director.read(run);
+        let record = match read {
+            Ok(Some(held)) if matches!(held.record.stop, DirectorStop::NeedsInfo { .. }) => {
+                held.record
+            }
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record could not be read, so it is not drafted this pass: {error}"
+                );
+                return Ok(());
+            }
+        };
+        match record.state.clone() {
+            DirectorState::Waiting if ready => self.start(run, seen),
+            DirectorState::Drafting { machine, workspace } => {
+                self.follow(run, seen, &record, machine, workspace)
+            }
+            _ => {
+                self.finished(run);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn unvisited(&self, visited: &BTreeSet<RunId>) -> Result<Vec<RunId>, LeaseLost> {
+        let mut ended = Vec::new();
+        for record in self.drafting() {
+            if !visited.contains(&record.run) {
+                self.guard.check()?;
+                if self.unread_ended(&record.run, &record.state)? {
+                    ended.push(record.run);
+                }
+            }
+        }
+        Ok(ended)
+    }
+
+    pub fn sweep(
+        &self,
+        drafting: &[DirectorRecord],
+        labelled: &BTreeSet<u64>,
+        newest: &BTreeMap<u64, &RunId>,
+    ) -> Result<(), LeaseLost> {
+        for record in drafting {
+            let issue = record.run.issue();
+            let reason = if !labelled.contains(&issue) {
+                LEFT_DRAFTING
+            } else if newest
+                .get(&issue)
+                .is_some_and(|run| run.attempt() > record.run.attempt())
+            {
+                NEWER
+            } else {
+                continue;
+            };
+            self.write(
+                &record.run,
+                &record.state,
+                DirectorState::Dead,
+                Some(reason.into()),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn cleanup(&self) -> Result<(), LeaseLost> {
+        let records = self.drafts.borrow().clone();
+        for held in &records {
+            let keep = match &held.record.state {
+                DirectorState::Drafting { workspace, .. } => Some(*workspace),
+                _ => None,
+            };
+            self.retire(&held.record.run, keep)?;
+        }
+        Ok(())
+    }
+
+    fn upsert(&self, owner: MachineId, version: u64, record: DirectorRecord) {
+        let mut drafts = self.drafts.borrow_mut();
+        let stored = StoredDirector {
+            owner,
+            version,
+            record,
+        };
+        match drafts
+            .iter_mut()
+            .find(|held| held.record.run == stored.record.run)
+        {
+            Some(held) => *held = stored,
+            None => drafts.push(stored),
+        }
+    }
+
+    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<(), LeaseLost> {
+        let name = gate::director_name(run);
+        let ids: Vec<WorkspaceId> = self
+            .view
+            .workspaces_named(self.project.id, &name)
+            .into_iter()
+            .map(|record| record.body.id)
+            .filter(|id| Some(*id) != keep)
+            .collect();
+        for id in ids {
+            self.guard.check()?;
+            if let Err(error) = self.worker.end_sessions(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director session was not ended: {error}"
+                );
+            }
+            if let Err(error) = self.worker.archive(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director workspace was not archived: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn finished(&self, run: &RunId) {
+        self.forget(run);
+        self.resent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+    }
+
+    fn forget(&self, run: &RunId) {
+        self.unseen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+    }
+
+    fn write(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+    ) -> Result<bool, LeaseLost> {
+        self.write_text(run, from, to, reason, draft, None)
+    }
+
+    fn write_text(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+        digests: Option<(String, String)>,
+    ) -> Result<bool, LeaseLost> {
+        self.guard.check()?;
+        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let held = match self.director.read(run) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record was not read: {error}"
+                );
+                return Ok(false);
+            }
+        };
+        let unchanged = held.owner == self.me
+            && held.record.generation == self.director.generation()
+            && held.record.state == to
+            && held.record.reason == reason
+            && draft.is_none()
+            && digests.as_ref().is_none_or(|(title, body)| {
+                *title == held.record.title_digest && *body == held.record.body_digest
+            });
+        if held.record.state != *from || unchanged {
+            return Ok(false);
+        }
+        let moved = self.director.move_to(
+            run,
+            from.named(),
+            Move {
+                reason,
+                draft,
+                digests,
+                ..Move::to(to)
+            },
+        );
+        match moved {
+            Ok(record) => {
+                self.upsert(self.me, held.version, record);
+                Ok(true)
+            }
+            Err(
+                DirectorRecordError::Superseded { .. }
+                | DirectorRecordError::NotIn { .. }
+                | DirectorRecordError::Missing { .. },
+            ) => Ok(false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record was not written: {error}"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    fn start(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+        self.guard.check()?;
+        let waiting = DirectorState::Waiting;
+        if !self.room.take(run) {
+            self.write(run, &waiting, waiting.clone(), Some(NO_SLOT.into()), None)?;
+            return Ok(());
+        }
+        let name = gate::director_name(run);
+        let machine = match self.room.place(
+            self.view,
+            self.shared,
+            &self.project.fleet_login,
+            run,
+            &name,
+        ) {
+            Ok(machine) => machine,
+            Err(refused) => {
+                self.room.give();
+                if refused.busy {
+                    let reason = format!("{BUSY}{}", refused.reasons.join("; "));
+                    self.write(run, &waiting, waiting.clone(), Some(reason), None)?;
+                } else {
+                    self.write(
+                        run,
+                        &waiting,
+                        DirectorState::LeftForPerson,
+                        Some(NO_MACHINE.into()),
+                        None,
+                    )?;
+                }
+                return Ok(());
+            }
+        };
+        match self.launch(run, seen, machine, &name)? {
+            Launched::Started(workspace, digests) => {
+                let drafting = DirectorState::Drafting { machine, workspace };
+                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
+                    self.room.give();
+                }
+            }
+            Launched::Later => self.room.give(),
+            Launched::Failed => {
+                self.room.give();
+                self.write(
+                    run,
+                    &waiting,
+                    DirectorState::LeftForPerson,
+                    Some(NO_MACHINE.into()),
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn launch(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        machine: MachineId,
+        name: &str,
+    ) -> Result<Launched, LeaseLost> {
+        let Some(commit) = self.commit(run, seen) else {
+            return Ok(Launched::Later);
+        };
+        let Some(request) = self.request(run, seen) else {
+            return Ok(Launched::Later);
+        };
+        let target = Target::Machine(machine);
+        self.retire(run, None)?;
+        self.guard.check()?;
+        let created = self.worker.create(
+            target,
+            CreateWorkspace {
+                project: self.project.id,
+                name: name.to_owned(),
+                checkout: Checkout::Commit {
+                    sha: commit.clone(),
+                },
+                setup: Setup::None,
+                tag: FactoryTag {
+                    project: self.project.id,
+                    run: run.to_string(),
+                },
+                turn_mode: Default::default(),
+                login: self
+                    .view
+                    .protocol(target)
+                    .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
+                    .then(|| self.project.fleet_login.clone()),
+            },
+        );
+        let workspace = match created {
+            Ok(workspace) => workspace,
+            Err(WorkerError::Unreachable(_)) => return Ok(Launched::Later),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director workspace was not created: {error}"
+                );
+                return Ok(Launched::Failed);
+            }
+        };
+        self.guard.check()?;
+        let digests = (sha256(&request.title), sha256(&request.issue_body));
+        match self.send(workspace, run, commit, request) {
+            Ok(()) => Ok(Launched::Started(workspace, digests)),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director session was not started: {error}"
+                );
+                Ok(Launched::Failed)
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        head: String,
+        request: DirectorRequest,
+    ) -> Result<(), WorkerError> {
+        let sent = self.worker.start_director(
+            workspace,
+            DirectorStart {
+                run: session_run(run),
+                project: self.project.id,
+                effort: self.effort.clone(),
+                head,
+                request,
+            },
+        );
+        match sent {
+            Err(WorkerError::Unreachable(_)) => Ok(()),
+            other => other,
+        }
+    }
+
+    fn commit(&self, run: &RunId, seen: &Seen) -> Option<String> {
+        let repo = &self.project.repo;
+        if let Some(branch) = seen
+            .last_branch
+            .as_deref()
+            .filter(|branch| !branch.is_empty())
+        {
+            match self.tracker.branch_tip(repo, branch) {
+                Ok(tip) => return Some(tip),
+                Err(crate::factory::github::TrackerError::NotFound { .. }) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        project = %self.project.id,
+                        run = %run,
+                        "factory: the tip of the stop's branch could not be read, so the stop is not drafted this pass: {error}"
+                    );
+                    return None;
+                }
+            }
+        }
+        let read = self
+            .tracker
+            .default_branch(repo)
+            .and_then(|branch| self.tracker.branch_tip(repo, &branch));
+        match read {
+            Ok(commit) => Some(commit),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the commit the director reads could not be found, so the stop is not drafted this pass: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    fn request(&self, run: &RunId, seen: &Seen) -> Option<DirectorRequest> {
+        let repo = &self.project.repo;
+        let issue = run.issue();
+        let read = (|| {
+            let detail = self.tracker.issue(repo, issue)?;
+            let comments = self.tracker.issue_comments(repo, issue)?;
+            let pull_request = match seen.last_pr.as_ref() {
+                Some(pr) => match self.tracker.pull_request(repo, pr.pr)? {
+                    Some(found) if found.open => {
+                        let (title, body) = self.tracker.pull_request_text(repo, pr.pr)?;
+                        let files = self.tracker.pull_request_files(repo, pr.pr)?;
+                        let mut paths: Vec<String> = Vec::new();
+                        for file in files.files {
+                            for path in std::iter::once(file.filename).chain(file.previous_filename)
+                            {
+                                if !paths.contains(&path) {
+                                    paths.push(path);
+                                }
+                            }
+                        }
+                        Some(DirectorPullRequest { title, body, paths })
+                    }
+                    _ => None,
+                },
+                None => None,
+            };
+            Ok::<_, crate::factory::github::TrackerError>((detail, comments, pull_request))
+        })();
+        let (detail, comments, pull_request) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: what the director reads of the issue could not be read, so the stop is not drafted this pass: {error}"
+                );
+                return None;
+            }
+        };
+        let mut instructor_comments = Vec::new();
+        let mut other_comments = Vec::new();
+        for comment in comments {
+            if is_factory_comment(&comment.body) {
+                continue;
+            }
+            let author = comment.author.unwrap_or_default();
+            let instructor = self
+                .instructors
+                .iter()
+                .any(|login| login.eq_ignore_ascii_case(&author));
+            let made = DirectorComment {
+                author,
+                body: comment.body,
+            };
+            if instructor {
+                instructor_comments.push(made);
+            } else {
+                other_comments.push(made);
+            }
+        }
+        Some(DirectorRequest {
+            issue,
+            title: detail.title,
+            issue_body: detail.body,
+            instructor_comments,
+            other_comments,
+            pull_request,
+            question: seen.questions.clone().unwrap_or_default(),
+            learnings: Vec::new(),
+        })
+    }
+
+    fn gone(&self, machine: MachineId) -> bool {
+        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+    }
+
+    fn follow(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        record: &DirectorRecord,
+        machine: MachineId,
+        workspace: WorkspaceId,
+    ) -> Result<(), LeaseLost> {
+        let from = &record.state;
+        let name = gate::director_name(run);
+        let found = self
+            .view
+            .workspaces_named(self.project.id, &name)
+            .into_iter()
+            .find(|found| found.body.id == workspace)
+            .map(|found| found.body.base.clone());
+        let Some(commit) = found else {
+            return self.unanswered(run, from, machine, true);
+        };
+        self.guard.check()?;
+        let read = match self
+            .worker
+            .director_state(workspace, &session_run(run), &commit)
+        {
+            Ok(read) => read,
+            Err(WorkerError::Unreachable(_)) => return self.unanswered(run, from, machine, false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director session's state could not be read: {error}"
+                );
+                return self.unread(run, from);
+            }
+        };
+        if matches!(
+            read.state,
+            Reading::Unknown
+                | Reading::Done {
+                    result: DirectorResult::Unknown
+                }
+        ) {
+            return self.unread(run, from);
+        }
+        self.forget(run);
+        if matches!(read.state, Reading::Running | Reading::Done { .. }) && wrote(&read, &commit) {
+            self.write(
+                run,
+                from,
+                DirectorState::LeftForPerson,
+                Some(WROTE.into()),
+                None,
+            )?;
+            return Ok(());
+        }
+        match read.state {
+            Reading::Running | Reading::Unknown => Ok(()),
+            Reading::Lost => {
+                let resent = self
+                    .resent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(run);
+                if resent {
+                    self.write(
+                        run,
+                        from,
+                        DirectorState::LeftForPerson,
+                        Some(NO_ANSWER.into()),
+                        None,
+                    )?;
+                    return Ok(());
+                }
+                let Some(request) = self.request(run, seen) else {
+                    return Ok(());
+                };
+                self.guard.check()?;
+                let digests = (sha256(&request.title), sha256(&request.issue_body));
+                if let Err(error) = self.send(workspace, run, commit, request) {
+                    tracing::warn!(
+                        project = %self.project.id,
+                        run = %run,
+                        "factory: the director session was not started again: {error}"
+                    );
+                    self.write(
+                        run,
+                        from,
+                        DirectorState::LeftForPerson,
+                        Some(NO_ANSWER.into()),
+                        None,
+                    )?;
+                } else {
+                    self.resent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(run.clone());
+                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
+                }
+                Ok(())
+            }
+            Reading::Done { result } => {
+                let (to, reason, draft) = match result {
+                    DirectorResult::Answer { text, citations } => (
+                        DirectorState::Drafted,
+                        None,
+                        Some(DirectorDraft::Answer {
+                            text: self.tracker.hide(&text),
+                            citations: citations.iter().filter_map(cited).collect(),
+                            learnings: Vec::new(),
+                        }),
+                    ),
+                    DirectorResult::Person { reason } => (
+                        DirectorState::LeftForPerson,
+                        Some(
+                            Some(reason)
+                                .filter(|reason| !reason.is_empty())
+                                .unwrap_or_else(|| NO_ANSWER.into()),
+                        ),
+                        None,
+                    ),
+                    DirectorResult::Failed { code } => (
+                        DirectorState::LeftForPerson,
+                        Some(
+                            if code == TIMED_OUT_CODE {
+                                TIMED_OUT
+                            } else {
+                                NO_ANSWER
+                            }
+                            .into(),
+                        ),
+                        None,
+                    ),
+                    DirectorResult::Unknown => return Ok(()),
+                };
+                self.write(run, from, to, reason, draft)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn unanswered(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        machine: MachineId,
+        missing: bool,
+    ) -> Result<(), LeaseLost> {
+        if self.gone(machine) {
+            let minutes = gate::MACHINE_GONE_AFTER.as_secs() / 60;
+            let reason = format!(
+                "The director's machine {} was unreachable for {minutes} minutes.",
+                self.shared.machine_name(machine)
+            );
+            self.write(run, from, DirectorState::LeftForPerson, Some(reason), None)?;
+            return Ok(());
+        }
+        if missing {
+            return self.unread(run, from);
+        }
+        Ok(())
+    }
+
+    fn unread(&self, run: &RunId, from: &DirectorState) -> Result<(), LeaseLost> {
+        self.unread_ended(run, from).map(|_| ())
+    }
+
+    fn unread_ended(&self, run: &RunId, from: &DirectorState) -> Result<bool, LeaseLost> {
+        let passes = {
+            let mut unseen = self.unseen.lock().unwrap_or_else(PoisonError::into_inner);
+            let passes = unseen.entry(run.clone()).or_insert(0);
+            *passes += 1;
+            *passes
+        };
+        if passes >= UNSEEN_PASSES {
+            self.forget(run);
+            let reason = format!(
+                "The director session's state could not be read for {UNSEEN_PASSES} passes."
+            );
+            return self.write(run, from, DirectorState::LeftForPerson, Some(reason), None);
+        }
+        Ok(false)
+    }
+}
+
+fn session_run(run: &RunId) -> String {
+    format!("{}-{}-d1", run.issue(), run.attempt())
+}
+
+fn wrote(read: &DirectorRead, head: &str) -> bool {
+    let committed = !read.head.is_empty() && !read.head.eq_ignore_ascii_case(head);
+    let status: Vec<receipt::StatusPath> = read
+        .status
+        .iter()
+        .map(|path| receipt::StatusPath {
+            path: path.clone(),
+            gitignored: false,
+        })
+        .collect();
+    receipt::gate_session_wrote(committed, &status)
+}
+
+fn cited(citation: &Cited) -> Option<DirectorCitation> {
+    match citation {
+        Cited::Learning(number) => Some(DirectorCitation::Learning { number: *number }),
+        Cited::Read(path) => Some(DirectorCitation::Read { path: path.clone() }),
+        Cited::Issue => Some(DirectorCitation::Issue),
+        Cited::Unknown(_) => None,
     }
 }
 
@@ -444,7 +1222,7 @@ mod tests {
     use foundry_proto::settings::{DirectorSettings, NeedsInfoMode};
 
     use super::{Director, First, LEFT_LABEL, NEWER, Rounds, bury, settle};
-    use crate::factory::director_records::{DirectorRecordError, DirectorRecords};
+    use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
     use crate::factory::github::fake::FakeGitHub;
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::testing::{hiding, open_store, shown};
@@ -528,6 +1306,44 @@ mod tests {
         );
         assert!(!bury(&older, &run, "gone").unwrap());
         let held = held(&store, &run);
+        assert_eq!(held.record.generation, 4);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+    }
+
+    #[test]
+    fn an_older_writer_cannot_advance_a_newer_record() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        assert!(
+            settle(
+                &records(&store, me, 4),
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
+        );
+        let older = records(&store, me, 3);
+        assert!(matches!(
+            older.move_to(
+                &run,
+                DirectorState::Waiting.named(),
+                Move {
+                    reason: Some("held".into()),
+                    ..Move::to(DirectorState::LeftForPerson)
+                }
+            ),
+            Err(DirectorRecordError::Superseded { .. })
+        ));
+        let held = store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .unwrap();
         assert_eq!(held.record.generation, 4);
         assert_eq!(held.record.state, DirectorState::Waiting);
         assert_eq!(held.record.reason, None);

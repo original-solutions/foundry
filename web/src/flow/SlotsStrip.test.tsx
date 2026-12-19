@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactoryStatus, FactoryWaiting, SharedSettings } from "../api";
+import type { MachineView } from "../fleet";
 import type { PoolLine, PoolMode, ProjectFactory, ProjectHost } from "../generated/wire";
 import { factoryStatus, liveRun, settings as sharedSettings } from "../test-fixtures";
 import { SlotsStrip } from "./SlotsStrip";
@@ -143,5 +144,26 @@ describe("slots strip on a phone", () => {
     const full = show(3, 3);
     expect(within(full).getByText("3/3").className).toContain("text-(--flow-warn)");
     expect(meter(full)?.children).toHaveLength(3);
+  });
+});
+
+describe("slots strip machine names that share a first part", () => {
+  const machine = (name: string): MachineView => ({ id: `id-${name}`, name, listed: true, status: "online", sample: null, workspaces: [] });
+  const groups = (names: string[]) => {
+    render(<SlotsStrip factory={{}} machines={names.map(machine)} held={{}} settings={sharedSettings()} max={4} paused={false} pool="ignore" />);
+    const list = within(screen.getByRole("region", { name: "Slots" })).getByRole("list", { name: "Machines" });
+    return names.map((name) => within(list).getByRole("button", { name: `Filter by ${name}` }).querySelector("span")?.textContent);
+  };
+
+  it("reads each machine's full name when another machine has the same short name", () => {
+    expect(groups(["rack-1", "rack-2", "studio"])).toEqual(["rack-1", "rack-2", "studio"]);
+  });
+
+  it("keeps the short name of a machine no other machine shares, and the full name in the filter button's name", () => {
+    expect(groups(["foundry-w1", "foundry-w2", "trilogy-mac"])).toEqual(["w1", "w2", "trilogy"]);
+  });
+
+  it("shortens only the machines that collide", () => {
+    expect(groups(["rack-1", "rack-2", "trilogy-mac"])).toEqual(["rack-1", "rack-2", "trilogy"]);
   });
 });

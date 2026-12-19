@@ -194,6 +194,7 @@
 
 mod book;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -219,7 +220,7 @@ use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
-use super::runs::directing::{self, Director, Rounds};
+use super::runs::directing::{self, Director, Drafter, Room, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
@@ -238,6 +239,7 @@ use super::stuck_rounds;
 use super::worker::{FleetView, Guard, HostPlace, HostState, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
+use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
 use book::{Booking, Held, Placing, Queueing, Step, Ticket, Waited};
@@ -331,6 +333,47 @@ fn holds_run_slot(info: &RunInfo, place: Option<&HostPlace>) -> bool {
     holds_slot(info) && !refused_on_host(place)
 }
 
+struct DraftRoom<'a> {
+    book: &'a Book,
+    ticket: Ticket,
+    pass: u64,
+    max_gates: u32,
+}
+
+impl Room for DraftRoom<'_> {
+    fn take(&self, run: &RunId) -> bool {
+        self.book.take_gate(self.ticket, self.max_gates, Some(run))
+    }
+
+    fn give(&self) {
+        self.book.give_gate(self.ticket);
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        let room = Queueing {
+            book: self.book,
+            ticket: self.ticket,
+            pass: self.pass,
+        };
+        placing::GateRoom::place(
+            &room,
+            view,
+            shared,
+            login,
+            placing::Need::Director,
+            run,
+            name,
+        )
+    }
+}
+
 /// What one project's passes keep from one to the next.
 #[derive(Debug, Default)]
 pub struct Memo {
@@ -354,6 +397,8 @@ pub struct Memo {
     /// The run whose reconcile ended the last sweep part way: the next sweep goes on from the
     /// run after it, so a run that always fails does not keep the runs after it unswept.
     sweep_after: Option<RunId>,
+    unseen: Mutex<BTreeMap<RunId, u32>>,
+    resent: Mutex<BTreeSet<RunId>>,
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
@@ -580,6 +625,10 @@ fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
+                directing::count_drafting(&directing::records_read(
+                    &world.ledger.director_records(),
+                    &world.project.repo,
+                )),
             ),
         ),
         Err(error) => tracing::warn!(
@@ -677,6 +726,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         notes: BTreeMap::new(),
         ticket,
         claimed_on: None,
+        drafts: RefCell::new(directing::records_read(
+            &ledger.director_records(),
+            &world.project.repo,
+        )),
     };
     match one.go() {
         Ok(()) => {
@@ -712,6 +765,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         world.project.id,
                         Some(world.view),
                         Some(world.worker),
+                        directing::count_drafting(&one.drafts.borrow()),
                     ),
                 );
             }
@@ -732,6 +786,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         world.project.id,
                         Some(world.view),
                         Some(world.worker),
+                        directing::count_drafting(&one.drafts.borrow()),
                     ),
                 );
             }
@@ -989,6 +1044,7 @@ struct Pass<'a, 'w> {
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
     claimed_on: Option<HostKind>,
+    drafts: RefCell<Vec<StoredDirector>>,
 }
 
 const NOTE_CHARS: usize = 200;
@@ -1161,7 +1217,7 @@ pub fn seed(
     login: &str,
 ) -> Result<(), StoreError> {
     let known = known_of(ledger, repo)?;
-    let mut held = Pass::holding(&known, project, None, None);
+    let mut held = Pass::holding(&known, project, None, None, 0);
     held.queued = known
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
@@ -1261,6 +1317,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
+            directing::count_drafting(&self.drafts.borrow()),
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1289,6 +1346,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         project: ProjectId,
         view: Option<&dyn FleetView>,
         worker: Option<&dyn Worker>,
+        drafting: u32,
     ) -> Held {
         let place = |k: &Known| worker.and_then(|worker| k.place(worker));
         Held {
@@ -1302,7 +1360,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 known
                     .iter()
                     .filter(|k| gating::gate_holds_slot(&k.events) || ruling::holds_slot(&k.events))
-                    .count(),
+                    .count()
+                    + usize::try_from(drafting).unwrap_or(usize::MAX),
             ),
             placing: known
                 .iter()
@@ -1349,6 +1408,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
+            directing::count_drafting(&self.drafts.borrow()),
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1487,6 +1547,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
+                directing::count_drafting(&self.drafts.borrow()),
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
@@ -2638,6 +2699,29 @@ impl<'a, 'w> Pass<'a, 'w> {
             },
             never: Default::default(),
         });
+        let room = DraftRoom {
+            book: world.book,
+            ticket: self.ticket,
+            pass: self.results.pass,
+            max_gates: self.settings.fleet.max_gates,
+        };
+        let drafter = Drafter {
+            project: world.project,
+            guard: world.guard,
+            me: world.me,
+            tracker: world.tracker,
+            worker: world.worker,
+            view: world.view,
+            shared: world.shared,
+            effort: self.settings.fleet.effort.clone(),
+            instructors: &self.config.instructors,
+            room: &room,
+            unseen: &self.memo.unseen,
+            resent: &self.memo.resent,
+            director: self.ledger.director_records(),
+            drafts: &self.drafts,
+        };
+        let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
             (HeldUpKind::Stuck, State::Stuck),
             (HeldUpKind::NeedsInfo, State::NeedsInfo),
@@ -2648,7 +2732,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .map(|(done, _)| *done)
                 .collect();
             let directing = director.as_ref().filter(|_| kind == HeldUpKind::NeedsInfo);
-            let left_waiting = directing.map(Director::waiting).unwrap_or_default();
+            let mut left_waiting = directing
+                .map(|director| director.waiting(&self.drafts.borrow()))
+                .unwrap_or_default();
+            let mut drafting_now = Vec::new();
+            if kind == HeldUpKind::NeedsInfo {
+                drafting_now = drafter.drafting();
+                left_waiting.extend(drafting_now.iter().cloned());
+            }
             if of_kind.is_empty() && left_waiting.is_empty() {
                 continue;
             }
@@ -2691,9 +2782,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                         })
                         .map(|events| read_progress(&events))
                         .ok();
+                    if kind == HeldUpKind::NeedsInfo && progress.is_some() {
+                        visited.insert(done.run.run.clone());
+                    }
                     if let (Some(director), Some(seen)) = (directing, &progress) {
-                        director
+                        let ready = director
                             .direct(&done.run.run, seen)
+                            .map_err(|_| Ended::Lost)?;
+                        drafter
+                            .draft(&done.run.run, seen, ready)
+                            .map_err(|_| Ended::Lost)?;
+                    } else if let (true, Some(seen)) = (kind == HeldUpKind::NeedsInfo, &progress) {
+                        drafter
+                            .draft(&done.run.run, seen, false)
                             .map_err(|_| Ended::Lost)?;
                     }
                     let title = Some(done.run.title.clone())
@@ -2734,7 +2835,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .sweep(&left_waiting, &labelled, &newest)
                     .map_err(|_| Ended::Lost)?;
             }
+            drafter
+                .sweep(&drafting_now, &labelled, &newest)
+                .map_err(|_| Ended::Lost)?;
         }
+        drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
+        drafter.cleanup().map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
@@ -3107,6 +3213,8 @@ pub(crate) mod testing {
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
         pub(crate) hidden: Vec<String>,
+        pub(crate) tips: BTreeMap<String, String>,
+        pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -3436,8 +3544,13 @@ pub(crate) mod testing {
                     if rest == "/git/ref/heads/main" {
                         return Ok(json!({"object": {"sha": state.head, "type": "commit"}}).to_string());
                     }
+                    if let Some(tip) = rest
+                        .strip_prefix("/git/ref/heads/")
+                        .and_then(|branch| state.tips.get(branch))
+                    {
+                        return Ok(json!({"object": {"sha": tip, "type": "commit"}}).to_string());
+                    }
                     if rest.starts_with("/git/ref/heads/") {
-                        // A run's branch, pushed by no one in these tests.
                         return Err(TrackerError::NotFound {
                             command: format!("gh {}", args.join(" ")),
                             status: 1,
@@ -3472,6 +3585,17 @@ pub(crate) mod testing {
                                 .map(|b| (REPO.to_owned(), *b))
                                 .chain(issue.linked_in.iter().cloned())
                                 .map(|(repo, b)| json!({"number": b, "state": "open", "repository_url": format!("https://api.github.com/repos/{repo}")}))
+                                .collect();
+                            Ok(Value::Array(rows).to_string())
+                        }
+                        ["pulls", n, files] if files.starts_with("files") => {
+                            let n: u64 = n.parse().unwrap_or(0);
+                            let rows: Vec<Value> = state
+                                .pull_files
+                                .get(&n)
+                                .into_iter()
+                                .flatten()
+                                .map(|(filename, previous)| json!({"filename": filename, "previous_filename": previous}))
                                 .collect();
                             Ok(Value::Array(rows).to_string())
                         }

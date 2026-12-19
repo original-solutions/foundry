@@ -54,19 +54,19 @@
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
 //! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
-//! acting machine before it. [`breaks`] judges their four edits, and reads the wall clock the
-//! coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted
-//! create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
-//! [`merge()`] keeps the later `fired` of two copies and never brings a removed schedule back.
+//! acting machine before it. [`breaks`] judges their five edits, reads the [`WallClock`] for a
+//! create, a resume and a change of time, and rewrites each accepted create, pause, fired or
+//! change edit to a [`Edit::CreateSchedule`] with the whole value, and [`merge()`] keeps the
+//! later `fired` of two copies and never brings a removed schedule back.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostRun, IdentityKey, PoolMode, Power, Provider, UnendedRun};
+use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::{
-    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -101,13 +101,15 @@ mod merge;
 
 pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    breaks, changes_pool, held_back_for_director, held_back_for_pool, held_back_for_relay,
-    held_pool, keep_director, names_director, passed_on_refusal_of, relay_refusal, template_of,
-    turns_relay_on,
+    Held, breaks, changes_director, changes_pool, changes_schedule, held_back_for_director,
+    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change, held_pool,
+    keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
+use merge::with_copy;
+#[cfg(test)]
 use merge::{NUMBERED_KEPT, family_seen, same_settings, stamp};
-use merge::{Value, known, put, vouch, with_copy};
+use merge::{Value, known, put, vouch, with_copy_among};
 pub use merge::{keep_family, keep_keys, merge, numbered, remember};
 
 const MANUAL_UNSIZED_VCPU: u32 = 4;
@@ -537,10 +539,21 @@ impl Coordinator {
         settings: SharedSettings,
     ) -> Result<(), StoreError> {
         let (took, at) = (Arc::clone(&self.taken), Instant::now());
-        lock(&self.speaks).insert(peer, speak);
+        let speaks = {
+            let mut speaks = lock(&self.speaks);
+            speaks.insert(peer, speak);
+            speaks.clone()
+        };
         on_store(&self.store, move |store| {
             let held = store.settings()?;
-            let merged = with_copy(&held, speak, settings);
+            let (merged, refused) = with_copy_among(&held, speak, settings, &speaks);
+            if !refused.is_empty() {
+                let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
+                tracing::warn!(
+                    "coordinator: keeps its own {} in place of the copy from {peer}, which speaks {speak}: the copy carries a factory settings change by a machine whose change or protocol is not known here",
+                    refused.join(", ")
+                );
+            }
             if merged != held {
                 store.apply_settings(merged)?;
             }
@@ -651,7 +664,7 @@ impl Coordinator {
         acting: MachineId,
         speaks: u16,
         forwarded: bool,
-        held: PoolMode,
+        held: Held,
     ) -> CoordinatorError {
         let said = passed_on_refusal_of(edit, acting, speaks, held);
         if held_back_for_relay(edit, speaks) {
@@ -662,7 +675,8 @@ impl Coordinator {
         }
         if forwarded
             || held_back_for_pool(edit, speaks, held)
-            || held_back_for_director(edit, speaks)
+            || held_back_for_director(edit, speaks, held)
+            || held_back_for_schedule_change(edit, speaks)
         {
             return self.refused(&said);
         }
@@ -841,8 +855,11 @@ impl Coordinator {
                                         }
                                     }
                                     Ok(edit) => {
-                                        let uncarried =
-                                            self.uncarried(acting, &edit, held_pool(&look.held));
+                                        let uncarried = self.uncarried(
+                                            acting,
+                                            &edit,
+                                            Held::of(&look.held, &edit),
+                                        );
                                         let result = match uncarried {
                                             Some(speaks) => Err(Unsent::Older(speaks)),
                                             None => {
@@ -877,7 +894,7 @@ impl Coordinator {
                                                     acting,
                                                     speaks,
                                                     true,
-                                                    held_pool(&look.held),
+                                                    Held::of(&look.held, &edit),
                                                 ));
                                             }
                                             Err(Unsent::NotLinked)
@@ -893,7 +910,7 @@ impl Coordinator {
                                                     acting,
                                                     speaks,
                                                     false,
-                                                    held_pool(&look.held),
+                                                    Held::of(&look.held, &edit),
                                                 ));
                                             }
                                             Err(Unsent::NotLinked | Unsent::Older(_)) => {}
@@ -1210,7 +1227,7 @@ impl Coordinator {
     /// being older than [`Family::since`]: the edit is not sent to it. `None` when it may go, as a
     /// plain setting may on any link. This is the protocol of `acting`'s last copy, not of the link
     /// `send_edit` picks, so until its first copy on a new link is taken, the old one decides.
-    fn uncarried(&self, acting: MachineId, edit: &Edit, held: PoolMode) -> Option<u16> {
+    fn uncarried(&self, acting: MachineId, edit: &Edit, held: Held) -> Option<u16> {
         let needs = edit.key().setting().since();
         let needs = if turns_relay_on(edit) {
             needs.max(RELAY_TURNS_SINCE)
@@ -1234,8 +1251,13 @@ impl Coordinator {
         } else {
             needs
         };
-        let needs = if names_director(edit) {
+        let needs = if changes_director(edit, held) {
             needs.max(DIRECTOR_SETTINGS_SINCE)
+        } else {
+            needs
+        };
+        let needs = if changes_schedule(edit) {
+            needs.max(SCHEDULE_CHANGES_SINCE)
         } else {
             needs
         };
@@ -6900,6 +6922,327 @@ mod tests {
         }
     }
 
+    mod schedule_changes {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::messages::{SCHEDULE_CHANGES_SINCE, SCHEDULES_SINCE};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
+
+        use super::*;
+
+        const NOW: u64 = 1_000_000;
+        const BEFORE_CHANGES: u16 = SCHEDULE_CHANGES_SINCE - 1;
+
+        struct StillClock(u64);
+
+        impl WallClock for StillClock {
+            fn now(&self) -> u64 {
+                self.0
+            }
+        }
+
+        fn sid(n: u128) -> ScheduleId {
+            ScheduleId(uuid::Uuid::from_u128(n))
+        }
+
+        fn at(hour: u8) -> When {
+            When::Day {
+                hour: Hour::new(hour).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            }
+        }
+
+        fn sched(n: u128) -> Schedule {
+            Schedule {
+                id: sid(n),
+                project: project(1, "").id,
+                base: Some("main".into()),
+                name: "daily".into(),
+                model: "opus".into(),
+                prompt: "Triage the new issues.".into(),
+                when: at(9),
+                zone: "Australia/Brisbane".into(),
+                paused: false,
+                armed: EpochMs(100),
+                fired: Some(EpochMs(200)),
+            }
+        }
+
+        fn change(n: u128, model: &str, prompt: &str, when: When) -> Edit {
+            Edit::ChangeSchedule {
+                id: sid(n),
+                model: model.into(),
+                prompt: prompt.into(),
+                when,
+            }
+        }
+
+        fn holding(schedules: &[Schedule]) -> SharedSettings {
+            let mut held = base();
+            held.projects = vec![project(1, "portal")];
+            for schedule in schedules {
+                held.schedules.insert(schedule.id, schedule.clone());
+                held.stamps.insert(
+                    StampKey::Setting(SettingKey::Schedule(schedule.id)),
+                    Stamp { seq: 1, by: id(A) },
+                );
+            }
+            held
+        }
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: NOW,
+                vims: None,
+                sender_speaks: None,
+            }
+        }
+
+        fn all_on_changes() -> Facts {
+            facts(&[(A, SCHEDULE_CHANGES_SINCE), (B, SCHEDULE_CHANGES_SINCE)])
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, String> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal.why),
+                Verdict::Ask(_) => panic!("asked Vims about a schedule change"),
+                Verdict::Removes { .. } => panic!("removed an account for a schedule change"),
+            }
+        }
+
+        fn made(held: &SharedSettings, edit: &Edit) -> Schedule {
+            match judged(held, edit, &all_on_changes()) {
+                Ok(Edit::CreateSchedule { schedule }) => schedule,
+                other => panic!("not rewritten to a create: {other:?}"),
+            }
+        }
+
+        fn refusal_text(acting: MachineId, speaks: u16) -> String {
+            format!(
+                "cannot pass a schedule change on to {acting}, the acting coordinator, which \
+                 speaks protocol {speaks}: a schedule change needs protocol \
+                 {SCHEDULE_CHANGES_SINCE}"
+            )
+        }
+
+        #[test]
+        fn a_change_of_a_schedule_this_copy_does_not_hold_is_refused() {
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            let why = judged(&holding(&[]), &edit, &all_on_changes()).unwrap_err();
+            assert_eq!(why, "holds no schedule with that id");
+            let mut removed = holding(&[sched(1)]);
+            removed.schedules.clear();
+            let why = judged(&removed, &edit, &all_on_changes()).unwrap_err();
+            assert_eq!(why, "holds no schedule with that id");
+        }
+
+        #[test]
+        fn a_change_of_a_paused_schedule_or_one_whose_project_is_gone_is_accepted() {
+            let mut paused = sched(1);
+            paused.paused = true;
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            let out = made(&holding(&[paused]), &edit);
+            assert!(out.paused);
+            let mut gone = holding(&[sched(1)]);
+            gone.projects.clear();
+            assert!(judged(&gone, &edit, &all_on_changes()).is_ok());
+        }
+
+        #[test]
+        fn an_accepted_change_holds_the_whole_schedule_with_the_three_fields_it_names() {
+            let mut held = sched(1);
+            held.paused = true;
+            let edit = change(1, "sonnet", "Sweep the dependencies.", at(15));
+            let out = made(&holding(&[held.clone()]), &edit);
+            assert_eq!(
+                out,
+                Schedule {
+                    model: "sonnet".into(),
+                    prompt: "Sweep the dependencies.".into(),
+                    when: at(15),
+                    armed: EpochMs(NOW),
+                    ..held
+                }
+            );
+        }
+
+        #[test]
+        fn a_time_change_rearms_the_schedule_at_now_and_keeps_fired_and_paused() {
+            let held = sched(1);
+            let out = made(
+                &holding(std::slice::from_ref(&held)),
+                &change(1, "opus", "Triage the new issues.", at(15)),
+            );
+            assert_eq!(out.armed, EpochMs(NOW));
+            assert_eq!(out.fired, held.fired);
+            assert_eq!(out.paused, held.paused);
+        }
+
+        #[test]
+        fn a_prompt_only_change_does_not_rearm() {
+            let held = sched(1);
+            let out = made(
+                &holding(std::slice::from_ref(&held)),
+                &change(1, "opus", "Sweep the dependencies.", at(9)),
+            );
+            assert_eq!(out.prompt, "Sweep the dependencies.");
+            assert_eq!(out.armed, held.armed);
+            assert_eq!(out.fired, held.fired);
+        }
+
+        #[test]
+        fn a_model_only_change_does_not_rearm() {
+            let held = sched(1);
+            let out = made(
+                &holding(std::slice::from_ref(&held)),
+                &change(1, "sonnet", "Triage the new issues.", at(9)),
+            );
+            assert_eq!(out.model, "sonnet");
+            assert_eq!(out.armed, held.armed);
+            assert_eq!(out.fired, held.fired);
+        }
+
+        #[test]
+        fn only_the_acting_machine_has_to_speak_schedule_changes() {
+            let held = holding(&[sched(1)]);
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            let older_peer = facts(&[(A, SCHEDULE_CHANGES_SINCE), (B, SCHEDULES_SINCE)]);
+            assert!(judged(&held, &edit, &older_peer).is_ok());
+            let unknown_peer = facts(&[(A, SCHEDULE_CHANGES_SINCE)]);
+            assert!(judged(&held, &edit, &unknown_peer).is_ok());
+        }
+
+        #[test]
+        fn a_change_is_not_sent_to_an_acting_machine_below_schedule_changes_since() {
+            let (_dir, coordinator) = alone();
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            let pause = Edit::PauseSchedule {
+                id: sid(1),
+                paused: true,
+            };
+            lock(&coordinator.speaks).insert(id(B), BEFORE_CHANGES);
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, Held::default()),
+                Some(BEFORE_CHANGES)
+            );
+            assert_eq!(coordinator.uncarried(id(B), &pause, Held::default()), None);
+            lock(&coordinator.speaks).insert(id(B), SCHEDULE_CHANGES_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &edit, Held::default()), None);
+        }
+
+        #[test]
+        fn a_change_held_back_is_refused_naming_schedule_changes_since_forwarded_or_own() {
+            let (_dir, coordinator) = alone();
+            let edit = change(1, "sonnet", "Triage the secret marmalade.", at(15));
+            for forwarded in [true, false] {
+                let error =
+                    coordinator.held_back(&edit, id(B), BEFORE_CHANGES, forwarded, Held::default());
+                let CoordinatorError::Refused { reason, field } = error else {
+                    panic!("{error:?}");
+                };
+                assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
+                assert!(
+                    reason.ends_with(&refusal_text(id(B), BEFORE_CHANGES)),
+                    "{reason}"
+                );
+                assert!(!reason.contains("marmalade"), "{reason}");
+                assert_eq!(field, None);
+            }
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_CHANGES, Held::default()),
+                refusal_text(id(B), BEFORE_CHANGES)
+            );
+        }
+
+        #[test]
+        fn only_a_machine_below_schedule_changes_since_holds_a_change_back() {
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            assert!(held_back_for_schedule_change(&edit, BEFORE_CHANGES));
+            assert!(!held_back_for_schedule_change(
+                &edit,
+                SCHEDULE_CHANGES_SINCE
+            ));
+            let pause = Edit::PauseSchedule {
+                id: sid(1),
+                paused: true,
+            };
+            assert!(!held_back_for_schedule_change(&pause, BEFORE_CHANGES));
+        }
+
+        #[test]
+        fn a_raw_change_numbered_leaves_the_held_schedule_in_place_and_never_removes_it() {
+            let held = holding(&[sched(1)]);
+            let after = numbered(&held, &change(1, "sonnet", "Triage.", at(15)), id(B));
+            assert_eq!(after.schedules, held.schedules);
+            assert_eq!(after.seq, held.seq + 1);
+            assert_eq!(
+                after.stamps[&StampKey::Setting(SettingKey::Schedule(sid(1)))],
+                Stamp {
+                    seq: after.seq,
+                    by: id(B)
+                }
+            );
+            let after = numbered(&held, &change(2, "sonnet", "Triage.", at(15)), id(B));
+            assert_eq!(after.schedules, held.schedules);
+            assert!(
+                !after
+                    .stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Schedule(sid(2)))),
+                "{:?}",
+                after.stamps
+            );
+        }
+
+        #[tokio::test]
+        async fn a_numbered_change_reaches_a_second_machine_as_the_whole_schedule() {
+            let (_dir, acting) = alone_with(&[project(1, "portal")]);
+            let acting = Arc::new(
+                Arc::try_unwrap(acting)
+                    .ok()
+                    .unwrap()
+                    .with_wall_clock(Arc::new(StillClock(NOW))),
+            );
+            acting
+                .edit(Edit::CreateSchedule { schedule: sched(1) })
+                .await
+                .unwrap();
+            let edit = change(1, "sonnet", "Sweep the dependencies.", at(15));
+            let stamp = acting.edit(edit).await.unwrap();
+            let held = acting.held().await.unwrap();
+            let changed = held.schedules[&sid(1)].clone();
+            assert_eq!(changed.model, "sonnet");
+            assert_eq!(changed.prompt, "Sweep the dependencies.");
+            assert_eq!(changed.when, at(15));
+            assert_eq!(changed.name, "daily");
+            assert_eq!(
+                held.stamps[&StampKey::Setting(SettingKey::Schedule(sid(1)))],
+                stamp
+            );
+
+            let copy = held.for_protocol(BEFORE_CHANGES);
+            assert_eq!(copy.schedules[&sid(1)], changed);
+            assert!(
+                !serde_json::to_string(&copy)
+                    .unwrap()
+                    .contains("change_schedule")
+            );
+
+            let (_other_dir, second) = alone_with(&[project(1, "portal")]);
+            second
+                .take_settings(acting.me, SCHEDULE_CHANGES_SINCE, held.clone())
+                .await
+                .unwrap();
+            assert_eq!(second.held().await.unwrap().schedules[&sid(1)], changed);
+
+            let older = with_copy(&holding(&[]), BEFORE_CHANGES, copy);
+            assert_eq!(older.schedules[&sid(1)], changed);
+        }
+    }
+
     mod vims_defaults {
         use super::*;
 
@@ -7850,17 +8193,20 @@ mod tests {
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
             let held = PoolMode::Ignore;
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held.into()),
                 Some(POOL_SINCE - 1)
             );
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 None
             );
-            assert_eq!(coordinator.uncarried(id(B), &set_factory(5), held), None);
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_factory(5), held.into()),
+                None
+            );
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 3), held.into()),
                 None
             );
         }
@@ -7872,16 +8218,16 @@ mod tests {
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE - 1);
             let held = PoolMode::DeferBulk;
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 Some(POOL_SINCE - 1)
             );
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 9), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::DeferBulk, 9), held.into()),
                 None
             );
             lock(&coordinator.speaks).insert(id(B), POOL_SINCE);
             assert_eq!(
-                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held),
+                coordinator.uncarried(id(B), &with_pool(PoolMode::Ignore, 3), held.into()),
                 None
             );
         }
@@ -7896,7 +8242,7 @@ mod tests {
             ] {
                 for forwarded in [true, false] {
                     let error =
-                        coordinator.held_back(&edit, id(B), POOL_SINCE - 1, forwarded, held);
+                        coordinator.held_back(&edit, id(B), POOL_SINCE - 1, forwarded, held.into());
                     let CoordinatorError::Refused { reason, field } = error else {
                         panic!("{error:?}");
                     };
@@ -7917,13 +8263,13 @@ mod tests {
                 (with_pool(PoolMode::Ignore, 3), PoolMode::Ignore),
                 (with_pool(PoolMode::DeferBulk, 9), PoolMode::DeferBulk),
             ] {
-                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held);
+                let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, held.into());
                 assert!(
                     matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                     "{plain:?}"
                 );
                 assert_eq!(
-                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held),
+                    passed_on_refusal_of(&edit, id(B), MIN_PROTOCOL, held.into()),
                     passed_on_refusal(&SettingKey::Factory, id(B), MIN_PROTOCOL)
                 );
             }
@@ -8389,13 +8735,13 @@ mod tests {
 
         use super::*;
 
-        const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
+        pub(super) const BEFORE_DIRECTOR: u16 = DIRECTOR_SETTINGS_SINCE - 1;
 
-        fn portal() -> Project {
+        pub(super) fn portal() -> Project {
             project(7, "portal")
         }
 
-        fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
+        pub(super) fn factory(logins: &[&str], arbiter: &str, director: &str) -> ProjectFactory {
             ProjectFactory {
                 on: !logins.is_empty(),
                 logins: logins.iter().map(|login| (*login).to_owned()).collect(),
@@ -8405,7 +8751,7 @@ mod tests {
             }
         }
 
-        fn edit_of(factory: ProjectFactory) -> Edit {
+        pub(super) fn edit_of(factory: ProjectFactory) -> Edit {
             Edit::SetProjectFactory {
                 project: portal().id,
                 factory,
@@ -8424,7 +8770,7 @@ mod tests {
         fn an_edit_naming_a_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
          {
             let (_dir, coordinator) = alone();
-            let held = PoolMode::Ignore;
+            let held = Held::default();
             let naming = edit_of(factory(&["builder"], "", "boss"));
             let blank = edit_of(factory(&["builder"], "", ""));
             lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
@@ -8448,7 +8794,7 @@ mod tests {
                     id(B),
                     BEFORE_DIRECTOR,
                     forwarded,
-                    PoolMode::Ignore,
+                    Held::default(),
                 );
                 let CoordinatorError::Refused { reason, field } = error else {
                     panic!("{error:?}");
@@ -8467,13 +8813,13 @@ mod tests {
         fn an_edit_with_no_director_is_held_back_by_nothing_the_director_adds() {
             let (_dir, coordinator) = alone();
             let edit = edit_of(factory(&["builder"], "", ""));
-            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, PoolMode::Ignore);
+            let plain = coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, Held::default());
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                 "{plain:?}"
             );
             assert_eq!(
-                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, PoolMode::Ignore),
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, Held::default()),
                 passed_on_refusal(
                     &SettingKey::ProjectFactory(portal().id),
                     id(B),
@@ -8648,7 +8994,7 @@ mod tests {
             assert_eq!(stored, held);
         }
 
-        async fn acting_peer(
+        pub(super) async fn acting_peer(
             speaks: u16,
         ) -> (tempfile::TempDir, Arc<Coordinator>, MachineId, Conn) {
             let (dir, coordinator) = alone();
@@ -8698,7 +9044,7 @@ mod tests {
             (dir, coordinator, acting, there)
         }
 
-        fn sent_edits(there: &mut Conn) -> Vec<Edit> {
+        pub(super) fn sent_edits(there: &mut Conn) -> Vec<Edit> {
             let mut edits = Vec::new();
             while let Ok(text) = there.recv.try_recv() {
                 if let Ok(foundry_proto::messages::PeerMessage::Edit { edit, .. }) =
@@ -8815,6 +9161,685 @@ mod tests {
             };
             assert!(factory.paused);
             assert_eq!(factory.director, "boss");
+        }
+    }
+
+    mod director_login_kept {
+        use foundry_proto::factory::{PoolMode, ProjectFactory};
+        use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
+
+        use super::director_login_older::{
+            BEFORE_DIRECTOR, acting_peer, edit_of, factory, portal, sent_edits,
+        };
+        use super::*;
+
+        fn directed() -> SharedSettings {
+            numbered(&base(), &edit_of(factory(&["builder"], "", "boss")), id(A))
+        }
+
+        fn without_director(value: &mut ProjectFactory) {
+            value.director.clear();
+        }
+
+        fn as_older(settings: &SharedSettings) -> SharedSettings {
+            let mut copy = settings.for_protocol(BEFORE_DIRECTOR);
+            copy.project_factory.values_mut().for_each(without_director);
+            for item in copy.overwritten.values_mut() {
+                for value in [&mut item.kept, &mut item.lost].into_iter().flatten() {
+                    if let SettingValue::ProjectFactory(value) = value {
+                        without_director(value);
+                    }
+                }
+            }
+            copy
+        }
+
+        fn from_older(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+            let speaks =
+                BTreeMap::from([(id(A), DIRECTOR_SETTINGS_SINCE), (id(B), BEFORE_DIRECTOR)]);
+            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks).0
+        }
+
+        fn director_of(settings: &SharedSettings) -> &str {
+            &settings.project_factory[&portal().id].director
+        }
+
+        fn paused(director: &str) -> ProjectFactory {
+            let mut paused = factory(&["builder"], "", director);
+            paused.paused = true;
+            paused
+        }
+
+        fn off(director: &str) -> ProjectFactory {
+            let mut off = factory(&["builder"], "", director);
+            off.on = false;
+            off
+        }
+
+        #[test]
+        fn a_newer_factory_edit_numbered_by_a_peer_below_director_settings_since_keeps_the_held_director()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            assert_eq!(director_of(&older), "");
+            let out = from_older(&held, older.clone());
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.seq, older.seq);
+        }
+
+        #[test]
+        fn a_factory_edit_numbered_by_a_peer_at_director_settings_since_sets_the_director_it_says()
+        {
+            let held = directed();
+            for director in ["", "newboss"] {
+                let newer = numbered(&held, &edit_of(paused(director)), id(B));
+                let out = with_copy(&held, DIRECTOR_SETTINGS_SINCE, newer);
+                assert_eq!(director_of(&out), director);
+            }
+        }
+
+        #[test]
+        fn a_project_factory_a_copy_below_director_settings_since_removes_stays_removed() {
+            let held = directed();
+            let key = StampKey::Setting(SettingKey::ProjectFactory(portal().id));
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            older.project_factory.remove(&portal().id);
+            older.stamps.insert(
+                key,
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = with_copy(&held, BEFORE_DIRECTOR, older);
+            assert!(!out.project_factory.contains_key(&portal().id));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_director_settings_since_that_differs_only_by_directors_merges_to_the_held_copy()
+         {
+            let mut held = directed();
+            let by = id(A);
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::ProjectFactory(portal().id)),
+                Stamp { seq: 2, by },
+            );
+            held.overwritten.insert(
+                SettingKey::ProjectFactory(portal().id),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(factory(
+                        &["builder"],
+                        "",
+                        "boss",
+                    ))),
+                    lost: Some(SettingValue::ProjectFactory(paused("oldboss"))),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let copy = as_older(&held);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, BEFORE_DIRECTOR, copy);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn each_side_of_a_project_factory_item_a_peer_below_director_settings_since_recorded_takes_the_held_director()
+         {
+            let held = directed();
+            let key = SettingKey::ProjectFactory(portal().id);
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            older.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.overwritten.insert(
+                key.clone(),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(paused(""))),
+                    lost: Some(SettingValue::ProjectFactory(off(""))),
+                    lost_stamp: Stamp {
+                        seq: older.seq,
+                        by: id(B),
+                    },
+                },
+            );
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = from_older(&held, older);
+            let item = &out.overwritten[&key];
+            for side in [&item.kept, &item.lost] {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                assert_eq!(side.director, "boss");
+            }
+        }
+
+        #[test]
+        fn a_kept_director_reaches_a_newer_machine_through_another_newer_one_that_took_the_older_copy()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(off("")), id(B));
+            let at_c = from_older(&held, older);
+            let at_a = with_copy(&held, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            for out in [at_a, at_c] {
+                assert!(!out.project_factory[&portal().id].on);
+                assert_eq!(director_of(&out), "boss");
+            }
+        }
+
+        #[test]
+        fn a_director_a_newer_machine_numbered_that_reaches_a_lagging_machine_through_an_older_peer_is_not_replaced_by_its_staler_one()
+         {
+            let stale = directed();
+            let at_a = numbered(&stale, &edit_of(factory(&["builder"], "", "amy")), id(A));
+            let at_c = with_copy(&stale, BEFORE_DIRECTOR, as_older(&at_a));
+            assert_eq!(director_of(&at_c), "boss");
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
+            let c_takes_a = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_a.clone());
+            let a_takes_c = with_copy(&at_a, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_a, a_takes_c] {
+                assert_eq!(director_of(&out), "amy");
+            }
+        }
+
+        #[test]
+        fn an_item_whose_lost_side_a_newer_machine_numbered_unseen_here_is_refused_with_the_copys_factory_settings()
+         {
+            let held = directed();
+            let key = SettingKey::ProjectFactory(portal().id);
+            let lost_stamp = Stamp {
+                seq: held.seq + 1,
+                by: id(A),
+            };
+            let mut older = as_older(&held);
+            older.seq = held.seq + 2;
+            older.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp {
+                    seq: older.seq,
+                    by: id(B),
+                },
+            );
+            older.overwritten.insert(
+                key.clone(),
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(paused(""))),
+                    lost: Some(SettingValue::ProjectFactory(off(""))),
+                    lost_stamp,
+                },
+            );
+            for seen in [&mut older.seen, &mut older.factory_seen] {
+                seen.insert(id(B), older.seq);
+            }
+            for listed in [false, true] {
+                if listed {
+                    older.seen.insert(id(A), lost_stamp.seq);
+                    older.factory_seen.insert(id(A), lost_stamp.seq);
+                }
+                let out = from_older(&held, older.clone());
+                assert!(!out.overwritten.contains_key(&key), "{:?}", out.overwritten);
+                assert_eq!(out.project_factory, held.project_factory);
+            }
+            older.overwritten.get_mut(&key).unwrap().lost_stamp = Stamp {
+                seq: held.seq,
+                by: id(A),
+            };
+            older.seen.insert(id(A), held.seq);
+            older.factory_seen.insert(id(A), held.seq);
+            let out = from_older(&held, older);
+            let item = &out.overwritten[&key];
+            for side in [&item.kept, &item.lost] {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                assert_eq!(side.director, "boss");
+            }
+        }
+
+        fn factory_stamp(settings: &SharedSettings) -> Stamp {
+            settings.stamps[&StampKey::Setting(SettingKey::ProjectFactory(portal().id))]
+        }
+
+        #[test]
+        fn a_lagging_machine_refuses_an_older_peers_factory_settings_that_carry_a_newer_machines_unseen_director_change()
+         {
+            let stale = directed();
+            let at_a = numbered(&stale, &edit_of(factory(&["builder"], "", "amy")), id(A));
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            let at_c = from_older(&stale, at_b.clone());
+            assert_eq!(director_of(&at_c), "boss");
+            assert!(!at_c.project_factory[&portal().id].paused);
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
+            let at_d = from_older(&at_a, at_b.clone());
+            assert_eq!(director_of(&at_d), "amy");
+            assert_eq!(factory_stamp(&at_d), factory_stamp(&at_b));
+            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
+            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_d, d_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                assert_eq!(director_of(&out), "amy");
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_same_stamp_tie_between_director_logins_is_broken_as_every_build_breaks_it() {
+            let set = directed();
+            let mut empty = set.clone();
+            empty
+                .project_factory
+                .get_mut(&portal().id)
+                .unwrap()
+                .director
+                .clear();
+            let text = |settings: &SharedSettings| {
+                serde_json::to_string(&Some(SettingValue::ProjectFactory(
+                    settings.project_factory[&portal().id].clone(),
+                )))
+                .unwrap()
+            };
+            let winner = if text(&empty) > text(&set) {
+                ""
+            } else {
+                "boss"
+            };
+            for out in [merge(&set, &empty), merge(&empty, &set)] {
+                assert_eq!(director_of(&out), winner);
+            }
+        }
+
+        #[tokio::test]
+        async fn the_coordinator_keeps_the_held_director_when_an_older_peer_sends_a_newer_save_it_numbered()
+         {
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let copy = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            coordinator
+                .take_settings(id(B), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert_eq!(factory_stamp(&out), factory_stamp(&copy));
+        }
+
+        #[tokio::test]
+        async fn an_older_peers_copy_of_a_save_numbered_by_a_machine_of_unknown_protocol_is_refused_until_it_is_known()
+         {
+            const C: u128 = 3;
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let copy = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            coordinator
+                .take_settings(id(C), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert_eq!(out.project_factory, held.project_factory);
+            assert_eq!(factory_stamp(&out), factory_stamp(&held));
+            coordinator
+                .take_settings(id(B), BEFORE_DIRECTOR, copy.clone())
+                .await
+                .unwrap();
+            let out = coordinator.held().await.unwrap();
+            assert!(out.project_factory[&portal().id].paused);
+            assert_eq!(director_of(&out), "boss");
+            assert_eq!(factory_stamp(&out), factory_stamp(&copy));
+        }
+
+        fn other() -> ProjectId {
+            project(8, "other").id
+        }
+
+        fn refused_from_older(
+            held: &SharedSettings,
+            copy: SharedSettings,
+        ) -> (SharedSettings, BTreeSet<SettingKey>) {
+            let speaks =
+                BTreeMap::from([(id(A), DIRECTOR_SETTINGS_SINCE), (id(B), BEFORE_DIRECTOR)]);
+            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks)
+        }
+
+        #[test]
+        fn an_older_peers_copy_carrying_an_unseen_newer_change_is_refused_only_for_the_projects_it_may_have_touched_and_its_overall_factory_settings_are_taken()
+         {
+            let stale = directed();
+            let (_, refused) = refused_from_older(
+                &stale,
+                numbered(&as_older(&stale), &edit_of(paused("")), id(B)),
+            );
+            assert!(refused.is_empty(), "{refused:?}");
+            let at_a = numbered(
+                &stale,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(A),
+            );
+            let at_b = numbered(
+                &as_older(&at_a),
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(B),
+            );
+            let at_b = numbered(&at_b, &edit_of(paused("")), id(B));
+            let (at_c, refused) = refused_from_older(&stale, at_b.clone());
+            assert_eq!(
+                refused,
+                BTreeSet::from([
+                    SettingKey::ProjectFactory(portal().id),
+                    SettingKey::ProjectFactory(other()),
+                ])
+            );
+            assert_eq!(at_c.factory, at_b.factory);
+            assert_eq!(at_c.project_factory, stale.project_factory);
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
+            let (again, refused_again) = refused_from_older(&at_c, at_b);
+            assert_eq!(refused_again, refused);
+            assert_eq!(again.project_factory, stale.project_factory);
+            assert_eq!(again.factory, at_c.factory);
+        }
+
+        #[test]
+        fn overall_factory_settings_a_newer_machine_changed_unseen_here_are_refused_with_the_projects_an_older_peer_saved_after()
+         {
+            let stale = directed();
+            let at_a = numbered(
+                &stale,
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(A),
+            );
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            let (at_c, refused) = refused_from_older(&stale, at_b);
+            assert_eq!(
+                refused,
+                BTreeSet::from([SettingKey::Factory, SettingKey::ProjectFactory(portal().id)])
+            );
+            assert_eq!(at_c.factory, stale.factory);
+            assert_eq!(at_c.project_factory, stale.project_factory);
+        }
+
+        fn director_side(side: &Option<SettingValue>) -> &ProjectFactory {
+            let Some(SettingValue::ProjectFactory(side)) = side else {
+                panic!("{side:?}");
+            };
+            side
+        }
+
+        #[test]
+        fn a_kept_director_login_an_upgraded_older_machine_clears_is_reported_as_overwritten_on_every_machine()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            let at_c = from_older(&held, older.clone());
+            assert_eq!(director_of(&at_c), "boss");
+            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, older.clone());
+            let b_takes_c = with_copy(&older, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_b, b_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                assert_eq!(director_of(&out), "");
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert_eq!(director_side(&item.kept).director, "");
+                assert_eq!(director_side(&item.lost).director, "boss");
+                assert!(director_side(&item.lost).paused);
+                assert_eq!(item.lost_stamp, factory_stamp(&older));
+            }
+        }
+
+        #[test]
+        fn a_kept_director_login_saved_again_here_is_still_cleared_and_reported_once_an_older_machine_that_took_the_save_is_upgraded()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            let at_c = from_older(&held, older.clone());
+            let mut renamed = paused("boss");
+            renamed.logins = vec!["builder".to_owned(), "ops".to_owned()];
+            let at_c = numbered(&at_c, &edit_of(renamed), id(A));
+            assert_eq!(director_of(&at_c), "boss");
+            let at_b = as_older(&merge(&older, &as_older(&at_c)));
+            assert_eq!(factory_stamp(&at_b), factory_stamp(&at_c));
+            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_b.clone());
+            let b_takes_c = with_copy(&at_b, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            for out in [c_takes_b, b_takes_c] {
+                assert_eq!(director_of(&out), "");
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert_eq!(director_side(&item.lost).director, "boss");
+                assert_eq!(item.lost_stamp, factory_stamp(&at_c));
+            }
+        }
+
+        #[test]
+        fn a_same_stamp_tie_that_keeps_a_set_director_login_or_keeps_the_same_one_records_nothing()
+        {
+            let held = directed();
+            let mut named = held.clone();
+            named
+                .project_factory
+                .get_mut(&portal().id)
+                .unwrap()
+                .director = "zzz".to_owned();
+            for (a, b) in [(&held, &held), (&held, &named), (&named, &held)] {
+                assert!(merge(a, b).overwritten.is_empty());
+            }
+        }
+
+        #[test]
+        fn a_later_save_that_clears_the_director_login_records_nothing() {
+            let held = directed();
+            let cleared = numbered(&held, &edit_of(factory(&["builder"], "", "")), id(A));
+            for (a, b) in [(&held, &cleared), (&cleared, &held)] {
+                let out = merge(a, b);
+                assert_eq!(director_of(&out), "");
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_refused_older_save_is_not_claimed_as_seen_so_a_later_save_here_that_overwrites_it_is_reported()
+         {
+            const C: u128 = 3;
+            let stale = directed();
+            let at_a = numbered(
+                &stale,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(A),
+            );
+            let at_b = numbered(&as_older(&at_a), &edit_of(off("")), id(B));
+            let refused_off = factory_stamp(&at_b);
+            let at_b = numbered(
+                &at_b,
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(B),
+            );
+            let (at_c, refused) = refused_from_older(&stale, at_b.clone());
+            assert!(
+                refused.contains(&SettingKey::ProjectFactory(portal().id)),
+                "{refused:?}"
+            );
+            assert_eq!(at_c.project_factory, stale.project_factory);
+            assert!(
+                family_seen(&at_c, Family::Factory)
+                    .get(&id(B))
+                    .is_none_or(|seq| *seq < refused_off.seq),
+                "{:?}",
+                family_seen(&at_c, Family::Factory)
+            );
+            let at_c = numbered(&at_c, &edit_of(paused("boss")), id(C));
+            let at_d = from_older(&at_a, at_b);
+            assert!(!at_d.project_factory[&portal().id].on);
+            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
+            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_d, d_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert!(!director_side(&item.lost).on, "{item:?}");
+                assert_eq!(item.lost_stamp, refused_off);
+            }
+        }
+
+        #[test]
+        fn a_refused_overall_factory_change_keeps_the_held_pool_and_its_stamp() {
+            let pooled = |pool: PoolMode| Edit::SetFactory {
+                settings: foundry_proto::factory::FactorySettings {
+                    pool,
+                    ..factory_settings(3)
+                },
+            };
+            let stale = numbered(&directed(), &pooled(PoolMode::Ignore), id(A));
+            let at_a = numbered(&stale, &pooled(PoolMode::DeferBulk), id(A));
+            assert_ne!(at_a.pool_stamp, stale.pool_stamp);
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            assert_eq!(at_b.pool_stamp, at_a.pool_stamp);
+            let (at_c, refused) = refused_from_older(&stale, at_b);
+            assert!(refused.contains(&SettingKey::Factory), "{refused:?}");
+            assert_eq!(at_c.pool_stamp, stale.pool_stamp);
+            assert_eq!(at_c.factory, stale.factory);
+            assert_eq!(
+                at_c.factory.as_ref().map(|factory| factory.pool),
+                Some(PoolMode::Ignore)
+            );
+        }
+
+        #[test]
+        fn keeping_the_factory_family_keeps_the_held_factory_its_pool_stamp_and_every_project_as_held()
+         {
+            let pooled = |pool: PoolMode| Edit::SetFactory {
+                settings: foundry_proto::factory::FactorySettings {
+                    pool,
+                    ..factory_settings(3)
+                },
+            };
+            let held = numbered(&directed(), &pooled(PoolMode::Ignore), id(A));
+            let mut copy = numbered(&held, &pooled(PoolMode::DeferBulk), id(A));
+            copy = numbered(
+                &copy,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(B),
+            );
+            copy.project_factory.remove(&portal().id);
+            assert_ne!(copy.pool_stamp, held.pool_stamp);
+            keep_family(&held, &mut copy, Family::Factory);
+            assert_eq!(copy.factory, held.factory);
+            assert_eq!(copy.pool_stamp, held.pool_stamp);
+            assert_eq!(copy.project_factory, held.project_factory);
+        }
+
+        #[test]
+        fn only_an_edit_that_changes_the_held_director_is_not_sent_to_an_acting_machine_below_director_settings_since()
+         {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            let held = directed();
+            let ask = |factory: ProjectFactory| {
+                let edit = edit_of(factory);
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit))
+            };
+            assert_eq!(ask(paused("boss")), None);
+            assert_eq!(ask(off("boss")), None);
+            assert_eq!(ask(paused("newboss")), Some(BEFORE_DIRECTOR));
+            assert_eq!(ask(paused("")), Some(BEFORE_DIRECTOR));
+            lock(&coordinator.speaks).insert(id(B), DIRECTOR_SETTINGS_SINCE);
+            assert_eq!(ask(paused("newboss")), None);
+        }
+
+        #[test]
+        fn the_held_director_of_another_project_does_not_count_as_kept() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_DIRECTOR);
+            let held = directed();
+            let edit = Edit::SetProjectFactory {
+                project: project(8, "other").id,
+                factory: paused("boss"),
+            };
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
+                Some(BEFORE_DIRECTOR)
+            );
+        }
+
+        #[test]
+        fn a_save_that_keeps_the_held_director_held_back_by_an_older_acting_machine_is_the_plain_older_refusal()
+         {
+            let (_dir, coordinator) = alone();
+            let held = directed();
+            let edit = edit_of(paused("boss"));
+            let plain =
+                coordinator.held_back(&edit, id(B), MIN_PROTOCOL, false, Held::of(&held, &edit));
+            assert!(
+                matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
+                "{plain:?}"
+            );
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_DIRECTOR, Held::of(&held, &edit)),
+                passed_on_refusal(
+                    &SettingKey::ProjectFactory(portal().id),
+                    id(B),
+                    BEFORE_DIRECTOR
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_that_keeps_the_director_while_a_machine_below_director_settings_since_acts_is_sent_on()
+         {
+            for (forwarded, sent) in [(false, paused("boss")), (true, off("boss"))] {
+                let (_dir, coordinator, _acting, mut there) = acting_peer(BEFORE_DIRECTOR).await;
+                let from = forwarded.then(MachineId::random);
+                if let Some(from) = from {
+                    lock(&coordinator.speaks).insert(from, DIRECTOR_SETTINGS_SINCE);
+                }
+                let running = Arc::clone(&coordinator);
+                let edit = edit_of(sent.clone());
+                let task = tokio::spawn(async move {
+                    running
+                        .edit_from(from, Instant::now(), EditId::random(), edit)
+                        .await
+                });
+                let until = Instant::now() + Duration::from_secs(5);
+                let edit = loop {
+                    if let Some(edit) = sent_edits(&mut there).pop() {
+                        break edit;
+                    }
+                    assert!(
+                        !task.is_finished(),
+                        "{forwarded}: the save ended unsent: {:?}",
+                        task.await
+                    );
+                    assert!(Instant::now() < until, "{forwarded}: never sent on");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                task.abort();
+                assert_eq!(edit, edit_of(sent), "{forwarded}");
+            }
         }
     }
 

@@ -128,7 +128,43 @@ pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
     ) -> Result<(), TrackerError>;
 }
 
-pub type DirectorPosting = Arc<dyn Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync>;
+type DirectorEver = Arc<dyn Fn() -> Result<(), NoPoster> + Send + Sync>;
+
+type DirectorBuild = Arc<dyn Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct DirectorPosting {
+    ever: DirectorEver,
+    poster: DirectorBuild,
+}
+
+impl DirectorPosting {
+    pub fn new(
+        ever: impl Fn() -> Result<(), NoPoster> + Send + Sync + 'static,
+        poster: impl Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ever: Arc::new(ever),
+            poster: Arc::new(poster),
+        }
+    }
+
+    pub fn never(reason: String) -> Self {
+        let again = reason.clone();
+        Self::new(
+            move || Err(NoPoster::Never(reason.clone())),
+            move || Err(NoPoster::Never(again.clone())),
+        )
+    }
+
+    pub fn could_post(&self) -> Result<(), NoPoster> {
+        (self.ever)()
+    }
+
+    pub fn poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
+        (self.poster)()
+    }
+}
 
 pub trait DirectorPostings: Send + Sync {
     fn director_posting(
@@ -212,9 +248,16 @@ impl Commenting for Hiding {
         }
     }
 
+    fn director_could_post(&self) -> Result<(), NoPoster> {
+        match &self.director {
+            Some(director) => director.could_post(),
+            None => Err(NoPoster::Never(NO_DIRECTOR.into())),
+        }
+    }
+
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
         match &self.director {
-            Some(director) => director(),
+            Some(director) => director.poster(),
             None => Err(NoPoster::Never(NO_DIRECTOR.into())),
         }
     }
@@ -1021,6 +1064,10 @@ pub trait Commenting: Tracker {
         Err(NoPoster::Never(
             "this tracker names no arbiter to post a ruling".into(),
         ))
+    }
+
+    fn director_could_post(&self) -> Result<(), NoPoster> {
+        Err(NoPoster::Never(NO_DIRECTOR.into()))
     }
 
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {

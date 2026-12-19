@@ -193,7 +193,7 @@ export function titleOf(card: Placed): string {
   return card.title;
 }
 
-export function Head({ card, projects, peek = false }: { card: Placed; projects: Project[]; peek?: boolean }) {
+export function Head({ card, projects, machines, peek = false }: { card: Placed; projects: Project[]; machines: MachineView[]; peek?: boolean }) {
   const at = projects.findIndex((p) => p.id === card.project);
   const project = at < 0 ? undefined : projects[at];
   const issue = issueOf(card, projects);
@@ -219,7 +219,7 @@ export function Head({ card, projects, peek = false }: { card: Placed; projects:
       </button>
     ));
   const alert = card.kind === "alert" ? card.items[0] : undefined;
-  if (alert) return <AlertHead item={alert} projectChip={chip} />;
+  if (alert) return <AlertHead item={alert} projectChip={chip} machines={machines.map((m) => m.name)} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
     <div className={`group/head flex items-center leading-[normal] pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
@@ -371,7 +371,7 @@ export function FlowCard({
         >
           <div className="flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
-              <Head card={card} projects={projects} />
+              <Head card={card} projects={projects} machines={machines} />
             </div>
             {menu && card.kind !== "ready" && <CardMenuButton acts={acts} />}
           </div>

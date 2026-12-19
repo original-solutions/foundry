@@ -838,7 +838,7 @@ impl Inner {
                 terminal: TerminalId(uuid::Uuid::nil()),
                 model: model.to_string(),
                 state: SessionState::Starting,
-                name: None,
+                name: resume.and_then(|resume| resume.name.clone()),
                 since: Some(wall_ms()),
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),

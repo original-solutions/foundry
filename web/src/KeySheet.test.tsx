@@ -92,7 +92,7 @@ describe("keyGroups", () => {
 
   it("lists ⌘, for Settings under Anywhere", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(anywhere.keys.find(([, what]) => what === "Settings")?.[0].slice(1)).toEqual([","]);
+    expect(anywhere.keys.find(([, what]) => what === "Settings, while the keyboard is not in a field or a terminal")?.[0].slice(1)).toEqual([","]);
   });
 });
 
@@ -131,7 +131,7 @@ describe("SettingsKeyboard", () => {
   it("renders every group of keyGroups, read-only", () => {
     render(<SettingsKeyboard {...pageProps()} />);
     for (const group of keyGroups) expect(screen.getByRole("heading", { name: group.where })).toBeDefined();
-    expect(screen.getByText("Settings")).toBeDefined();
+    expect(screen.getByText("Settings, while the keyboard is not in a field or a terminal")).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -141,3 +141,33 @@ describe("SettingsKeyboard", () => {
   });
 });
 
+
+describe("the Settings key's row says it is off in a field or a terminal", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function anywhereOn(platform: string) {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    vi.resetModules();
+    return (await import("./KeySheet")).keyGroups.find((g) => g.where === "Anywhere")!;
+  }
+
+  it.each([
+    ["MacIntel", "⌘"],
+    ["Linux x86_64", "Ctrl"],
+  ])("on %s, the Anywhere row for %s , reads Settings, while the keyboard is not in a field or a terminal", async (platform, mod) => {
+    const anywhere = await anywhereOn(platform);
+    const row = anywhere.keys.find(([keys]) => keys.length === 2 && keys[0] === mod && keys[1] === ",");
+    expect(row?.[1]).toBe("Settings, while the keyboard is not in a field or a terminal");
+  });
+
+  it("shows the same text in the ? sheet and on Settings › Keyboard", () => {
+    render(<Harness />);
+    fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.getByRole("dialog", { name: "Keyboard" }).textContent).toContain("Settings, while the keyboard is not in a field or a terminal");
+    render(<SettingsKeyboard {...pageProps()} />);
+    expect(screen.getAllByText("Settings, while the keyboard is not in a field or a terminal").length).toBeGreaterThan(0);
+  });
+});
