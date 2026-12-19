@@ -572,7 +572,7 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     }
 }
 
-pub const LESSON_ROLLOUT: &str = "cannot add a lesson while";
+pub(super) const LESSON_ROLLOUT: &str = "cannot add a lesson while";
 
 fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("lesson"))));
