@@ -1501,6 +1501,61 @@ describe("flow peek director", () => {
     expect(daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url)).toEqual(["/api/attention/n1/send"]);
   });
 
+  async function peekLive(start: Placed) {
+    let swap: (next: Placed) => void = () => {};
+    function Live() {
+      const [shown, setShown] = useState(start);
+      swap = setShown;
+      return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
+    }
+    await renderApp(
+      withFleet(
+        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+          <Shell.Provider value={noShell}>
+            <Live />
+          </Shell.Provider>
+        </FactoryContext.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => swap(next)) };
+  }
+
+  it("offers Send answer again in the foot, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await peekLive(card(drafted()));
+    const foot = () => footOf(live.drawer());
+    fireEvent.click(within(foot()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect((within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(within(foot()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBeNull());
+    live.swap(card({ kind: "needs_info", state: "sending" }));
+    live.swap(card(drafted({ reason: "GitHub answered 502" })));
+    const send = within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("says Answer sent in the peek once Send answer in the foot succeeds", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const drawer = await peekAs(card(drafted()));
+    fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Send answer" }));
+    expect((await within(drawer).findByRole("status")).textContent).toBe("Answer sent. The Director comments on the issue and sets factory:ready.");
+  });
+
+  it("gives focus back to Leave in the foot when its refusal arrives, after the browser dropped it from the disabled button", async () => {
+    fakeDaemon({ "POST /api/attention/:id/leave": () => json(409, { error: "already sent" }) });
+    const drawer = await peekAs(card(drafted()));
+    const leave = within(footOf(drawer)).getByRole("button", { name: "Leave" });
+    leave.focus();
+    fireEvent.click(leave);
+    leave.blur();
+    expect(document.activeElement).toBe(document.body);
+    await within(drawer).findByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(within(footOf(drawer)).getByRole("button", { name: "Leave" })));
+  });
+
   it("disables both foot buttons while a call runs and shows a refusal", async () => {
     let answer: (r: Response) => void = () => {};
     fakeDaemon({ "POST /api/attention/:id/leave": () => new Promise<Response>((done) => (answer = done)) });

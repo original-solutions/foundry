@@ -1166,6 +1166,60 @@ describe("director on the need you card", () => {
     expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
   });
 
+  async function showLive(start: Placed) {
+    let swap: (next: Placed) => void = () => {};
+    function Live() {
+      const [shown, setShown] = useState(start);
+      swap = setShown;
+      return <FlowCard card={shown} now={NOW} projects={projects} machines={[]} typical={undefined} />;
+    }
+    await renderApp(
+      <Shell.Provider value={noShell}>
+        <Live />
+      </Shell.Provider>,
+      "/",
+    );
+    return { card: () => screen.getByRole("article"), swap: (next: Placed) => act(() => swap(next)) };
+  }
+
+  it("offers Send answer again, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await showLive(asked(drafted()));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBeNull());
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    live.swap(asked(drafted({ reason: "GitHub answered 502" })));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it.each([
+    ["Send answer", "send", "Answer sent. The Director comments on the issue and sets factory:ready."],
+    ["Leave", "leave", "Draft left. Answer on the issue yourself."],
+  ])("says what happened under the buttons once %s succeeds", async (name, call, said) => {
+    fakeDaemon({ [`POST /api/attention/:id/${call}`]: ok });
+    const card = await showCard(asked(drafted()));
+    expect(within(card).queryByRole("status")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name }));
+    const status = await within(card).findByRole("status");
+    expect(status.textContent).toBe(said);
+    const actions = card.querySelector("[data-actions]")!;
+    expect(actions.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("drops the sent line once the draft moves on", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await showLive(asked(drafted()));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    await waitFor(() => expect(within(live.card()).queryByRole("status")).toBeNull());
+  });
+
   it("offers Send answer again after a refused send", async () => {
     fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
     const card = await showCard(asked(drafted()));
