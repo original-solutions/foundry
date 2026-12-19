@@ -105,7 +105,10 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
   );
 }
 
-function Modes<M extends Mode>({ name, offered, value, onChange }: { name: string; offered: M[]; value: M; onChange: (mode: M) => void }) {
+const onlyOff = (offered: Mode[]) => offered.length === 1 && offered[0] === "off";
+
+function Modes<M extends Mode>({ name, offered, value, stored, onChange }: { name: string; offered: M[]; value: M; stored: M; onChange: (mode: M) => void }) {
+  if (onlyOff(offered) && value === "off" && stored === "off") return <p className="py-1 text-[13px] text-(--set-muted)">Off · not offered yet</p>;
   const shown = offered.includes(value) ? offered : [...offered, value];
   return (
     <div role="radiogroup" aria-label={name} onKeyDown={(event) => rove(event, "[role=radio]", "x")?.click()} className="inline-flex rounded-md border border-(--set-border) bg-(--set-card) p-0.5">
@@ -188,13 +191,13 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
         <Row label="Run needs info" help="The run asked questions before building." {...mark("needs_info")}>
-          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} onChange={(mode) => set("needs_info", mode)} />
+          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} onChange={(mode) => set("needs_info", mode)} />
         </Row>
         <Row label="Stuck on a fault that is not the run's" help="A server error from the model, or a required check that is red on main too. The factory writes the retry itself." {...mark("stuck_retry")}>
-          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
         </Row>
         <Row label="Disputed finding" help="When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." {...mark("disputed_finding")}>
-          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
+          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
         </Row>
       </Section>
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
