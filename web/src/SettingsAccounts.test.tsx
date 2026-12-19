@@ -271,7 +271,8 @@ describe("SettingsAccounts wired actions", () => {
     await busy();
     const buttons = screen.getAllByRole("button");
     expect(buttons.filter((b) => b.getAttribute("aria-disabled") === "true").map((b) => b.textContent)).toEqual([]);
-    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add Claude account", "Sign in again", "Sign in on another machine", "Disable", "Remove", "Enable", "Claude", "opus", "high"]));
+    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add Claude account", "Sign in again", "Sign in on another machine", "Disable", "Remove", "Enable", "Claude", "opus"]));
+    expect(effortControl().getAttribute("aria-disabled")).toBeNull();
     expect(within(rows()[1]).getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
   });
 

@@ -1,13 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC } from "react";
+import { ChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
+import { EffortPicker } from "./EffortPicker";
 import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
 import { field } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
@@ -123,6 +126,19 @@ function Form({ saved }: { saved: FactorySettings }) {
                     </option>
                   ))}
                 </select>
+              ) : def.kind === "model" ? (
+                <ModelPicker
+                  model={values.model}
+                  onModel={(model) => set("model", model)}
+                  trigger={() => (
+                    <button type="button" id={control} className={`${field} flex items-center gap-2 text-left font-mono`} {...name}>
+                      <span className="min-w-0 flex-1 truncate">{values.model}</span>
+                      <ChevronIcon className="shrink-0 text-neutral-500" />
+                    </button>
+                  )}
+                />
+              ) : def.kind === "effort" ? (
+                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`${field} font-mono`} />
               ) : def.numeric ? (
                 <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (

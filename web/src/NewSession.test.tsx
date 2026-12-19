@@ -505,7 +505,7 @@ describe("the model picker", () => {
     const popover = await picker(dialog);
     expect(popover.getAllByTestId("provider").map((p) => p.textContent)).toEqual(["Claude"]);
     expect(popover.getByRole("textbox", { name: "Search models" }).getAttribute("placeholder")).toBe("Search models");
-    expect(popover.queryAllByRole("option")).toEqual([]);
+    expect(within(popover.getByRole("group", { name: "Models" })).queryAllByRole("option")).toEqual([]);
     expect(popover.queryByRole("listbox")).toBeNull();
     expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku", "fable"]);
     expect(models(popover).map((o) => o.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false"]);
