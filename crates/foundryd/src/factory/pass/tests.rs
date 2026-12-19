@@ -2284,7 +2284,11 @@ mod flow_board_fields {
                 );
                 let live = live_of(&mut rig, &run);
                 let ruling = live.ruling.as_ref().expect("a ruling");
-                assert_eq!((ruling.k, ruling.ids.clone()), (1, vec!["f1".to_owned()]), "{live:?}");
+                assert_eq!(
+                    (ruling.k, ruling.ids.clone()),
+                    (1, vec!["f1".to_owned()]),
+                    "{live:?}"
+                );
             }
         }
 
