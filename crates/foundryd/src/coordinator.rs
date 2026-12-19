@@ -510,6 +510,10 @@ impl Coordinator {
     /// no link to the acting machine is open or it speaks a protocol that does not answer
     /// edits, when the edit cannot be written, or when the store fails before any send.
     pub async fn edit(&self, edit: Edit) -> Result<Stamp, CoordinatorError> {
+        self.edit_as(EditId::random(), edit).await
+    }
+
+    pub async fn edit_as(&self, _id: EditId, edit: Edit) -> Result<Stamp, CoordinatorError> {
         self.run_edit(None, Instant::now(), EditId::random(), edit)
             .await
     }
@@ -10743,7 +10747,7 @@ mod tests {
 
     mod director_learnings {
         use foundry_proto::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
-        use foundry_proto::settings::{LEARNING_MAX_CHARS, Learning};
+        use foundry_proto::settings::LEARNING_MAX_CHARS;
 
         use super::*;
 
@@ -10958,11 +10962,35 @@ mod tests {
         }
 
         #[test]
-        fn a_learning_is_text_alone() {
-            let learning = Learning {
-                text: "first".into(),
-            };
-            assert_eq!(learning.text, "first");
+        fn a_removed_projects_learnings_can_be_removed_but_not_added_to_or_changed() {
+            let held = added(&added(&holding(), "first"), "second");
+            let gone = numbered(&held, &Edit::RemoveProject { id: portal() }, id(A));
+            assert!(gone.projects.iter().all(|p| p.id != portal()));
+            assert_eq!(text_of(&gone, 1).as_deref(), Some("first"));
+            refusal_of(&gone, &add("third"), "project");
+            refusal_of(&gone, &set(1, "x"), "project");
+            refusal_of(&gone, &remove(3), "number");
+            assert_eq!(judged(&gone, &remove(1)), Ok(remove(1)));
+            let after = numbered(&gone, &remove(1), id(A));
+            assert_eq!(text_of(&after, 1), None);
+            assert_eq!(judged(&after, &remove(2)), Ok(remove(2)));
+            let empty = numbered(&after, &remove(2), id(A));
+            refusal_of(&empty, &remove(2), "project");
+        }
+
+        #[tokio::test]
+        async fn an_add_made_twice_under_one_id_is_numbered_once() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal")]);
+            let edit = EditId::random();
+            let first = coordinator.edit_as(edit, add("first")).await.unwrap();
+            let again = coordinator.edit_as(edit, add("first")).await.unwrap();
+            assert_eq!(again, first);
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.learnings[&portal()].len(), 1, "{:?}", held.learnings);
+            let other = coordinator.edit(add("first")).await.unwrap();
+            assert_ne!(other, first);
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.learnings[&portal()].len(), 2);
         }
     }
 

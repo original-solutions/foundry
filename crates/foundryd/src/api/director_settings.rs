@@ -1001,6 +1001,83 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_removed_projects_learnings_are_listed_and_removed_but_not_added_to_or_changed() {
+            let served = Served::new().await;
+            let project = served.project();
+            assert_eq!(served.add(project, "first").await.0, 200);
+            assert_eq!(served.add(project, "second").await.0, 200);
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects.retain(|p| p.id != project);
+                store.apply_settings(held).unwrap();
+            }
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "learnings": [
+                    { "number": 1, "text": "first" },
+                    { "number": 2, "text": "second" },
+                ] })
+            );
+            assert_eq!(served.add(project, "third").await.0, 404);
+            assert_eq!(served.change(project, 1, "x").await.0, 404);
+            let (status, answer) = served.remove(project, 1).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(2, "second".to_owned())]);
+            assert_eq!(served.remove(project, 2).await.0, 200);
+            assert_eq!(served.texts(project), Vec::new());
+            assert_eq!(served.list(project).await.0, 404);
+        }
+
+        #[tokio::test]
+        async fn an_add_sent_again_under_its_id_answers_the_same_number_and_adds_nothing() {
+            let served = Served::new().await;
+            let project = served.project();
+            let id = uuid::Uuid::new_v4().to_string();
+            let body = serde_json::json!({
+                "project": project.to_string(),
+                "text": "Read the whole thread.",
+                "id": id,
+            });
+            let (status, first) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert_eq!(status, 200, "{first}");
+            assert_eq!(first, serde_json::json!({ "number": 1 }));
+            let (status, again) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert_eq!(status, 200, "{again}");
+            assert_eq!(again, serde_json::json!({ "number": 1 }));
+            assert_eq!(
+                served.texts(project),
+                vec![(1, "Read the whole thread.".to_owned())]
+            );
+            let (status, other) = served.add(project, "Read the whole thread.").await;
+            assert_eq!(status, 200, "{other}");
+            assert_eq!(other, serde_json::json!({ "number": 2 }));
+        }
+
+        #[tokio::test]
+        async fn an_add_with_an_id_that_is_not_a_uuid_is_refused() {
+            let served = Served::new().await;
+            let project = served.project();
+            let body = serde_json::json!({
+                "project": project.to_string(),
+                "text": "Read the whole thread.",
+                "id": "seven",
+            });
+            let (status, answer) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert!((400..500).contains(&status), "{status} {answer}");
+            assert_eq!(served.texts(project), Vec::new());
+        }
+
+        #[tokio::test]
         async fn a_project_with_no_learnings_lists_none() {
             let served = Served::new().await;
             let project = served.project();
