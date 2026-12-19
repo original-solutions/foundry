@@ -71,6 +71,8 @@ pub const WAS_LEFT: &str = "The draft was left.";
 pub const BEING_SENT: &str = "The answer is being sent.";
 pub const SENT: &str = "The answer has already been sent.";
 pub const NOT_YET: &str = "The answer is not drafted yet.";
+pub const POST_UNKNOWN: &str =
+    "The post's result is not known yet; a pass will look for it on the issue.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirectingError {
@@ -1421,6 +1423,10 @@ impl Desk<'_> {
                     .clone()
                     .unwrap_or_else(|| not_sendable(&record))))
             }
+            Ok(record) if record.state == DirectorState::Sending => Ok(Err(match record.reason {
+                Some(reason) => format!("{POST_UNKNOWN} {reason}"),
+                None => POST_UNKNOWN.into(),
+            })),
             _ => Ok(Ok(())),
         }
     }
