@@ -1523,4 +1523,317 @@ mod tests {
             assert!(error.starts_with("disputed_finding is missing"), "{error}");
         }
     }
+
+    mod director_counts {
+        use foundry_proto::factory::{
+            DirectorDecision, DirectorDraft, DirectorState, DirectorStateName, DirectorStop, RunId,
+        };
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::Project;
+
+        use super::*;
+        use crate::factory::director_records::{DirectorRecords, Move, New};
+        use crate::factory::ledger::testing::shown;
+
+        const NEEDS_INFO: DirectorStop = DirectorStop::NeedsInfo {
+            mode: NeedsInfoMode::Draft,
+        };
+        const STUCK_RETRY: DirectorStop = DirectorStop::StuckRetry {
+            mode: StuckRetryMode::Draft,
+        };
+
+        enum Ends {
+            Undecided,
+            Decided(DirectorDecision),
+            BackToDrafted,
+        }
+
+        impl Served {
+            fn project_of(&self, repo: &str) -> ProjectId {
+                let mut store = self.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let id = ProjectId::random();
+                held.projects.push(Project {
+                    id,
+                    name: repo.into(),
+                    repo: repo.into(),
+                });
+                store.apply_settings(held).unwrap();
+                id
+            }
+
+            fn stopped(&self, repo: &str, issue: u64, stop: DirectorStop, ends: Ends) {
+                let records =
+                    DirectorRecords::new(self.store.clone(), MachineId::random(), 1, shown());
+                let run = RunId::new(repo, issue, 1).unwrap();
+                records
+                    .write(New {
+                        run: run.clone(),
+                        stop,
+                        title: "Count the drafts",
+                        body: "## Outcome\n\nA count.",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                let draft = match stop {
+                    DirectorStop::NeedsInfo { .. } => DirectorDraft::Answer {
+                        text: "Use the generation.".into(),
+                        citations: Vec::new(),
+                        learnings: Vec::new(),
+                    },
+                    DirectorStop::StuckRetry { .. } => DirectorDraft::Retry {
+                        reason: "The model answered 529.".into(),
+                        checks: Vec::new(),
+                        default_commit: None,
+                    },
+                };
+                records
+                    .move_to(
+                        &run,
+                        DirectorStateName::Waiting,
+                        Move {
+                            draft: Some(draft),
+                            ..Move::to(DirectorState::Drafted)
+                        },
+                    )
+                    .unwrap();
+                let back = matches!(ends, Ends::BackToDrafted);
+                let decision = match ends {
+                    Ends::Undecided => return,
+                    Ends::Decided(decision) => decision,
+                    Ends::BackToDrafted => DirectorDecision::Sent {
+                        machine: MachineId::random(),
+                    },
+                };
+                let to = match decision {
+                    DirectorDecision::Left { .. } => DirectorState::Left,
+                    _ => DirectorState::Sending,
+                };
+                records
+                    .move_to(
+                        &run,
+                        DirectorStateName::Drafted,
+                        Move {
+                            decision: Some(decision),
+                            ..Move::to(to)
+                        },
+                    )
+                    .unwrap();
+                if back {
+                    records
+                        .move_to(
+                            &run,
+                            DirectorStateName::Sending,
+                            Move::to(DirectorState::Drafted),
+                        )
+                        .unwrap();
+                }
+            }
+
+            async fn counts(&self, project: &str) -> (u16, Value) {
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "GET /api/director/counts?project={project} HTTP/1.1\r\nHost: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    self.addr
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+
+            async fn counted(&self, project: ProjectId) -> Value {
+                let (status, answer) = self.counts(&project.to_string()).await;
+                assert_eq!(status, 200, "{answer}");
+                answer
+            }
+        }
+
+        fn sent() -> Ends {
+            Ends::Decided(DirectorDecision::Sent {
+                machine: MachineId::random(),
+            })
+        }
+
+        fn edited() -> Ends {
+            Ends::Decided(DirectorDecision::SentEdited {
+                machine: MachineId::random(),
+                text: "Use the generation, then the version.".into(),
+            })
+        }
+
+        fn left() -> Ends {
+            Ends::Decided(DirectorDecision::Left {
+                machine: MachineId::random(),
+            })
+        }
+
+        fn count(decided: u32, unchanged: u32) -> Value {
+            serde_json::json!({ "decided": decided, "unchanged": unchanged })
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_decided_draft_counts_nothing_for_either_kind() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(0, 0), "stuck_retry": count(0, 0) })
+            );
+        }
+
+        #[tokio::test]
+        async fn sent_edited_and_left_are_decided_and_only_sent_is_unchanged() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, edited());
+            served.stopped("acme/demo", 3, NEEDS_INFO, left());
+            assert_eq!(served.counted(project).await["needs_info"], count(3, 1));
+        }
+
+        #[tokio::test]
+        async fn fewer_than_twenty_decided_answers_the_smaller_sample() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, STUCK_RETRY, sent());
+            served.stopped("acme/demo", 2, STUCK_RETRY, left());
+            served.stopped("acme/demo", 3, STUCK_RETRY, sent());
+            assert_eq!(served.counted(project).await["stuck_retry"], count(3, 2));
+        }
+
+        #[tokio::test]
+        async fn only_the_newest_twenty_decided_count() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            for issue in 1..=5 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, sent());
+            }
+            for issue in 6..=23 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, left());
+            }
+            for issue in 24..=25 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, sent());
+            }
+            assert_eq!(served.counted(project).await["needs_info"], count(20, 2));
+        }
+
+        #[tokio::test]
+        async fn a_directors_decision_an_undecided_draft_and_one_returned_to_drafted_are_left_out()
+        {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped(
+                "acme/demo",
+                2,
+                NEEDS_INFO,
+                Ends::Decided(DirectorDecision::Director),
+            );
+            served.stopped("acme/demo", 3, NEEDS_INFO, Ends::Undecided);
+            served.stopped("acme/demo", 4, NEEDS_INFO, Ends::BackToDrafted);
+            served.stopped(
+                "acme/demo",
+                5,
+                STUCK_RETRY,
+                Ends::Decided(DirectorDecision::Director),
+            );
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(1, 1), "stuck_retry": count(0, 0) })
+            );
+        }
+
+        #[tokio::test]
+        async fn two_projects_and_two_kinds_are_counted_apart() {
+            let served = Served::new().await;
+            let demo = served.project_of("acme/demo");
+            let other = served.project_of("acme/other");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 3, STUCK_RETRY, left());
+            served.stopped("acme/other", 1, NEEDS_INFO, left());
+            served.stopped("acme/other", 2, STUCK_RETRY, sent());
+            served.stopped("acme/other", 3, STUCK_RETRY, edited());
+            served.stopped("acme/other", 4, STUCK_RETRY, sent());
+            assert_eq!(
+                served.counted(demo).await,
+                serde_json::json!({ "needs_info": count(2, 2), "stuck_retry": count(1, 0) })
+            );
+            assert_eq!(
+                served.counted(other).await,
+                serde_json::json!({ "needs_info": count(1, 0), "stuck_retry": count(3, 2) })
+            );
+        }
+
+        #[tokio::test]
+        async fn the_counts_are_read_again_each_time_they_are_asked_for() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            assert_eq!(served.counted(project).await["needs_info"], count(1, 1));
+            served.stopped("acme/demo", 2, NEEDS_INFO, left());
+            assert_eq!(served.counted(project).await["needs_info"], count(2, 1));
+        }
+
+        #[tokio::test]
+        async fn an_unknown_project_is_404_and_a_malformed_one_is_refused() {
+            let served = Served::new().await;
+            served.project_of("acme/demo");
+            assert_eq!(served.counts(&ProjectId::random().to_string()).await.0, 404);
+            let (status, _) = served.counts("not-a-project").await;
+            assert!((400..500).contains(&status), "{status}");
+        }
+
+        #[tokio::test]
+        async fn every_value_the_settings_route_takes_is_saved_with_none_of_twenty_unchanged() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            for issue in 1..=20 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, left());
+                served.stopped("acme/demo", 100 + issue, STUCK_RETRY, edited());
+            }
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(20, 0), "stuck_retry": count(20, 0) })
+            );
+            let taken = [
+                ("needs_info", vec![Value::from("draft"), Value::from("off")]),
+                ("stuck_retry", vec![Value::from("off")]),
+                (
+                    "answers_per_issue",
+                    (1..=5).rev().map(Value::from).collect(),
+                ),
+                ("paused", vec![Value::Bool(true), Value::Bool(false)]),
+                (
+                    "disputed_finding",
+                    vec![Value::from("rule"), Value::from("off")],
+                ),
+            ];
+            for (name, values) in taken {
+                for value in values {
+                    let mut body = serde_json::to_value(&served.settings().director).unwrap();
+                    body[name] = value.clone();
+                    let (status, answer) = served.post(&body).await;
+                    assert_eq!(status, 200, "{name} {value}: {answer}");
+                    assert_eq!(answer["settings"][name], value, "{name}: {answer}");
+                    let held = serde_json::to_value(&served.settings().director).unwrap();
+                    assert_eq!(held[name], value, "{name} was not saved");
+                }
+            }
+        }
+    }
 }
