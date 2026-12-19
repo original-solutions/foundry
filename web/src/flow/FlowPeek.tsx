@@ -38,7 +38,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { DRAFT_HEAD, DraftFoot, NeedActions, needOf, needsInfoDraft, TONE } from "./NeedYou";
+import { DRAFT_HEAD, DraftFoot, NeedActions, needOf, RETRY_HEAD, retryShown, TONE, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -333,12 +333,13 @@ function citationsOf(draft: HeldDraft): { key: string; title: string; text?: str
 
 function DirectorPeek({ card }: { card: Placed }) {
   const login = useProjectFactory()?.[card.project ?? ""]?.director;
-  const draft = needsInfoDraft(card);
+  const draft = useShownDraft(card);
   if (!draft || !DRAFT_HEAD[draft.state]) return null;
   const drafted = draft.state === "drafted";
-  const answer = drafted ? draft.answer?.text : undefined;
+  const retry = retryShown(draft) ? draft.retry : undefined;
+  const answer = drafted && !retryShown(draft) ? draft.answer?.text : undefined;
   const row = (term: string, value: string) => (
-    <div className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+    <div key={term} className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
       <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">{term}</dt>
       <dd className="font-flow-mono text-[11px] break-all text-(--flow-text)">{value}</dd>
     </div>
@@ -351,6 +352,12 @@ function DirectorPeek({ card }: { card: Placed }) {
         <span className="font-flow-mono text-[11px] text-(--flow-muted)">{draft.state.replaceAll("_", " ")}</span>
       </p>
       {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${drafted ? TONE.err : "text-(--flow-muted)"}`}>{draft.reason}</p>}
+      {retry && (
+        <section className="flex flex-col gap-1">
+          <h3 className={PEEK_HEAD}>{RETRY_HEAD}</h3>
+          <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{retry.reason}</p>
+        </section>
+      )}
       {draft.questions && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>THE RUN ASKED</h3>
@@ -372,6 +379,7 @@ function DirectorPeek({ card }: { card: Placed }) {
       )}
       {drafted && (
         <dl>
+          {retry?.checks?.map((check) => row(check, retry.commit ? `failing on the default branch at ${retry.commit}` : "failing on the default branch"))}
           {login && row("Sends as", login)}
           {row("Then", `comments on #${card.issue}, sets factory:ready`)}
         </dl>

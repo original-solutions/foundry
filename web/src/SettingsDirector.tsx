@@ -29,7 +29,7 @@ type Mode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
 const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
 
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
-const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off"];
+const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off", "draft"];
 const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
 
 const ANSWERS_MIN = 1;

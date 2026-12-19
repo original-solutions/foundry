@@ -187,20 +187,34 @@ interface Offered {
   primary: boolean;
 }
 
+const heldDraft = (card: Placed): HeldDraft | undefined => (card.run?.held !== undefined ? card.run.item.draft : undefined);
+
 export function needsInfoDraft(card: Placed): HeldDraft | undefined {
-  const draft = card.run?.held !== undefined ? card.run.item.draft : undefined;
+  const draft = heldDraft(card);
   return draft?.kind === "needs_info" ? draft : undefined;
 }
 
-const answering = (card: Placed, item: AttentionItem): boolean => item.kind === "run_needs_info" && needsInfoDraft(card)?.state === "drafted";
+export function retryDraft(card: Placed): HeldDraft | undefined {
+  const draft = heldDraft(card);
+  return draft?.kind === "stuck_retry" ? draft : undefined;
+}
 
-const draftActs = (item: AttentionItem): Offered[] => [
-  { act: { key: `send ${item.id}`, does: "send", item }, primary: true },
-  { act: { key: `leave ${item.id}`, does: "leave", item }, primary: false },
-];
+export const directorDraft = (card: Placed): HeldDraft | undefined => needsInfoDraft(card) ?? retryDraft(card);
 
-function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
-  if (item && answering(card, item)) return draftActs(item);
+const answering = (card: Placed, item: AttentionItem): boolean =>
+  (item.kind === "run_needs_info" && needsInfoDraft(card)?.state === "drafted") || (item.kind === "run_stuck" && retryDraft(card)?.state === "drafted");
+
+const isRetry = (item: AttentionItem) => item.kind === "run_stuck";
+
+function draftActs(card: Placed, item: AttentionItem): Offered[] {
+  const send: Offered = { act: { key: `send ${item.id}`, does: "send", item }, primary: true };
+  const leave: Offered = { act: { key: `leave ${item.id}`, does: "leave", item }, primary: false };
+  const workspace = isRetry(item) ? fleetWorkspace(card) : undefined;
+  return workspace ? [send, { act: { key: "changes", does: "changes", workspace: workspace.workspace.id }, primary: false }, leave] : [send, leave];
+}
+
+function actsOf(card: Placed, item: AttentionItem | undefined, left: boolean): Offered[] {
+  if (item && answering(card, item) && !(left && isRetry(item))) return draftActs(card, item);
   const row = item ? rowOf(item.kind) : undefined;
   const acts: Offered[] = [];
   const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
@@ -216,9 +230,9 @@ function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
   return acts;
 }
 
-function cardActs(card: Placed): Offered[] {
+function cardActs(card: Placed, left: boolean): Offered[] {
   const [first, ...rest] = card.items.length > 0 ? card.items : [undefined];
-  const all = [...actsOf(card, first), ...rest.flatMap((item) => actsOf(card, item).map((one) => ({ ...one, primary: false })))];
+  const all = [...actsOf(card, first, left), ...rest.flatMap((item) => actsOf(card, item, left).map((one) => ({ ...one, primary: false })))];
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
@@ -263,23 +277,37 @@ const ANSWERED: Record<Answer, string> = {
   leave: "Draft left. Answer on the issue yourself.",
 };
 
+const RETRIED = "Retry sent. The Director posts the reason on the issue and sets factory:ready.";
+
+const RETRY_NAME = "Retry, and post the Director's reason";
+
 const isAnswer = (does: unknown): does is Answer => does === "send" || does === "leave";
 
 const answeredCall: Forget = (m) => isAnswer(m.options.meta?.does) && m.state.status === "success";
 
-function useDraftAnswer(card: Placed) {
+function useAnswered(card: Placed) {
   const mutationKey = needKey(card);
+  const draftNow = directorDraft(card);
+  const answers = JSON.stringify(draftNow ?? null);
+  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, does: m.options.meta?.does, answers: (m.state.variables as Partial<Answering> | undefined)?.answers }) });
+  const answered = [...rows].reverse().find((r) => isAnswer(r.does) && r.state.status === "success" && r.answers === answers)?.does;
+  const done = isAnswer(answered) ? answered : null;
+  return { mutationKey, draftNow, answers, rows, done, left: done === "leave" && draftNow?.kind === "stuck_retry" };
+}
+
+export function useShownDraft(card: Placed): HeldDraft | undefined {
+  const { draftNow, left } = useAnswered(card);
+  return left ? undefined : draftNow;
+}
+
+function useDraftAnswer(card: Placed) {
+  const { mutationKey, draftNow, answers, rows, done, left } = useAnswered(card);
   const sending = useSettle(mutationKey, ({ item }: Answering) => sendItem(item.id), "send");
   const leaving = useSettle(mutationKey, ({ item }: Answering) => leaveItem(item.id), "leave");
   const client = useQueryClient();
-  const draftNow = needsInfoDraft(card);
-  const answers = JSON.stringify(draftNow ?? null);
   const drafted = draftNow?.state === "drafted";
-  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, does: m.options.meta?.does, answers: (m.state.variables as Partial<Answering> | undefined)?.answers }) });
   const pending = rows.some((r) => r.state.status === "pending");
   const last = rows.at(-1)?.state;
-  const answered = [...rows].reverse().find((r) => isAnswer(r.does) && r.state.status === "success" && r.answers === answers)?.does;
-  const done = isAnswer(answered) ? answered : null;
   const succeeded = rows.filter((r) => isAnswer(r.does) && r.state.status === "success").length;
   const id = JSON.stringify(mutationKey);
   useEffect(() => {
@@ -295,8 +323,10 @@ function useDraftAnswer(card: Placed) {
     if (button.isConnected && lostFocus()) button.focus();
   }, [pending, last]);
   return {
-    item: card.items.find((one) => answering(card, one)),
+    item: left ? undefined : card.items.find((one) => answering(card, one)),
     done,
+    left,
+    said: done === null || left ? null : draftNow?.kind === "stuck_retry" ? (done === "send" ? RETRIED : null) : ANSWERED[done],
     disabled: pending || done !== null,
     doing: (does: Answer) => rows.some((r) => r.does === does && r.state.status === "pending"),
     press: (button: HTMLButtonElement, does: Answer, item: AttentionItem) => {
@@ -313,8 +343,8 @@ function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: A
     <button type="button" disabled={draft.disabled} aria-busy={draft.doing(does) || undefined} onClick={(event) => {
         before?.();
         draft.press(event.currentTarget, does, item);
-      }} className={`${look(primary)} ${fit}`.trim()} data-primary={primary || undefined}>
-      {does === "send" ? "Send answer" : "Leave"}
+      }} className={`${look(primary)} ${fit}`.trim()} data-primary={primary || undefined} aria-label={does === "send" && isRetry(item) ? RETRY_NAME : undefined}>
+      {does === "send" ? (isRetry(item) ? "Retry" : "Send answer") : "Leave"}
     </button>
   );
 }
@@ -324,7 +354,7 @@ export function DraftFoot({ card }: { card: Placed }) {
   if (!draft.item) return null;
   return (
     <>
-      {draftActs(draft.item).map(({ act, primary }) => (isAnswer(act.does) && "item" in act ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" /> : null))}
+      {draftActs(card, draft.item).map(({ act, primary }) => (isAnswer(act.does) && "item" in act ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" /> : null))}
     </>
   );
 }
@@ -340,7 +370,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "leave"));
+  const acts = cardActs(card, draft.left).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "leave"));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {
@@ -354,7 +384,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
     pressed.current = null;
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
-  if (acts.length === 0 && !sent && draft.done === null && (drafts || failed === null)) return null;
+  if (acts.length === 0 && !sent && draft.said === null && (drafts || failed === null)) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
@@ -415,9 +445,9 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
           Retry sent. The factory takes the issue up on its next pass.
         </p>
       )}
-      {draft.done && (
+      {draft.said && (
         <p role="status" className="text-xs text-(--flow-muted)">
-          {ANSWERED[draft.done]}
+          {draft.said}
         </p>
       )}
     </div>
@@ -438,15 +468,20 @@ export const DRAFT_HEAD: Partial<Record<string, string>> = {
 
 const DRAFT_SAID: Partial<Record<string, string>> = { drafted: "Director's draft answer", left_for_person: "Left for you by the Director" };
 
+export const RETRY_HEAD = "RETRY DRAFT";
+
+export const retryShown = (draft: HeldDraft) => draft.kind === "stuck_retry" && draft.state === "drafted";
+
 export const learningsCited = (draft: HeldDraft) => new Set(draft.answer?.citations?.flatMap((c) => (c.kind === "learning" ? [c.number] : []))).size;
 
 export function DirectorBlock({ card }: { card: Placed }) {
-  const draft = needsInfoDraft(card);
-  const head = draft && DRAFT_HEAD[draft.state];
+  const draft = useShownDraft(card);
+  const retry = draft !== undefined && retryShown(draft);
+  const head = retry ? RETRY_HEAD : draft && DRAFT_HEAD[draft.state];
   if (!draft || !head) return null;
   const muted = draft.state === "left_for_person";
-  const said = DRAFT_SAID[draft.state];
-  const answer = draft.state === "drafted" ? draft.answer?.text : undefined;
+  const said = retry ? "Director's retry draft" : DRAFT_SAID[draft.state];
+  const answer = retry ? draft.retry?.reason : draft.state === "drafted" ? draft.answer?.text : undefined;
   const learnings = learningsCited(draft);
   return (
     <div data-director={draft.state} className="flex flex-col gap-1 rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2">
@@ -458,7 +493,7 @@ export function DirectorBlock({ card }: { card: Placed }) {
       {answer && <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{answer}</p>}
       {draft.state === "drafting" && draft.machine && <p className="font-flow-mono text-[11px] text-(--flow-muted)">{`on ${draft.machine}`}</p>}
       {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${draft.state === "drafted" ? TONE.err : muted ? "text-(--flow-muted)" : "text-(--flow-text)"}`}>{draft.reason}</p>}
-      {draft.state === "drafted" && (
+      {draft.state === "drafted" && !retry && (
         <p data-director-foot className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">
           {learnings > 0 ? `from ${plural(learnings, "learning")} · not sent` : "not sent"}
         </p>
