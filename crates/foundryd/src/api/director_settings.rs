@@ -4,8 +4,9 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, Stamp, StuckRetryMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -84,6 +85,15 @@ async fn save(
         Ok(_) => Ok(Json(DirectorSaved { settings }).into_response()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
+}
+
+async fn wait_for_number(
+    _store: &Arc<Mutex<Store>>,
+    _project: ProjectId,
+    _stamp: Stamp,
+    _within: std::time::Duration,
+) -> Option<u64> {
+    None
 }
 
 fn values(
@@ -687,6 +697,287 @@ mod tests {
             body["learnings"] = Value::Bool(true);
             let (error, _) = served.refused(body).await;
             assert!(error.contains("learnings"), "{error}");
+        }
+    }
+
+    mod director_learnings {
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{Learning, Project, SettingKey, Stamp, StampKey};
+
+        use super::super::wait_for_number;
+        use super::*;
+
+        impl Served {
+            fn project(&self) -> ProjectId {
+                let mut store = self.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let id = ProjectId::random();
+                held.projects.push(Project {
+                    id,
+                    name: "demo".into(),
+                    repo: "acme/demo".into(),
+                });
+                store.apply_settings(held).unwrap();
+                id
+            }
+
+            async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+                let body = body.map(Value::to_string).unwrap_or_default();
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+
+            async fn list(&self, project: ProjectId) -> (u16, Value) {
+                self.call(
+                    "GET",
+                    &format!("/api/director/learnings?project={project}"),
+                    None,
+                )
+                .await
+            }
+
+            async fn add(&self, project: ProjectId, text: &str) -> (u16, Value) {
+                let body = serde_json::json!({ "project": project.to_string(), "text": text });
+                self.call("POST", "/api/director/learnings", Some(&body))
+                    .await
+            }
+
+            async fn change(&self, project: ProjectId, number: u64, text: &str) -> (u16, Value) {
+                let body = serde_json::json!({ "text": text });
+                self.call(
+                    "POST",
+                    &format!("/api/director/learnings/{project}/{number}"),
+                    Some(&body),
+                )
+                .await
+            }
+
+            async fn remove(&self, project: ProjectId, number: u64) -> (u16, Value) {
+                self.call(
+                    "POST",
+                    &format!("/api/director/learnings/{project}/{number}/remove"),
+                    None,
+                )
+                .await
+            }
+
+            fn texts(&self, project: ProjectId) -> Vec<(u64, String)> {
+                self.settings()
+                    .learnings
+                    .get(&project)
+                    .map(|learnings| {
+                        learnings
+                            .iter()
+                            .map(|(n, l)| (*n, l.text.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_learnings_lists_none() {
+            let served = Served::new().await;
+            let project = served.project();
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "learnings": [] }));
+        }
+
+        #[tokio::test]
+        async fn the_list_is_in_number_order() {
+            let served = Served::new().await;
+            let project = served.project();
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let learnings = held.learnings.entry(project).or_default();
+                for n in [10, 2, 3] {
+                    learnings.insert(
+                        n,
+                        Learning {
+                            text: format!("learning {n}"),
+                        },
+                    );
+                }
+                store.apply_settings(held).unwrap();
+            }
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "learnings": [
+                    { "number": 2, "text": "learning 2" },
+                    { "number": 3, "text": "learning 3" },
+                    { "number": 10, "text": "learning 10" },
+                ] })
+            );
+        }
+
+        #[tokio::test]
+        async fn an_add_answers_the_number_it_was_given_and_the_next_add_the_next() {
+            let served = Served::new().await;
+            let project = served.project();
+            let (status, first) = served.add(project, "  Read the whole thread.  ").await;
+            assert_eq!(status, 200, "{first}");
+            assert_eq!(first, serde_json::json!({ "number": 1 }));
+            let (status, second) = served.add(project, "Name the file.").await;
+            assert_eq!(status, 200, "{second}");
+            assert_eq!(second, serde_json::json!({ "number": 2 }));
+            assert_eq!(
+                served.texts(project),
+                vec![
+                    (1, "Read the whole thread.".to_owned()),
+                    (2, "Name the file.".to_owned())
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_add_after_the_highest_was_removed_gets_a_fresh_number() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            served.add(project, "two").await;
+            let (status, answer) = served.remove(project, 2).await;
+            assert_eq!(status, 200, "{answer}");
+            let (status, answer) = served.add(project, "three").await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "number": 3 }));
+        }
+
+        #[tokio::test]
+        async fn a_change_replaces_the_text() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "before").await;
+            let (status, answer) = served.change(project, 1, "after").await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(1, "after".to_owned())]);
+        }
+
+        #[tokio::test]
+        async fn a_remove_drops_the_learning() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            served.add(project, "two").await;
+            let (status, answer) = served.remove(project, 1).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(2, "two".to_owned())]);
+            let (_, listed) = served.list(project).await;
+            assert_eq!(
+                listed,
+                serde_json::json!({ "learnings": [{ "number": 2, "text": "two" }] })
+            );
+        }
+
+        #[tokio::test]
+        async fn text_that_is_empty_or_too_long_is_422_naming_text_on_add_and_change() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "kept").await;
+            let before = served.settings().seq;
+            let too_long = "x".repeat(501);
+            for text in ["", "   ", too_long.as_str()] {
+                let (status, answer) = served.add(project, text).await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["field"], "text", "{answer}");
+                let (status, answer) = served.change(project, 1, text).await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["field"], "text", "{answer}");
+            }
+            assert_eq!(served.settings().seq, before);
+            assert_eq!(served.texts(project), vec![(1, "kept".to_owned())]);
+            let longest = "y".repeat(500);
+            let (status, answer) = served.add(project, &longest).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+
+        #[tokio::test]
+        async fn an_unknown_project_is_404_on_every_route() {
+            let served = Served::new().await;
+            let nobody = ProjectId::random();
+            assert_eq!(served.list(nobody).await.0, 404);
+            assert_eq!(served.add(nobody, "text").await.0, 404);
+            assert_eq!(served.change(nobody, 1, "text").await.0, 404);
+            assert_eq!(served.remove(nobody, 1).await.0, 404);
+        }
+
+        #[tokio::test]
+        async fn an_unknown_number_is_404_on_change_and_remove() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            assert_eq!(served.change(project, 9, "text").await.0, 404);
+            assert_eq!(served.remove(project, 9).await.0, 404);
+            assert_eq!(served.texts(project), vec![(1, "one".to_owned())]);
+        }
+
+        fn stamped(served: &Served, project: ProjectId, number: u64, stamp: Stamp) {
+            let mut store = served.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.learnings.entry(project).or_default().insert(
+                number,
+                Learning {
+                    text: "late".into(),
+                },
+            );
+            held.stamps.insert(
+                StampKey::Setting(SettingKey::Learning(project, number)),
+                stamp,
+            );
+            store.apply_settings(held).unwrap();
+        }
+
+        #[tokio::test]
+        async fn the_wait_finds_the_number_a_later_copy_brings() {
+            let served = Served::new().await;
+            let project = served.project();
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            let waiting = wait_for_number(&served.store, project, stamp, Duration::from_secs(5));
+            let arriving = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stamped(&served, project, 7, stamp);
+            };
+            let (found, ()) = tokio::join!(waiting, arriving);
+            assert_eq!(found, Some(7));
+        }
+
+        #[tokio::test]
+        async fn the_wait_gives_up_with_no_number_when_the_copy_never_comes() {
+            let served = Served::new().await;
+            let project = served.project();
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            let found =
+                wait_for_number(&served.store, project, stamp, Duration::from_millis(150)).await;
+            assert_eq!(found, None);
         }
     }
 }
