@@ -5874,6 +5874,7 @@ pub(crate) mod tests {
             StuckRetryMode::Off,
             AnswersPerIssue::new(3).unwrap(),
             true,
+            DisputedFindingMode::Off,
         )
     }
 
@@ -5898,6 +5899,7 @@ pub(crate) mod tests {
                     StuckRetryMode::Send,
                     AnswersPerIssue::new(5).unwrap(),
                     false,
+                    DisputedFindingMode::Rule,
                 ))),
                 lost_stamp: Stamp { seq: 65, by: vps },
             },
@@ -5918,6 +5920,7 @@ pub(crate) mod tests {
             assert_eq!(none.stuck_retry, StuckRetryMode::Off);
             assert_eq!(none.answers_per_issue.get(), 1);
             assert!(!none.paused);
+            assert_eq!(none.disputed_finding, DisputedFindingMode::Off);
             assert!(none.is_default());
             assert!(!director_on().is_default());
             let old = r#"{"seq":4,"machines":[],"priority":[],"projects":[],"limits":{}}"#;
@@ -5937,7 +5940,7 @@ pub(crate) mod tests {
             let declared: Vec<&str> = body
                 .split(',')
                 .filter_map(|field| field.split_once(':'))
-                .map(|(name, _)| name.trim())
+                .map(|(name, _)| name.trim().trim_end_matches('?'))
                 .collect();
             assert_eq!(declared, DirectorSettings::FIELDS, "{decl}");
         }
@@ -5981,6 +5984,7 @@ pub(crate) mod tests {
                     "stuck_retry": "off",
                     "answers_per_issue": 3,
                     "paused": true,
+                    "disputed_finding": "off",
                 }),
                 "{json}"
             );
@@ -5996,6 +6000,7 @@ pub(crate) mod tests {
                     "stuck_retry": "send",
                     "answers_per_issue": 5,
                     "paused": false,
+                    "disputed_finding": "rule",
                 })
             );
             let mac = settings.machines[0].id;
@@ -6024,10 +6029,14 @@ pub(crate) mod tests {
                 serde_json::json!({"needs_info": "Off"}),
                 serde_json::json!({"stuck_retry": "always"}),
                 serde_json::json!({"stuck_retry": ""}),
+                serde_json::json!({"disputed_finding": "draft"}),
+                serde_json::json!({"disputed_finding": "Rule"}),
+                serde_json::json!({"disputed_finding": true}),
             ] {
                 let read: DirectorSettings = serde_json::from_value(words.clone()).unwrap();
                 assert_eq!(read.needs_info, NeedsInfoMode::Off, "{words}");
                 assert_eq!(read.stuck_retry, StuckRetryMode::Off, "{words}");
+                assert_eq!(read.disputed_finding, DisputedFindingMode::Off, "{words}");
                 assert!(read.has_unread(), "{words}");
                 assert!(!read.is_default(), "{words}");
             }
@@ -6109,6 +6118,7 @@ pub(crate) mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(2).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             );
             let paused = sent.onto(&held, &["paused".to_owned()]);
             assert!(paused.paused);
@@ -6188,6 +6198,7 @@ pub(crate) mod tests {
                 "stuck_retry": "send",
                 "answers_per_issue": 4,
                 "paused": true,
+                "disputed_finding": "rule",
             });
             let read: DirectorSettings = serde_json::from_value(all.clone()).unwrap();
             assert!(!read.has_unread());
@@ -6203,6 +6214,7 @@ pub(crate) mod tests {
                     "stuck_retry": "off",
                     "answers_per_issue": 1,
                     "paused": true,
+                    "disputed_finding": "off",
                 })
             );
             assert!(!DirectorSettings::default().has_unread());
@@ -6274,6 +6286,13 @@ pub(crate) mod tests {
                     serde_json::Value::from(mode.as_str())
                 );
             }
+            for mode in [DisputedFindingMode::Off, DisputedFindingMode::Rule] {
+                assert_eq!(
+                    serde_json::to_value(mode).unwrap(),
+                    serde_json::Value::from(mode.as_str())
+                );
+            }
+            assert_eq!(DisputedFindingMode::Rule.as_str(), "rule");
             assert_eq!(NeedsInfoMode::Draft.as_str(), "draft");
             assert_eq!(StuckRetryMode::Send.as_str(), "send");
         }
@@ -6352,6 +6371,7 @@ pub(crate) mod tests {
                         "stuck_retry": "off",
                         "answers_per_issue": 3,
                         "paused": true,
+                        "disputed_finding": "off",
                     },
                 })
             );
@@ -6388,6 +6408,77 @@ pub(crate) mod tests {
                     copy.overwritten.keys().all(|key| !key.is_director()),
                     "protocol {protocol}"
                 );
+            }
+        }
+        mod disputed_finding {
+            use super::*;
+
+            #[test]
+            fn a_director_that_never_named_the_mode_reads_it_as_off() {
+                assert_eq!(DisputedFindingMode::default(), DisputedFindingMode::Off);
+                let read: DirectorSettings = serde_json::from_value(serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "send",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                }))
+                .unwrap();
+                assert_eq!(read.disputed_finding, DisputedFindingMode::Off);
+                assert!(!read.has_unread());
+                let ruling = DirectorSettings::new(
+                    NeedsInfoMode::Off,
+                    StuckRetryMode::Off,
+                    AnswersPerIssue::default(),
+                    false,
+                    DisputedFindingMode::Rule,
+                );
+                assert!(!ruling.is_default());
+                assert_eq!(
+                    serde_json::to_value(&ruling).unwrap()["disputed_finding"],
+                    "rule"
+                );
+            }
+
+            #[test]
+            fn a_director_with_the_mode_and_a_later_word_is_written_back_exactly_as_it_was_read() {
+                let sent = r#"{"needs_info":"off","stuck_retry":"off","answers_per_issue":1,"paused":false,"disputed_finding":"rule","later":1}"#;
+                let read: DirectorSettings = serde_json::from_str(sent).unwrap();
+                assert_eq!(read.disputed_finding, DisputedFindingMode::Rule);
+                assert!(read.has_unread());
+                assert_eq!(
+                    serde_json::to_value(&read).unwrap(),
+                    serde_json::from_str::<serde_json::Value>(sent).unwrap()
+                );
+            }
+
+            #[test]
+            fn an_edit_from_a_build_without_the_mode_that_names_only_pause_keeps_rule() {
+                let held = DirectorSettings::new(
+                    NeedsInfoMode::Draft,
+                    StuckRetryMode::Off,
+                    AnswersPerIssue::new(2).unwrap(),
+                    false,
+                    DisputedFindingMode::Rule,
+                );
+                let older = serde_json::json!({
+                    "kind": "set_director",
+                    "settings": {
+                        "needs_info": "draft",
+                        "stuck_retry": "off",
+                        "answers_per_issue": 2,
+                        "paused": true,
+                    },
+                    "fields": ["paused"],
+                });
+                let Edit::SetDirector { settings, fields } =
+                    serde_json::from_value::<Edit>(older).unwrap()
+                else {
+                    panic!("not a director edit");
+                };
+                assert_eq!(fields, ["paused"]);
+                let landed = settings.onto(&held, &fields);
+                assert_eq!(landed.disputed_finding, DisputedFindingMode::Rule);
+                assert!(landed.paused);
             }
         }
     }
