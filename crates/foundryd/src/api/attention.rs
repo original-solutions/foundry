@@ -10,7 +10,7 @@ use foundry_proto::ids::MachineId;
 use serde::{Deserialize, Serialize};
 
 use super::{answered, edit_status, not_carried};
-use crate::attention::{Act, Attention, Refusal, Retry};
+use crate::attention::{Act, Acted, Attention, Refusal, Retry};
 use crate::raise::Item;
 use crate::secrets::redact;
 use crate::sync::Peers;
@@ -113,8 +113,8 @@ async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8
         served.peers.me()
     };
     match served.attention.act(id, act, carried, machine).await {
-        Ok(Retry::Done) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Retry::Carry(acting)) => {
+        Ok(Acted::Done) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Acted::Carry(acting)) => {
             let route = match act {
                 Act::Send => "send",
                 Act::Leave => "leave",

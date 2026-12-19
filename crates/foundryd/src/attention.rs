@@ -1523,6 +1523,12 @@ impl Attention {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Acted {
+    Done,
+    Carry(MachineId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Send,
@@ -1540,7 +1546,7 @@ impl Attention {
         act: Act,
         carried: bool,
         machine: MachineId,
-    ) -> Result<Retry, Refusal> {
+    ) -> Result<Acted, Refusal> {
         let items = self
             .items()
             .await
@@ -1571,7 +1577,7 @@ impl Attention {
             .map_err(|e| Refusal::Failed(e.to_string()))?;
         match acting_for(acting, self.me, carried) {
             Acting::Here => {}
-            Acting::Carry(acting) => return Ok(Retry::Carry(acting)),
+            Acting::Carry(acting) => return Ok(Acted::Carry(acting)),
             Acting::NoLonger => {
                 return Err(Refusal::Unavailable(
                     "this machine no longer acts as coordinator, so nothing was changed; try again"
@@ -1592,7 +1598,7 @@ impl Attention {
         tokio::task::spawn_blocking(move || desk.act(&run, act, machine, &name))
             .await
             .map_err(|e| Refusal::Failed(format!("the Director's desk did not finish: {e}")))?
-            .map(|()| Retry::Done)
+            .map(|()| Acted::Done)
     }
 }
 
