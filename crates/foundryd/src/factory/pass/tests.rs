@@ -11350,6 +11350,48 @@ mod director {
                     }]
                 );
             }
+
+            #[test]
+            fn a_drafted_records_cited_learning_text_goes_through_the_ledgers_hide() {
+                const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+                let mut rig = Rig::new();
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                rig.ledger = Ledger::new(
+                    rig.store.clone(),
+                    me(),
+                    1,
+                    crate::factory::ledger::testing::hiding(SECRET),
+                );
+                script(
+                    &rig,
+                    done(DirectorResult::Answer {
+                        text: "Use the shared login.".into(),
+                        citations: vec![Cited::Learning(3)],
+                        learnings: vec![DirectorLearning {
+                            number: 3,
+                            text: format!("Log in with {SECRET} first."),
+                        }],
+                    }),
+                );
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+                let Some(DirectorDraft::Answer { learnings, .. }) =
+                    record(&rig, &run).unwrap().draft
+                else {
+                    panic!("no answer");
+                };
+                let [learning] = learnings.as_slice() else {
+                    panic!("{learnings:?}");
+                };
+                assert_eq!(learning.number, 3);
+                assert!(!learning.text.contains(SECRET), "{}", learning.text);
+                assert!(
+                    learning.text.starts_with("Log in with "),
+                    "{}",
+                    learning.text
+                );
+            }
         }
     }
 
