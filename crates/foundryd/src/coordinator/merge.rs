@@ -289,7 +289,7 @@ fn keep_directors(
     refused
 }
 
-fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
+fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
     match key {
         SettingKey::Factory => {
             copy.factory.clone_from(&held.factory);
@@ -303,8 +303,25 @@ fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) 
                 copy.project_factory.remove(project);
             }
         },
-        _ => {}
+        SettingKey::Machine(_)
+        | SettingKey::Priority
+        | SettingKey::Project(_)
+        | SettingKey::Limits(_)
+        | SettingKey::Host(_)
+        | SettingKey::ProjectHost(_)
+        | SettingKey::Schedule(_)
+        | SettingKey::Skill(_)
+        | SettingKey::Lesson(_)
+        | SettingKey::AccountOrder(_)
+        | SettingKey::AccountDisabled(_)
+        | SettingKey::AccountRemoved(_)
+        | SettingKey::AccountDefaults
+        | SettingKey::Director => {}
     }
+}
+
+fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
+    keep_factory_value(held, copy, key);
     for stamp_key in [
         StampKey::Setting(key.clone()),
         StampKey::Overwritten(key.clone()),
@@ -345,9 +362,16 @@ pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
 pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Family) {
     match family {
         Family::Factory => {
-            copy.factory.clone_from(&held.factory);
-            copy.pool_stamp = held.pool_stamp;
-            copy.project_factory.clone_from(&held.project_factory);
+            let projects: BTreeSet<ProjectId> = held
+                .project_factory
+                .keys()
+                .chain(copy.project_factory.keys())
+                .copied()
+                .collect();
+            keep_factory_value(held, copy, &SettingKey::Factory);
+            for project in projects {
+                keep_factory_value(held, copy, &SettingKey::ProjectFactory(project));
+            }
         }
         Family::Host => {
             copy.host.clone_from(&held.host);
