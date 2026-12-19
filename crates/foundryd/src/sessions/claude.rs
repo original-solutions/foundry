@@ -1809,7 +1809,11 @@ mod tests {
     fn a_plain_session_approves_project_mcp_servers_and_a_factory_session_disables_them() {
         let plain = settings_json(Path::new(CURL));
         assert_eq!(plain["enableAllProjectMcpServers"], true, "{plain}");
-        assert!(plain.get("attribution").is_none(), "{plain}");
+        assert_eq!(
+            plain["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{plain}"
+        );
 
         let factory = factory_settings_json(Path::new(CURL));
         assert_eq!(factory["enableAllProjectMcpServers"], false, "{factory}");
