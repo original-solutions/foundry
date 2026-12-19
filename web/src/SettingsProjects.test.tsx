@@ -2022,6 +2022,93 @@ describe("SettingsProjects: the projects table", () => {
     });
   });
 
+  describe("the Director login's coverage line", () => {
+    const DIR = "fm-director";
+    const at = (m: MachineView): MachineView => ({ ...m, acting: true });
+    const on = (director: string) => ({ p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" as const, director } });
+    const three = (acting?: string) => [machine("m1", "personal-mac"), machine("m2", "studio-mini"), machine("m3", "build-box")].map((m) => (m.id === acting ? at(m) : m));
+    const directorLine = (name: string) => input(`Director login for ${name}`).closest("td")!.querySelector<HTMLElement>('[data-testid="coverage"]');
+
+    it("reads held on N/N machines when every machine holds the Director login, titled with the login", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([DIR]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe("held on 3/3 machines");
+      expect(line.getAttribute("title")).toBe(DIR);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("is the factory logins' line when some machines hold it and the acting coordinator is among them", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box`);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("is amber and ends naming the acting coordinator, once, when it does not hold the login", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini · not on build-box, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+      expect(within(line).getAllByRole("link", { name: "build-box" })).toHaveLength(1);
+      expect(within(line).getByRole("link", { name: "build-box" }).getAttribute("href")).toBe("/settings/machines/m3");
+    });
+
+    it("is amber and names the acting coordinator as not holding it when its holding is unknown, leaving it out of unknown on", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([DIR]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("is amber and names each machine when no machine holds it", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · not on studio-mini, build-box · not on personal-mac, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("is the factory logins' line, with its colours and wording, when no machine is marked acting", async () => {
+      await show({ factory: on(DIR), machines: three(), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini, build-box`);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("keeps the factory logins' amber wording when no machine is marked acting and none holds it", async () => {
+      await show({ factory: on(DIR), machines: three(), held: { m1: held([]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe("No online machine reports holding this login.");
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("leaves the factory logins' line alone when the acting coordinator does not hold a factory login", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held(["os-factory", DIR]), m2: held(["os-factory", DIR]), m3: held([DIR]) } });
+      const logins = input("GitHub logins for demo").closest("td")!.querySelector<HTMLElement>('[data-testid="coverage"]')!;
+      expect(logins.textContent).toBe("os-factory · held on personal-mac, studio-mini · not on build-box");
+      expect(logins.className).not.toContain("text-amber-300");
+      expect(directorLine("demo")!.textContent).toBe("held on 3/3 machines");
+    });
+
+    it("shows no line for a project with no saved Director login, or whose factory is off", async () => {
+      await show({ factory: { ...on(""), p2: { ...off, director: DIR } }, machines: three("m1"), held: { m1: held([DIR]) } });
+      expect(directorLine("demo")).toBeNull();
+      expect(directorLine("foundry")).toBeNull();
+    });
+
+    it("follows the saved Director login, not the one being typed", async () => {
+      await show({ factory: on(""), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([DIR]) } });
+      type("Director login for demo", DIR);
+      expect(directorLine("demo")).toBeNull();
+    });
+
+    it("fetches no secret to draw the line", async () => {
+      const calls = mockFetch();
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      expect(directorLine("demo")).not.toBeNull();
+      expect(calls.filter((c) => /secret|token/i.test(c.url))).toEqual([]);
+    });
+  });
+
   describe("Add project", () => {
     it("opens the Add form in a dialog from the header, and closes it and picks the project once added", async () => {
       mockFetch(json(201, { id: "p9" }));
