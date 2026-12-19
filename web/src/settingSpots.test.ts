@@ -26,7 +26,7 @@ describe("settingsToFind", () => {
   it("lists every factory field with the value the factory holds, each opening its row on Settings → Factory", () => {
     const all = settingsToFind({ ...base, factory });
     expect(all.filter((s) => s.where === "Factory").map((s) => [s.label, s.value])).toEqual([
-      ["Pause claims", "off"],
+      ["Claim new issues", "on"],
       ["When the model pool is spent", "Hold back issues without priority:high"],
       ["Model", "sonnet"],
       ["Effort", "medium"],

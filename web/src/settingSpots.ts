@@ -72,7 +72,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   const desktop = input.desktop === "unsupported" ? "Not supported" : input.desktop === "blocked" ? "Blocked" : input.notify.desktop && input.desktop === "allowed" ? "On" : "Off";
   const notifyValue = { cards: input.notify.cards ? "On" : "Off", desktop, away: input.notify.away ? "On" : "Off" };
   return [
-    ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])))),
+    ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
     ...input.machines
       .filter((m) => m.listed)
       .flatMap((m) => limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, (m.limits && l.read(m.limits)) || "No limit", "limit placement"))),

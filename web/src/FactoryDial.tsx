@@ -5,7 +5,7 @@ import { Switch } from "./Switch";
 export function ClaimSwitch({ id, paused, onChange }: { id: string; paused: boolean; onChange: (paused: boolean) => void }) {
   return (
     <span className="inline-flex items-center gap-3">
-      <Switch id={id} label="Pause claims" checked={paused} tone="warn" onChange={onChange} />
+      <Switch id={id} label="Claim new issues" checked={!paused} onChange={(claiming) => onChange(!claiming)} />
       <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${paused ? "text-(--set-warn)" : "text-(--set-text)"}`}>
         {!paused && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
         {paused ? "Paused" : "Claiming"}
