@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import type { MachineView } from "./fleet";
+import { ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
+
+const PEER = "machine-2";
+const HERE = "machine-1";
+
+const since: Record<Family, number> = {
+  factory: MIN_PROTOCOL,
+  host: HOSTS_SINCE,
+  schedule: SCHEDULES_SINCE,
+  skill: SKILLS_SINCE,
+  lesson: LESSONS_SINCE,
+  account: ACCOUNTS_SINCE,
+  director: DIRECTOR_SETTINGS_SINCE,
+};
+
+const reason: Record<Family, string> = {
+  factory: `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`,
+  host: `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`,
+  schedule: `A schedule can be edited once the acting coordinator speaks protocol ${SCHEDULES_SINCE}`,
+  skill: `A skill can be edited once the acting coordinator speaks protocol ${SKILLS_SINCE}`,
+  lesson: `A lesson can be edited once the acting coordinator speaks protocol ${LESSONS_SINCE}`,
+  account: `An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`,
+  director: `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`,
+};
+
+const peer = { machine: PEER, here: false };
+
+describe("settingAccess", () => {
+  it("lists each family the daemon gates", () => {
+    expect([...FAMILIES].sort()).toEqual(["account", "director", "factory", "host", "lesson", "schedule", "skill"]);
+  });
+
+  describe.each(FAMILIES)("the %s family", (family) => {
+    it("is editable when the acting coordinator speaks its protocol", () => {
+      expect(settingAccess(family, peer, { [PEER]: since[family] }, 33)).toEqual({ editable: true });
+    });
+
+    it("is editable when the acting coordinator speaks a later protocol", () => {
+      expect(settingAccess(family, peer, { [PEER]: since[family] + 1 }, 33)).toEqual({ editable: true });
+    });
+
+    it("is not editable when the acting coordinator is too old, and says why in the daemon's words", () => {
+      expect(settingAccess(family, peer, { [PEER]: since[family] - 1 }, 33)).toEqual({ editable: false, reason: reason[family] });
+    });
+
+    it("reads the serving machine's own protocol when the serving machine acts", () => {
+      expect(settingAccess(family, { machine: HERE, here: true }, { [PEER]: 1 }, since[family])).toEqual({ editable: true });
+      expect(settingAccess(family, { machine: HERE, here: true }, { [PEER]: 99 }, since[family] - 1)).toEqual({ editable: false, reason: reason[family] });
+    });
+
+    it("is editable with no coordinator online", () => {
+      expect(settingAccess(family, undefined, { [PEER]: 1 }, 1)).toEqual({ editable: true });
+    });
+
+    it("is editable when the acting coordinator's protocol is unknown", () => {
+      expect(settingAccess(family, peer, {}, 1)).toEqual({ editable: true });
+      expect(settingAccess(family, peer, undefined, 1)).toEqual({ editable: true });
+      expect(settingAccess(family, { machine: HERE, here: true }, {}, undefined)).toEqual({ editable: true });
+    });
+  });
+
+  it("never disables a factory setting, whose family the oldest protocol a peer may speak carries", () => {
+    expect(settingAccess("factory", peer, { [PEER]: MIN_PROTOCOL }, 33)).toEqual({ editable: true });
+  });
+});
+
+describe("settingAccess leaves value-dependent gates to the refusal at Save", () => {
+  const at = (family: Family) => settingAccess(family, peer, { [PEER]: since[family] }, 33);
+
+  it.each([
+    ["POOL_SINCE, a factory pool the coordinator cannot carry", "factory"],
+    ["RELAY_TURNS_SINCE, a host relay the coordinator cannot carry", "host"],
+    ["the Director login, changes_director and held_back_for_director", "factory"],
+    ["the schedule-change gate", "schedule"],
+    ["the re-add gate", "account"],
+  ] as [string, Family][])("does not cover %s", (_gate, family) => {
+    expect(at(family)).toEqual({ editable: true });
+  });
+});
+
+describe("actingCoordinator", () => {
+  const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+    id,
+    name: id,
+    listed: true,
+    status: "online",
+    sample: { load_per_core: 0, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null },
+    workspaces: [],
+    ...over,
+  });
+
+  it("is the machine the Machines page marks coordinator", () => {
+    expect(actingCoordinator([machine(HERE), machine(PEER, { acting: true })], HERE)).toEqual({ machine: PEER, here: false });
+  });
+
+  it("knows when the serving machine is the one acting", () => {
+    expect(actingCoordinator([machine(HERE, { acting: true }), machine(PEER)], HERE)).toEqual({ machine: HERE, here: true });
+  });
+
+  it("is none when no machine acts, or the one marked acting is not online", () => {
+    expect(actingCoordinator([machine(HERE), machine(PEER)], HERE)).toBeUndefined();
+    expect(actingCoordinator([machine(HERE), machine(PEER, { acting: true, status: "offline" })], HERE)).toBeUndefined();
+    expect(actingCoordinator([machine(HERE), machine(PEER, { acting: true, status: "unknown" })], HERE)).toBeUndefined();
+  });
+});

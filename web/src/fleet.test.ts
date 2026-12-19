@@ -44,6 +44,28 @@ describe("apply and the AI accounts", () => {
   });
 });
 
+describe("apply and setting access", () => {
+  it("keeps each peer's protocol and the serving machine's own protocol from a state message", () => {
+    const state = apply(emptyState, { ...full([]), protocol: 33, protocols: { [OTHER]: 29 } });
+    expect(state.protocols).toEqual({ [OTHER]: 29 });
+    expect(state.protocol).toBe(33);
+  });
+
+  it("keeps them through a record and a settings message, and a later state replaces them", () => {
+    let state = apply(emptyState, { ...full([]), protocol: 33, protocols: { [OTHER]: 29 } });
+    state = apply(state, one(session(ME, "s1", "w1", "t1")));
+    state = apply(state, { type: "settings", protocol: 1, settings: settings() });
+    expect(state.protocols).toEqual({ [OTHER]: 29 });
+    expect(state.protocol).toBe(33);
+    state = apply(state, { ...full([]), protocol: 33, protocols: { [OTHER]: 33 } });
+    expect(state.protocols).toEqual({ [OTHER]: 33 });
+  });
+
+  it("holds no peer protocols when the state message has none", () => {
+    expect(apply(emptyState, full([])).protocols).toBeUndefined();
+  });
+});
+
 describe("apply and the factory", () => {
   it("keeps the last status the socket sent for each project, and a later one replaces only its own project's", () => {
     let state = apply(emptyState, said(status("p1", 1)));

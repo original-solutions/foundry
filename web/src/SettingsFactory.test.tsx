@@ -4,11 +4,11 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus } from "./api";
 import { factoryKey } from "./factory";
-import { emptyState, fleet } from "./fleet";
-import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { emptyState, fleet, type MachineView } from "./fleet";
+import { MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import { SettingsFactory } from "./SettingsFactory";
 import { pickSetting } from "./settingSpots";
-import { ME, sample, settings, workspace } from "./test-fixtures";
+import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -851,5 +851,34 @@ describe("defaults", () => {
     expect(within(bar()!).getByText("Effort max → high")).toBeDefined();
     expect(bar()?.textContent).toContain("When the model pool is spent Hold back issues without priority:high → Claim as usual");
     expect(screen.queryAllByRole("button", { name: /^Use default/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Use default for Feedback interval"]);
+  });
+});
+
+describe("SettingsFactory setting access", () => {
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { load_per_core: 0, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const reason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
+
+  async function behind(coordinator: number) {
+    const calls = mockFetch(json(200, overview()));
+    const state = { ...emptyState, synced: true, protocol: 33, protocols: { [OTHER]: coordinator } };
+    await renderApp(<SettingsFactory {...pageProps({ state, machines: [view(ME), view(OTHER, true)], here: ME })} />);
+    await screen.findByLabelText("Runs at once");
+    return calls;
+  }
+
+  it("disables Claim new issues and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
+    const calls = await behind(MIN_PROTOCOL - 1);
+    const claim = screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
+    expect(claim.disabled).toBe(true);
+    expect(within(claim.closest("[data-row]") as HTMLElement).getByText(reason)).toBeDefined();
+    fireEvent.click(claim);
+    expect(bar()).toBeNull();
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("leaves Claim new issues editable when the acting coordinator speaks the factory's protocol", async () => {
+    await behind(MIN_PROTOCOL);
+    expect((screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement).disabled).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
   });
 });

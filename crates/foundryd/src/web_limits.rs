@@ -358,3 +358,29 @@ mod settings_defaults {
         );
     }
 }
+
+mod setting_access {
+    use super::build;
+    use foundry_proto::settings::Family;
+
+    fn constant(family: Family) -> &'static str {
+        match family {
+            Family::Factory => "MIN_PROTOCOL",
+            Family::Host => "HOSTS_SINCE",
+            Family::Schedule => "SCHEDULES_SINCE",
+            Family::Skill => "SKILLS_SINCE",
+            Family::Lesson => "LESSONS_SINCE",
+            Family::Account => "ACCOUNTS_SINCE",
+            Family::Director => "DIRECTOR_SETTINGS_SINCE",
+        }
+    }
+
+    #[test]
+    fn each_family_since_reaches_the_web_under_its_protocol_name() {
+        let text = build();
+        for family in Family::ALL {
+            let line = format!("export const {} = {};", constant(family), family.since());
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+    }
+}
