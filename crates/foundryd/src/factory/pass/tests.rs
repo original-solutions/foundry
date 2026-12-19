@@ -12480,7 +12480,7 @@ mod director {
             }
         }
 
-        fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
+        pub(super) fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
             send_from(rig, run, me(), "studio")
         }
 
@@ -13614,7 +13614,7 @@ mod director {
     }
     mod retry {
         use super::*;
-        use crate::factory::runs::directing::{LEFT_STUCK, SERVER_FAILED};
+        use crate::factory::runs::directing::{LEFT_STUCK, NEWER_RETRY, SERVER_FAILED};
         use crate::factory::runs::{StuckCode, StuckStop};
         use foundry_proto::factory::HeldRetry;
         use foundry_proto::settings::StuckRetryMode;
@@ -13626,7 +13626,11 @@ mod director {
         }
 
         fn stuck_on_a_server_error(rig: &Rig, issue: u64) -> RunId {
-            let run = RunId::new(REPO, issue, 1).unwrap();
+            stuck_on_a_server_error_at(rig, issue, 1)
+        }
+
+        fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+            let run = RunId::new(REPO, issue, attempt).unwrap();
             let cause = Cause::new(CauseStep::Start, "test");
             let decision = StuckStop {
                 code: StuckCode::SessionApiError,
@@ -13788,6 +13792,57 @@ mod director {
                 state_of(&rig, &run),
                 Some(("dead", Some(LEFT_STUCK.into())))
             );
+        }
+
+        #[test]
+        fn a_drafted_retry_dies_once_a_newer_attempt_of_its_issue_exists_and_send_on_it_is_refused()
+        {
+            let mut rig = Rig::new();
+            retrying(&mut rig, StuckRetryMode::Draft);
+            rig.hub.issue(5, &["factory:stuck"]);
+            let first = stuck_on_a_server_error(&rig, 5);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &first), Some(("drafted", None)));
+
+            let second = stuck_on_a_server_error_at(&rig, 5, 2);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(
+                state_of(&rig, &first),
+                Some(("dead", Some(NEWER_RETRY.into())))
+            );
+            assert_eq!(state_of(&rig, &second), Some(("drafted", None)));
+            assert!(super::sending::send(&rig, &first).is_err());
+            assert!(
+                rig.hub.lock().comments.iter().all(|row| row.2 != DIRECTOR),
+                "{:?}",
+                rig.hub.lock().comments
+            );
+            assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+        }
+
+        #[test]
+        fn a_retry_on_an_issue_its_own_stuck_ending_holds_is_left_for_a_person() {
+            let mut rig = Rig::new();
+            retrying(&mut rig, StuckRetryMode::Draft);
+            rig.hub.lock().config = CONFIG.replace(
+                "interruption_resumes: 2 }",
+                "interruption_resumes: 2, stuck_rounds: 1 }",
+            );
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = stuck_on_a_server_error(&rig, 5);
+
+            directed(&mut rig, DIRECTOR);
+
+            let (state, reason) = state_of(&rig, &run).expect("a record");
+            assert_eq!(state, "left_for_person");
+            let reason = reason.unwrap_or_default();
+            assert!(
+                reason.starts_with("held: 1 stuck endings in the last "),
+                "{reason}"
+            );
+            assert_eq!(record(&rig, &run).unwrap().draft, None);
         }
     }
 }
