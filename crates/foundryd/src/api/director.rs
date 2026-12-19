@@ -13,7 +13,7 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::messages::Message;
-use crate::factory::worker::{DirectorCitation, DirectorLearning, DirectorResult, DirectorStart};
+use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -457,7 +457,7 @@ impl Job {
                             .iter()
                             .find(|l| l.number == *number)
                         {
-                            learnings.push(DirectorLearning {
+                            learnings.push(foundry_proto::factory::DirectorLearning {
                                 number: given.number,
                                 text: redact(&given.text),
                             });
@@ -800,7 +800,7 @@ mod tests {
                     DirectorCitation::Read("src/a.rs".into()),
                     DirectorCitation::Issue,
                 ],
-                learnings: vec![DirectorLearning {
+                learnings: vec![foundry_proto::factory::DirectorLearning {
                     number: 3,
                     text: redact(&format!("Widgets turn left. {SECRET}")),
                 }],
@@ -924,11 +924,11 @@ mod tests {
             assert_eq!(
                 learnings,
                 vec![
-                    DirectorLearning {
+                    foundry_proto::factory::DirectorLearning {
                         number: 4,
                         text: "Ask before turning.".into(),
                     },
-                    DirectorLearning {
+                    foundry_proto::factory::DirectorLearning {
                         number: 3,
                         text: redact(&format!("Widgets turn left. {SECRET}")),
                     },

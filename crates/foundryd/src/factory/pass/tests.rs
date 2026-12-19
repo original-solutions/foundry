@@ -11394,7 +11394,7 @@ mod director {
                     done(DirectorResult::Answer {
                         text: "Turn it left.".into(),
                         citations: vec![Cited::Learning(3)],
-                        learnings: vec![DirectorLearning {
+                        learnings: vec![foundry_proto::factory::DirectorLearning {
                             number: 3,
                             text: "Widgets turn left.".into(),
                         }],
@@ -11432,7 +11432,7 @@ mod director {
                     done(DirectorResult::Answer {
                         text: "Use the shared login.".into(),
                         citations: vec![Cited::Learning(3)],
-                        learnings: vec![DirectorLearning {
+                        learnings: vec![foundry_proto::factory::DirectorLearning {
                             number: 3,
                             text: format!("Log in with {SECRET} first."),
                         }],

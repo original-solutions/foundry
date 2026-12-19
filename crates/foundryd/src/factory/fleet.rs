@@ -23,9 +23,9 @@ use serde_json::Value;
 
 use super::messages::Message;
 use super::worker::{
-    CreateWorkspace, DirectorCitation, DirectorLearning, DirectorRead, DirectorResult,
-    DirectorStart, DirectorState, FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead,
-    RulingStart, Target, Worker, WorkerError, fleet_machine,
+    CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
+    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, Target, Worker,
+    WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -405,9 +405,9 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                         .collect(),
                     learnings: learnings
                         .into_iter()
-                        .map(|learning| DirectorLearning {
-                            number: learning.number,
+                        .map(|learning| foundry_proto::factory::DirectorLearning {
                             text: redact(&learning.text),
+                            ..learning
                         })
                         .collect(),
                 },

@@ -1448,8 +1448,8 @@ impl Drafter<'_> {
                             learnings: learnings
                                 .into_iter()
                                 .map(|learning| foundry_proto::factory::DirectorLearning {
-                                    number: learning.number,
                                     text: self.tracker.hide(&learning.text),
+                                    ..learning
                                 })
                                 .collect(),
                         }),

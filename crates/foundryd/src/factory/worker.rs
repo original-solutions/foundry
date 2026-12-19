@@ -273,7 +273,7 @@ pub enum DirectorResult {
         text: String,
         citations: Vec<DirectorCitation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        learnings: Vec<DirectorLearning>,
+        learnings: Vec<foundry_proto::factory::DirectorLearning>,
     },
     Person {
         reason: String,
@@ -4529,7 +4529,7 @@ mod tests {
                         DirectorCitation::Read("src/a.rs".into()),
                         DirectorCitation::Issue,
                     ],
-                    learnings: vec![DirectorLearning {
+                    learnings: vec![foundry_proto::factory::DirectorLearning {
                         number: 3,
                         text: "Clockwise.".into(),
                     }],
