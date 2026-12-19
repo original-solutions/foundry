@@ -2370,4 +2370,810 @@ mod tests {
             assert!(source.contains(&doctest), "{doctest}");
         }
     }
+
+    mod director_retry {
+        use std::cell::OnceCell;
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::{Arc, Mutex};
+
+        use foundry_proto::factory::{
+            DirectorDraft, DirectorState, DirectorStop, RunId, RunOutcome, StuckCode,
+        };
+        use foundry_proto::ids::MachineId;
+        use foundry_proto::settings::{AnswersPerIssue, DirectorSettings, StuckRetryMode};
+        use tempfile::TempDir;
+
+        use super::{approved, run};
+        use crate::factory::director_records::{DirectorRecords, Move, New};
+        use crate::factory::github::fake::{FakeGitHub, FakeIssue, FakePull, Op};
+        use crate::factory::github::{CheckState, CheckStatus, TrackerError};
+        use crate::factory::ledger::Ledger;
+        use crate::factory::ledger::testing::{open_store, shown};
+        use crate::factory::runs::RunProject;
+        use crate::factory::runs::directing::{
+            ANSWERED, Checks, Director, LEFT_STUCK, PAUSED, Rounds, SERVER_FAILED, classify,
+        };
+        use crate::factory::runs::progress::{PullRequest, Seen};
+        use crate::factory::runs::{Stop, StuckStop};
+        use crate::factory::stuck_rounds::Ending;
+        use crate::factory::worker::AlwaysHeld;
+        use crate::store::Store;
+        use crate::store::factory::StoredDirector;
+
+        const REPO: &str = "acme/app";
+        const BRANCH: &str = "fac/5-1";
+        const HEAD: &str = "1111111111111111111111111111111111111111";
+        const TIP: &str = "abcdef0123456789abcdef0123456789abcdef01";
+        const NOW: u64 = 1_800_000_000_000;
+
+        fn hub() -> FakeGitHub {
+            let hub = FakeGitHub::new("fleet", Arc::new(|text: &str| text.to_owned()));
+            hub.add_repo(REPO, "main");
+            hub.set_tip(REPO, "main", TIP);
+            hub.put_pull(REPO, FakePull::new(7, BRANCH, HEAD));
+            hub
+        }
+
+        fn check(name: &str, state: CheckState) -> CheckStatus {
+            CheckStatus {
+                name: name.into(),
+                state,
+                conclusion: String::new(),
+                url: None,
+            }
+        }
+
+        fn red(hub: &FakeGitHub, sha: &str, names: &[&str]) {
+            hub.put_checks(
+                REPO,
+                sha,
+                names
+                    .iter()
+                    .map(|name| check(name, CheckState::Failed))
+                    .collect(),
+            );
+        }
+
+        fn stopped(code: StuckCode, api_error: Option<&str>) -> Seen {
+            let decision = StuckStop {
+                code,
+                stop: Stop {
+                    api_error: api_error.map(str::to_owned),
+                    ..Stop::new("The session stopped.")
+                },
+            };
+            Seen {
+                stuck_stop: Some(serde_json::to_string(&decision).unwrap()),
+                last_pr: Some(PullRequest {
+                    pr: 7,
+                    url: "https://github.com/acme/app/pull/7".into(),
+                }),
+                last_branch: Some(BRANCH.into()),
+                ..approved()
+            }
+        }
+
+        fn names(required: &[&str]) -> Vec<String> {
+            required.iter().map(|name| (*name).to_owned()).collect()
+        }
+
+        fn classified(
+            hub: &FakeGitHub,
+            seen: &Seen,
+            required: &[&str],
+        ) -> Result<Option<DirectorDraft>, TrackerError> {
+            let required = names(required);
+            classify(
+                hub,
+                REPO,
+                &run(),
+                seen,
+                &Checks {
+                    required: &required,
+                    in_ci: false,
+                },
+            )
+        }
+
+        fn retry(reason: &str, checks: &[&str], commit: Option<&str>) -> DirectorDraft {
+            DirectorDraft::Retry {
+                reason: reason.into(),
+                checks: names(checks),
+                default_commit: commit.map(str::to_owned),
+            }
+        }
+
+        fn failing(check: &str) -> String {
+            format!("`{check}` is failing on `main` too, at `abcdef0`.")
+        }
+
+        #[test]
+        fn a_server_error_stop_is_a_retry_drafted_without_a_read_of_github() {
+            let hub = hub();
+            let seen = stopped(StuckCode::SessionApiError, Some("server_error"));
+            assert_eq!(
+                classified(&hub, &seen, &["test"]).unwrap(),
+                Some(retry(SERVER_FAILED, &[], None))
+            );
+            assert_eq!(
+                SERVER_FAILED,
+                "The model's server failed on this run's request. Not this run's fault."
+            );
+            assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        }
+
+        #[test]
+        fn an_api_error_of_another_kind_or_of_no_kind_is_no_retry() {
+            let hub = hub();
+            for kind in [Some("rate_limit"), Some("unknown"), None] {
+                let seen = stopped(StuckCode::SessionApiError, kind);
+                assert_eq!(classified(&hub, &seen, &[]).unwrap(), None, "{kind:?}");
+            }
+        }
+
+        #[test]
+        fn a_check_failing_on_the_head_and_on_the_default_branch_is_a_retry_naming_it() {
+            let hub = hub();
+            hub.put_checks(
+                REPO,
+                HEAD,
+                vec![
+                    check("test", CheckState::Failed),
+                    check("lint", CheckState::Passed),
+                ],
+            );
+            red(&hub, TIP, &["test"]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            let reason = format!("{} Not this run's fault.", failing("test"));
+            assert_eq!(
+                reason,
+                "`test` is failing on `main` too, at `abcdef0`. Not this run's fault."
+            );
+            assert_eq!(
+                classified(&hub, &seen, &["test", "lint"]).unwrap(),
+                Some(retry(&reason, &["test"], Some(TIP)))
+            );
+        }
+
+        #[test]
+        fn three_checks_failing_on_both_heads_are_each_named_in_the_reason() {
+            let hub = hub();
+            red(&hub, HEAD, &["build", "lint", "test"]);
+            red(&hub, TIP, &["build", "lint", "test"]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            let reason = format!(
+                "{} {} {} Not this run's fault.",
+                failing("build"),
+                failing("lint"),
+                failing("test")
+            );
+            assert_eq!(
+                classified(&hub, &seen, &["build", "lint", "test"]).unwrap(),
+                Some(retry(&reason, &["build", "lint", "test"], Some(TIP)))
+            );
+        }
+
+        #[test]
+        fn a_check_failing_on_the_head_and_passing_on_the_default_branch_is_no_retry() {
+            let hub = hub();
+            red(&hub, HEAD, &["test", "lint"]);
+            hub.put_checks(
+                REPO,
+                TIP,
+                vec![
+                    check("test", CheckState::Failed),
+                    check("lint", CheckState::Passed),
+                ],
+            );
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &["test", "lint"]).unwrap(), None);
+        }
+
+        #[test]
+        fn a_check_pending_or_missing_on_the_default_branch_is_no_failure_there() {
+            let hub = hub();
+            red(&hub, HEAD, &["test", "lint"]);
+            hub.put_checks(
+                REPO,
+                TIP,
+                vec![
+                    check("test", CheckState::Failed),
+                    check("lint", CheckState::Pending),
+                ],
+            );
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &["test", "lint"]).unwrap(), None);
+            hub.put_checks(REPO, TIP, vec![check("test", CheckState::Failed)]);
+            assert_eq!(classified(&hub, &seen, &["test", "lint"]).unwrap(), None);
+        }
+
+        #[test]
+        fn a_head_with_no_failed_check_is_no_retry() {
+            let hub = hub();
+            hub.put_checks(
+                REPO,
+                HEAD,
+                vec![
+                    check("test", CheckState::Pending),
+                    check("lint", CheckState::Passed),
+                ],
+            );
+            red(&hub, TIP, &["test", "lint"]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &["test", "lint"]).unwrap(), None);
+        }
+
+        #[test]
+        fn a_pull_request_against_another_base_is_no_retry() {
+            let hub = hub();
+            let mut pull = FakePull::new(7, BRANCH, HEAD).pull;
+            pull.base_ref = "release".into();
+            hub.set_pull(REPO, pull);
+            red(&hub, HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None);
+        }
+
+        #[test]
+        fn a_pull_request_the_run_never_reported_is_found_by_its_branch() {
+            let hub = hub();
+            red(&hub, HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            let seen = Seen {
+                last_pr: None,
+                ..stopped(StuckCode::SessionStuck, None)
+            };
+            let reason = format!("{} Not this run's fault.", failing("test"));
+            assert_eq!(
+                classified(&hub, &seen, &["test"]).unwrap(),
+                Some(retry(&reason, &["test"], Some(TIP)))
+            );
+            assert!(
+                hub.calls()
+                    .iter()
+                    .any(|(op, _)| *op == Op::OpenPullRequestsOnHead),
+                "{:?}",
+                hub.calls()
+            );
+        }
+
+        #[test]
+        fn a_run_with_no_open_pull_request_is_no_retry() {
+            let hub = hub();
+            red(&hub, HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            let seen = Seen {
+                last_pr: None,
+                last_branch: Some("fac/5-9".into()),
+                ..stopped(StuckCode::SessionStuck, None)
+            };
+            assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None);
+            let mut closed = FakePull::new(7, BRANCH, HEAD).pull;
+            closed.open = false;
+            hub.set_pull(REPO, closed);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None);
+        }
+
+        #[test]
+        fn a_project_with_no_required_checks_is_no_retry_and_reads_nothing() {
+            let hub = hub();
+            red(&hub, HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert_eq!(classified(&hub, &seen, &[]).unwrap(), None);
+            assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        }
+
+        #[test]
+        fn a_project_gated_in_ci_reads_the_actions_checks() {
+            let hub = hub();
+            hub.put_actions_checks(REPO, HEAD, vec![check("test", CheckState::Failed)]);
+            hub.put_actions_checks(REPO, TIP, vec![check("test", CheckState::Failed)]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            let required = names(&["test"]);
+            let draft = classify(
+                &hub,
+                REPO,
+                &run(),
+                &seen,
+                &Checks {
+                    required: &required,
+                    in_ci: true,
+                },
+            )
+            .unwrap();
+            let reason = format!("{} Not this run's fault.", failing("test"));
+            assert_eq!(draft, Some(retry(&reason, &["test"], Some(TIP))));
+            assert!(!hub.calls().iter().any(|(op, _)| *op == Op::Checks));
+        }
+
+        #[test]
+        fn a_failed_read_of_github_is_an_error_not_a_classification() {
+            let hub = hub();
+            red(&hub, HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            hub.fail(Op::Checks, 1);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            assert!(classified(&hub, &seen, &["test"]).is_err());
+        }
+
+        #[test]
+        fn every_stop_it_never_takes_is_no_retry_with_red_checks_on_both_heads_and_no_read() {
+            let base = || stopped(StuckCode::SessionStuck, None);
+            let server = || stopped(StuckCode::SessionApiError, Some("server_error"));
+            let coded = |code: StuckCode| Seen {
+                last_pr: base().last_pr,
+                ..stopped(code, Some("server_error"))
+            };
+            let cases: Vec<(&str, Seen)> = vec![
+                ("not retryable", coded(StuckCode::TextChangedDuringBuild)),
+                (
+                    "no approval",
+                    Seen {
+                        approved_at: None,
+                        ..server()
+                    },
+                ),
+                (
+                    "on vims",
+                    Seen {
+                        machine: Some("vims".into()),
+                        ..server()
+                    },
+                ),
+                ("stopped by hand", coded(StuckCode::StopRequested)),
+                (
+                    "stop requested",
+                    Seen {
+                        stop_requested: true,
+                        ..server()
+                    },
+                ),
+                (
+                    "review send-back",
+                    Seen {
+                        sent_back_kind: Some("review".into()),
+                        ..server()
+                    },
+                ),
+                (
+                    "review send-back with red checks",
+                    Seen {
+                        sent_back_kind: Some("review".into()),
+                        ..base()
+                    },
+                ),
+                ("review-no-progress", coded(StuckCode::ReviewNoProgress)),
+                ("review-no-change", coded(StuckCode::ReviewNoChange)),
+                ("arbiter-unsure", coded(StuckCode::ArbiterUnsure)),
+                (
+                    "arbiter-could-not-rule",
+                    coded(StuckCode::ArbiterCouldNotRule),
+                ),
+                ("arbiter-ruled-again", coded(StuckCode::ArbiterRuledAgain)),
+                ("gate-no-change", coded(StuckCode::GateNoChange)),
+                ("gate-could-not-run", coded(StuckCode::GateCouldNotRun)),
+            ];
+            for (case, seen) in cases {
+                let hub = hub();
+                red(&hub, HEAD, &["test"]);
+                red(&hub, TIP, &["test"]);
+                assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None, "{case}");
+                assert!(hub.calls().is_empty(), "{case}: {:?}", hub.calls());
+            }
+        }
+
+        struct Rig {
+            _dir: TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            ledger: Ledger,
+            hub: FakeGitHub,
+            settings: DirectorSettings,
+            project: RunProject,
+            required: Vec<String>,
+            refusal: Option<String>,
+            endings: Vec<(u64, Option<Ending>)>,
+            stuck_rounds: u64,
+        }
+
+        impl Rig {
+            fn new() -> Self {
+                let (dir, store) = open_store();
+                let me = MachineId::random();
+                let ledger = Ledger::new(store.clone(), me, 5, shown());
+                let hub = hub();
+                hub.put_issue(
+                    REPO,
+                    5,
+                    FakeIssue {
+                        title: "Add the retry".into(),
+                        body: "## Outcome".into(),
+                        labels: vec!["factory:stuck".into()],
+                        ..FakeIssue::default()
+                    },
+                );
+                hub.set_director(Some("ada"));
+                red(&hub, HEAD, &["test"]);
+                red(&hub, TIP, &["test"]);
+                let mut settings = DirectorSettings::default();
+                settings.stuck_retry = StuckRetryMode::Draft;
+                Self {
+                    _dir: dir,
+                    store,
+                    me,
+                    ledger,
+                    hub,
+                    settings,
+                    project: RunProject {
+                        id: crate::factory::runs::testing::project_id(),
+                        repo: REPO.into(),
+                        fleet_login: "fleet".into(),
+                        logins: vec!["fleet".into()],
+                        bot: None,
+                        host: None,
+                        finishing: BTreeMap::new(),
+                        host_login: None,
+                        overflow: None,
+                    },
+                    required: names(&["test"]),
+                    refusal: None,
+                    endings: Vec::new(),
+                    stuck_rounds: 0,
+                }
+            }
+
+            fn director(&self) -> Director<'_> {
+                Director {
+                    project: &self.project,
+                    guard: &AlwaysHeld(5),
+                    ledger: &self.ledger,
+                    tracker: &self.hub,
+                    settings: &self.settings,
+                    refusal: self.refusal.clone(),
+                    snapshot: None,
+                    endings: self.endings.clone(),
+                    rounds: Rounds {
+                        stuck_rounds: self.stuck_rounds,
+                        window_hours: 24,
+                        now_ms: NOW,
+                    },
+                    never: OnceCell::new(),
+                    checks: Checks {
+                        required: &self.required,
+                        in_ci: false,
+                    },
+                }
+            }
+
+            fn retry_at(&self, run: &RunId, seen: &Seen) {
+                self.director().retry(run, seen).unwrap();
+            }
+
+            fn retry(&self, seen: &Seen) {
+                self.retry_at(&run(), seen);
+            }
+
+            fn record(&self) -> Option<StoredDirector> {
+                self.store.lock().unwrap().director_record(&run()).unwrap()
+            }
+
+            fn records(&self) -> DirectorRecords {
+                DirectorRecords::new(self.store.clone(), self.me, 5, shown())
+            }
+        }
+
+        fn the_test_retry() -> DirectorDraft {
+            let reason = format!("{} Not this run's fault.", failing("test"));
+            retry(&reason, &["test"], Some(TIP))
+        }
+
+        #[test]
+        fn with_stuck_retry_off_the_stop_is_neither_read_nor_recorded() {
+            let mut rig = Rig::new();
+            rig.settings.stuck_retry = StuckRetryMode::Off;
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            assert!(rig.record().is_none());
+            assert!(rig.hub.calls().is_empty(), "{:?}", rig.hub.calls());
+        }
+
+        #[test]
+        fn a_fitting_stop_is_written_straight_to_drafted_with_its_draft_approval_and_mode() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Drafted);
+            assert_eq!(held.reason, None);
+            assert_eq!(
+                held.stop,
+                DirectorStop::StuckRetry {
+                    mode: StuckRetryMode::Draft
+                }
+            );
+            assert_eq!(held.draft, Some(the_test_retry()));
+            assert_eq!(held.approved_at, "2026-12-18T09:00:00Z");
+            assert_eq!(held.approved_by, "tomkaczocha");
+            assert_eq!(
+                held.title_digest,
+                crate::factory::text::sha256("Add the retry")
+            );
+            assert_eq!(held.body_digest, crate::factory::text::sha256("## Outcome"));
+            assert_eq!(held.generation, 5);
+        }
+
+        #[test]
+        fn a_server_error_stop_is_drafted_with_its_reason() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionApiError, Some("server_error")));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Drafted);
+            assert_eq!(held.draft, Some(retry(SERVER_FAILED, &[], None)));
+        }
+
+        #[test]
+        fn a_stop_classified_not_drafted_stays_so_when_the_default_branch_goes_red_later() {
+            let rig = Rig::new();
+            rig.hub
+                .put_checks(REPO, TIP, vec![check("test", CheckState::Passed)]);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            rig.retry(&seen);
+            let first = rig.record().unwrap();
+            assert_eq!(first.record.state, DirectorState::NotDrafted);
+            assert_eq!(first.record.draft, None);
+            red(&rig.hub, TIP, &["test"]);
+            let calls = rig.hub.calls().len();
+            rig.retry(&seen);
+            let after = rig.record().unwrap();
+            assert_eq!(after.record, first.record);
+            assert_eq!(after.version, first.version);
+            assert_eq!(rig.hub.calls().len(), calls, "{:?}", rig.hub.calls());
+        }
+
+        #[test]
+        fn a_stop_it_never_takes_is_not_drafted() {
+            let rig = Rig::new();
+            rig.retry(&Seen {
+                sent_back_kind: Some("review".into()),
+                ..stopped(StuckCode::SessionApiError, Some("server_error"))
+            });
+            assert_eq!(
+                rig.record().unwrap().record.state,
+                DirectorState::NotDrafted
+            );
+        }
+
+        #[test]
+        fn a_failed_read_writes_nothing_and_the_next_pass_classifies_again() {
+            let rig = Rig::new();
+            rig.hub.fail(Op::BranchTip, 1);
+            let seen = stopped(StuckCode::SessionStuck, None);
+            rig.retry(&seen);
+            assert!(rig.record().is_none());
+            rig.retry(&seen);
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Drafted);
+            assert_eq!(held.draft, Some(the_test_retry()));
+        }
+
+        #[test]
+        fn an_issue_stuck_rounds_would_hold_leaves_the_retry_for_a_person() {
+            let mut rig = Rig::new();
+            rig.stuck_rounds = 1;
+            rig.endings = vec![(
+                5,
+                Some(Ending {
+                    run: run(),
+                    outcome: RunOutcome::Stuck,
+                    ms: Some(NOW - 1_000),
+                }),
+            )];
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::LeftForPerson);
+            assert!(
+                held.reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with("held: 1 stuck endings")),
+                "{:?}",
+                held.reason
+            );
+        }
+
+        #[test]
+        fn an_issue_the_director_already_answered_leaves_the_retry_for_a_person() {
+            let mut rig = Rig::new();
+            rig.settings.answers_per_issue = AnswersPerIssue::new(1).unwrap();
+            let earlier = RunId::new(REPO, 5, 1).unwrap();
+            let records = rig.records();
+            records
+                .write(New {
+                    run: earlier.clone(),
+                    stop: DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft,
+                    },
+                    title: "Add the retry",
+                    body: "## Outcome",
+                    approved_at: "2026-12-18T09:00:00Z",
+                    approved_by: "tomkaczocha",
+                    state: DirectorState::Waiting,
+                    reason: None,
+                })
+                .unwrap();
+            records
+                .move_to(
+                    &earlier,
+                    foundry_proto::factory::DirectorStateName::Waiting,
+                    Move {
+                        comment: Some("posted".into()),
+                        ..Move::to(DirectorState::Posted)
+                    },
+                )
+                .unwrap();
+            let later = RunId::new(REPO, 5, 2).unwrap();
+            rig.retry_at(&later, &stopped(StuckCode::SessionStuck, None));
+            let held = rig
+                .store
+                .lock()
+                .unwrap()
+                .director_record(&later)
+                .unwrap()
+                .unwrap()
+                .record;
+            assert_eq!(held.state, DirectorState::LeftForPerson);
+            assert_eq!(held.reason.as_deref(), Some(ANSWERED));
+        }
+
+        #[test]
+        fn while_paused_a_fitting_stop_waits_and_is_drafted_with_its_first_reason_after() {
+            let mut rig = Rig::new();
+            rig.settings.paused = true;
+            let seen = stopped(StuckCode::SessionStuck, None);
+            rig.retry(&seen);
+            let waiting = rig.record().unwrap().record;
+            assert_eq!(waiting.state, DirectorState::Waiting);
+            assert_eq!(waiting.reason.as_deref(), Some(PAUSED));
+            assert_eq!(waiting.draft, Some(the_test_retry()));
+            rig.hub
+                .put_checks(REPO, TIP, vec![check("test", CheckState::Passed)]);
+            let calls = rig.hub.calls().len();
+            let version = rig.record().unwrap().version;
+            rig.retry(&seen);
+            assert_eq!(rig.record().unwrap().version, version);
+            assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
+            rig.settings.paused = false;
+            rig.retry(&seen);
+            let drafted = rig.record().unwrap().record;
+            assert_eq!(drafted.state, DirectorState::Drafted);
+            assert_eq!(drafted.reason, None);
+            assert_eq!(drafted.draft, Some(the_test_retry()));
+            assert!(
+                !rig.hub.calls()[calls..]
+                    .iter()
+                    .any(|(op, _)| matches!(op, Op::Checks | Op::BranchTip | Op::PullRequest)),
+                "{:?}",
+                rig.hub.calls()
+            );
+        }
+
+        #[test]
+        fn a_refused_login_or_a_poster_that_never_answers_keeps_the_retry_waiting() {
+            let mut rig = Rig::new();
+            rig.refusal = Some("The director login is an instructor.".into());
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Waiting);
+            assert_eq!(
+                held.reason.as_deref(),
+                Some("The director login is an instructor.")
+            );
+            assert_eq!(held.draft, Some(the_test_retry()));
+
+            let rig = Rig::new();
+            rig.hub.set_director(None);
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Waiting);
+            assert!(held.reason.is_some());
+            assert_eq!(held.draft, Some(the_test_retry()));
+        }
+
+        #[test]
+        fn a_waiting_reason_that_changes_is_written_again() {
+            let mut rig = Rig::new();
+            rig.settings.paused = true;
+            let seen = stopped(StuckCode::SessionStuck, None);
+            rig.retry(&seen);
+            rig.settings.paused = false;
+            rig.refusal = Some("The director login is an instructor.".into());
+            rig.retry(&seen);
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Waiting);
+            assert_eq!(
+                held.reason.as_deref(),
+                Some("The director login is an instructor.")
+            );
+            assert_eq!(held.draft, Some(the_test_retry()));
+        }
+
+        #[test]
+        fn the_retries_are_the_waiting_and_undecided_drafted_stuck_records() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let drafted = rig.record().unwrap();
+            let director = rig.director();
+            assert_eq!(
+                director.retries(std::slice::from_ref(&drafted)),
+                vec![drafted.record.clone()]
+            );
+            let mut decided = drafted.clone();
+            decided.record.decision =
+                Some(foundry_proto::factory::DirectorDecision::Left { machine: rig.me });
+            assert!(director.retries(&[decided]).is_empty());
+            let mut asked = drafted.clone();
+            asked.record.stop = DirectorStop::NeedsInfo {
+                mode: foundry_proto::settings::NeedsInfoMode::Draft,
+            };
+            assert!(director.retries(&[asked]).is_empty());
+            let mut not_drafted = drafted;
+            not_drafted.record.state = DirectorState::NotDrafted;
+            assert!(director.retries(&[not_drafted]).is_empty());
+        }
+
+        #[test]
+        fn a_drafted_retry_whose_issue_left_factory_stuck_is_dead() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let director = rig.director();
+            let retries = director.retries(&[rig.record().unwrap()]);
+            director
+                .sweep_retries(&retries, &BTreeSet::from([5]))
+                .unwrap();
+            assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            let dead = rig.record().unwrap().record;
+            assert_eq!(dead.state, DirectorState::Dead);
+            assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
+            assert_eq!(
+                LEFT_STUCK,
+                "The issue left factory:stuck before the retry was sent."
+            );
+        }
+
+        #[test]
+        fn a_waiting_retry_whose_issue_left_factory_stuck_is_dead() {
+            let mut rig = Rig::new();
+            rig.settings.paused = true;
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let director = rig.director();
+            let retries = director.retries(&[rig.record().unwrap()]);
+            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            let dead = rig.record().unwrap().record;
+            assert_eq!(dead.state, DirectorState::Dead);
+            assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
+        }
+
+        #[test]
+        fn a_retry_that_moved_on_since_it_was_listed_is_left_alone() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let director = rig.director();
+            let retries = director.retries(&[rig.record().unwrap()]);
+            rig.records()
+                .move_to(
+                    &run(),
+                    foundry_proto::factory::DirectorStateName::Drafted,
+                    Move {
+                        decision: Some(foundry_proto::factory::DirectorDecision::Sent {
+                            machine: rig.me,
+                        }),
+                        ..Move::to(DirectorState::Sending)
+                    },
+                )
+                .unwrap();
+            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            assert_eq!(rig.record().unwrap().record.state, DirectorState::Sending);
+        }
+    }
 }

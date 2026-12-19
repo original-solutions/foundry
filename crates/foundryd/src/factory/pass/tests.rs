@@ -12117,7 +12117,6 @@ mod director {
         use std::collections::VecDeque;
 
         const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
-        const RETRY_NOT_BUILT: &str = "Sending a retry draft is not built yet.";
         const KIND_OFF: &str = "The Director is off for this kind of stop.";
         const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
         const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
@@ -12678,12 +12677,6 @@ mod director {
                 )
                 .unwrap();
 
-            assert_eq!(send(&rig, &run), Err(RETRY_NOT_BUILT.into()));
-            let refused = record(&rig, &run).unwrap();
-            assert_eq!(
-                (refused.state, refused.decision),
-                (DirectorState::Drafted, None)
-            );
             assert_eq!(leave(&rig, &run), Ok(()));
             assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Left);
             assert_eq!(hand.log(), Vec::<String>::new());
@@ -13286,7 +13279,6 @@ mod director {
             let mut rig = Rig::new();
             let (run, hand) = stuck(&mut rig, retry());
 
-            assert_eq!(send(&rig, &run), Err(RETRY_NOT_BUILT.into()));
             assert_eq!(leave(&rig, &run), Ok(()));
 
             let left = record(&rig, &run).unwrap();
@@ -13331,6 +13323,46 @@ mod director {
             assert_eq!(record(&rig, &run).unwrap().state, readied());
             assert_eq!(director_comments(&rig).len(), 1);
             assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_send_of_a_retry_posts_its_reason_and_moves_the_stuck_label_to_ready_as_the_director() {
+            let mut rig = Rig::new();
+            let (run, hand) = stuck(&mut rig, retry());
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(
+                hand.log(),
+                vec![
+                    "post".to_string(),
+                    "move factory:stuck factory:ready".to_string()
+                ]
+            );
+            assert_eq!(record(&rig, &run).unwrap().state, readied());
+            assert_eq!(
+                director_comments(&rig),
+                vec![director::retry_comment(
+                    5,
+                    1,
+                    "The checks failed on main.",
+                    &director::Sent::Person { machine: "studio" }
+                )]
+            );
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_send_of_a_retry_is_refused_once_a_comment_follows_the_stuck_comment() {
+            let mut rig = Rig::new();
+            let (run, hand) = stuck(&mut rig, retry());
+            rig.hub.comment_as(5, "someone", "I pushed a fix to main.");
+
+            assert!(send(&rig, &run).is_err());
+
+            assert!(director_comments(&rig).is_empty());
+            assert_eq!(hand.log(), Vec::<String>::new());
+            assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
         }
 
         mod counter {
@@ -13578,6 +13610,184 @@ mod director {
                 );
                 assert_eq!(hand.posts(), 0);
             }
+        }
+    }
+    mod retry {
+        use super::*;
+        use crate::factory::runs::directing::{LEFT_STUCK, SERVER_FAILED};
+        use crate::factory::runs::{StuckCode, StuckStop};
+        use foundry_proto::factory::HeldRetry;
+        use foundry_proto::settings::StuckRetryMode;
+
+        fn retrying(rig: &mut Rig, mode: StuckRetryMode) -> Arc<AtomicUsize> {
+            rig.shared.director.stuck_retry = mode;
+            rig.fleet_settings(|f| f.max_gates = 0);
+            posting(rig)
+        }
+
+        fn stuck_on_a_server_error(rig: &Rig, issue: u64) -> RunId {
+            let run = RunId::new(REPO, issue, 1).unwrap();
+            let cause = Cause::new(CauseStep::Start, "test");
+            let decision = StuckStop {
+                code: StuckCode::SessionApiError,
+                stop: crate::factory::runs::Stop {
+                    api_error: Some("server_error".into()),
+                    ..crate::factory::runs::Stop::new("The model's server failed.")
+                },
+            };
+            let mut events: Vec<(Event, Cause)> = vec![(
+                Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+                Cause::new(CauseStep::Start, "test").actor("tom"),
+            )];
+            events.extend(
+                [
+                    Event::Claimed {
+                        machine: Target::Machine(builder_machine()).to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                    Event::StateChanged {
+                        from: State::Ready,
+                        to: State::Triage,
+                    },
+                    Event::StateChanged {
+                        from: State::Triage,
+                        to: State::Building,
+                    },
+                    Event::StepChanged {
+                        step: format!("stuck-stop {}", serde_json::to_string(&decision).unwrap()),
+                    },
+                    Event::StateChanged {
+                        from: State::Building,
+                        to: State::Stuck,
+                    },
+                    Event::Stuck {
+                        reason: "The model's server failed.".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                    Event::Finished {
+                        outcome: Outcome::Stuck,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                ]
+                .into_iter()
+                .map(|event| (event, cause.clone())),
+            );
+            for (event, cause) in events {
+                rig.ledger.write(&run, &event, &cause).unwrap();
+            }
+            run
+        }
+
+        fn the_retry() -> DirectorDraft {
+            DirectorDraft::Retry {
+                reason: SERVER_FAILED.into(),
+                checks: Vec::new(),
+                default_commit: None,
+            }
+        }
+
+        #[test]
+        fn a_stuck_run_on_a_server_error_is_drafted_a_retry_by_the_pass_with_needs_info_off() {
+            let mut rig = Rig::new();
+            let calls = retrying(&mut rig, StuckRetryMode::Draft);
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = stuck_on_a_server_error(&rig, 5);
+            let before = rig.store.lock().unwrap().run_events(&run).unwrap();
+            let writes = rig.hub.writes();
+
+            let report = directed(&mut rig, DIRECTOR);
+
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                record(&rig, &run),
+                Some(DirectorRecord {
+                    generation: 1,
+                    stop: DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft,
+                    },
+                    draft: Some(the_retry()),
+                    ..held(&run, 1, DirectorState::Drafted)
+                })
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(rig.store.lock().unwrap().run_events(&run).unwrap(), before);
+            assert_eq!(rig.hub.writes(), writes);
+            assert!(
+                rig.worker.inner.calls().is_empty(),
+                "{:?}",
+                rig.worker.inner.calls()
+            );
+            assert_eq!(
+                draft_of(&rig, &run),
+                Some(HeldDraft {
+                    kind: HeldDraftKind::StuckRetry,
+                    state: "drafted".into(),
+                    retry: Some(HeldRetry {
+                        reason: SERVER_FAILED.into(),
+                        checks: Vec::new(),
+                        commit: None,
+                    }),
+                    ..HeldDraft::default()
+                })
+            );
+        }
+
+        #[test]
+        fn with_stuck_retry_off_a_stuck_run_gets_no_record() {
+            let mut rig = Rig::new();
+            retrying(&mut rig, StuckRetryMode::Off);
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = stuck_on_a_server_error(&rig, 5);
+
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(record(&rig, &run), None);
+        }
+
+        #[test]
+        fn a_paused_director_keeps_the_retry_waiting_until_it_resumes() {
+            let mut rig = Rig::new();
+            retrying(&mut rig, StuckRetryMode::Draft);
+            rig.shared.director.paused = true;
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = stuck_on_a_server_error(&rig, 5);
+
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
+
+            rig.shared.director.paused = false;
+            directed(&mut rig, DIRECTOR);
+            let drafted = record(&rig, &run).unwrap();
+            assert_eq!(
+                (drafted.state, drafted.reason, drafted.draft),
+                (DirectorState::Drafted, None, Some(the_retry()))
+            );
+        }
+
+        #[test]
+        fn a_drafted_retry_dies_once_its_issue_leaves_factory_stuck() {
+            let mut rig = Rig::new();
+            retrying(&mut rig, StuckRetryMode::Draft);
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run = stuck_on_a_server_error(&rig, 5);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run), Some(("drafted", None)));
+
+            rig.hub.edit(5, |issue| issue.labels.clear());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("dead", Some(LEFT_STUCK.into())))
+            );
         }
     }
 }
