@@ -2264,6 +2264,38 @@ mod flow_board_fields {
             }
         }
 
+        mod arbiter_ruling {
+            use super::*;
+            use crate::factory::ledger::steps::Step;
+
+            #[test]
+            fn a_live_run_whose_ruling_was_requested_carries_it() {
+                let mut rig = Rig::new();
+                let run = building_run(&mut rig);
+                wall(&mut rig, BASE - 1_000);
+                let requested = Step::RulingRequested {
+                    k: 1,
+                    head: SHA.into(),
+                    machine: "forge".into(),
+                    ids: vec!["f1".into()],
+                };
+                stamped(
+                    &rig,
+                    &run,
+                    &Event::StepChanged {
+                        step: requested.to_string(),
+                    },
+                );
+                let live = live_of(&mut rig, &run);
+                let ruling = live.ruling.as_ref().expect("a ruling");
+                assert_eq!(
+                    (ruling.k, ruling.ids.clone()),
+                    (1, vec!["f1".to_owned()]),
+                    "{live:?}"
+                );
+            }
+        }
+
         fn held_live(rig: &mut Rig, label: &str, to: State, said: &Event) -> (RunId, u64) {
             if !label.is_empty() {
                 rig.hub.issue(5, &[label]);

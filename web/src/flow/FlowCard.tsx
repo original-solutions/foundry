@@ -86,6 +86,7 @@ const ACTIVITY: Record<RunActivity, string | null> = {
   gate_session: "Gate session checking the receipt",
   checks: "Waiting for GitHub checks",
   reviewing: "Reviewing the pull request",
+  ruling: "Arbiter ruling on disputed findings",
   sending_back: "Sending findings back to the build",
   finishing: "Marking the pull request ready",
   backing_off: "Backing off after a gate error",
@@ -94,6 +95,15 @@ const ACTIVITY: Record<RunActivity, string | null> = {
   waiting_for_turn: "Waiting for session turn",
   unknown: null,
 };
+
+const KINDS = ["wrong", "stands", "unsure"] as const;
+
+function ArbiterCount({ card }: { card: Placed }) {
+  const findings = liveOf(card)?.ruling?.findings ?? [];
+  const parts = KINDS.map((kind) => ({ kind, count: findings.filter((finding) => finding.ruling === kind).length })).filter(({ count }) => count > 0);
+  if (parts.length === 0) return null;
+  return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Arbiter: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
+}
 
 function Activity({ card, now }: { card: Placed; now: number }) {
   const live = liveOf(card);
@@ -423,6 +433,7 @@ export function FlowCard({
             </ul>
           )}
           <Activity card={card} now={now} />
+          <ArbiterCount card={card} />
           <Meta card={card} machines={machines} />
           <DirectorLine card={card} />
           <Progress card={card} typical={typical} />

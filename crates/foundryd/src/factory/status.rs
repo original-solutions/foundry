@@ -720,6 +720,7 @@ mod tests {
             gate_at: None,
             activity: None,
             activity_since: None,
+            ruling: None,
             note: Some("the gate waits: no machine is free".into()),
             limits_minutes: Some(180),
             stop_requested: true,

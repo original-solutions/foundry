@@ -82,7 +82,7 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
@@ -140,7 +140,7 @@ export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body
 
 export type Returned = { re_add?: ReAddId, stamp: Stamp, vouched?: Stamp, };
 
-export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "unknown";
+export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "unknown";
 
 export type RunId = string;
 
@@ -149,6 +149,10 @@ export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolea
 export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
+
+export type RunRuling = { k: number, ids: Array<string>, machine: string, workspace: string, login?: string, findings?: Array<RunRulingFinding>, comment?: string, could_not_rule?: boolean, };
+
+export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 
 export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, };
 
