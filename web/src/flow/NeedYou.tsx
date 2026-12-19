@@ -256,7 +256,8 @@ function useDraftCalls(mutationKey: string[]) {
   const leaving = useSettle(mutationKey, (item) => leaveItem(item.id), "leave");
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, does: m.options.meta?.does }) });
   const doing = (does: Does) => rows.some((r) => r.does === does && r.state.status === "pending");
-  return { call: (does: "send" | "leave", item: AttentionItem) => (does === "send" ? sending : leaving).mutate(item), doing };
+  const answered = rows.some((r) => (r.does === "send" || r.does === "leave") && r.state.status === "success");
+  return { call: (does: "send" | "leave", item: AttentionItem) => (does === "send" ? sending : leaving).mutate(item), doing, answered };
 }
 
 function DraftButton({ does, item, primary, busy, doing, onPress, fit = "" }: { does: "send" | "leave"; item: AttentionItem; primary: boolean; busy: boolean; doing: boolean; onPress: (button: HTMLButtonElement, does: "send" | "leave", item: AttentionItem) => void; fit?: string }) {
@@ -269,8 +270,8 @@ function DraftButton({ does, item, primary, busy, doing, onPress, fit = "" }: { 
 
 export function DraftFoot({ card }: { card: Placed }) {
   const mutationKey = needKey(card);
-  const { call, doing } = useDraftCalls(mutationKey);
-  const busy = useMutationState({ filters: { mutationKey, status: "pending" } }).length > 0;
+  const { call, doing, answered } = useDraftCalls(mutationKey);
+  const busy = useMutationState({ filters: { mutationKey, status: "pending" } }).length > 0 || answered;
   const item = card.items.find((one) => answering(card, one));
   if (!item) return null;
   return (
@@ -288,7 +289,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const mutationKey = needKey(card);
   const settling = useSettle(mutationKey, settle);
   const retrying = useSettle(mutationKey, (item) => retryItem(item.id), RETRY);
-  const { call, doing } = useDraftCalls(mutationKey);
+  const { call, doing, answered } = useDraftCalls(mutationKey);
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
@@ -341,7 +342,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
               );
             case "send":
             case "leave":
-              return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} busy={busy} doing={doing(act.does)} onPress={(button, does, item) => {
+              return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} busy={busy || answered} doing={doing(act.does)} onPress={(button, does, item) => {
                   pressed.current = button;
                   forgetSent();
                   call(does, item);
