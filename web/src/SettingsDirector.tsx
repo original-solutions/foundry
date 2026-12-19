@@ -4,7 +4,7 @@ import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
 import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
-import { DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
+import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
 import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
 import { button, dangerButton, field, primaryButton } from "./Modal";
@@ -56,7 +56,9 @@ type Send = (build: (held: DirectorSettings) => DirectorSettings) => Promise<Dir
 
 export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const seq = state.settings.seq;
-  const access = settingAccess("director", actingCoordinator(machines, here), state.protocols, state.protocol);
+  const acting = actingCoordinator(machines, here);
+  const access = settingAccess("director", acting, state.protocols, state.protocol);
+  const learningAccess = settingAccess("learning", acting, state.protocols, state.protocol);
   const [answered, setAnswered] = useState<{ seq: number; settings: DirectorSettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
   const latest = useRef(saved);
@@ -95,7 +97,7 @@ export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
           </select>
         </Row>
       )}
-      <Form saved={saved} send={send} access={access} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} />} />
+      <Form saved={saved} send={send} access={access} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
     </Page>
   );
 };
@@ -277,7 +279,7 @@ function Form({ saved, send, access, between }: { saved: DirectorSettings; send:
 const SHOWN = 20;
 const learningsKey = ["director-learnings"];
 
-function Learnings({ project, removed, seq }: { project: string; removed: boolean; seq: number }) {
+function Learnings({ project, removed, seq, access }: { project: string; removed: boolean; seq: number; access: Access }) {
   const client = useQueryClient();
   const list = useQuery({ queryKey: [...learningsKey, project, seq], queryFn: () => listLearnings(project), retry: false, placeholderData: (previous) => previous });
   const [adding, setAdding] = useState(false);
@@ -295,12 +297,13 @@ function Learnings({ project, removed, seq }: { project: string; removed: boolea
       action={
         !adding &&
         !removed && (
-          <button type="button" onClick={() => setAdding(true)} className={button}>
+          <button type="button" onClick={() => setAdding(true)} disabled={!access.editable} className={button}>
             Add a learning
           </button>
         )
       }
     >
+      <LockedReason reason={access.editable ? undefined : access.reason} />
       {list.error && (
         <p role="alert" className="mt-2 text-xs text-red-400">
           {failed(list.error, "The learnings were not loaded.")}
@@ -330,7 +333,7 @@ function Learnings({ project, removed, seq }: { project: string; removed: boolea
       {list.data && held.length === 0 && !adding && <p className="mt-3 text-[13px] text-(--set-muted)">No learnings yet. Add one, or add one after you edit an answer.</p>}
       <ul className="mt-2 divide-y divide-(--set-border)">
         {shown.map((l) => (
-          <LearningItem key={l.number} project={project} removed={removed} learning={l} reload={reload} />
+          <LearningItem key={l.number} project={project} removed={removed} learning={l} reload={reload} editable={access.editable} />
         ))}
       </ul>
       {rest > 0 && (
@@ -342,7 +345,7 @@ function Learnings({ project, removed, seq }: { project: string; removed: boolea
   );
 }
 
-function LearningItem({ project, removed, learning, reload }: { project: string; removed: boolean; learning: DirectorLearning; reload: () => Promise<unknown> }) {
+function LearningItem({ project, removed, learning, reload, editable }: { project: string; removed: boolean; learning: DirectorLearning; reload: () => Promise<unknown>; editable: boolean }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -383,7 +386,7 @@ function LearningItem({ project, removed, learning, reload }: { project: string;
         ) : (
           <>
             {!removed && (
-              <button type="button" onClick={() => setEditing(true)} className={button}>
+              <button type="button" onClick={() => setEditing(true)} disabled={!editable} className={button}>
                 Edit
               </button>
             )}
@@ -393,6 +396,7 @@ function LearningItem({ project, removed, learning, reload }: { project: string;
                 discard.reset();
                 setConfirming(true);
               }}
+              disabled={!editable}
               className={button}
             >
               Discard
