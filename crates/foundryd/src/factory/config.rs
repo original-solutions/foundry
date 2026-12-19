@@ -762,7 +762,6 @@ factory:
                         review_rounds: 10,
                         stuck_rounds: 0,
                         stuck_window_hours: 24,
-                        present: ["minutes", "gate_retries"].into(),
                     }
                 );
                 let inline = PROJECT.replace(
@@ -1059,12 +1058,10 @@ factory:
 
             #[test]
             fn the_defaults_written_out_load_as_a_config_without_either_key() {
-                let mut c = project(&edit(PROJECT, |t| {
+                let c = project(&edit(PROJECT, |t| {
                     set(t, FLAG, "false");
                     set(t, ROUNDS, "10");
                 }));
-                assert!(c.limits.present.contains("review_rounds"));
-                c.limits.present.remove("review_rounds");
                 assert_eq!(c, project(PROJECT));
             }
 
@@ -1081,7 +1078,6 @@ factory:
                         review_gate: true,
                         limits: Limits {
                             review_rounds: 2,
-                            present: ["minutes", "gate_retries", "review_rounds"].into(),
                             ..without.limits.clone()
                         },
                         ..without
@@ -1328,8 +1324,10 @@ factory:
         mod the_limits_in_effect {
             use super::*;
 
-            fn keys(limits: &Limits) -> Vec<&'static str> {
-                limits.present.iter().copied().collect()
+            fn keys(text: &str) -> Vec<&'static str> {
+                let (config, set) = parse_with_set_limits(text).unwrap();
+                assert_eq!(config, project(text));
+                set.into_iter().collect()
             }
 
             #[test]
@@ -1351,24 +1349,32 @@ factory:
             #[test]
             fn only_the_keys_the_file_sets_are_recorded_as_present() {
                 let mut want = vec!["gate_retries", "minutes"];
-                assert_eq!(keys(&project(PROJECT).limits), want);
+                assert_eq!(keys(PROJECT), want);
                 let t = edit(PROJECT, |t| set(t, "factory.limits.stuck_rounds", "3"));
                 want.push("stuck_rounds");
-                assert_eq!(keys(&project(&t).limits), want);
+                assert_eq!(keys(&t), want);
             }
 
             #[test]
             fn a_key_set_to_its_default_value_is_still_present() {
                 let t = edit(PROJECT, |t| set(t, "factory.limits.review_rounds", "10"));
-                let limits = project(&t).limits;
-                assert_eq!(limits.review_rounds, DEFAULT_REVIEW_ROUNDS);
-                assert!(limits.present.contains("review_rounds"));
+                assert_eq!(project(&t).limits.review_rounds, DEFAULT_REVIEW_ROUNDS);
+                assert!(keys(&t).contains(&"review_rounds"));
             }
 
             #[test]
             fn a_retired_or_unknown_key_is_not_recorded() {
                 let t = edit(PROJECT, |t| set(t, "factory.limits.regates", "12"));
-                assert_eq!(keys(&project(&t).limits), ["gate_retries", "minutes"]);
+                assert_eq!(keys(&t), ["gate_retries", "minutes"]);
+            }
+
+            #[test]
+            fn a_config_that_does_not_load_gives_the_same_errors_as_parse() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.stuck_rounds", "nope"));
+                assert_eq!(
+                    parse_with_set_limits(&t).unwrap_err(),
+                    parse(&t).unwrap_err()
+                );
             }
 
             #[test]
@@ -1380,7 +1386,7 @@ factory:
                 let limits = project(&t).limits;
                 let mut listed: Vec<&str> = limits.each().into_iter().map(|(key, _)| key).collect();
                 listed.sort_unstable();
-                assert_eq!(keys(&limits), listed);
+                assert_eq!(keys(&t), listed);
                 for (key, value) in limits.each() {
                     let bad = t.replace(&format!("{key}: {value}"), &format!("{key}: nope"));
                     let errors = project_err(&bad);
