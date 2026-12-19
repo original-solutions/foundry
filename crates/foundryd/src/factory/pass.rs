@@ -205,7 +205,7 @@ use foundry_proto::factory::{
     TurnMode, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-use foundry_proto::settings::{NeedsInfoMode, SharedSettings};
+use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
 
 use super::config::{self, ProjectConfig};
 use super::github::write::post_comment_if;
@@ -220,7 +220,7 @@ use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
 use super::runs::building::{self, BuildStep, LimitStep};
-use super::runs::directing::{self, Director, Drafter, Room, Rounds};
+use super::runs::directing::{self, Checks, Director, Drafter, Room, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
@@ -2672,7 +2672,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.arbiter,
             &self.config.instructors,
         );
-        let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
+        let asking = world.shared.director.needs_info != NeedsInfoMode::Off;
+        let retrying = world.shared.director.stuck_retry != StuckRetryMode::Off;
+        let director = (asking || retrying).then(|| Director {
             project: world.project,
             guard: world.guard,
             ledger: self.ledger,
@@ -2699,6 +2701,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 now_ms,
             },
             never: Default::default(),
+            checks: Checks {
+                required: &self.config.required_checks,
+                in_ci: self.config.gate_in_ci,
+            },
         });
         let room = DraftRoom {
             book: world.book,
@@ -2745,10 +2751,18 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .filter(|(_, k)| *k == kind)
                 .map(|(done, _)| *done)
                 .collect();
-            let directing = director.as_ref().filter(|_| kind == HeldUpKind::NeedsInfo);
+            let directing = director
+                .as_ref()
+                .filter(|_| asking && kind == HeldUpKind::NeedsInfo);
+            let retrier = director
+                .as_ref()
+                .filter(|_| retrying && kind == HeldUpKind::Stuck);
             let mut left_waiting = directing
                 .map(|director| director.waiting(&self.drafts.borrow()))
                 .unwrap_or_default();
+            if let Some(retrier) = retrier {
+                left_waiting = retrier.retries(&self.drafts.borrow());
+            }
             let mut drafting_now = Vec::new();
             if kind == HeldUpKind::NeedsInfo {
                 drafting_now = drafter.drafting();
@@ -2803,6 +2817,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     if kind == HeldUpKind::NeedsInfo && progress.is_some() {
                         visited.insert(done.run.run.clone());
                     }
+                    if let (Some(retrier), Some(seen)) = (retrier, &progress) {
+                        retrier
+                            .retry(&done.run.run, seen)
+                            .map_err(|_| Ended::Lost)?;
+                    }
                     if let (Some(director), Some(seen)) = (directing, &progress) {
                         let ready = director
                             .direct(&done.run.run, seen)
@@ -2851,6 +2870,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             if let Some(director) = directing {
                 director
                     .sweep(&left_waiting, &labelled, &newest)
+                    .map_err(|_| Ended::Lost)?;
+            }
+            if let Some(retrier) = retrier {
+                retrier
+                    .sweep_retries(&left_waiting, &labelled)
                     .map_err(|_| Ended::Lost)?;
             }
             drafter

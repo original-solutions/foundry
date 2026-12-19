@@ -11,15 +11,17 @@ use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
 
-use super::RunProject;
 use super::gating::UNSEEN_PASSES;
+use super::gating::read_required_checks;
 use super::progress::Seen;
+use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
-    Commenting, DirectorPoster, Hider, Hiding, IssueComment, IssueSnapshot, NoPoster, TrackerError,
+    CheckState, CheckStatus, Commenting, DirectorPoster, Hider, Hiding, IssueComment,
+    IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
@@ -60,7 +62,6 @@ pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
 pub const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
-pub const RETRY_NOT_BUILT: &str = "Sending a retry draft is not built yet.";
 pub const KIND_OFF: &str = "The Director is off for this kind of stop.";
 pub const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
 pub const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
@@ -74,6 +75,137 @@ pub const SENT: &str = "The answer has already been sent.";
 pub const NOT_YET: &str = "The answer is not drafted yet.";
 pub const POST_UNKNOWN: &str =
     "The post's result is not known yet; a pass will look for it on the issue.";
+pub const SERVER_FAILED: &str =
+    "The model's server failed on this run's request. Not this run's fault.";
+pub const LEFT_STUCK: &str = "The issue left factory:stuck before the retry was sent.";
+const NOT_ITS_FAULT: &str = "Not this run's fault.";
+const SERVER_ERROR: &str = "server_error";
+
+pub struct Checks<'a> {
+    pub required: &'a [String],
+    pub in_ci: bool,
+}
+
+const NEVER_RETRIED: [StuckCode; 8] = [
+    StuckCode::StopRequested,
+    StuckCode::ReviewNoProgress,
+    StuckCode::ReviewNoChange,
+    StuckCode::ArbiterUnsure,
+    StuckCode::ArbiterCouldNotRule,
+    StuckCode::ArbiterRuledAgain,
+    StuckCode::GateNoChange,
+    StuckCode::GateCouldNotRun,
+];
+
+fn never_retried(seen: &Seen, code: &StuckCode) -> bool {
+    !super::retryable(seen)
+        || seen.approved_at.is_none()
+        || Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims)
+        || seen.stop_requested
+        || seen.sent_back_kind.as_deref() == Some(REVIEW_KIND)
+        || NEVER_RETRIED.contains(code)
+}
+
+pub fn classify<T: Tracker + ?Sized>(
+    tracker: &T,
+    repo: &str,
+    run: &RunId,
+    seen: &Seen,
+    checks: &Checks<'_>,
+) -> Result<Option<DirectorDraft>, TrackerError> {
+    let Some(decision) = seen
+        .stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+    else {
+        return Ok(None);
+    };
+    if never_retried(seen, &decision.code) {
+        return Ok(None);
+    }
+    if decision.code == StuckCode::SessionApiError
+        && decision.stop.api_error.as_deref() == Some(SERVER_ERROR)
+    {
+        return Ok(Some(DirectorDraft::Retry {
+            reason: SERVER_FAILED.into(),
+            checks: Vec::new(),
+            default_commit: None,
+        }));
+    }
+    if checks.required.is_empty() {
+        return Ok(None);
+    }
+    let Some(head) = open_head(tracker, repo, run, seen)? else {
+        return Ok(None);
+    };
+    let default = tracker.default_branch(repo)?;
+    if head.base_ref != default {
+        return Ok(None);
+    }
+    let on_head =
+        read_required_checks(tracker, repo, &head.head_sha, checks.required, checks.in_ci)?;
+    let failed: Vec<&String> = checks
+        .required
+        .iter()
+        .filter(|name| failed_in(&on_head, name))
+        .collect();
+    if failed.is_empty() {
+        return Ok(None);
+    }
+    let tip = tracker.branch_tip(repo, &default)?;
+    let on_tip = read_required_checks(tracker, repo, &tip, checks.required, checks.in_ci)?;
+    if !failed.iter().all(|name| failed_in(&on_tip, name)) {
+        return Ok(None);
+    }
+    let short: String = tip.chars().take(7).collect();
+    let mut reason: Vec<String> = failed
+        .iter()
+        .map(|name| format!("`{name}` is failing on `{default}` too, at `{short}`."))
+        .collect();
+    reason.push(NOT_ITS_FAULT.into());
+    Ok(Some(DirectorDraft::Retry {
+        reason: reason.join(" "),
+        checks: failed.into_iter().cloned().collect(),
+        default_commit: Some(tip),
+    }))
+}
+
+fn failed_in(read: &[CheckStatus], name: &str) -> bool {
+    read.iter()
+        .any(|check| check.name == name && check.state == CheckState::Failed)
+}
+
+fn open_head<T: Tracker + ?Sized>(
+    tracker: &T,
+    repo: &str,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<Option<PullRequest>, TrackerError> {
+    if let Some(reported) = &seen.last_pr
+        && let Some(pull) = tracker.pull_request(repo, reported.pr)?
+        && pull.open
+    {
+        return Ok(Some(pull));
+    }
+    let Some(branch) = seen
+        .last_branch
+        .as_deref()
+        .or_else(|| super::progress::regate_branch(seen, run))
+    else {
+        return Ok(None);
+    };
+    for listed in tracker.open_pull_requests_on_head(repo, branch)? {
+        if listed.cross_repository {
+            continue;
+        }
+        if let Some(pull) = tracker.pull_request(repo, listed.number)?
+            && pull.open
+        {
+            return Ok(Some(pull));
+        }
+    }
+    Ok(None)
+}
 
 pub struct Stopped<'a> {
     pub seen: &'a Seen,
@@ -209,6 +341,7 @@ pub struct Director<'a> {
     pub endings: Vec<(u64, Option<Ending>)>,
     pub rounds: Rounds,
     pub never: OnceCell<Option<String>>,
+    pub checks: Checks<'a>,
 }
 
 impl Director<'_> {
@@ -316,6 +449,187 @@ impl Director<'_> {
             }
         }
         Ok(())
+    }
+
+    pub fn retries(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
+        records
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(|record| {
+                matches!(record.stop, DirectorStop::StuckRetry { .. })
+                    && (record.state == DirectorState::Waiting
+                        || (record.state == DirectorState::Drafted && record.decision.is_none()))
+            })
+            .collect()
+    }
+
+    pub fn retry(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+        if self.settings.stuck_retry == StuckRetryMode::Off {
+            return Ok(());
+        }
+        let issue = run.issue();
+        let read = self
+            .ledger
+            .director_records()
+            .of_issue(&self.project.repo, issue);
+        let records = match read {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the issue's director records could not be read, so the stuck stop is not classified this pass: {error}"
+                );
+                return Ok(());
+            }
+        };
+        let written = match records.iter().find(|held| held.record.run == *run) {
+            Some(own) => self.redraft(own),
+            None => self.first_retry(run, seen, &records),
+        };
+        if let Err(error) = written? {
+            tracing::warn!(
+                project = %self.project.id,
+                run = %run,
+                "factory: the stuck stop's director record was not written: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn sweep_retries(
+        &self,
+        retries: &[DirectorRecord],
+        labelled: &BTreeSet<u64>,
+    ) -> Result<(), LeaseLost> {
+        for record in retries {
+            if labelled.contains(&record.run.issue()) {
+                continue;
+            }
+            let records = self.records()?;
+            let ended = moved(records.move_to(
+                &record.run,
+                record.state.named(),
+                Move {
+                    reason: Some(LEFT_STUCK.to_owned()),
+                    ..Move::to(DirectorState::Dead)
+                },
+            ));
+            if let Err(error) = ended {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %record.run,
+                    "factory: the retry's director record was not ended: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn redraft(
+        &self,
+        own: &StoredDirector,
+    ) -> Result<Result<bool, DirectorRecordError>, LeaseLost> {
+        let record = &own.record;
+        if record.state != DirectorState::Waiting
+            || !matches!(record.stop, DirectorStop::StuckRetry { .. })
+            || record.draft.is_none()
+        {
+            return Ok(Ok(false));
+        }
+        let reason = self.holding().map(|reason| self.tracker.hide(&reason));
+        let records = self.records()?;
+        if records.holds(own, &DirectorState::Waiting, reason.as_deref()) {
+            return Ok(Ok(false));
+        }
+        let state = if reason.is_some() {
+            DirectorState::Waiting
+        } else {
+            DirectorState::Drafted
+        };
+        Ok(moved(records.move_to(
+            &record.run,
+            DirectorStateName::Waiting,
+            Move {
+                reason,
+                ..Move::to(state)
+            },
+        )))
+    }
+
+    fn first_retry(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        held: &[StoredDirector],
+    ) -> Result<Result<bool, DirectorRecordError>, LeaseLost> {
+        let Some((title, body)) = self.text(run) else {
+            return Ok(Ok(false));
+        };
+        let draft = match classify(self.tracker, &self.project.repo, run, seen, &self.checks) {
+            Ok(draft) => draft,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stuck stop could not be classified this pass: {error}"
+                );
+                return Ok(Ok(false));
+            }
+        };
+        let (state, reason) = match &draft {
+            None => (DirectorState::NotDrafted, None),
+            Some(_) => match self.leaves(run.issue(), held) {
+                Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
+                None => (DirectorState::Waiting, None),
+            },
+        };
+        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let records = self.records()?;
+        let new = New {
+            run: run.clone(),
+            stop: DirectorStop::StuckRetry {
+                mode: self.settings.stuck_retry,
+            },
+            title: &title,
+            body: &body,
+            approved_at: seen.approved_at.as_deref().unwrap_or_default(),
+            approved_by: seen.approved_by.as_deref().unwrap_or_default(),
+            state: state.clone(),
+            reason: reason.as_deref(),
+        };
+        if let Err(error) = records.write(new) {
+            return Ok(Err(error));
+        }
+        let Some(draft) = draft.filter(|_| state == DirectorState::Waiting) else {
+            return Ok(Ok(true));
+        };
+        let waiting = self.holding().map(|reason| self.tracker.hide(&reason));
+        let state = if waiting.is_some() {
+            DirectorState::Waiting
+        } else {
+            DirectorState::Drafted
+        };
+        Ok(moved(records.move_to(
+            run,
+            DirectorStateName::Waiting,
+            Move {
+                reason: waiting,
+                draft: Some(draft),
+                ..Move::to(state)
+            },
+        )))
+    }
+
+    fn leaves(&self, issue: u64, held: &[StoredDirector]) -> Option<String> {
+        self.held(issue).or_else(|| {
+            (answered(held) >= usize::from(self.settings.answers_per_issue.get()))
+                .then(|| ANSWERED.to_owned())
+        })
+    }
+
+    fn holding(&self) -> Option<String> {
+        waiting_reason(self.settings.paused, self.refusal.clone(), || self.never())
     }
 
     fn records(&self) -> Result<DirectorRecords, LeaseLost> {
@@ -1376,11 +1690,8 @@ impl Desk<'_> {
         if record.state != DirectorState::Drafted {
             return Ok(Err(not_sendable(&record)));
         }
-        let Some(DirectorDraft::Answer {
-            text, learnings, ..
-        }) = &record.draft
-        else {
-            return Ok(Err(RETRY_NOT_BUILT.into()));
+        let Some(draft) = record.draft.clone() else {
+            return Ok(Err(not_sendable(&record)));
         };
         let Some(_flight) = self.sending.hold(self.me, run) else {
             return Ok(Err(BEING_SENT.into()));
@@ -1396,20 +1707,24 @@ impl Desk<'_> {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
-        let learnings: Vec<director::Learning> = learnings
-            .iter()
-            .map(|learning| director::Learning {
-                number: learning.number,
-                text: learning.text.clone(),
-            })
-            .collect();
-        let body = director::comment(
-            run.issue(),
-            run.attempt(),
-            text,
-            &learnings,
-            &director::Sent::Person { machine: name },
-        );
+        let sent = director::Sent::Person { machine: name };
+        let body = match &draft {
+            DirectorDraft::Answer {
+                text, learnings, ..
+            } => {
+                let learnings: Vec<director::Learning> = learnings
+                    .iter()
+                    .map(|learning| director::Learning {
+                        number: learning.number,
+                        text: learning.text.clone(),
+                    })
+                    .collect();
+                director::comment(run.issue(), run.attempt(), text, &learnings, &sent)
+            }
+            DirectorDraft::Retry { reason, .. } => {
+                director::retry_comment(run.issue(), run.attempt(), reason, &sent)
+            }
+        };
         self.post(&sending, events, &body)?;
         match self.record(run) {
             Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
@@ -2328,6 +2643,10 @@ mod tests {
                 now_ms: 0,
             },
             never: OnceCell::new(),
+            checks: super::Checks {
+                required: &[],
+                in_ci: false,
+            },
         };
         director
             .sweep(&waiting, &BTreeSet::new(), &BTreeMap::new())
