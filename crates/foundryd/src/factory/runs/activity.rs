@@ -25,12 +25,17 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
         .iter()
         .filter_map(|event| Some((event, Step::parse(&step_text(event)?))))
         .collect();
-    let (event, k, machine, ids) = steps.iter().rev().find_map(|(event, step)| match step {
-        Step::RulingRequested {
-            k, machine, ids, ..
-        } => Some((*event, *k, machine, ids)),
-        _ => None,
-    })?;
+    let (at, (event, k, machine, ids)) =
+        steps
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, (event, step))| match step {
+                Step::RulingRequested {
+                    k, machine, ids, ..
+                } => Some((at, (*event, *k, machine, ids))),
+                _ => None,
+            })?;
     let login = steps.iter().rev().find_map(|(_, step)| match step {
         Step::RulingLogin { k: at, login } if *at == k => Some(login.clone()),
         _ => None,
@@ -55,7 +60,17 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
                     reason: ruling.reason.clone(),
                 })
                 .collect();
-            (findings, comment)
+            (
+                findings,
+                comment.filter(|url| crate::git_auth::github_page(url)),
+            )
+        });
+    let could_not_rule = findings.is_empty()
+        && steps[at..].iter().any(|(_, step)| {
+            matches!(
+                step,
+                Step::StuckCommenting { .. } | Step::StuckStop { .. } | Step::StuckDetail { .. }
+            )
         });
     Some(RunRuling {
         k,
@@ -65,6 +80,7 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
         login,
         findings,
         comment,
+        could_not_rule,
     })
 }
 

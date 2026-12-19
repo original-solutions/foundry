@@ -150,7 +150,7 @@ export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
 
-export type RunRuling = { k: number, ids: Array<string>, machine: string, workspace: string, login?: string, findings?: Array<RunRulingFinding>, comment?: string, };
+export type RunRuling = { k: number, ids: Array<string>, machine: string, workspace: string, login?: string, findings?: Array<RunRulingFinding>, comment?: string, could_not_rule?: boolean, };
 
 export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 

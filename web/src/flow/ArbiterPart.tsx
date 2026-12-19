@@ -1,4 +1,5 @@
 import type { RunRuling } from "../generated/wire";
+import { LucideExternalLink } from "./icons";
 
 const WORDS: Record<string, string> = { wrong: "Wrong", stands: "Stands", unsure: "Unsure" };
 
@@ -25,7 +26,7 @@ export function ArbiterPart({ ruling }: { ruling: RunRuling }) {
         {ruling.login !== undefined && <Row label="Rules as">{ruling.login}</Row>}
       </dl>
       {findings.length === 0 ? (
-        <p className="pt-2 text-xs text-(--flow-muted)">Ruling in progress</p>
+        <p className="pt-2 text-xs text-(--flow-muted)">{ruling.could_not_rule ? "Arbiter could not rule" : "Ruling in progress"}</p>
       ) : (
         <>
           <p className="pt-2 text-[11px] text-(--flow-dim)">unverified text from the arbiter session</p>
@@ -41,8 +42,11 @@ export function ArbiterPart({ ruling }: { ruling: RunRuling }) {
             ))}
           </ul>
           {ruling.comment !== undefined && (
-            <a href={ruling.comment} target="_blank" rel="noopener noreferrer" className="pt-2 text-xs text-(--flow-text) underline">
+            <a href={ruling.comment} target="_blank" rel="noopener noreferrer" className="flex items-center gap-[5px] pt-2 text-xs text-(--flow-text) hover:underline">
               Comment on the pull request
+              <span data-icon="external-link" aria-hidden className="shrink-0">
+                <LucideExternalLink className="size-[11px]" />
+              </span>
             </a>
           )}
         </>
