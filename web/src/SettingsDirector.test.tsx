@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
+import { DIRECTOR_SETTINGS_SINCE } from "./generated/limits";
 import type { DirectorSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
@@ -381,5 +382,50 @@ describe("director defaults", () => {
     fireEvent.click(useDefault(stuckLabel)!);
     expect(bar()?.textContent).toContain("1 change");
     expect(bar()?.textContent).toContain("Stuck on a fault that is not the run's Draft → Off");
+  });
+});
+
+describe("director setting access", () => {
+  const PEER = "machine-2";
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const reason = `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`;
+
+  async function behind(coordinator: number) {
+    const calls = mockFetch(json(200, defaults));
+    const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
+    await renderApp(<SettingsDirector {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />);
+    await screen.findByRole("heading", { name: "Director" });
+    return calls;
+  }
+
+  it("disables Pause Director and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
+    const calls = await behind(DIRECTOR_SETTINGS_SINCE - 1);
+    expect(pause().disabled).toBe(true);
+    expect(within(row(pause())).getByText(reason)).toBeDefined();
+    fireEvent.click(pause());
+    await act(async () => {});
+    expect(posted(calls)).toEqual([]);
+  });
+
+  it("disables each mode and Answers per issue too, each row saying why", async () => {
+    await behind(DIRECTOR_SETTINGS_SINCE - 1);
+    for (const button of within(kind("Run needs info")).getAllByRole("radio")) expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(within(row(kind("Run needs info"))).getByText(reason)).toBeDefined();
+    expect(answers().matches(":disabled")).toBe(true);
+    expect(within(row(answers())).getByText(reason)).toBeDefined();
+    fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
+    expect(bar()).toBeNull();
+  });
+
+  it("keeps no draft when Answers per issue is typed into while the acting coordinator is too old", async () => {
+    await behind(DIRECTOR_SETTINGS_SINCE - 1);
+    fireEvent.change(answers(), { target: { value: "4" } });
+    expect(bar()).toBeNull();
+  });
+
+  it("leaves Pause Director editable when the acting coordinator speaks the Director's protocol", async () => {
+    await behind(DIRECTOR_SETTINGS_SINCE);
+    expect(pause().disabled).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
   });
 });

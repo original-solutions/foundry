@@ -17,6 +17,8 @@ export interface FleetState {
   hostSessions?: HostSession[];
   hostWorkspaces?: ManualWorkspace[];
   accounts?: AccountRecord[];
+  protocols?: Record<string, number>;
+  protocol?: number;
 }
 
 export const emptyState: FleetState = {
@@ -58,6 +60,8 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         status: message.status,
         acting: message.acting,
         accounts: message.accounts,
+        protocols: message.protocols,
+        protocol: message.protocol,
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };
