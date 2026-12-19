@@ -2055,24 +2055,11 @@ mod lesson_rollout_owner {
     use super::*;
 
     #[test]
-    fn only_the_coordinator_writes_and_reads_the_lesson_rollout_refusal() {
-        let found: BTreeSet<String> = production_files()
-            .into_keys()
-            .filter(|path| names(path, "LESSON_ROLLOUT"))
-            .collect();
-        assert_eq!(
-            found,
-            set(&["coordinator.rs", "coordinator/edit_rules.rs"]),
-            "the coordinator writes the rollout refusal and sorts it for lessons' Edits port"
-        );
-    }
-
-    #[test]
-    fn only_the_edit_rules_spell_the_lesson_rollout_phrase() {
+    fn the_lesson_rollout_phrase_has_one_home_in_production_code() {
         assert_eq!(
             files_with_string("cannot add a lesson while"),
             set(&["coordinator/edit_rules.rs"]),
-            "a refusal is told apart through LESSON_ROLLOUT, never by its words"
+            "the rollout refusal's words are LESSON_ROLLOUT, written once in the edit rules; older builds send the same words, so the coordinator sorts a refusal by that constant"
         );
     }
 }

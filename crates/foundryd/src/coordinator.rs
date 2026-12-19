@@ -101,11 +101,10 @@ use futures::future::BoxFuture;
 mod edit_rules;
 mod merge;
 
-pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    Held, breaks, changes_director, changes_pool, changes_schedule, held_back_for_director,
-    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change, held_pool,
-    keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
+    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
+    held_pool, keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -11510,6 +11509,27 @@ mod tests {
                 assert!(why.contains("is not known"), "{why}");
             }
 
+            #[tokio::test(start_paused = true)]
+            async fn an_add_refused_for_the_rollout_reaches_the_lessons_queue_as_one_to_wait_out() {
+                for kept in [&[][..], &[(B, BEFORE_LESSONS)][..]] {
+                    let dir = seeded(kept);
+                    let (_store, coordinator) = reopened(&dir);
+                    match Edits::edit(&*coordinator, add(lesson(1))).await {
+                        Err(NotAdded::Again(text)) => {
+                            assert!(text.contains("cannot add a lesson while"), "{text}");
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn an_add_every_listed_machine_can_hold_passes_the_lessons_port() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                Edits::edit(&*coordinator, add(lesson(1))).await.unwrap();
+            }
+
             #[tokio::test]
             async fn a_copy_taken_before_a_restart_is_loaded_after_it() {
                 let dir = seeded(&[]);
@@ -14739,7 +14759,6 @@ mod lessons_edits {
     fn every_error() -> Vec<(CoordinatorError, &'static str)> {
         let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
         let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
-        let machine = MachineId::random();
         vec![
             (
                 CoordinatorError::NoAnswer {
@@ -14753,18 +14772,6 @@ mod lessons_edits {
                     reason: "no".into(),
                     field: None,
                 },
-                "again",
-            ),
-            (
-                conflict(format!(
-                    "{LESSON_ROLLOUT} the protocol of machine {machine} is not known"
-                )),
-                "again",
-            ),
-            (
-                conflict(format!(
-                    "lesson x: {LESSON_ROLLOUT} machine {machine} speaks protocol 12"
-                )),
                 "again",
             ),
             (conflict("the skill is not held".into()), "refused"),
@@ -14799,6 +14806,22 @@ mod lessons_edits {
             };
             assert_eq!(sorted, class, "{text}");
             assert_eq!(not_added.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn the_rollout_refusal_in_the_words_an_older_build_sends_is_waited_out() {
+        let (acting, machine) = (MachineId::random(), MachineId::random());
+        for reason in [
+            format!(
+                "{acting} cannot add a lesson while machine {machine} speaks protocol 12, below 13"
+            ),
+            format!(
+                "{acting} cannot add a lesson while the protocol of machine {machine} is not known"
+            ),
+        ] {
+            let sorted = NotAdded::from(conflict(reason.clone()));
+            assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
         }
     }
 }

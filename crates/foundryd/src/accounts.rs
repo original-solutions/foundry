@@ -615,8 +615,8 @@ impl Inner {
         loop {
             match self.orders.edit(edit.clone()).await {
                 Ok(()) => return Ok(()),
-                Err(error) if !passing(&error) => return Err(error),
-                Err(error) => {
+                Err(error @ (NotOrdered::Older(_) | NotOrdered::Refused(_))) => return Err(error),
+                Err(error @ NotOrdered::Passing(_)) => {
                     *unanswered = true;
                     let text = error.to_string();
                     if said.as_deref() != Some(text.as_str()) {
@@ -657,11 +657,11 @@ impl Inner {
         for (identity, home) in owing {
             match self.orders.edit(appended(&identity)).await {
                 Ok(()) => {}
-                Err(error) if passing(&error) || matches!(error, NotOrdered::Older(_)) => {
+                Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
                     return;
                 }
-                Err(error) => {
+                Err(error @ NotOrdered::Refused(_)) => {
                     tracing::warn!(%error, "the shared settings refused to add an account to the order; it is not tried again");
                 }
             }
@@ -719,11 +719,11 @@ impl Inner {
                 };
                 match self.orders.edit(again).await {
                     Ok(()) => {}
-                    Err(error) if passing(&error) || matches!(error, NotOrdered::Older(_)) => {
+                    Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
                         tracing::debug!(%error, "an account was not put back in the removed accounts; trying again later");
                         return;
                     }
-                    Err(error) => {
+                    Err(error @ NotOrdered::Refused(_)) => {
                         tracing::warn!(%error, "the shared settings refused to put an account back in the removed accounts; it is not tried again");
                     }
                 }
@@ -781,10 +781,6 @@ fn folder_name(record: &AccountRecord) -> OsString {
     Path::new(&record.directory)
         .file_name()
         .map_or_else(|| OsString::from(record.id.to_string()), OsString::from)
-}
-
-fn passing(error: &NotOrdered) -> bool {
-    matches!(error, NotOrdered::Passing(_))
 }
 
 fn adopt(from: &Path, into: &Path) -> io::Result<()> {
@@ -1465,7 +1461,6 @@ mod tests {
         use futures::stream;
 
         use super::*;
-        use crate::coordinator::CoordinatorError;
         use crate::store::Op;
 
         pub(super) struct Shut {
@@ -1813,7 +1808,6 @@ mod tests {
 
         use super::sign_in_hardening::{Shut, quick};
         use super::*;
-        use crate::coordinator::CoordinatorError;
 
         struct Refusing {
             tries: AtomicUsize,
@@ -2094,7 +2088,6 @@ mod tests {
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::{listed_then_removed, shut};
         use super::*;
-        use crate::coordinator::CoordinatorError;
 
         struct Refuses {
             coordinator: Arc<Coordinator>,
@@ -2362,7 +2355,6 @@ mod tests {
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
-        use crate::coordinator::CoordinatorError;
         use crate::store::Op;
 
         fn named(edit: &Edit) -> &IdentityKey {
@@ -3147,7 +3139,6 @@ mod tests {
         use super::re_add_off_the_lock::{not_kept, re_removal, removed_here, still_removed};
         use super::sign_in_hardening::quick;
         use super::*;
-        use crate::coordinator::CoordinatorError;
 
         struct LandedThenOlder {
             coordinator: Arc<Coordinator>,
@@ -3428,7 +3419,6 @@ mod tests {
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
-        use crate::coordinator::CoordinatorError;
         use crate::store::Op;
 
         enum After {
