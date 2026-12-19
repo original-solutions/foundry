@@ -292,7 +292,7 @@ async fn counts(
         .projects
         .iter()
         .find(|p| p.id == project)
-        .map(|p| p.repo.clone())
+        .and_then(|p| crate::factory::github_repo(&p.repo))
         .unwrap_or_default();
     let (needs_info, stuck_retry) = on_store(&held.store, move |store| {
         Ok((
