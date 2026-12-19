@@ -1240,6 +1240,38 @@ mod tests {
         }
 
         #[test]
+        fn a_directors_decision_or_none_among_the_newest_still_leaves_a_full_sample_of_a_persons() {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            for issue in 1..=24 {
+                decided(
+                    &records,
+                    &run(issue, 1),
+                    NEEDS_INFO,
+                    Some(DirectorDecision::Left { machine }),
+                );
+            }
+            decided(
+                &records,
+                &run(25, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Director),
+            );
+            decided(&records, &run(26, 1), NEEDS_INFO, None);
+
+            let held = newest_decided(
+                &store.lock().unwrap(),
+                "acme/app",
+                needs_info,
+                DECIDED_SAMPLE,
+            )
+            .unwrap();
+
+            assert_eq!(held.len(), DECIDED_SAMPLE);
+        }
+
+        #[test]
         fn a_record_of_a_later_generation_is_newer_than_a_later_version_of_an_earlier_one() {
             let (_dir, store, me, _) = setup();
             let machine = MachineId::random();
