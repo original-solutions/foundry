@@ -8838,7 +8838,7 @@ mod tests {
     }
 
     mod director_login_kept {
-        use foundry_proto::factory::ProjectFactory;
+        use foundry_proto::factory::{PoolMode, ProjectFactory};
         use foundry_proto::messages::DIRECTOR_SETTINGS_SINCE;
 
         use super::director_login_older::{
@@ -9253,8 +9253,15 @@ mod tests {
             assert_eq!(at_c.project_factory, stale.project_factory);
         }
 
+        fn director_side(side: &Option<SettingValue>) -> &ProjectFactory {
+            let Some(SettingValue::ProjectFactory(side)) = side else {
+                panic!("{side:?}");
+            };
+            side
+        }
+
         #[test]
-        fn a_kept_director_login_is_lost_once_the_older_machine_that_numbered_the_save_runs_the_current_foundry()
+        fn a_kept_director_login_an_upgraded_older_machine_clears_is_reported_as_overwritten_on_every_machine()
          {
             let held = directed();
             let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
@@ -9265,8 +9272,98 @@ mod tests {
             for out in [c_takes_b, b_takes_c] {
                 assert!(out.project_factory[&portal().id].paused);
                 assert_eq!(director_of(&out), "");
-                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert_eq!(director_side(&item.kept).director, "");
+                assert_eq!(director_side(&item.lost).director, "boss");
+                assert!(director_side(&item.lost).paused);
+                assert_eq!(item.lost_stamp, factory_stamp(&older));
             }
+        }
+
+        #[test]
+        fn a_same_stamp_tie_that_keeps_a_set_director_login_or_keeps_the_same_one_records_nothing()
+        {
+            let held = directed();
+            let mut named = held.clone();
+            named
+                .project_factory
+                .get_mut(&portal().id)
+                .unwrap()
+                .director = "zzz".to_owned();
+            for (a, b) in [(&held, &held), (&held, &named), (&named, &held)] {
+                assert!(merge(a, b).overwritten.is_empty());
+            }
+        }
+
+        #[test]
+        fn a_refused_older_save_is_not_claimed_as_seen_so_a_later_save_here_that_overwrites_it_is_reported()
+         {
+            const C: u128 = 3;
+            let stale = directed();
+            let at_a = numbered(
+                &stale,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(A),
+            );
+            let at_b = numbered(&as_older(&at_a), &edit_of(off("")), id(B));
+            let refused_off = factory_stamp(&at_b);
+            let at_b = numbered(
+                &at_b,
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(B),
+            );
+            let (at_c, refused) = refused_from_older(&stale, at_b.clone());
+            assert!(
+                refused.contains(&SettingKey::ProjectFactory(portal().id)),
+                "{refused:?}"
+            );
+            assert_eq!(at_c.project_factory, stale.project_factory);
+            assert!(
+                family_seen(&at_c, Family::Factory)
+                    .get(&id(B))
+                    .is_none_or(|seq| *seq < refused_off.seq),
+                "{:?}",
+                family_seen(&at_c, Family::Factory)
+            );
+            let at_c = numbered(&at_c, &edit_of(paused("boss")), id(C));
+            let at_d = from_older(&at_a, at_b);
+            assert!(!at_d.project_factory[&portal().id].on);
+            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
+            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_d, d_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert!(!director_side(&item.lost).on, "{item:?}");
+                assert_eq!(item.lost_stamp, refused_off);
+            }
+        }
+
+        #[test]
+        fn a_refused_overall_factory_change_keeps_the_held_pool_and_its_stamp() {
+            let pooled = |pool: PoolMode| Edit::SetFactory {
+                settings: foundry_proto::factory::FactorySettings {
+                    pool,
+                    ..factory_settings(3)
+                },
+            };
+            let stale = numbered(&directed(), &pooled(PoolMode::Ignore), id(A));
+            let at_a = numbered(&stale, &pooled(PoolMode::DeferBulk), id(A));
+            assert_ne!(at_a.pool_stamp, stale.pool_stamp);
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            assert_eq!(at_b.pool_stamp, at_a.pool_stamp);
+            let (at_c, refused) = refused_from_older(&stale, at_b);
+            assert!(refused.contains(&SettingKey::Factory), "{refused:?}");
+            assert_eq!(at_c.pool_stamp, stale.pool_stamp);
+            assert_eq!(at_c.factory, stale.factory);
+            assert_eq!(
+                at_c.factory.as_ref().map(|factory| factory.pool),
+                Some(PoolMode::Ignore)
+            );
         }
 
         #[test]
