@@ -21,7 +21,19 @@ Source: web/src/SettingsDirector.tsx, web/src/directorApi.ts, web/src/settingsNa
 
 ## Driving it
 
-Not driven yet. Nobody has driven this page on a build of the branch that added it. The sub-features above come from the code and its tests. A drive is owed, and only steps from that drive go here.
+The page is not driven yet. Nobody has driven it in a browser on a build of the branch that added it. The sub-features above come from the code and its tests. A browser drive is owed, including the `Project` select and the `Learnings` section, and only steps from that drive go here.
+
+The learnings routes were driven with `curl` on the build of the branch that added them, after doctor. Set `A=http://127.0.0.1:$API_PORT`, and take a project's id from `curl -s $A/api/state`, under `settings.projects`.
+
+1. `curl -s "$A/api/director/learnings?project=<demo id>"` answers `{"learnings":[]}` on a fresh launch.
+2. `curl -s -X POST -H 'content-type: application/json' -d '{"project":"<demo id>","text":"fm-settings-director-add"}' $A/api/director/learnings` answers `{"number":1}`. A second add answers `{"number":2}`.
+3. The same add with `"text":"   "`, or with 501 characters, answers 422 `{"error":"a learning is 1 to 500 characters","field":"text"}`.
+4. `POST $A/api/director/learnings/<demo id>/1` with `{"text":"fm-settings-director-edit"}` answers `{}`, and the list shows the new text under number 1.
+5. `POST $A/api/director/learnings/<demo id>/1/remove` with `{}` answers `{}`. Removing it again, or changing it, answers 404 `{"error":"no learning 1 here"}`.
+6. The next add answers `{"number":3}`: a discarded number is never given again. The list answers numbers 2 and 3, lowest first.
+7. A second project added with `POST $A/api/projects` lists `{"learnings":[]}`: learnings belong to one project.
+8. An unknown project id, or one that is not a UUID, answers 404 `{"error":"no project \"<id>\" here"}` on the list and on an add.
+9. `curl -s $A/api/state` shows `protocol` at `LEARNINGS_SINCE` and the learnings under `settings.learnings`, keyed by project id and then by number.
 
 ## Gotchas
 
