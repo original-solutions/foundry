@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
-import { refusedField } from "./api";
+import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
 import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
@@ -272,6 +272,7 @@ function Learnings({ project, removed, seq }: { project: string; removed: boolea
               try {
                 await addLearning(project, text, attempt.current.id);
               } catch (e) {
+                if (e instanceof ApiError && e.status !== 504) attempt.current = undefined;
                 void reload();
                 throw e;
               }
