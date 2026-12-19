@@ -292,7 +292,7 @@ impl Checker {
     }
 
     fn limits(&mut self, limits: Option<&Mapping>, path: &str) -> Option<Limits> {
-        let mut read = |checker: &mut Self, key, fallback, min| {
+        let read = |checker: &mut Self, key, fallback, min| {
             checker.limit(limits, path, key, fallback, min)
         };
         let minutes = read(self, "minutes", Some(DEFAULT_MINUTES), 1);
