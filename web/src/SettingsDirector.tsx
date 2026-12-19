@@ -83,7 +83,6 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
   const [pressed, setPressed] = useState<boolean>();
   const [error, setError] = useState<string>();
   const press = async (paused: boolean) => {
-    if (!access.editable) return;
     setPressed(paused);
     setError(undefined);
     try {

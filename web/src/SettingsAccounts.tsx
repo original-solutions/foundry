@@ -474,12 +474,10 @@ export function SettingsAccounts(props: PageProps) {
     },
   };
   const act = (identity: IdentityKey) => (action: AccountAction) => {
-    if (!access.editable) return;
     landing.current = { identity, sent: false };
     apply({ where: "accounts", next: withAction(shown, action, identity), send: () => sendAction(action, identity) });
   };
   const choose = (change: Partial<SessionDefaults>) => {
-    if (!access.editable) return;
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
   };
