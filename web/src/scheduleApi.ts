@@ -1,6 +1,6 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
-import type { ScheduleAsk } from "./generated/rest";
+import type { ScheduleAsk, ScheduleChange } from "./generated/rest";
 
 export type ListedSchedule = Schedule & { next: number | null };
 
@@ -19,6 +19,11 @@ export async function createSchedule(schedule: NewSchedule): Promise<{ id: strin
 
 export async function pauseSchedule(id: string, paused: boolean): Promise<void> {
   const { status, json } = await post(`/api/schedules/${encodeURIComponent(id)}/pause`, { paused });
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function changeSchedule(id: string, change: ScheduleChange): Promise<void> {
+  const { status, json } = await post(`/api/schedules/${encodeURIComponent(id)}/change`, change);
   if (status !== 204) throw refused(status, json);
 }
 

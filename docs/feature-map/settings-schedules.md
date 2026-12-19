@@ -1,8 +1,8 @@
 # Settings: Schedules
 
-A user lists every scheduled task of the fleet at `/settings/schedules`, then pauses, resumes, runs now or removes each one. Schedules are made in the New task dialog, which this page opens already set to repeat.
+A user lists every scheduled task of the fleet at `/settings/schedules`, then pauses, resumes, runs now, edits or removes each one. Schedules are made in the New task dialog, which this page opens already set to repeat.
 
-Source: web/src/SettingsSchedules.tsx, web/src/ScheduleWeek.tsx, web/src/weekOfSchedules.ts, web/src/ScheduleFields.tsx, web/src/scheduleApi.ts
+Source: web/src/SettingsSchedules.tsx, web/src/ScheduleEdit.tsx, web/src/ScheduleWeek.tsx, web/src/weekOfSchedules.ts, web/src/ScheduleFields.tsx, web/src/scheduleApi.ts
 
 ## Sub-features
 
@@ -14,8 +14,9 @@ Source: web/src/SettingsSchedules.tsx, web/src/ScheduleWeek.tsx, web/src/weekOfS
 - **Category summary**: the `Schedules` entry in the settings list reads `None`, `1 schedule` or `2 schedules · 1 paused`.
 - **Pause and Resume**: button `Pause <task>` stops the schedule starting runs; it then reads `Resume <task>` and the row shows `Paused`.
 - **Run now**: button `Run now <task>` asks `Do you want to choose the machine to run on or let Foundry choose?` with `Let Foundry choose`, `Choose a machine` and `Cancel`; `Choose a machine` shows combobox `Machine` and button `Run`. The row then says `Started`, with link `Open its session` to the run's terminal once its session is in the fleet, or `Waiting for a machine with room`. `Escape` closes the question.
+- **Edit**: button `Edit <task>`, between `Pause`/`Resume` and `Remove`, replaces the row's text and buttons with a form: textbox `Task` (the whole prompt), combobox `Repeat` (`Every day`, `Weekdays`, `Every week`), combobox `Day` (weekly only, `Mon` by default), the field labelled `Time` followed by the schedule's own zone, textbox `Model`, and buttons `Cancel` and `Save`. `Save` is off while the task or model is blank, the time is not `HH:MM`, a save is pending, or nothing differs; it sends `POST /api/schedules/{id}/change` with `{model, prompt, when}`. The form then closes and the same row shows the new first line, `<when> · <zone>` and `Next run`, keeping its `Last fired`. A refusal keeps the form and shows the API's message as the row's alert. `Cancel`, or `Escape` while no save is pending, closes it unchanged.
 - **Remove**: button `Remove <task>` swaps to `Cancel` and `Remove schedule`; confirming deletes the schedule for every machine.
-- **Project removed row**: a schedule whose project is gone shows `project removed` and `—`, with only `Remove`.
+- **Project removed row**: a schedule whose project is gone shows `project removed` and `—`, with only `Remove` (no `Edit`).
 - **Fires on schedule**: at its time the daemon starts one run in a fresh workspace named `<name>-<YYMMDD>-<HHMM>`, and `Last fired` fills in.
 
 ## How to get to it (user POV)
@@ -47,10 +48,10 @@ Preconditions:
 
 ## Gotchas
 
-- There is no edit. To change a schedule's task, time or project, remove it and add a new one.
+- Edit changes only the task, repeat, day, time and model. The project, name, base and zone cannot be edited; to change one, remove the schedule and add a new one.
 - The row's name is the first non-empty line of the task, not the workspace name. The workspace name is separate and derived from the task.
-- Buttons carry the task in their accessible name (`Pause <task>`, `Resume <task>`, `Run now <task>`, `Remove <task>`). Scope to the list item to be safe. The confirm and question buttons `Cancel`, `Remove schedule`, `Let Foundry choose`, `Choose a machine` and `Run` have bare names.
-- `Time` is in the browser's zone, not the daemon's. `Next run` is shown in the schedule's own zone.
+- Buttons carry the task in their accessible name (`Pause <task>`, `Resume <task>`, `Run now <task>`, `Edit <task>`, `Remove <task>`). Scope to the list item to be safe. The confirm, question and form buttons `Cancel`, `Remove schedule`, `Let Foundry choose`, `Choose a machine`, `Run` and `Save` have bare names.
+- `Time` in New task is in the browser's zone, not the daemon's. `Time` in the Edit form is in the schedule's own zone, shown beside it. `Next run` is shown in the schedule's own zone.
 - `Next run` from a fresh add is the next 23:59 weekday slot, so it can be today or later. On a weekend it skips to Monday.
 - Run now leaves `Next run` and `Last fired` unchanged. `Started` alone is not proof; check the `-now` workspace on the board.
 - Run now gives `Waiting for a machine with room` instead of `Started` when `fm-machine` has no room. The fake agent leaves sessions `Ready`, so room is normally free.
