@@ -176,7 +176,7 @@ function Count({ count }: { count: DirectorCount | undefined }) {
         {count.unchanged} of last {count.decided} sent unchanged
       </p>
       <div data-count-bar aria-hidden="true" className="mt-1 h-1 max-w-48 overflow-hidden rounded-full bg-(--set-border)">
-        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${(count.unchanged / count.decided) * 100}%` }} />
+        <div className="h-full rounded-full bg-(--set-ok)" style={{ width: `${(count.unchanged / count.decided) * 100}%` }} />
       </div>
     </div>
   );
