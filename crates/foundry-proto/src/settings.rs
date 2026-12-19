@@ -1585,6 +1585,17 @@ impl Skill {
 
 pub const LEARNING_MAX_CHARS: usize = 500;
 
+pub const LEARNING_TEXT_RULE: &str = "a learning is 1 to 500 characters";
+
+pub fn learning_text(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    let chars = text.chars().count();
+    if chars == 0 || chars > LEARNING_MAX_CHARS {
+        return Err(LEARNING_TEXT_RULE);
+    }
+    Ok(text)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Learning {
@@ -6723,7 +6734,10 @@ pub(crate) mod tests {
 
         #[test]
         fn a_learning_text_is_trimmed_and_1_to_500_characters_with_one_rule_to_say_so() {
-            assert_eq!(learning_text("  Read the thread.\n"), Ok("Read the thread."));
+            assert_eq!(
+                learning_text("  Read the thread.\n"),
+                Ok("Read the thread.")
+            );
             let longest = "é".repeat(LEARNING_MAX_CHARS);
             assert_eq!(learning_text(&format!(" {longest} ")), Ok(longest.as_str()));
             let too_long = "x".repeat(LEARNING_MAX_CHARS + 1);

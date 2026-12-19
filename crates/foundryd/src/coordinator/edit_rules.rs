@@ -10,8 +10,8 @@ use foundry_proto::messages::{
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
-    Edit, LEARNING_MAX_CHARS, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey,
-    SharedSettings, Skill, StampKey,
+    Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
+    StampKey, learning_text,
 };
 use foundry_proto::units::EpochMs;
 
@@ -674,14 +674,10 @@ fn learning_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     let Some(text) = text else {
         return Some(Verdict::Holds(edit.clone()));
     };
-    let text = text.trim();
-    let chars = text.chars().count();
-    if chars == 0 || chars > LEARNING_MAX_CHARS {
-        return breaks(
-            &format!("the learning is not 1 to {LEARNING_MAX_CHARS} characters"),
-            "text",
-        );
-    }
+    let text = match learning_text(text) {
+        Ok(text) => text,
+        Err(rule) => return breaks(rule, "text"),
+    };
     let number = match number {
         Some(number) => number,
         None => next_learning(held, *project),

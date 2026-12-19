@@ -7,8 +7,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_MAX_CHARS,
-    NeedsInfoMode, SettingKey, SharedSettings, Stamp, StampKey, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_TEXT_RULE,
+    NeedsInfoMode, SettingKey, SharedSettings, Stamp, StampKey, StuckRetryMode, learning_text,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -188,15 +188,10 @@ fn known_number(
     }
 }
 
-fn learning_text(text: &str) -> Result<(), ApiError> {
-    let chars = text.trim().chars().count();
-    if chars == 0 || chars > LEARNING_MAX_CHARS {
-        return Err(unprocessable_field(
-            format!("a learning is 1 to {LEARNING_MAX_CHARS} characters"),
-            "text",
-        ));
-    }
-    Ok(())
+fn checked_text(text: &str) -> Result<(), ApiError> {
+    learning_text(text)
+        .map(|_| ())
+        .map_err(|rule| unprocessable_field(rule.to_owned(), "text"))
 }
 
 fn learning_refusal(error: CoordinatorError) -> ApiError {
@@ -206,7 +201,7 @@ fn learning_refusal(error: CoordinatorError) -> ApiError {
     } = &error
     {
         match field.as_str() {
-            "text" => return unprocessable_field(reason.clone(), "text"),
+            "text" => return unprocessable_field(LEARNING_TEXT_RULE.to_owned(), "text"),
             "project" | "number" => return ApiError::NotFound(reason.clone()),
             _ => {}
         }
@@ -291,7 +286,7 @@ async fn add_learning(
 ) -> Result<Response, ApiError> {
     let settings = held_settings(&held).await?;
     let project = known_project(&settings, &add.project)?;
-    learning_text(&add.text)?;
+    checked_text(&add.text)?;
     let id = add.id.unwrap_or_else(EditId::random);
     if let Some(stamp) = settings.numbered.get(&id) {
         let number = same_add(added_under(&settings, *stamp), project, &add.text)?;
@@ -326,7 +321,7 @@ async fn change_learning(
     let settings = held_settings(&held).await?;
     let project = known_project(&settings, &project)?;
     known_number(&settings, project, number)?;
-    learning_text(&change.text)?;
+    checked_text(&change.text)?;
     held.coordinator
         .edit(Edit::SetLearning {
             project,
