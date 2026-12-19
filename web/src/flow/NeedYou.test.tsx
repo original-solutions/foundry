@@ -1,14 +1,32 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { emptyState, type MachineView, type SessionView, type WorkspaceView } from "../fleet";
+import {
+  emptyState,
+  type MachineView,
+  type SessionView,
+  type WorkspaceView,
+} from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { letters } from "../face";
 import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
-import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
+import {
+  fakeDaemon,
+  json,
+  renderApp,
+  withBoard,
+  withFleet,
+} from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { needOf } from "./NeedYou";
 import { FlowRoute } from "./FlowPage";
@@ -23,7 +41,9 @@ function Bar() {
 
 const NOW = 1_800_000_000_000;
 
-const projects: Project[] = [{ id: "p0", name: "foundry", repo: "https://github.com/o/r" }];
+const projects: Project[] = [
+  { id: "p0", name: "foundry", repo: "https://github.com/o/r" },
+];
 
 const noShell: ShellValue = {
   openJump: () => {},
@@ -32,16 +52,51 @@ const noShell: ShellValue = {
   openChanges: () => {},
   openSteps: () => {},
   started: () => {},
-  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+  notify: {
+    notify: { cards: true, desktop: false, away: true },
+    desktop: "ask",
+    onChoose: () => {},
+  },
 };
 
-const sessionView = (extra: Partial<SessionView> = {}): SessionView => ({ id: "s1", model: "opus", name: "claude", state: "waiting_for_you", terminal: "t1", ...extra });
+const sessionView = (extra: Partial<SessionView> = {}): SessionView => ({
+  id: "s1",
+  model: "opus",
+  name: "claude",
+  state: "waiting_for_you",
+  terminal: "t1",
+  ...extra,
+});
 
-const view = (extra: Partial<WorkspaceView> = {}): WorkspaceView => ({ id: "w1", name: "login-fix", branch: "login-fix", base: "main", project: "foundry", projectId: "p0", sessions: [], shells: [], ...extra });
+const view = (extra: Partial<WorkspaceView> = {}): WorkspaceView => ({
+  id: "w1",
+  name: "login-fix",
+  branch: "login-fix",
+  base: "main",
+  project: "foundry",
+  projectId: "p0",
+  sessions: [],
+  shells: [],
+  ...extra,
+});
 
-const machineWith = (workspaces: WorkspaceView[], extra: Partial<MachineView> = {}): MachineView => ({ id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces, ...extra });
+const machineWith = (
+  workspaces: WorkspaceView[],
+  extra: Partial<MachineView> = {},
+): MachineView => ({
+  id: ME,
+  name: "foundry-studio",
+  listed: true,
+  status: "online",
+  sample: null,
+  workspaces,
+  ...extra,
+});
 
-const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
+const item = (
+  kind: string,
+  extra: Partial<AttentionItem> = {},
+): AttentionItem => ({
   id: "i1",
   kind,
   project: null,
@@ -56,7 +111,18 @@ const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem =
   ...extra,
 });
 
-const row = (state: SessionState, extra: Partial<Extract<FlowTerminal, { kind: "session" }>> = {}): FlowTerminal => ({ kind: "session", terminal: "t1", session: "s1", state, model: "opus", workspace: "w1", ...extra });
+const row = (
+  state: SessionState,
+  extra: Partial<Extract<FlowTerminal, { kind: "session" }>> = {},
+): FlowTerminal => ({
+  kind: "session",
+  terminal: "t1",
+  session: "s1",
+  state,
+  model: "opus",
+  workspace: "w1",
+  ...extra,
+});
 
 const placed = (extra: Partial<Placed> = {}): Placed => ({
   key: "k",
@@ -74,11 +140,23 @@ const placed = (extra: Partial<Placed> = {}): Placed => ({
   ...extra,
 });
 
-function sessionCard(state: SessionState, items: AttentionItem[], said?: string): Placed {
-  const workspace = view({ sessions: [sessionView({ state, ...(said !== undefined && { said }) })] });
+function sessionCard(
+  state: SessionState,
+  items: AttentionItem[],
+  said?: string,
+): Placed {
+  const workspace = view({
+    sessions: [sessionView({ state, ...(said !== undefined && { said }) })],
+  });
   const machine = machineWith([workspace]);
   const terminal = row(state, { machine });
-  return placed({ key: "w1", workspaces: [{ workspace, machine }], terminals: [terminal], lead: terminal, items });
+  return placed({
+    key: "w1",
+    workspaces: [{ workspace, machine }],
+    terminals: [terminal],
+    lead: terminal,
+    items,
+  });
 }
 
 function fleetWorkspace(): FlowWorkspace {
@@ -86,27 +164,60 @@ function fleetWorkspace(): FlowWorkspace {
   return { workspace, machine: machineWith([workspace]) };
 }
 
-function heldCard(held: HeldUp, items: AttentionItem[], workspaces: FlowWorkspace[] = [fleetWorkspace()]): Placed {
-  return placed({ key: held.run, kind: "run", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", run: { item: held, held: held.kind }, workspaces, items });
+function heldCard(
+  held: HeldUp,
+  items: AttentionItem[],
+  workspaces: FlowWorkspace[] = [fleetWorkspace()],
+): Placed {
+  return placed({
+    key: held.run,
+    kind: "run",
+    issue: 42,
+    issueUrl: "https://github.com/o/r/issues/42",
+    title: "Fix login",
+    run: { item: held, held: held.kind },
+    workspaces,
+    items,
+  });
 }
 
-const alertCard = (one: AttentionItem): Placed => placed({ key: one.id, kind: "alert", project: one.project ?? undefined, title: one.what, items: [one] });
+const alertCard = (one: AttentionItem): Placed =>
+  placed({
+    key: one.id,
+    kind: "alert",
+    project: one.project ?? undefined,
+    title: one.what,
+    items: [one],
+  });
 
 async function showCard(card: Placed, shell: Partial<ShellValue> = {}) {
   await renderApp(
     <Shell.Provider value={{ ...noShell, ...shell }}>
-      <FlowCard card={card} now={NOW} projects={projects} machines={[]} typical={undefined} />
+      <FlowCard
+        card={card}
+        now={NOW}
+        projects={projects}
+        machines={[]}
+        typical={undefined}
+      />
     </Shell.Provider>,
     "/",
   );
   return screen.getByRole("article");
 }
 
-const reasonOf = (card: HTMLElement) => card.querySelector("[data-reason]") as HTMLElement | null;
-const actionsOf = (card: HTMLElement) => [...card.querySelectorAll("[data-actions] > *")].map((e) => e.textContent);
-const primary = (e: HTMLElement) => e.className.includes("bg-(--flow-accent)") && e.className.includes("text-(--flow-on-accent)");
-const secondary = (e: HTMLElement) => e.className.includes("bg-(--flow-raised)") && !e.className.includes("bg-(--flow-accent)");
-const hrefOf = (card: HTMLElement, name: string) => within(card).getByRole("link", { name }).getAttribute("href");
+const reasonOf = (card: HTMLElement) =>
+  card.querySelector("[data-reason]") as HTMLElement | null;
+const actionsOf = (card: HTMLElement) =>
+  [...card.querySelectorAll("[data-actions] > *")].map((e) => e.textContent);
+const primary = (e: HTMLElement) =>
+  e.className.includes("bg-(--flow-accent)") &&
+  e.className.includes("text-(--flow-on-accent)");
+const secondary = (e: HTMLElement) =>
+  e.className.includes("bg-(--flow-raised)") &&
+  !e.className.includes("bg-(--flow-accent)");
+const hrefOf = (card: HTMLElement, name: string) =>
+  within(card).getByRole("link", { name }).getAttribute("href");
 
 function expectReason(card: HTMLElement, text: string, tone: "warn" | "err") {
   const reason = reasonOf(card);
@@ -119,83 +230,187 @@ afterEach(() => vi.unstubAllGlobals());
 describe("need you table rows", () => {
   it("session_waiting: the session's question in warn, with Open", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })], "Which base branch?\n\nI found two."));
-    expect(within(card).getByRole("heading", { name: "login-fix" })).toBeDefined();
+    const card = await showCard(
+      sessionCard(
+        "waiting_for_you",
+        [
+          item("session_waiting", {
+            terminal: "t1",
+            what: "login-fix is waiting for you",
+          }),
+        ],
+        "Which base branch?\n\nI found two.",
+      ),
+    );
+    expect(
+      within(card).getByRole("heading", { name: "login-fix" }),
+    ).toBeDefined();
     expectReason(card, "Which base branch?", "warn");
     expect(actionsOf(card)).toEqual(["Open"]);
-    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(
+      true,
+    );
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
   it("session_waiting: the item's what when the session said nothing", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })]));
+    const card = await showCard(
+      sessionCard("waiting_for_you", [
+        item("session_waiting", {
+          terminal: "t1",
+          what: "login-fix is waiting for you",
+        }),
+      ]),
+    );
     expectReason(card, "login-fix is waiting for you", "warn");
   });
 
-  it.each(["session_stuck", "session_failed"])("%s: the item detail in err, with Open and no Close terminal", async (kind) => {
-    fakeDaemon({});
-    const card = await showCard(sessionCard("stuck", [item(kind, { terminal: "t1", what: "Session stuck: no output for 20 minutes" })]));
-    expectReason(card, "no output for 20 minutes", "err");
-    expect(actionsOf(card)).toEqual(["Open"]);
-    expect(hrefOf(card, "Open")).toBe("/terminals/t1");
-  });
+  it.each(["session_stuck", "session_failed"])(
+    "%s: the item detail in err, with Open and no Close terminal",
+    async (kind) => {
+      fakeDaemon({});
+      const card = await showCard(
+        sessionCard("stuck", [
+          item(kind, {
+            terminal: "t1",
+            what: "Session stuck: no output for 20 minutes",
+          }),
+        ]),
+      );
+      expectReason(card, "no output for 20 minutes", "err");
+      expect(actionsOf(card)).toEqual(["Open"]);
+      expect(hrefOf(card, "Open")).toBe("/terminals/t1");
+    },
+  );
 
   it("run_stuck: the held run's reason in err, with Retry primary and Changes secondary when retryable", async () => {
     fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: true, issue_url: "https://github.com/o/r/issues/42", what: "Run stuck: o/r#42" })]));
-    expect(within(card).getByRole("heading", { name: "Fix login" })).toBeDefined();
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [
+        item("run_stuck", {
+          retryable: true,
+          issue_url: "https://github.com/o/r/issues/42",
+          what: "Run stuck: o/r#42",
+        }),
+      ]),
+    );
+    expect(
+      within(card).getByRole("heading", { name: "Fix login" }),
+    ).toBeDefined();
     expectReason(card, "gate red three times", "err");
     expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
-    expect(secondary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(
+      true,
+    );
+    expect(
+      secondary(within(card).getByRole("button", { name: "Changes" })),
+    ).toBe(true);
   });
 
   it("run_stuck: no Retry when the item is not retryable", async () => {
     fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: false })]));
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [
+        item("run_stuck", { retryable: false }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Changes"]);
   });
 
   it("run_needs_info: the held run's reason in warn, with Changes primary", async () => {
     fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), [item("run_needs_info")]));
+    const card = await showCard(
+      heldCard(
+        heldUp({
+          run: "o__r__42__1",
+          kind: "needs_info",
+          reason: "which login page?",
+        }),
+        [item("run_needs_info")],
+      ),
+    );
     expectReason(card, "which login page?", "warn");
     expect(actionsOf(card)).toEqual(["Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(
+      true,
+    );
   });
 
   it("setup_failed: the item detail in err, with Open and Close terminal when closable", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1", what: "Setup failed: npm ci exited 1" })]));
+    const card = await showCard(
+      sessionCard("failed", [
+        item("setup_failed", {
+          terminal: "t1",
+          what: "Setup failed: npm ci exited 1",
+        }),
+      ]),
+    );
     expectReason(card, "npm ci exited 1", "err");
     expect(actionsOf(card)).toEqual(["Open", "Close terminal"]);
-    expect(secondary(within(card).getByRole("button", { name: "Close terminal" }))).toBe(true);
+    expect(
+      secondary(within(card).getByRole("button", { name: "Close terminal" })),
+    ).toBe(true);
   });
 
   it("setup_failed: no Close terminal when the item has no terminal, and Open goes to the lead", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: null, what: "Setup failed: npm ci exited 1" })]));
+    const card = await showCard(
+      sessionCard("failed", [
+        item("setup_failed", {
+          terminal: null,
+          what: "Setup failed: npm ci exited 1",
+        }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Open"]);
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
   it("keyboard_held: the item detail in warn, with Open", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("working", [item("keyboard_held", { terminal: "t1", what: "You hold the keyboard: in login-fix" })]));
+    const card = await showCard(
+      sessionCard("working", [
+        item("keyboard_held", {
+          terminal: "t1",
+          what: "You hold the keyboard: in login-fix",
+        }),
+      ]),
+    );
     expectReason(card, "in login-fix", "warn");
     expect(actionsOf(card)).toEqual(["Open"]);
   });
 
-  it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
-    fakeDaemon({});
-    const card = await showCard(alertCard(item(kind, { project: "p0", what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass" })));
-    expect(within(card).getByRole("heading", { name: "foundry factory is idle" })).toBeDefined();
-    expectReason(card, "tc-review-gate issue #42 returns 404 on every pass", "err");
-    expect(actionsOf(card)).toEqual(["Open Settings"]);
-    expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
-    expect(hrefOf(card, "Open Settings")).toBe("/settings/factory#project:p0");
-  });
+  it.each(["factory_idle", "foreign_claim"])(
+    "%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss",
+    async (kind) => {
+      fakeDaemon({});
+      const card = await showCard(
+        alertCard(
+          item(kind, {
+            project: "p0",
+            what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass",
+          }),
+        ),
+      );
+      expect(
+        within(card).getByRole("heading", { name: "foundry factory is idle" }),
+      ).toBeDefined();
+      expectReason(
+        card,
+        "tc-review-gate issue #42 returns 404 on every pass",
+        "err",
+      );
+      expect(actionsOf(card)).toEqual(["Open Settings"]);
+      expect(
+        primary(within(card).getByRole("link", { name: "Open Settings" })),
+      ).toBe(true);
+      expect(hrefOf(card, "Open Settings")).toBe(
+        "/settings/factory#project:p0",
+      );
+    },
+  );
 
   it.each([
     ["machine_offline", "err"],
@@ -204,84 +419,164 @@ describe("need you table rows", () => {
     ["claude_logged_out", "err"],
     ["gateway_unhealthy", "err"],
     ["skill_missing", "err"],
-  ] as const)("%s: a machine alert in %s, with Open Settings to that machine", async (kind, tone) => {
-    fakeDaemon({});
-    const card = await showCard(alertCard(item(kind, { what: "foundry-studio: it went wrong" })));
-    expect(within(card).getByRole("heading", { name: "foundry-studio" })).toBeDefined();
-    expectReason(card, "it went wrong", tone);
-    expect(actionsOf(card)).toEqual(["Open Settings"]);
-    expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
-  });
+  ] as const)(
+    "%s: a machine alert in %s, with Open Settings to that machine",
+    async (kind, tone) => {
+      fakeDaemon({});
+      const card = await showCard(
+        alertCard(item(kind, { what: "foundry-studio: it went wrong" })),
+      );
+      expect(
+        within(card).getByRole("heading", { name: "foundry-studio" }),
+      ).toBeDefined();
+      expectReason(card, "it went wrong", tone);
+      expect(actionsOf(card)).toEqual(["Open Settings"]);
+      expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
+    },
+  );
 
   it("placement_waiting: a fleet alert in warn, with Open Machines", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("placement_waiting", { what: "Placement waiting: no machine has room" })));
+    const card = await showCard(
+      alertCard(
+        item("placement_waiting", {
+          what: "Placement waiting: no machine has room",
+        }),
+      ),
+    );
     expectReason(card, "no machine has room", "warn");
     expect(actionsOf(card)).toEqual(["Open Machines"]);
-    expect(primary(within(card).getByRole("link", { name: "Open Machines" }))).toBe(true);
+    expect(
+      primary(within(card).getByRole("link", { name: "Open Machines" })),
+    ).toBe(true);
     expect(hrefOf(card, "Open Machines")).toBe("/machines");
   });
 
   it("setting_overwritten: a fleet alert in warn, with Open Settings and Dismiss", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("setting_overwritten", { what: "Setting overwritten: max runs went from 3 to 2" })));
+    const card = await showCard(
+      alertCard(
+        item("setting_overwritten", {
+          what: "Setting overwritten: max runs went from 3 to 2",
+        }),
+      ),
+    );
     expectReason(card, "max runs went from 3 to 2", "warn");
     expect(actionsOf(card)).toEqual(["Open Settings", "Dismiss"]);
     expect(hrefOf(card, "Open Settings")).toBe("/settings");
-    expect(secondary(within(card).getByRole("button", { name: "Dismiss" }))).toBe(true);
+    expect(
+      secondary(within(card).getByRole("button", { name: "Dismiss" })),
+    ).toBe(true);
   });
 });
 
 describe("need you item title and detail", () => {
   it("splits what at its first colon and space", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: "foundry factory is idle: a: b" })));
-    expect(within(card).getByRole("heading", { name: "foundry factory is idle" })).toBeDefined();
+    const card = await showCard(
+      alertCard(
+        item("factory_idle", {
+          project: "p0",
+          what: "foundry factory is idle: a: b",
+        }),
+      ),
+    );
+    expect(
+      within(card).getByRole("heading", { name: "foundry factory is idle" }),
+    ).toBeDefined();
     expect(reasonOf(card)?.textContent).toBe("a: b");
   });
 
   it("uses the whole what for both when it has no colon and space", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("disk_low", { what: "Disk is low" })));
-    expect(within(card).getByRole("heading", { name: "Disk is low" })).toBeDefined();
+    const card = await showCard(
+      alertCard(item("disk_low", { what: "Disk is low" })),
+    );
+    expect(
+      within(card).getByRole("heading", { name: "Disk is low" }),
+    ).toBeDefined();
     expect(reasonOf(card)?.textContent).toBe("Disk is low");
   });
 
   it("shows an item's title whole, with no reason line, when it has a title and no detail", async () => {
     fakeDaemon({});
-    const title = "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
-    const card = await showCard(alertCard(item("foreign_claim", { project: "p0", what: title, title })));
+    const title =
+      "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
+    const card = await showCard(
+      alertCard(item("foreign_claim", { project: "p0", what: title, title })),
+    );
     expect(within(card).getByRole("heading", { name: title })).toBeDefined();
     expect(reasonOf(card)).toBeNull();
   });
 
   it("shows an item's title and its detail apart", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: "Issue #5, fix: a, is idle: no word", title: "Issue #5, fix: a, is idle", detail: "no word" })));
-    expect(within(card).getByRole("heading", { name: "Issue #5, fix: a, is idle" })).toBeDefined();
+    const card = await showCard(
+      alertCard(
+        item("factory_idle", {
+          project: "p0",
+          what: "Issue #5, fix: a, is idle: no word",
+          title: "Issue #5, fix: a, is idle",
+          detail: "no word",
+        }),
+      ),
+    );
+    expect(
+      within(card).getByRole("heading", { name: "Issue #5, fix: a, is idle" }),
+    ).toBeDefined();
     expect(reasonOf(card)?.textContent).toBe("no word");
   });
 
   it("shows the what of a joined card's item as its reason when the item has a title and no detail", async () => {
     fakeDaemon({});
     const what = "The setup of fac-42-1 on studio failed: exit 1";
-    const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1", what, title: what })]));
+    const card = await showCard(
+      sessionCard("failed", [
+        item("setup_failed", { terminal: "t1", what, title: what }),
+      ]),
+    );
     expect(reasonOf(card)?.textContent).toBe(what);
   });
 
   it("gives no need for an alert whose item has a title and no detail, so its card and its peek have no reason line", () => {
-    const title = "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
-    expect(needOf(alertCard(item("foreign_claim", { project: "p0", what: title, title })))).toBeUndefined();
-    expect(needOf(alertCard(item("factory_idle", { project: "p0", what: "a is idle: b", title: "a is idle", detail: "b" })))).toEqual({ reason: "b", tone: "err" });
+    const title =
+      "Issue #77 of foundry, feat: add login, is in factory:building under a claim that is not Foundry's";
+    expect(
+      needOf(
+        alertCard(item("foreign_claim", { project: "p0", what: title, title })),
+      ),
+    ).toBeUndefined();
+    expect(
+      needOf(
+        alertCard(
+          item("factory_idle", {
+            project: "p0",
+            what: "a is idle: b",
+            title: "a is idle",
+            detail: "b",
+          }),
+        ),
+      ),
+    ).toEqual({ reason: "b", tone: "err" });
   });
 });
 
 describe("quiet factory status reason", () => {
   it("shows a quiet factory's title as its heading and the holder's status reason as its reason line", async () => {
     fakeDaemon({});
-    const title = "The factory of foundry has had no word for 10 minutes from trilogy-mac, which holds its lease at generation 4";
+    const title =
+      "The factory of foundry has had no word for 10 minutes from trilogy-mac, which holds its lease at generation 4";
     const detail = "its status says: gh failed three passes running";
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: `${title}: ${detail}`, title, detail })));
+    const card = await showCard(
+      alertCard(
+        item("factory_idle", {
+          project: "p0",
+          what: `${title}: ${detail}`,
+          title,
+          detail,
+        }),
+      ),
+    );
     expect(within(card).getByRole("heading", { name: title })).toBeDefined();
     expect(reasonOf(card)?.textContent).toBe(detail);
   });
@@ -290,9 +585,13 @@ describe("quiet factory status reason", () => {
 describe("need you alert head", () => {
   it("shows the project chip, then project, and no rows", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0" })));
+    const card = await showCard(
+      alertCard(item("factory_idle", { project: "p0" })),
+    );
     expect(within(card).queryByText("studio")).toBeNull();
-    expect(within(card).getByText("project").className).toContain("text-(--flow-muted)");
+    expect(within(card).getByText("project").className).toContain(
+      "text-(--flow-muted)",
+    );
     expect(within(card).queryAllByRole("listitem")).toHaveLength(0);
   });
 
@@ -302,7 +601,9 @@ describe("need you alert head", () => {
     const chip = within(card).getByText("studio");
     expect(chip.className).toContain("bg-(--flow-raised)");
     expect(chip.className).toContain("text-(--flow-muted)");
-    expect(within(card).getByText("machine").className).toContain("text-(--flow-muted)");
+    expect(within(card).getByText("machine").className).toContain(
+      "text-(--flow-muted)",
+    );
   });
 
   it("names a fleet item fleet", async () => {
@@ -314,33 +615,73 @@ describe("need you alert head", () => {
   const issuePage = "https://github.com/example/tally-sheets/issues/2410";
 
   it.each([
-    ["a run_stuck item that cannot be read", item("run_stuck", { id: "example__tally-sheets__2410__1:unreadable", project: "p0", issue_url: issuePage })],
-    ["a run_needs_info item", item("run_needs_info", { project: "p0", issue_url: issuePage })],
-    ["an item of an unknown kind", item("factory_from_later", { project: "p0", issue_url: issuePage })],
-  ])("links the issue of %s after the chip and the kind word, in a new tab", async (_, one) => {
-    fakeDaemon({});
-    const card = await showCard(alertCard(one));
-    const link = within(card).getByRole("link", { name: "#2410" });
-    expect(link.getAttribute("href")).toBe(issuePage);
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noreferrer");
-    expect(link.className.split(" ")).toEqual(expect.arrayContaining(["font-flow-mono", "text-[11px]", "text-(--flow-muted)", "hover:underline"]));
-    const chip = within(card).getByRole("button", { name: "Filter by foundry" });
-    const word = within(card).getByText("project");
-    expect(chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(word.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: /link to/ })).toBeNull();
-  });
+    [
+      "a run_stuck item that cannot be read",
+      item("run_stuck", {
+        id: "example__tally-sheets__2410__1:unreadable",
+        project: "p0",
+        issue_url: issuePage,
+      }),
+    ],
+    [
+      "a run_needs_info item",
+      item("run_needs_info", { project: "p0", issue_url: issuePage }),
+    ],
+    [
+      "an item of an unknown kind",
+      item("factory_from_later", { project: "p0", issue_url: issuePage }),
+    ],
+  ])(
+    "links the issue of %s after the chip and the kind word, in a new tab",
+    async (_, one) => {
+      fakeDaemon({});
+      const card = await showCard(alertCard(one));
+      const link = within(card).getByRole("link", { name: "#2410" });
+      expect(link.getAttribute("href")).toBe(issuePage);
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noreferrer");
+      expect(link.className.split(" ")).toEqual(
+        expect.arrayContaining([
+          "font-flow-mono",
+          "text-[11px]",
+          "text-(--flow-muted)",
+          "hover:underline",
+        ]),
+      );
+      const chip = within(card).getByRole("button", {
+        name: "Filter by foundry",
+      });
+      const word = within(card).getByText("project");
+      expect(
+        chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        word.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        within(card).queryByRole("button", { name: /link to/ }),
+      ).toBeNull();
+    },
+  );
 
   it("shows no issue link when the item names no issue", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0", issue_url: null })));
+    const card = await showCard(
+      alertCard(item("factory_idle", { project: "p0", issue_url: null })),
+    );
     expect(within(card).queryByRole("link", { name: /^#/ })).toBeNull();
   });
 
   it("shows no issue link when the item's issue_url is not a GitHub issue page", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("run_stuck", { project: "p0", issue_url: "https://gitlab.com/o/r/-/issues/3" })));
+    const card = await showCard(
+      alertCard(
+        item("run_stuck", {
+          project: "p0",
+          issue_url: "https://gitlab.com/o/r/-/issues/3",
+        }),
+      ),
+    );
     expect(within(card).queryByRole("link", { name: /^#/ })).toBeNull();
   });
 });
@@ -348,22 +689,35 @@ describe("need you alert head", () => {
 describe("need you alert chip for machine names that share a first part", () => {
   const chipOf = async (name: string, fleet: string[]) => {
     fakeDaemon({});
-    const machines = fleet.map((n, i) => machineWith([], { id: i === 0 ? ME : `m${i}`, name: n }));
+    const machines = fleet.map((n, i) =>
+      machineWith([], { id: i === 0 ? ME : `m${i}`, name: n }),
+    );
     await renderApp(
       <Shell.Provider value={noShell}>
-        <FlowCard card={alertCard(item("machine_offline", { machine_name: name }))} now={NOW} projects={projects} machines={machines} typical={undefined} />
+        <FlowCard
+          card={alertCard(item("machine_offline", { machine_name: name }))}
+          now={NOW}
+          projects={projects}
+          machines={machines}
+          typical={undefined}
+        />
       </Shell.Provider>,
       "/",
     );
-    return within(screen.getByRole("article")).getByText("machine").previousElementSibling?.textContent;
+    return within(screen.getByRole("article")).getByText("machine")
+      .previousElementSibling?.textContent;
   };
 
   it("shows the machine's full name when another machine in the fleet has the same short name", async () => {
-    expect(await chipOf("rack-1", ["rack-1", "rack-2", "studio"])).toBe("rack-1");
+    expect(await chipOf("rack-1", ["rack-1", "rack-2", "studio"])).toBe(
+      "rack-1",
+    );
   });
 
   it("keeps the short name when no other machine in the fleet shares it", async () => {
-    expect(await chipOf("foundry-w1", ["foundry-w1", "foundry-w2", "trilogy-mac"])).toBe("w1");
+    expect(
+      await chipOf("foundry-w1", ["foundry-w1", "foundry-w2", "trilogy-mac"]),
+    ).toBe("w1");
   });
 });
 
@@ -372,39 +726,66 @@ describe("need you cards with no item", () => {
     ["stuck", "Stuck", "err"],
     ["failed", "Failed", "err"],
     ["waiting_for_you", "Waiting for you", "warn"],
-  ] as const)("a %s session gives its state as the reason, with Open", async (state, label, tone) => {
-    fakeDaemon({});
-    const card = await showCard(sessionCard(state, []));
-    expectReason(card, label, tone);
-    expect(actionsOf(card)).toEqual(["Open"]);
-    expect(hrefOf(card, "Open")).toBe("/terminals/t1");
-  });
+  ] as const)(
+    "a %s session gives its state as the reason, with Open",
+    async (state, label, tone) => {
+      fakeDaemon({});
+      const card = await showCard(sessionCard(state, []));
+      expectReason(card, label, tone);
+      expect(actionsOf(card)).toEqual(["Open"]);
+      expect(hrefOf(card, "Open")).toBe("/terminals/t1");
+    },
+  );
 
   it("a waiting session that said something gives its question", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("waiting_for_you", [], "Ship it now?"));
+    const card = await showCard(
+      sessionCard("waiting_for_you", [], "Ship it now?"),
+    );
     expectReason(card, "Ship it now?", "warn");
   });
 
-  it.each(["idle", "finished"] as const)("an %s manual card has no reason, and Open to its lead session", async (state) => {
-    fakeDaemon({});
-    const card = await showCard(sessionCard(state, []));
-    expect(reasonOf(card)).toBeNull();
-    expect(actionsOf(card)).toEqual(["Open"]);
-    expect(hrefOf(card, "Open")).toBe("/terminals/t1");
-  });
+  it.each(["idle", "finished"] as const)(
+    "an %s manual card has no reason, and Open to its lead session",
+    async (state) => {
+      fakeDaemon({});
+      const card = await showCard(sessionCard(state, []));
+      expect(reasonOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(["Open"]);
+      expect(hrefOf(card, "Open")).toBe("/terminals/t1");
+    },
+  );
 });
 
 describe("need you joined items", () => {
   it("takes the reason and colour from the first of two items", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("stuck", [item("keyboard_held", { id: "a", terminal: "t1", what: "You hold: the keyboard" }), item("session_stuck", { id: "b", terminal: "t1", what: "Stuck: twenty minutes" })]));
+    const card = await showCard(
+      sessionCard("stuck", [
+        item("keyboard_held", {
+          id: "a",
+          terminal: "t1",
+          what: "You hold: the keyboard",
+        }),
+        item("session_stuck", {
+          id: "b",
+          terminal: "t1",
+          what: "Stuck: twenty minutes",
+        }),
+      ]),
+    );
     expectReason(card, "the keyboard", "warn");
   });
 
   it("hides Changes on a card with no workspace on this fleet", async () => {
     fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which?" }), [item("run_needs_info")], []));
+    const card = await showCard(
+      heldCard(
+        heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which?" }),
+        [item("run_needs_info")],
+        [],
+      ),
+    );
     expect(within(card).queryByRole("button", { name: "Changes" })).toBeNull();
   });
 });
@@ -426,8 +807,12 @@ describe("need you strokes", () => {
 
   it("keeps the card stroke on an alert card whose reason is err", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0" })));
-    expect(card.querySelector("[data-reason]")?.className).toContain("text-(--flow-err)");
+    const card = await showCard(
+      alertCard(item("factory_idle", { project: "p0" })),
+    );
+    expect(card.querySelector("[data-reason]")?.className).toContain(
+      "text-(--flow-err)",
+    );
     expect(card.className).toContain("outline-(--flow-border)");
     expect(card.className).not.toContain("outline-(--flow-err-line)");
   });
@@ -436,7 +821,14 @@ describe("need you strokes", () => {
     fakeDaemon({});
     await renderApp(
       <Shell.Provider value={noShell}>
-        <FlowCard card={sessionCard("stuck", [])} now={NOW} projects={projects} machines={[]} typical={undefined} selected />
+        <FlowCard
+          card={sessionCard("stuck", [])}
+          now={NOW}
+          projects={projects}
+          machines={[]}
+          typical={undefined}
+          selected
+        />
       </Shell.Provider>,
       "/",
     );
@@ -453,23 +845,62 @@ describe("need you actions", () => {
 
   it("Retry posts the item's retry", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/retry": ok });
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1" }), [
+        item("run_stuck", { id: "r1", retryable: true }),
+      ]),
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
+    await waitFor(() =>
+      expect(
+        daemon.reads.some(
+          (c) => c.method === "POST" && c.url === "/api/attention/r1/retry",
+        ),
+      ).toBe(true),
+    );
   });
 
   describe("retry sent", () => {
     const SENT = "Retry sent. The factory takes the issue up on its next pass.";
     const REASON = "Gate failed twice: 2 blockers in the review";
 
-    function withLead(card: Placed, state: SessionState, said?: string): Placed {
-      const workspace = view({ id: "w9", name: "fac-42-1", sessions: [sessionView({ id: "s9", terminal: "t9", state, ...(said !== undefined && { said }) })] });
+    function withLead(
+      card: Placed,
+      state: SessionState,
+      said?: string,
+    ): Placed {
+      const workspace = view({
+        id: "w9",
+        name: "fac-42-1",
+        sessions: [
+          sessionView({
+            id: "s9",
+            terminal: "t9",
+            state,
+            ...(said !== undefined && { said }),
+          }),
+        ],
+      });
       const machine = machineWith([workspace]);
-      const lead = row(state, { terminal: "t9", session: "s9", workspace: "w9", machine });
-      return { ...card, workspaces: [{ workspace, machine }], terminals: [lead], lead };
+      const lead = row(state, {
+        terminal: "t9",
+        session: "s9",
+        workspace: "w9",
+        machine,
+      });
+      return {
+        ...card,
+        workspaces: [{ workspace, machine }],
+        terminals: [lead],
+        lead,
+      };
     }
 
-    const stuckWithFailedLead = (items: AttentionItem[]) => withLead(heldCard(heldUp({ run: "o__r__42__1", reason: REASON }), items), "failed");
+    const stuckWithFailedLead = (items: AttentionItem[]) =>
+      withLead(
+        heldCard(heldUp({ run: "o__r__42__1", reason: REASON }), items),
+        "failed",
+      );
 
     let swap: (card: Placed) => void = () => {};
 
@@ -480,17 +911,32 @@ describe("need you actions", () => {
       }, []);
       return (
         <Shell.Provider value={shell}>
-          <FlowCard card={card} now={NOW} projects={projects} machines={[]} typical={undefined} />
+          <FlowCard
+            card={card}
+            now={NOW}
+            projects={projects}
+            machines={[]}
+            typical={undefined}
+          />
         </Shell.Provider>
       );
     }
 
-    async function showSwappable(card: Placed, shell: Partial<ShellValue> = {}) {
-      await renderApp(<Swappable first={card} shell={{ ...noShell, ...shell }} />, "/");
+    async function showSwappable(
+      card: Placed,
+      shell: Partial<ShellValue> = {},
+    ) {
+      await renderApp(
+        <Swappable first={card} shell={{ ...noShell, ...shell }} />,
+        "/",
+      );
       return () => screen.getByRole("article");
     }
 
-    const sentLine = (card: HTMLElement) => within(card).queryAllByRole("status").find((e) => e.textContent === SENT) ?? null;
+    const sentLine = (card: HTMLElement) =>
+      within(card)
+        .queryAllByRole("status")
+        .find((e) => e.textContent === SENT) ?? null;
 
     it("a held stuck run card with no item whose lead session failed gives the held run's reason in err, not Failed", async () => {
       fakeDaemon({});
@@ -500,26 +946,55 @@ describe("need you actions", () => {
 
     it("a held needs-info run card whose lead session waits with a question gives the question", async () => {
       fakeDaemon({});
-      const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you", "Ship it now?"));
+      const card = await showCard(
+        withLead(
+          heldCard(
+            heldUp({
+              run: "o__r__42__1",
+              kind: "needs_info",
+              reason: "which login page?",
+            }),
+            [],
+          ),
+          "waiting_for_you",
+          "Ship it now?",
+        ),
+      );
       expectReason(card, "Ship it now?", "warn");
     });
 
     it("a held needs-info run card whose lead session waits in silence gives the held run's reason in warn", async () => {
       fakeDaemon({});
-      const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you"));
+      const card = await showCard(
+        withLead(
+          heldCard(
+            heldUp({
+              run: "o__r__42__1",
+              kind: "needs_info",
+              reason: "which login page?",
+            }),
+            [],
+          ),
+          "waiting_for_you",
+        ),
+      );
       expectReason(card, "which login page?", "warn");
     });
 
     it("says the retry was sent once Retry answers and the item leaves the card, with no alert", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      const card = await showSwappable(
+        stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]),
+      );
       expect(sentLine(card())).toBeNull();
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       act(() => swap(stuckWithFailedLead([])));
       const line = sentLine(card());
       expect(line?.tagName).toBe("P");
-      expect(line?.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)"]));
+      expect(line?.className.split(" ")).toEqual(
+        expect.arrayContaining(["text-xs", "text-(--flow-muted)"]),
+      );
       expectReason(card(), REASON, "err");
       expect(within(card()).queryByRole("alert")).toBeNull();
     });
@@ -527,28 +1002,52 @@ describe("need you actions", () => {
     it("keeps the sent line on a held card that has no action left once the item leaves", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
       const held = heldUp({ run: "o__r__42__1", reason: REASON });
-      const card = await showSwappable(heldCard(held, [item("run_stuck", { id: "r1", retryable: true })]));
+      const card = await showSwappable(
+        heldCard(held, [item("run_stuck", { id: "r1", retryable: true })]),
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       act(() => swap(heldCard(held, [])));
-      expect(within(card()).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(
+        within(card()).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
       expect(sentLine(card())).not.toBeNull();
     });
 
     it("shows no sent line while the retry is in flight", async () => {
       let answer: (r: Response) => void = () => {};
-      fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fakeDaemon({
+        "POST /api/attention/:id/retry": () =>
+          new Promise<Response>((done) => (answer = done)),
+      });
+      const card = await showSwappable(
+        stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]),
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+      await waitFor(() =>
+        expect(
+          (
+            within(card()).getByRole("button", {
+              name: "Retry",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(true),
+      );
       expect(sentLine(card())).toBeNull();
       act(() => answer(ok()));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
     });
 
     it("shows no sent line after a refused Retry", async () => {
-      fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
-      const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+      fakeDaemon({
+        "POST /api/attention/:id/retry": () =>
+          json(409, { error: "the run already moved on" }),
+      });
+      const card = await showCard(
+        heldCard(heldUp({ run: "o__r__42__1" }), [
+          item("run_stuck", { id: "r1", retryable: true }),
+        ]),
+      );
       fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
       await within(card).findByRole("alert");
       expect(sentLine(card)).toBeNull();
@@ -556,25 +1055,67 @@ describe("need you actions", () => {
 
     it("shows no sent line after a Dismiss that went through", async () => {
       const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-      const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+      const card = await showCard(
+        alertCard(item("setting_overwritten", { id: "d1" })),
+      );
       fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-      await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
-      await waitFor(() => expect((within(card).getByRole("button", { name: "Dismiss" }) as HTMLButtonElement).disabled).toBe(false));
+      await waitFor(() =>
+        expect(
+          daemon.reads.some(
+            (c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss",
+          ),
+        ).toBe(true),
+      );
+      await waitFor(() =>
+        expect(
+          (
+            within(card).getByRole("button", {
+              name: "Dismiss",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
       expect(sentLine(card)).toBeNull();
     });
 
     it("shows no sent line after a Close terminal that went through", async () => {
       const daemon = fakeDaemon({ "POST /api/terminals/:id/close": ok });
-      const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1" })]));
-      fireEvent.click(within(card).getByRole("button", { name: "Close terminal" }));
-      await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/terminals/t1/close")).toBe(true));
-      await waitFor(() => expect((within(card).getByRole("button", { name: "Close terminal" }) as HTMLButtonElement).disabled).toBe(false));
+      const card = await showCard(
+        sessionCard("failed", [item("setup_failed", { terminal: "t1" })]),
+      );
+      fireEvent.click(
+        within(card).getByRole("button", { name: "Close terminal" }),
+      );
+      await waitFor(() =>
+        expect(
+          daemon.reads.some(
+            (c) => c.method === "POST" && c.url === "/api/terminals/t1/close",
+          ),
+        ).toBe(true),
+      );
+      await waitFor(() =>
+        expect(
+          (
+            within(card).getByRole("button", {
+              name: "Close terminal",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
       expect(sentLine(card)).toBeNull();
     });
 
     it("drops the sent line once Dismiss is pressed on the card", async () => {
-      fakeDaemon({ "POST /api/attention/:id/retry": ok, "POST /api/attention/:id/dismiss": ok });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true }), item("setting_overwritten", { id: "d1" })]));
+      fakeDaemon({
+        "POST /api/attention/:id/retry": ok,
+        "POST /api/attention/:id/dismiss": ok,
+      });
+      const card = await showSwappable(
+        stuckWithFailedLead([
+          item("run_stuck", { id: "r1", retryable: true }),
+          item("setting_overwritten", { id: "d1" }),
+        ]),
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       fireEvent.click(within(card()).getByRole("button", { name: "Dismiss" }));
@@ -584,7 +1125,10 @@ describe("need you actions", () => {
     it("drops the sent line once Changes is pressed on the card", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
       const openChanges = vi.fn();
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]), { openChanges });
+      const card = await showSwappable(
+        stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]),
+        { openChanges },
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       fireEvent.click(within(card()).getByRole("button", { name: "Changes" }));
@@ -594,7 +1138,9 @@ describe("need you actions", () => {
 
     it("drops the sent line once Open is pressed on the card", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      const card = await showSwappable(
+        stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]),
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       act(() => swap(stuckWithFailedLead([])));
@@ -604,7 +1150,9 @@ describe("need you actions", () => {
 
     it("drops the sent line once the card leaves Need you, so it is gone when the card comes back", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
-      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      const card = await showSwappable(
+        stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]),
+      );
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
       act(() => swap({ ...stuckWithFailedLead([]), column: "building" }));
@@ -616,49 +1164,107 @@ describe("need you actions", () => {
 
   it("Dismiss posts the item's dismiss", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+    const card = await showCard(
+      alertCard(item("setting_overwritten", { id: "d1" })),
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
+    await waitFor(() =>
+      expect(
+        daemon.reads.some(
+          (c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("Close terminal closes the item's terminal", async () => {
     const daemon = fakeDaemon({ "POST /api/terminals/:id/close": ok });
-    const card = await showCard(sessionCard("failed", [item("setup_failed", { terminal: "t1" })]));
-    fireEvent.click(within(card).getByRole("button", { name: "Close terminal" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/terminals/t1/close")).toBe(true));
+    const card = await showCard(
+      sessionCard("failed", [item("setup_failed", { terminal: "t1" })]),
+    );
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Close terminal" }),
+    );
+    await waitFor(() =>
+      expect(
+        daemon.reads.some(
+          (c) => c.method === "POST" && c.url === "/api/terminals/t1/close",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("Changes opens the card's first fleet workspace", async () => {
     fakeDaemon({});
     const openChanges = vi.fn();
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info")]), { openChanges });
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [
+        item("run_needs_info"),
+      ]),
+      { openChanges },
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Changes" }));
     expect(openChanges).toHaveBeenCalledWith("w9");
   });
 
   it("Open on a relay card opens what the relay card opens", async () => {
     fakeDaemon({});
-    const relay = row("waiting_for_you", { terminal: "vs1", session: "vs1", relay: true });
-    const card = await showCard(placed({ key: "hw1", terminals: [relay], lead: relay, items: [item("session_waiting", { id: "ws:vs1", what: "login-fix is waiting for you" })] }));
+    const relay = row("waiting_for_you", {
+      terminal: "vs1",
+      session: "vs1",
+      relay: true,
+    });
+    const card = await showCard(
+      placed({
+        key: "hw1",
+        terminals: [relay],
+        lead: relay,
+        items: [
+          item("session_waiting", {
+            id: "ws:vs1",
+            what: "login-fix is waiting for you",
+          }),
+        ],
+      }),
+    );
     expect(hrefOf(card, "Open")).toBe("/terminals/vs1");
   });
 
   it("shows no Open when there is nothing to open", async () => {
     fakeDaemon({});
-    const card = await showCard(placed({ key: "hw1", items: [item("keyboard_held", { what: "You hold: the keyboard" })] }));
+    const card = await showCard(
+      placed({
+        key: "hw1",
+        items: [item("keyboard_held", { what: "You hold: the keyboard" })],
+      }),
+    );
     expect(within(card).queryByRole("link", { name: "Open" })).toBeNull();
   });
 });
 
 function fleet(machines: MachineView[]): Partial<FleetViewValue> {
-  const state = { ...emptyState, synced: true, settings: settings({ projects }) };
+  const state = {
+    ...emptyState,
+    synced: true,
+    settings: settings({ projects }),
+  };
   return { state, sent: state, machines, here: ME };
 }
 
-const idleWorkspace = (id: string) => view({ id, name: `task-${id}`, sessions: [sessionView({ id: `s-${id}`, terminal: `t-${id}`, state: "idle" })] });
+const idleWorkspace = (id: string) =>
+  view({
+    id,
+    name: `task-${id}`,
+    sessions: [
+      sessionView({ id: `s-${id}`, terminal: `t-${id}`, state: "idle" }),
+    ],
+  });
 
 async function showFlow(machines: MachineView[], attention: () => Response) {
-  fakeDaemon({ "GET /api/factory": () => json(500, {}), "/api/attention": attention });
+  fakeDaemon({
+    "GET /api/factory": () => json(500, {}),
+    "/api/attention": attention,
+  });
   return renderApp(
     withFleet(
       withBoard(
@@ -674,20 +1280,39 @@ async function showFlow(machines: MachineView[], attention: () => Response) {
 
 describe("need you read", () => {
   it("joins a session_waiting item from /api/attention to its card", async () => {
-    const workspace = view({ sessions: [sessionView({ state: "working", said: "Which base branch?" })] });
-    await showFlow([machineWith([workspace])], () => json(200, { items: [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })] }));
+    const workspace = view({
+      sessions: [sessionView({ state: "working", said: "Which base branch?" })],
+    });
+    await showFlow([machineWith([workspace])], () =>
+      json(200, {
+        items: [
+          item("session_waiting", {
+            terminal: "t1",
+            what: "login-fix is waiting for you",
+          }),
+        ],
+      }),
+    );
     const need = screen.getByRole("region", { name: "Need you" });
-    const card = await within(need).findByRole("article", { name: "login-fix" });
+    const card = await within(need).findByRole("article", {
+      name: "login-fix",
+    });
     expectReason(card, "Which base branch?", "warn");
   });
 
   it("says it could not read what needs you, and still shows session cards", async () => {
     const workspace = view({ sessions: [sessionView({ state: "stuck" })] });
-    await showFlow([machineWith([workspace])], () => json(500, { error: "down" }));
+    await showFlow([machineWith([workspace])], () =>
+      json(500, { error: "down" }),
+    );
     const need = screen.getByRole("region", { name: "Need you" });
-    const notice = await within(need).findByText("Could not read what needs you");
+    const notice = await within(need).findByText(
+      "Could not read what needs you",
+    );
     expect(notice.className).toContain("text-(--flow-err)");
-    expect(within(need).getByRole("article", { name: "login-fix" })).toBeDefined();
+    expect(
+      within(need).getByRole("article", { name: "login-fix" }),
+    ).toBeDefined();
   });
 });
 
@@ -696,27 +1321,47 @@ describe("need you attention poll", () => {
 
   it("shows a new item within 5 seconds of it being raised", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const lists: AttentionItem[][] = [[], [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })]];
+    const lists: AttentionItem[][] = [
+      [],
+      [
+        item("session_waiting", {
+          terminal: "t1",
+          what: "login-fix is waiting for you",
+        }),
+      ],
+    ];
     let reads = 0;
     const answer = () => {
       const items = lists[Math.min(reads, lists.length - 1)];
       reads += 1;
       return json(200, { items });
     };
-    const workspace = view({ sessions: [sessionView({ state: "working", said: "Which base branch?" })] });
+    const workspace = view({
+      sessions: [sessionView({ state: "working", said: "Which base branch?" })],
+    });
     await showFlow([machineWith([workspace])], answer);
     await waitFor(() => expect(reads).toBe(1));
     const need = () => screen.queryByRole("region", { name: "Need you" });
-    expect(need() && within(need()!).queryByRole("article", { name: "login-fix" })).toBeFalsy();
+    expect(
+      need() && within(need()!).queryByRole("article", { name: "login-fix" }),
+    ).toBeFalsy();
     expect(ATTENTION_EVERY).toBeLessThan(5000);
     await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
     await waitFor(() => expect(reads).toBe(2));
-    expect(await within(screen.getByRole("region", { name: "Need you" })).findByRole("article", { name: "login-fix" })).toBeDefined();
+    expect(
+      await within(screen.getByRole("region", { name: "Need you" })).findByRole(
+        "article",
+        { name: "login-fix" },
+      ),
+    ).toBeDefined();
   });
 });
 
 describe("flow link name", () => {
-  async function showBar(machines: MachineView[], attention: () => Response = () => json(200, { items: [] })) {
+  async function showBar(
+    machines: MachineView[],
+    attention: () => Response = () => json(200, { items: [] }),
+  ) {
     fakeDaemon({ "/api/attention": attention });
     await renderApp(
       withFleet(
@@ -731,7 +1376,9 @@ describe("flow link name", () => {
 
   it("is Flow when nothing needs you", async () => {
     await showBar([machineWith([])]);
-    await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Flow" })).toBeDefined(),
+    );
   });
 
   it("names one card in the singular, with no visible badge", async () => {
@@ -741,22 +1388,39 @@ describe("flow link name", () => {
   });
 
   it("names three cards in the plural", async () => {
-    await showBar([machineWith([idleWorkspace("w1"), idleWorkspace("w2"), idleWorkspace("w3")])]);
+    await showBar([
+      machineWith([
+        idleWorkspace("w1"),
+        idleWorkspace("w2"),
+        idleWorkspace("w3"),
+      ]),
+    ]);
     const link = await screen.findByRole("link", { name: "Flow, 3 need you" });
     expect(link.textContent).toBe("Flow");
   });
 
   it("names the read error, never a lower count", async () => {
-    await showBar([machineWith([idleWorkspace("w1")])], () => json(500, { error: "down" }));
-    const link = await screen.findByRole("link", { name: "Flow, could not read what needs you" });
+    await showBar([machineWith([idleWorkspace("w1")])], () =>
+      json(500, { error: "down" }),
+    );
+    const link = await screen.findByRole("link", {
+      name: "Flow, could not read what needs you",
+    });
     expect(link.textContent).toBe("Flow");
   });
 });
 
 describe("flow link badge off the board", () => {
-  const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950".split(" ");
+  const needsMark =
+    "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950".split(
+      " ",
+    );
 
-  async function showBarAt(path: string, machines: MachineView[], attention: () => Response = () => json(200, { items: [] })) {
+  async function showBarAt(
+    path: string,
+    machines: MachineView[],
+    attention: () => Response = () => json(200, { items: [] }),
+  ) {
     fakeDaemon({ "/api/attention": attention });
     await renderApp(
       withFleet(
@@ -769,16 +1433,26 @@ describe("flow link badge off the board", () => {
     );
   }
 
-  const badgeOf = (link: HTMLElement) => link.querySelector("[aria-hidden]") as HTMLElement | null;
+  const badgeOf = (link: HTMLElement) =>
+    link.querySelector("[aria-hidden]") as HTMLElement | null;
 
-  it.each(["/machines", "/settings", "/terminals/t1"])("shows the count in the needs mark on %s", async (path) => {
-    await showBarAt(path, [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
-    const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
-    const badge = badgeOf(link);
-    expect(badge?.textContent).toBe("2");
-    expect(badge?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
-    expect(link.textContent).toBe("Flow2");
-  });
+  it.each(["/machines", "/settings", "/terminals/t1"])(
+    "shows the count in the needs mark on %s",
+    async (path) => {
+      await showBarAt(path, [
+        machineWith([idleWorkspace("w1"), idleWorkspace("w2")]),
+      ]);
+      const link = await screen.findByRole("link", {
+        name: "Flow, 2 need you",
+      });
+      const badge = badgeOf(link);
+      expect(badge?.textContent).toBe("2");
+      expect(badge?.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(needsMark),
+      );
+      expect(link.textContent).toBe("Flow2");
+    },
+  );
 
   it("names one card in the singular beside its badge", async () => {
     await showBarAt("/machines", [machineWith([idleWorkspace("w1")])]);
@@ -787,15 +1461,23 @@ describe("flow link badge off the board", () => {
   });
 
   it("shows ! when the attention read failed", async () => {
-    await showBarAt("/machines", [machineWith([idleWorkspace("w1")])], () => json(500, { error: "down" }));
-    const link = await screen.findByRole("link", { name: "Flow, could not read what needs you" });
+    await showBarAt("/machines", [machineWith([idleWorkspace("w1")])], () =>
+      json(500, { error: "down" }),
+    );
+    const link = await screen.findByRole("link", {
+      name: "Flow, could not read what needs you",
+    });
     expect(badgeOf(link)?.textContent).toBe("!");
-    expect(badgeOf(link)?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
+    expect(badgeOf(link)?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(needsMark),
+    );
   });
 
   it("shows no badge when nothing needs you", async () => {
     await showBarAt("/machines", [machineWith([])]);
-    await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Flow" })).toBeDefined(),
+    );
     const link = screen.getByRole("link", { name: "Flow" });
     expect(badgeOf(link)).toBeNull();
     expect(link.textContent).toBe("Flow");
@@ -807,122 +1489,222 @@ describe("flow link badge off the board", () => {
       await renderApp(
         withFleet(
           <Shell.Provider value={noShell}>
-            <FlowTopBar needs={{ count: 4, unread: false, words: "4 need you" }} />
+            <FlowTopBar
+              needs={{ count: 4, unread: false, words: "4 need you" }}
+            />
           </Shell.Provider>,
           fleet([machineWith([])]),
         ),
         "/machines",
       );
-      const link = await screen.findByRole("link", { name: "Flow, 4 need you" });
+      const link = await screen.findByRole("link", {
+        name: "Flow, 4 need you",
+      });
       expect(badgeOf(link)?.textContent).toBe("4");
-      expect(badgeOf(link)?.className.split(/\s+/)).toEqual(expect.arrayContaining(needsMark));
+      expect(badgeOf(link)?.className.split(/\s+/)).toEqual(
+        expect.arrayContaining(needsMark),
+      );
     });
   });
 
   it("shows no badge on the board itself", async () => {
-    await showBarAt("/", [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
+    await showBarAt("/", [
+      machineWith([idleWorkspace("w1"), idleWorkspace("w2")]),
+    ]);
     const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
     expect(badgeOf(link)).toBeNull();
     expect(link.textContent).toBe("Flow");
   });
 
-  it.each(["/factory", "/shipping", "/settingsx"])("shows no badge on %s, a path no route knows, where the board shows", async (path) => {
-    await showBarAt(path, [machineWith([idleWorkspace("w1"), idleWorkspace("w2")])]);
-    const link = await screen.findByRole("link", { name: "Flow, 2 need you" });
-    expect(badgeOf(link)).toBeNull();
-    expect(link.className.split(/\s+/)).toContain("font-semibold");
-    expect(screen.getByRole("link", { name: "Settings" }).className.split(/\s+/)).not.toContain("font-semibold");
-    expect(screen.getByRole("link", { name: "Machines" }).className.split(/\s+/)).not.toContain("font-semibold");
-  });
+  it.each(["/factory", "/shipping", "/settingsx"])(
+    "shows no badge on %s, a path no route knows, where the board shows",
+    async (path) => {
+      await showBarAt(path, [
+        machineWith([idleWorkspace("w1"), idleWorkspace("w2")]),
+      ]);
+      const link = await screen.findByRole("link", {
+        name: "Flow, 2 need you",
+      });
+      expect(badgeOf(link)).toBeNull();
+      expect(link.className.split(/\s+/)).toContain("font-semibold");
+      expect(
+        screen.getByRole("link", { name: "Settings" }).className.split(/\s+/),
+      ).not.toContain("font-semibold");
+      expect(
+        screen.getByRole("link", { name: "Machines" }).className.split(/\s+/),
+      ).not.toContain("font-semibold");
+    },
+  );
 
   it("takes the Flow link and the Foundry mark to /", async () => {
     await showBarAt("/machines", [machineWith([])]);
-    await waitFor(() => expect(screen.getByRole("link", { name: "Flow" })).toBeDefined());
-    expect(screen.getByRole("link", { name: "Flow" }).getAttribute("href")).toBe("/");
-    expect(screen.getByRole("link", { name: "Foundry" }).getAttribute("href")).toBe("/");
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Flow" })).toBeDefined(),
+    );
+    expect(
+      screen.getByRole("link", { name: "Flow" }).getAttribute("href"),
+    ).toBe("/");
+    expect(
+      screen.getByRole("link", { name: "Foundry" }).getAttribute("href"),
+    ).toBe("/");
   });
 });
 
 describe("need you review fixes", () => {
   const ok = () => new Response(null, { status: 204 });
-  const runRow = row("working", { terminal: "t7", session: "s7", workspace: "w9" });
-  const heldWithLead = (held: HeldUp, items: AttentionItem[]): Placed => ({ ...heldCard(held, items), terminals: [runRow], lead: runRow });
-
-  it.each(["gate_infra", "foreign_claim"])("%s with no project names itself project after the machine chip", async (kind) => {
-    fakeDaemon({});
-    const card = await showCard(alertCard(item(kind, { project: null })));
-    expect(within(card).getByText("studio")).toBeDefined();
-    expect(within(card).getByText("project").className).toContain("text-(--flow-muted)");
-    expect(within(card).queryByText("machine")).toBeNull();
+  const runRow = row("working", {
+    terminal: "t7",
+    session: "s7",
+    workspace: "w9",
   });
+  const heldWithLead = (held: HeldUp, items: AttentionItem[]): Placed => ({
+    ...heldCard(held, items),
+    terminals: [runRow],
+    lead: runRow,
+  });
+
+  it.each(["gate_infra", "foreign_claim"])(
+    "%s with no project names itself project after the machine chip",
+    async (kind) => {
+      fakeDaemon({});
+      const card = await showCard(alertCard(item(kind, { project: null })));
+      expect(within(card).getByText("studio")).toBeDefined();
+      expect(within(card).getByText("project").className).toContain(
+        "text-(--flow-muted)",
+      );
+      expect(within(card).queryByText("machine")).toBeNull();
+    },
+  );
 
   it("shows the project chip before the project word", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0" })));
+    const card = await showCard(
+      alertCard(item("factory_idle", { project: "p0" })),
+    );
     const chip = within(card).getByText(letters("foundry"));
     const word = within(card).getByText("project");
-    expect(chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      chip.compareDocumentPosition(word) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("run_stuck on a run card with a lead terminal shows Retry primary, Changes, and no Open", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { retryable: true })]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1" }), [
+        item("run_stuck", { retryable: true }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(
+      true,
+    );
   });
 
   it("run_needs_info on a run card with a lead terminal shows only Changes, primary", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info")]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [
+        item("run_needs_info"),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(
+      true,
+    );
   });
 
   it("run_stuck whose item names a terminal shows Retry primary, Changes, and no Open", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { retryable: true, terminal: "t7" })]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1" }), [
+        item("run_stuck", { retryable: true, terminal: "t7" }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(
+      true,
+    );
   });
 
   it("run_needs_info whose item names a terminal shows only Changes, primary", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [item("run_needs_info", { terminal: "t7" })]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1", kind: "needs_info" }), [
+        item("run_needs_info", { terminal: "t7" }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Changes"]);
-    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+    expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(
+      true,
+    );
   });
 
   it("keeps Open secondary beside a primary Open Settings when the item names a terminal", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("factory_idle", { project: "p0", terminal: "t7" })));
+    const card = await showCard(
+      alertCard(item("factory_idle", { project: "p0", terminal: "t7" })),
+    );
     expect(actionsOf(card)).toEqual(["Open", "Open Settings"]);
-    expect(secondary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
-    expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
+    expect(secondary(within(card).getByRole("link", { name: "Open" }))).toBe(
+      true,
+    );
+    expect(
+      primary(within(card).getByRole("link", { name: "Open Settings" })),
+    ).toBe(true);
   });
 
   it("gate_infra whose item names a terminal shows only Open, primary, and no Open Settings", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("gate_infra", { project: "p0", terminal: "t7", what: "A gate of the factory's run of o/r#42 could not run at all: the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass" })));
-    expectReason(card, "the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass", "err");
+    const card = await showCard(
+      alertCard(
+        item("gate_infra", {
+          project: "p0",
+          terminal: "t7",
+          what: "A gate of the factory's run of o/r#42 could not run at all: the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass",
+        }),
+      ),
+    );
+    expectReason(
+      card,
+      "the review round could not build the diff to review (exit 3); it failed once and tries again on the next pass",
+      "err",
+    );
     expect(actionsOf(card)).toEqual(["Open"]);
-    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(
+      true,
+    );
     expect(hrefOf(card, "Open")).toBe("/terminals/t7");
-    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+    expect(
+      within(card).queryByRole("link", { name: "Open Settings" }),
+    ).toBeNull();
   });
 
   it("gate_infra on a run card with a lead terminal shows Open to the lead, primary, and no Open Settings", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("gate_infra", { project: "p0" })]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1" }), [
+        item("gate_infra", { project: "p0" }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Open"]);
-    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(
+      true,
+    );
     expect(hrefOf(card, "Open")).toBe("/terminals/t7");
-    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+    expect(
+      within(card).queryByRole("link", { name: "Open Settings" }),
+    ).toBeNull();
   });
 
   it("gate_infra with no terminal shows no Open Settings and no actions", async () => {
     fakeDaemon({});
-    const card = await showCard(alertCard(item("gate_infra", { project: "p0" })));
-    expect(within(card).queryByRole("link", { name: "Open Settings" })).toBeNull();
+    const card = await showCard(
+      alertCard(item("gate_infra", { project: "p0" })),
+    );
+    expect(
+      within(card).queryByRole("link", { name: "Open Settings" }),
+    ).toBeNull();
     expect(actionsOf(card)).toEqual([]);
   });
 
@@ -930,32 +1712,65 @@ describe("need you review fixes", () => {
     fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
     const { client } = await renderApp(
       <Shell.Provider value={noShell}>
-        <FlowCard card={alertCard(item("setting_overwritten", { id: "d1" }))} now={NOW} projects={projects} machines={[]} typical={undefined} />
+        <FlowCard
+          card={alertCard(item("setting_overwritten", { id: "d1" }))}
+          now={NOW}
+          projects={projects}
+          machines={[]}
+          typical={undefined}
+        />
       </Shell.Provider>,
       "/",
     );
     client.setQueryData(flowAttentionKey, []);
-    fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(client.getQueryState(flowAttentionKey)?.isInvalidated).toBe(true));
+    fireEvent.click(
+      within(screen.getByRole("article")).getByRole("button", {
+        name: "Dismiss",
+      }),
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(flowAttentionKey)?.isInvalidated).toBe(true),
+    );
   });
 
   it("keeps the second item's Retry, with only the first item's action primary", async () => {
     fakeDaemon({});
-    const card = await showCard(heldWithLead(heldUp({ run: "o__r__42__1" }), [item("keyboard_held", { id: "a", terminal: "t7" }), item("run_stuck", { id: "b", retryable: true })]));
+    const card = await showCard(
+      heldWithLead(heldUp({ run: "o__r__42__1" }), [
+        item("keyboard_held", { id: "a", terminal: "t7" }),
+        item("run_stuck", { id: "b", retryable: true }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Open", "Retry", "Changes"]);
-    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
-    expect(secondary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
+    expect(primary(within(card).getByRole("link", { name: "Open" }))).toBe(
+      true,
+    );
+    expect(secondary(within(card).getByRole("button", { name: "Retry" }))).toBe(
+      true,
+    );
   });
 
   it("keeps the second item's Close terminal", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("failed", [item("session_failed", { id: "a", terminal: "t1" }), item("setup_failed", { id: "b", terminal: "t1" })]));
+    const card = await showCard(
+      sessionCard("failed", [
+        item("session_failed", { id: "a", terminal: "t1" }),
+        item("setup_failed", { id: "b", terminal: "t1" }),
+      ]),
+    );
     expect(actionsOf(card)).toEqual(["Open", "Close terminal"]);
   });
 
   it("shows why a refused Retry failed", async () => {
-    fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    fakeDaemon({
+      "POST /api/attention/:id/retry": () =>
+        json(409, { error: "the run already moved on" }),
+    });
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1" }), [
+        item("run_stuck", { id: "r1", retryable: true }),
+      ]),
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
     const alert = await within(card).findByRole("alert");
     expect(alert.textContent).toBe("the run already moved on");
@@ -963,47 +1778,83 @@ describe("need you review fixes", () => {
   });
 
   it("gives focus back to Retry when its refusal arrives, after the browser dropped it from the disabled button", async () => {
-    fakeDaemon({ "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    fakeDaemon({
+      "POST /api/attention/:id/retry": () =>
+        json(409, { error: "the run already moved on" }),
+    });
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1" }), [
+        item("run_stuck", { id: "r1", retryable: true }),
+      ]),
+    );
     const retry = within(card).getByRole("button", { name: "Retry" });
     retry.focus();
     fireEvent.click(retry);
     retry.blur();
     expect(document.activeElement).toBe(document.body);
     await within(card).findByRole("alert");
-    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Retry" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(card).getByRole("button", { name: "Retry" }),
+      ),
+    );
   });
 
   it("shows why a refused Dismiss failed", async () => {
-    fakeDaemon({ "POST /api/attention/:id/dismiss": () => json(409, { error: "owner offline" }) });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+    fakeDaemon({
+      "POST /api/attention/:id/dismiss": () =>
+        json(409, { error: "owner offline" }),
+    });
+    const card = await showCard(
+      alertCard(item("setting_overwritten", { id: "d1" })),
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    expect((await within(card).findByRole("alert")).textContent).toBe("owner offline");
+    expect((await within(card).findByRole("alert")).textContent).toBe(
+      "owner offline",
+    );
   });
 
   it("shows no alert after a Dismiss that went through", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/dismiss": ok });
-    const card = await showCard(alertCard(item("setting_overwritten", { id: "d1" })));
+    const card = await showCard(
+      alertCard(item("setting_overwritten", { id: "d1" })),
+    );
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss")).toBe(true));
+    await waitFor(() =>
+      expect(
+        daemon.reads.some(
+          (c) => c.method === "POST" && c.url === "/api/attention/d1/dismiss",
+        ),
+      ).toBe(true),
+    );
     expect(within(card).queryByRole("alert")).toBeNull();
   });
 
   it.each([
     ["stuck", "err", "outline-(--flow-err-line)"],
     ["needs_info", "warn", "outline-(--flow-border)"],
-  ] as const)("a %s held run with no item gives its reason in %s", async (kind, tone, stroke) => {
-    fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind, reason: "the held reason" }), []));
-    expectReason(card, "the held reason", tone);
-    expect(card.className).toContain(stroke);
-  });
+  ] as const)(
+    "a %s held run with no item gives its reason in %s",
+    async (kind, tone, stroke) => {
+      fakeDaemon({});
+      const card = await showCard(
+        heldCard(
+          heldUp({ run: "o__r__42__1", kind, reason: "the held reason" }),
+          [],
+        ),
+      );
+      expectReason(card, "the held reason", tone);
+      expect(card.className).toContain(stroke);
+    },
+  );
 
   it("keeps the count and shows no notice when a later read fails", async () => {
     let calls = 0;
     const answer = () => {
       calls += 1;
-      return calls === 1 ? json(200, { items: [] }) : json(500, { error: "down" });
+      return calls === 1
+        ? json(200, { items: [] })
+        : json(500, { error: "down" });
     };
     fakeDaemon({ "/api/attention": answer });
     await renderApp(
@@ -1021,7 +1872,9 @@ describe("need you review fixes", () => {
     await screen.findByRole("link", { name: "Flow, 1 needs you" });
     await waitFor(() => expect(calls).toBeGreaterThan(1), { timeout: 5000 });
     await new Promise((done) => setTimeout(done, 50));
-    expect(screen.getByRole("link", { name: "Flow, 1 needs you" })).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Flow, 1 needs you" }),
+    ).toBeDefined();
     expect(screen.queryByText("Could not read what needs you")).toBeNull();
   });
 });
@@ -1031,7 +1884,14 @@ describe("need you actions on a phone", () => {
 
   it("makes every action 40px tall below md, and only the primary one grows to fill the row", async () => {
     fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: true, issue_url: "https://github.com/o/r/issues/42" })]));
+    const card = await showCard(
+      heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [
+        item("run_stuck", {
+          retryable: true,
+          issue_url: "https://github.com/o/r/issues/42",
+        }),
+      ]),
+    );
     const retry = within(card).getByRole("button", { name: "Retry" });
     const changes = within(card).getByRole("button", { name: "Changes" });
     expect(retry.hasAttribute("data-primary")).toBe(true);
@@ -1044,7 +1904,11 @@ describe("need you actions on a phone", () => {
 
   it("gives a primary link the same phone height and growth", async () => {
     fakeDaemon({});
-    const card = await showCard(sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1" })]));
+    const card = await showCard(
+      sessionCard("waiting_for_you", [
+        item("session_waiting", { terminal: "t1" }),
+      ]),
+    );
     const open = within(card).getByRole("link", { name: "Open" });
     expect(classes(open)).toContain("max-md:h-10");
     expect(classes(open)).toContain("max-md:flex-1");
@@ -1060,15 +1924,39 @@ describe("director on the need you card", () => {
   const drafted = (extra: Partial<Draft> = {}): Draft => ({
     kind: "needs_info",
     state: "drafted",
-    answer: { text: ANSWER, citations: [{ kind: "learning", number: 7 }, { kind: "learning", number: 22 }, { kind: "learning", number: 7 }, { kind: "read", path: "seed.php" }], learnings: [{ number: 7, text: "Seed data follows the last quarter" }] },
+    answer: {
+      text: ANSWER,
+      citations: [
+        { kind: "learning", number: 7 },
+        { kind: "learning", number: 22 },
+        { kind: "learning", number: 7 },
+        { kind: "read", path: "seed.php" },
+      ],
+      learnings: [{ number: 7, text: "Seed data follows the last quarter" }],
+    },
     ...extra,
   });
 
   const asked = (draft: Draft | undefined, id = "n1") =>
-    heldCard(heldUp({ run: RUN, kind: "needs_info", reason: "Seeded bills exceed advised funding", ...(draft && { draft }) }), [item("run_needs_info", { id, issue_url: "https://github.com/o/r/issues/42" })]);
+    heldCard(
+      heldUp({
+        run: RUN,
+        kind: "needs_info",
+        reason: "Seeded bills exceed advised funding",
+        ...(draft && { draft }),
+      }),
+      [
+        item("run_needs_info", {
+          id,
+          issue_url: "https://github.com/o/r/issues/42",
+        }),
+      ],
+    );
 
-  const blockOf = (card: HTMLElement) => card.querySelector("[data-director]") as HTMLElement | null;
-  const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
+  const blockOf = (card: HTMLElement) =>
+    card.querySelector("[data-director]") as HTMLElement | null;
+  const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) =>
+    daemon.reads.some((c) => c.method === "POST" && c.url === url);
 
   it("shows a drafted answer under the reason, headed DIRECTOR · DRAFT ANSWER, with the learnings it cites and not sent", async () => {
     fakeDaemon({});
@@ -1079,25 +1967,44 @@ describe("director on the need you card", () => {
     expect(block.textContent).toContain(ANSWER);
     expect(block.textContent).toContain("from 2 learnings · not sent");
     const reason = reasonOf(card)!;
-    expect(reason.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      reason.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("says not sent alone when the draft cites no learning", async () => {
     fakeDaemon({});
-    const card = await showCard(asked(drafted({ answer: { text: ANSWER, citations: [{ kind: "issue" }] } })));
+    const card = await showCard(
+      asked(
+        drafted({ answer: { text: ANSWER, citations: [{ kind: "issue" }] } }),
+      ),
+    );
     const foot = blockOf(card)!.querySelector("[data-director-foot]");
     expect(foot?.textContent).toBe("not sent");
   });
 
   it("says from 1 learning for a single learning", async () => {
     fakeDaemon({});
-    const card = await showCard(asked(drafted({ answer: { text: ANSWER, citations: [{ kind: "learning", number: 3 }] } })));
-    expect(blockOf(card)!.querySelector("[data-director-foot]")?.textContent).toBe("from 1 learning · not sent");
+    const card = await showCard(
+      asked(
+        drafted({
+          answer: {
+            text: ANSWER,
+            citations: [{ kind: "learning", number: 3 }],
+          },
+        }),
+      ),
+    );
+    expect(
+      blockOf(card)!.querySelector("[data-director-foot]")?.textContent,
+    ).toBe("from 1 learning · not sent");
   });
 
   it("shows the record's reason in a drafted block when a post did not land", async () => {
     fakeDaemon({});
-    const card = await showCard(asked(drafted({ reason: "GitHub answered 502" })));
+    const card = await showCard(
+      asked(drafted({ reason: "GitHub answered 502" })),
+    );
     expect(blockOf(card)!.textContent).toContain("GitHub answered 502");
   });
 
@@ -1105,8 +2012,12 @@ describe("director on the need you card", () => {
     fakeDaemon({});
     const card = await showCard(asked(drafted()));
     expect(actionsOf(card)).toEqual(["Send answer", "Leave"]);
-    expect(primary(within(card).getByRole("button", { name: "Send answer" }))).toBe(true);
-    expect(secondary(within(card).getByRole("button", { name: "Leave" }))).toBe(true);
+    expect(
+      primary(within(card).getByRole("button", { name: "Send answer" })),
+    ).toBe(true);
+    expect(secondary(within(card).getByRole("button", { name: "Leave" }))).toBe(
+      true,
+    );
   });
 
   it("tells a screen reader it is the Director's draft answer before the text", async () => {
@@ -1115,14 +2026,18 @@ describe("director on the need you card", () => {
     const block = blockOf(card)!;
     const said = block.querySelector(".sr-only");
     expect(said?.textContent).toBe("Director's draft answer");
-    expect(block.textContent!.indexOf("Director's draft answer")).toBeLessThan(block.textContent!.indexOf(ANSWER));
+    expect(block.textContent!.indexOf("Director's draft answer")).toBeLessThan(
+      block.textContent!.indexOf(ANSWER),
+    );
   });
 
   it("Send answer posts the item's send", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
     const card = await showCard(asked(drafted()));
     fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
-    await waitFor(() => expect(posted(daemon, "/api/attention/n1/send")).toBe(true));
+    await waitFor(() =>
+      expect(posted(daemon, "/api/attention/n1/send")).toBe(true),
+    );
     expect(posted(daemon, "/api/attention/n1/leave")).toBe(false);
   });
 
@@ -1130,13 +2045,18 @@ describe("director on the need you card", () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
     const card = await showCard(asked(drafted()));
     fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
-    await waitFor(() => expect(posted(daemon, "/api/attention/n1/leave")).toBe(true));
+    await waitFor(() =>
+      expect(posted(daemon, "/api/attention/n1/leave")).toBe(true),
+    );
     expect(posted(daemon, "/api/attention/n1/send")).toBe(false);
   });
 
   it("marks the pressed button busy and disables both while the call runs", async () => {
     let answer: (r: Response) => void = () => {};
-    fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+    fakeDaemon({
+      "POST /api/attention/:id/send": () =>
+        new Promise<Response>((done) => (answer = done)),
+    });
     const card = await showCard(asked(drafted()));
     const send = within(card).getByRole("button", { name: "Send answer" });
     const leave = within(card).getByRole("button", { name: "Leave" });
@@ -1149,32 +2069,53 @@ describe("director on the need you card", () => {
     await waitFor(() => expect(send.getAttribute("aria-busy")).toBeNull());
   });
 
-  it.each(["Send answer", "Leave"])("offers no second call after %s succeeds while the draft still reads drafted", async (pressed) => {
-    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/leave": ok });
-    const card = await showCard(asked(drafted()));
-    const send = within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
-    const leave = within(card).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
-    const button = pressed === "Leave" ? leave : send;
-    fireEvent.click(button);
-    await waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull());
-    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1));
-    expect(send.disabled).toBe(true);
-    expect(leave.disabled).toBe(true);
-    fireEvent.click(send);
-    fireEvent.click(leave);
-    await new Promise((done) => setTimeout(done, 50));
-    expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
-  });
+  it.each(["Send answer", "Leave"])(
+    "offers no second call after %s succeeds while the draft still reads drafted",
+    async (pressed) => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/send": ok,
+        "POST /api/attention/:id/leave": ok,
+      });
+      const card = await showCard(asked(drafted()));
+      const send = within(card).getByRole("button", {
+        name: "Send answer",
+      }) as HTMLButtonElement;
+      const leave = within(card).getByRole("button", {
+        name: "Leave",
+      }) as HTMLButtonElement;
+      const button = pressed === "Leave" ? leave : send;
+      fireEvent.click(button);
+      await waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull());
+      await waitFor(() =>
+        expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1),
+      );
+      expect(send.disabled).toBe(true);
+      expect(leave.disabled).toBe(true);
+      fireEvent.click(send);
+      fireEvent.click(leave);
+      await new Promise((done) => setTimeout(done, 50));
+      expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
+    },
+  );
 
   async function showLive(start: Placed) {
     function Live() {
       const [shown, setShown] = useState(start);
       useEffect(() => {
-        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+        const take = (event: Event) =>
+          setShown((event as CustomEvent<Placed>).detail);
         window.addEventListener("swap-card", take);
         return () => window.removeEventListener("swap-card", take);
       }, []);
-      return <FlowCard card={shown} now={NOW} projects={projects} machines={[]} typical={undefined} />;
+      return (
+        <FlowCard
+          card={shown}
+          now={NOW}
+          projects={projects}
+          machines={[]}
+          typical={undefined}
+        />
+      );
     }
     await renderApp(
       <Shell.Provider value={noShell}>
@@ -1182,127 +2123,272 @@ describe("director on the need you card", () => {
       </Shell.Provider>,
       "/",
     );
-    return { card: () => screen.getByRole("article"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
+    return {
+      card: () => screen.getByRole("article"),
+      swap: (next: Placed) =>
+        act(
+          () =>
+            void window.dispatchEvent(
+              new CustomEvent("swap-card", { detail: next }),
+            ),
+        ),
+    };
   }
 
   it("offers Send answer again, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
     const live = await showLive(asked(drafted()));
-    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
-    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true));
-    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBeNull());
+    fireEvent.click(
+      within(live.card()).getByRole("button", { name: "Send answer" }),
+    );
+    await waitFor(() =>
+      expect(
+        (
+          within(live.card()).getByRole("button", {
+            name: "Send answer",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(
+        within(live.card())
+          .getByRole("button", { name: "Send answer" })
+          .getAttribute("aria-busy"),
+      ).toBeNull(),
+    );
     live.swap(asked({ kind: "needs_info", state: "sending" }));
     live.swap(asked(drafted({ reason: "GitHub answered 502" })));
-    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const send = within(live.card()).getByRole("button", {
+      name: "Send answer",
+    }) as HTMLButtonElement;
     await waitFor(() => expect(send.disabled).toBe(false));
-    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      (
+        within(live.card()).getByRole("button", {
+          name: "Leave",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
     fireEvent.click(send);
-    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+    await waitFor(() =>
+      expect(
+        daemon.reads.filter(
+          (c) => c.method === "POST" && c.url === "/api/attention/n1/send",
+        ).length,
+      ).toBe(2),
+    );
   });
 
   it("offers Send answer again, with no sent line, when a send that could not post brings the draft back with the same reason", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
-    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const notReached = drafted({
+      reason: "The post did not reach GitHub. Send again.",
+    });
     const live = await showLive(asked(notReached));
-    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    fireEvent.click(
+      within(live.card()).getByRole("button", { name: "Send answer" }),
+    );
     await within(live.card()).findByRole("status");
     live.swap(asked({ kind: "needs_info", state: "sending" }));
     live.swap(asked(notReached));
-    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const send = within(live.card()).getByRole("button", {
+      name: "Send answer",
+    }) as HTMLButtonElement;
     await waitFor(() => expect(send.disabled).toBe(false));
     expect(within(live.card()).queryByRole("status")).toBeNull();
     fireEvent.click(send);
-    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+    await waitFor(() =>
+      expect(
+        daemon.reads.filter(
+          (c) => c.method === "POST" && c.url === "/api/attention/n1/send",
+        ).length,
+      ).toBe(2),
+    );
   });
 
   it("offers Send answer again, with no sent line, when a send that could not post brings the draft straight back with the same reason at a newer version", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
-    const notReached = (version: number) => drafted({ reason: "The post did not reach GitHub. Send again.", version });
+    const notReached = (version: number) =>
+      drafted({
+        reason: "The post did not reach GitHub. Send again.",
+        version,
+      });
     const live = await showLive(asked(notReached(4)));
-    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    fireEvent.click(
+      within(live.card()).getByRole("button", { name: "Send answer" }),
+    );
     await within(live.card()).findByRole("status");
     live.swap(asked(notReached(4)));
-    expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (
+        within(live.card()).getByRole("button", {
+          name: "Send answer",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
     live.swap(asked(notReached(6)));
-    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const send = within(live.card()).getByRole("button", {
+      name: "Send answer",
+    }) as HTMLButtonElement;
     await waitFor(() => expect(send.disabled).toBe(false));
-    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      (
+        within(live.card()).getByRole("button", {
+          name: "Leave",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
     expect(within(live.card()).queryByRole("status")).toBeNull();
     fireEvent.click(send);
-    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+    await waitFor(() =>
+      expect(
+        daemon.reads.filter(
+          (c) => c.method === "POST" && c.url === "/api/attention/n1/send",
+        ).length,
+      ).toBe(2),
+    );
   });
 
   it("offers Send answer again when the draft moved on before the send's answer arrived and came back with the same reason", async () => {
     let answer: (r: Response) => void = () => {};
-    fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
-    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    fakeDaemon({
+      "POST /api/attention/:id/send": () =>
+        new Promise<Response>((done) => (answer = done)),
+    });
+    const notReached = drafted({
+      reason: "The post did not reach GitHub. Send again.",
+    });
     const live = await showLive(asked(notReached));
-    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
-    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBe("true"));
+    fireEvent.click(
+      within(live.card()).getByRole("button", { name: "Send answer" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(live.card())
+          .getByRole("button", { name: "Send answer" })
+          .getAttribute("aria-busy"),
+      ).toBe("true"),
+    );
     live.swap(asked({ kind: "needs_info", state: "sending" }));
     act(() => answer(ok()));
-    await waitFor(() => expect(within(live.card()).queryByRole("button", { name: "Send answer" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        within(live.card()).queryByRole("button", { name: "Send answer" }),
+      ).toBeNull(),
+    );
     live.swap(asked(notReached));
-    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() =>
+      expect(
+        (
+          within(live.card()).getByRole("button", {
+            name: "Send answer",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
     expect(within(live.card()).queryByRole("status")).toBeNull();
   });
 
   it.each([
-    ["Send answer", "send", "Answer sent. The Director comments on the issue and sets factory:ready."],
+    [
+      "Send answer",
+      "send",
+      "Answer sent. The Director comments on the issue and sets factory:ready.",
+    ],
     ["Leave", "leave", "Draft left. Answer on the issue yourself."],
-  ])("says what happened under the buttons once %s succeeds", async (name, call, said) => {
-    fakeDaemon({ [`POST /api/attention/:id/${call}`]: ok });
-    const card = await showCard(asked(drafted()));
-    expect(within(card).queryByRole("status")).toBeNull();
-    fireEvent.click(within(card).getByRole("button", { name }));
-    const status = await within(card).findByRole("status");
-    expect(status.textContent).toBe(said);
-    const actions = card.querySelector("[data-actions]")!;
-    expect(actions.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
+  ])(
+    "says what happened under the buttons once %s succeeds",
+    async (name, call, said) => {
+      fakeDaemon({ [`POST /api/attention/:id/${call}`]: ok });
+      const card = await showCard(asked(drafted()));
+      expect(within(card).queryByRole("status")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name }));
+      const status = await within(card).findByRole("status");
+      expect(status.textContent).toBe(said);
+      const actions = card.querySelector("[data-actions]")!;
+      expect(
+        actions.compareDocumentPosition(status) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    },
+  );
 
   it("drops the sent line once the draft moves on", async () => {
     fakeDaemon({ "POST /api/attention/:id/send": ok });
     const live = await showLive(asked(drafted()));
-    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    fireEvent.click(
+      within(live.card()).getByRole("button", { name: "Send answer" }),
+    );
     await within(live.card()).findByRole("status");
     live.swap(asked({ kind: "needs_info", state: "sending" }));
-    await waitFor(() => expect(within(live.card()).queryByRole("status")).toBeNull());
+    await waitFor(() =>
+      expect(within(live.card()).queryByRole("status")).toBeNull(),
+    );
   });
 
   it("offers Send answer again after a refused send", async () => {
-    fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
+    fakeDaemon({
+      "POST /api/attention/:id/send": () =>
+        json(409, { error: "the draft moved on" }),
+    });
     const card = await showCard(asked(drafted()));
     fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
     await within(card).findByRole("alert");
-    expect((within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(
+      (
+        within(card).getByRole("button", {
+          name: "Send answer",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
   });
 
   it("shows a refused send's reason under the buttons", async () => {
-    fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
+    fakeDaemon({
+      "POST /api/attention/:id/send": () =>
+        json(409, { error: "the draft moved on" }),
+    });
     const card = await showCard(asked(drafted()));
     fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
     const alert = await within(card).findByRole("alert");
     expect(alert.textContent).toBe("the draft moved on");
     const actions = card.querySelector("[data-actions]")!;
-    expect(actions.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      actions.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("shows a refused leave's reason under the buttons", async () => {
-    fakeDaemon({ "POST /api/attention/:id/leave": () => json(409, { error: "already sent" }) });
+    fakeDaemon({
+      "POST /api/attention/:id/leave": () =>
+        json(409, { error: "already sent" }),
+    });
     const card = await showCard(asked(drafted()));
     fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
-    expect((await within(card).findByRole("alert")).textContent).toBe("already sent");
+    expect((await within(card).findByRole("alert")).textContent).toBe(
+      "already sent",
+    );
   });
 
   it("shows a draft left for the person in the muted style with its reason, for a screen reader too, and no new button", async () => {
     fakeDaemon({});
-    const card = await showCard(asked({ kind: "needs_info", state: "left_for_person", reason: "A product call the issue does not settle" }));
+    const card = await showCard(
+      asked({
+        kind: "needs_info",
+        state: "left_for_person",
+        reason: "A product call the issue does not settle",
+      }),
+    );
     const block = blockOf(card)!;
     expect(block.getAttribute("data-director")).toBe("left_for_person");
     expect(block.textContent).toContain("DIRECTOR · LEFT FOR YOU");
-    expect(block.textContent).toContain("A product call the issue does not settle");
-    expect(block.querySelector(".sr-only")?.textContent).toBe("Left for you by the Director");
+    expect(block.textContent).toContain(
+      "A product call the issue does not settle",
+    );
+    expect(block.querySelector(".sr-only")?.textContent).toBe(
+      "Left for you by the Director",
+    );
     expect(block.innerHTML).toContain("--flow-muted");
     expect(block.innerHTML).not.toContain("--flow-accent-text");
     expect(actionsOf(card)).not.toContain("Send answer");
@@ -1319,27 +2405,36 @@ describe("director on the need you card", () => {
     ["refused", "DIRECTOR · RESTART REFUSED"],
   ];
 
-  it.each(STATES)("shows one %s block headed %s with its reason and no new button", async (state, head) => {
-    fakeDaemon({});
-    const card = await showCard(asked({ kind: "needs_info", state, reason: `the ${state} reason` }));
-    const blocks = card.querySelectorAll("[data-director]");
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0].textContent).toContain(head);
-    expect(blocks[0].textContent).toContain(`the ${state} reason`);
-    expect(actionsOf(card)).not.toContain("Send answer");
-    expect(actionsOf(card)).not.toContain("Leave");
-  });
+  it.each(STATES)(
+    "shows one %s block headed %s with its reason and no new button",
+    async (state, head) => {
+      fakeDaemon({});
+      const card = await showCard(
+        asked({ kind: "needs_info", state, reason: `the ${state} reason` }),
+      );
+      const blocks = card.querySelectorAll("[data-director]");
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0].textContent).toContain(head);
+      expect(blocks[0].textContent).toContain(`the ${state} reason`);
+      expect(actionsOf(card)).not.toContain("Send answer");
+      expect(actionsOf(card)).not.toContain("Leave");
+    },
+  );
 
   it("names the machine a draft is being written on", async () => {
     fakeDaemon({});
-    const card = await showCard(asked({ kind: "needs_info", state: "drafting", machine: "foundry-w1" }));
+    const card = await showCard(
+      asked({ kind: "needs_info", state: "drafting", machine: "foundry-w1" }),
+    );
     expect(blockOf(card)!.textContent).toContain("DIRECTOR · DRAFTING");
     expect(blockOf(card)!.textContent).toContain("foundry-w1");
   });
 
   it("shows a state's block with no reason line when the record has none", async () => {
     fakeDaemon({});
-    const card = await showCard(asked({ kind: "needs_info", state: "waiting" }));
+    const card = await showCard(
+      asked({ kind: "needs_info", state: "waiting" }),
+    );
     expect(blockOf(card)!.textContent).toBe("DIRECTOR · WAITING");
   });
 
@@ -1351,16 +2446,22 @@ describe("director on the need you card", () => {
     return shown;
   }
 
-  const htmlOf = (card: HTMLElement) => card.innerHTML.replace(/radix-[^"]+/g, "radix");
+  const htmlOf = (card: HTMLElement) =>
+    card.innerHTML.replace(/radix-[^"]+/g, "radix");
 
-  it.each(["left", "not_drafted", "held", "something_new"])("a %s draft leaves the card exactly as it is today", async (state) => {
-    const before = await today();
-    fakeDaemon({});
-    const card = await showCard(asked({ kind: "needs_info", state, reason: "left alone" }));
-    expect(blockOf(card)).toBeNull();
-    expect(actionsOf(card)).toEqual(before.actions);
-    expect(htmlOf(card)).toBe(before.html);
-  });
+  it.each(["left", "not_drafted", "held", "something_new"])(
+    "a %s draft leaves the card exactly as it is today",
+    async (state) => {
+      const before = await today();
+      fakeDaemon({});
+      const card = await showCard(
+        asked({ kind: "needs_info", state, reason: "left alone" }),
+      );
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+    },
+  );
 
   it("a card with no draft has no director block and keeps its buttons", async () => {
     fakeDaemon({});
@@ -1369,16 +2470,280 @@ describe("director on the need you card", () => {
     expect(actionsOf(card)).toEqual(["Changes"]);
   });
 
-  it("a stuck run's retry draft is not this card's block", async () => {
-    fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: RUN, kind: "stuck", draft: { kind: "stuck_retry", state: "drafted" } }), [item("run_stuck", { retryable: true })]));
-    expect(blockOf(card)).toBeNull();
+  describe("the retry draft", () => {
+    const STUCK =
+      "Stuck: CI check test (6) failed on a test this pull request does not touch";
+    const REASON =
+      "test (6) is failing on main too, at 1ab261f. Not this run's fault.";
+    const RETRY_NAME = "Retry, and post the Director's reason";
+    const retryDraft = (extra: Partial<Draft> = {}): Draft => ({
+      kind: "stuck_retry",
+      state: "drafted",
+      retry: { reason: REASON, checks: ["test (6)"], commit: "1ab261f" },
+      ...extra,
+    });
+    const stuck = (draft: Draft | undefined, retryable = true) =>
+      heldCard(
+        heldUp({
+          run: RUN,
+          kind: "stuck",
+          reason: STUCK,
+          retryable,
+          ...(draft && { draft }),
+        }),
+        [
+          item("run_stuck", {
+            id: "r1",
+            retryable,
+            issue_url: "https://github.com/o/r/issues/42",
+          }),
+        ],
+      );
+    const posts = (daemon: ReturnType<typeof fakeDaemon>) =>
+      daemon.reads
+        .filter(
+          (c) => c.method === "POST" && c.url.startsWith("/api/attention/"),
+        )
+        .map((c) => c.url);
+
+    it("shows the retry reason under the stuck reason, headed DIRECTOR · RETRY DRAFT", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft()));
+      const block = blockOf(card)!;
+      expect(block.getAttribute("data-director")).toBe("drafted");
+      expect(block.textContent).toContain("DIRECTOR · RETRY DRAFT");
+      expect(block.textContent).toContain(REASON);
+      expect(block.textContent).not.toContain("not sent");
+      expect(reasonOf(card)!.textContent).toContain(STUCK);
+      expect(
+        reasonOf(card)!.compareDocumentPosition(block) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("tells a screen reader it is the Director's retry draft before the reason", async () => {
+      fakeDaemon({});
+      const block = blockOf(await showCard(stuck(retryDraft())))!;
+      expect(block.querySelector(".sr-only")?.textContent).toBe(
+        "Director's retry draft",
+      );
+      expect(block.textContent!.indexOf("Director's retry draft")).toBeLessThan(
+        block.textContent!.indexOf(REASON),
+      );
+    });
+
+    it("shows the record's reason in err when a post did not land", async () => {
+      fakeDaemon({});
+      const block = blockOf(
+        await showCard(stuck(retryDraft({ reason: "GitHub answered 502" }))),
+      )!;
+      const line = within(block).getByText("GitHub answered 502");
+      expect(line.className).toContain("--flow-err");
+    });
+
+    it("offers Retry as the primary button, then Changes, then Leave", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft()));
+      expect(actionsOf(card)).toEqual(["Retry", "Changes", "Leave"]);
+      expect(
+        primary(within(card).getByRole("button", { name: RETRY_NAME })),
+      ).toBe(true);
+      expect(
+        secondary(within(card).getByRole("button", { name: "Changes" })),
+      ).toBe(true);
+      expect(
+        secondary(within(card).getByRole("button", { name: "Leave" })),
+      ).toBe(true);
+    });
+
+    it("offers no Changes when the card has none today", async () => {
+      fakeDaemon({});
+      const card = await showCard(
+        heldCard(
+          heldUp({
+            run: RUN,
+            kind: "stuck",
+            reason: STUCK,
+            retryable: true,
+            draft: retryDraft(),
+          }),
+          [item("run_stuck", { id: "r1", retryable: true })],
+          [],
+        ),
+      );
+      expect(actionsOf(card)).toEqual(["Retry", "Leave"]);
+    });
+
+    it("Retry posts the item's send, not its retry", async () => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/send": ok,
+        "POST /api/attention/:id/retry": ok,
+      });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: RETRY_NAME }));
+      await waitFor(() =>
+        expect(posted(daemon, "/api/attention/r1/send")).toBe(true),
+      );
+      expect(posts(daemon)).toEqual(["/api/attention/r1/send"]);
+    });
+
+    it("says the retry was sent once Retry succeeds", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: RETRY_NAME }));
+      expect((await within(card).findByRole("status")).textContent).toBe(
+        "Retry sent. The Director posts the reason on the issue and sets factory:ready.",
+      );
+    });
+
+    it("Leave posts the item's leave", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+      await waitFor(() =>
+        expect(posted(daemon, "/api/attention/r1/leave")).toBe(true),
+      );
+      expect(posts(daemon)).toEqual(["/api/attention/r1/leave"]);
+    });
+
+    it("after Leave, the block is gone and the card's Retry is today's button with today's call", async () => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/leave": ok,
+        "POST /api/attention/:id/retry": ok,
+      });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+      await waitFor(() => expect(blockOf(card)).toBeNull());
+      expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+      expect(
+        within(card).queryByRole("button", { name: RETRY_NAME }),
+      ).toBeNull();
+      expect(within(card).queryByRole("status")).toBeNull();
+      const retry = within(card).getByRole("button", {
+        name: "Retry",
+      }) as HTMLButtonElement;
+      expect(retry.disabled).toBe(false);
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(posted(daemon, "/api/attention/r1/retry")).toBe(true),
+      );
+      expect(posts(daemon)).toEqual([
+        "/api/attention/r1/leave",
+        "/api/attention/r1/retry",
+      ]);
+    });
+
+    it("a left retry draft shows the card as it is today", async () => {
+      const before = await stuckToday();
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft({ state: "left" })));
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+    });
+
+    it("marks the pressed button busy and disables Retry and Leave while the call runs", async () => {
+      let answer: (r: Response) => void = () => {};
+      fakeDaemon({
+        "POST /api/attention/:id/send": () =>
+          new Promise<Response>((done) => (answer = done)),
+      });
+      const card = await showCard(stuck(retryDraft()));
+      const retry = within(card).getByRole("button", {
+        name: RETRY_NAME,
+      }) as HTMLButtonElement;
+      const leave = within(card).getByRole("button", {
+        name: "Leave",
+      }) as HTMLButtonElement;
+      fireEvent.click(retry);
+      await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
+      expect(leave.disabled).toBe(true);
+      act(() => answer(json(409, { error: "already sent" })));
+      expect((await within(card).findByRole("alert")).textContent).toBe(
+        "already sent",
+      );
+    });
+
+    async function stuckToday() {
+      fakeDaemon({});
+      const card = await showCard(stuck(undefined));
+      const shown = { html: htmlOf(card), actions: actionsOf(card) };
+      cleanup();
+      return shown;
+    }
+
+    it("a stuck card with no draft keeps today's Retry and its call", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showCard(stuck(undefined));
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(posted(daemon, "/api/attention/r1/retry")).toBe(true),
+      );
+      expect(posts(daemon)).toEqual(["/api/attention/r1/retry"]);
+    });
+
+    it.each(["left", "not_drafted", "held", "something_new"])(
+      "a %s retry draft leaves the stuck card exactly as it is today",
+      async (state) => {
+        const before = await stuckToday();
+        fakeDaemon({});
+        const card = await showCard(
+          stuck(retryDraft({ state, reason: "left alone" })),
+        );
+        expect(blockOf(card)).toBeNull();
+        expect(actionsOf(card)).toEqual(before.actions);
+        expect(htmlOf(card)).toBe(before.html);
+      },
+    );
+
+    it.each(STATES)(
+      "a %s retry draft shows its block headed %s and keeps today's Retry and its call",
+      async (state, head) => {
+        const daemon = fakeDaemon({ "POST /api/attention/:id/retry": ok });
+        const card = await showCard(
+          stuck(retryDraft({ state, reason: `the ${state} reason` })),
+        );
+        const blocks = card.querySelectorAll("[data-director]");
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0].textContent).toContain(head);
+        expect(blocks[0].textContent).toContain(`the ${state} reason`);
+        expect(blocks[0].textContent).not.toContain(REASON);
+        expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+        fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+        await waitFor(() =>
+          expect(posted(daemon, "/api/attention/r1/retry")).toBe(true),
+        );
+      },
+    );
+
+    it("a drafted retry on a run the factory no longer marks retryable still offers Retry and Leave, and no today's Retry", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft(), false));
+      expect(actionsOf(card)).toEqual(["Retry", "Changes", "Leave"]);
+      expect(
+        within(card).getByRole("button", { name: RETRY_NAME }),
+      ).toBeDefined();
+    });
   });
 
   describe("the Up next line", () => {
     const readyOf = (director?: "answered" | "retried" | "unknown") =>
-      placed({ key: "p0#42", kind: "ready", column: "next", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", ready: waitingIssue({ issue: 42, title: "Fix login", ...(director && { director }) }) });
-    const lineOf = (card: HTMLElement) => card.querySelector("[data-director-line]") as HTMLElement | null;
+      placed({
+        key: "p0#42",
+        kind: "ready",
+        column: "next",
+        issue: 42,
+        issueUrl: "https://github.com/o/r/issues/42",
+        title: "Fix login",
+        ready: waitingIssue({
+          issue: 42,
+          title: "Fix login",
+          ...(director && { director }),
+        }),
+      });
+    const lineOf = (card: HTMLElement) =>
+      card.querySelector("[data-director-line]") as HTMLElement | null;
 
     it("says Director answered when the Director answered the stopped run", async () => {
       fakeDaemon({});
@@ -1393,10 +2758,13 @@ describe("director on the need you card", () => {
       expect(lineOf(card)?.textContent).toBe("Director retried");
     });
 
-    it.each([undefined, "unknown"] as const)("shows no line for %s", async (director) => {
-      fakeDaemon({});
-      const card = await showCard(readyOf(director));
-      expect(lineOf(card)).toBeNull();
-    });
+    it.each([undefined, "unknown"] as const)(
+      "shows no line for %s",
+      async (director) => {
+        fakeDaemon({});
+        const card = await showCard(readyOf(director));
+        expect(lineOf(card)).toBeNull();
+      },
+    );
   });
 });
