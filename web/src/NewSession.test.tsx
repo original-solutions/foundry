@@ -942,3 +942,21 @@ describe("a refused start", () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe("a stored effort outside the list", () => {
+  const legacy = { provider: "claude", model: "sonnet", effort: "hihg" };
+
+  it("starts on high, the effort with none stored, so the daemon does not refuse the start", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith(fleet({ defaults: legacy }), "m1");
+    expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · high");
+    const popover = await picker(dialog);
+    expect(effortOf(popover).value).toBe("high");
+    expect(efforts(popover)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "sonnet", effort: "high" });
+  });
+});
