@@ -4305,6 +4305,60 @@ pub(crate) mod tests {
         }
     }
 
+    mod the_director_up_next_line {
+        use super::*;
+
+        fn waiting(director: Option<WaitingDirector>) -> Waiting {
+            Waiting {
+                issue: 131,
+                title: "feat: the clock".into(),
+                reason: "no room".into(),
+                run: None,
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
+                director,
+            }
+        }
+
+        #[test]
+        fn an_answered_and_a_retried_waiting_round_trip_with_their_words() {
+            for (director, word) in [
+                (WaitingDirector::Answered, "answered"),
+                (WaitingDirector::Retried, "retried"),
+            ] {
+                let waiting = waiting(Some(director));
+                assert_round_trip(&waiting);
+                let json = serde_json::to_value(&waiting).unwrap();
+                assert_eq!(json["director"], word, "{json}");
+            }
+        }
+
+        #[test]
+        fn a_waiting_the_director_did_not_touch_writes_no_director_key() {
+            let json = serde_json::to_value(waiting(None)).unwrap();
+            assert!(json.get("director").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_waiting_from_an_older_build_reads_no_director() {
+            let read: Waiting = serde_json::from_str(
+                r#"{"issue":131,"title":"feat: the clock","reason":"no room","run":null}"#,
+            )
+            .unwrap();
+            assert_eq!(read.director, None);
+        }
+
+        #[test]
+        fn a_director_word_from_a_later_build_reads_as_unknown() {
+            let read: Waiting = serde_json::from_str(
+                r#"{"issue":131,"title":"t","reason":"r","run":null,"director":"edited"}"#,
+            )
+            .unwrap();
+            assert_eq!(read.director, Some(WaitingDirector::Unknown));
+        }
+    }
+
     mod v7 {
         #![allow(dead_code)]
 
