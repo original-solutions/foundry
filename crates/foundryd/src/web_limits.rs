@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
-use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+use foundry_proto::factory::{FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::settings::{
-    EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES,
-    SKILL_NAME_MAX,
+    DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES,
+    SKILL_MAX_FILES, SKILL_NAME_MAX,
 };
+use serde_json::{Value, json};
 
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
@@ -16,58 +17,62 @@ use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let constants: [(&str, u64); 13] = [
+    let pattern = format!("^[a-z0-9][a-z0-9-]{{0,{}}}$", SKILL_NAME_MAX - 1);
+    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
+    let constants: Vec<(&str, Option<&str>, Value)> = vec![
         (
             "SCROLLBACK_LINES",
-            foundry_holder::scrollback::MAX_LINES as u64,
+            None,
+            json!(foundry_holder::scrollback::MAX_LINES),
         ),
-        ("MAX_FILE_BYTES", MAX_FILE as u64),
-        ("STUCK_AFTER_SECONDS", STUCK_AFTER.as_secs()),
-        ("POLL_SECONDS_MIN", u64::from(POLL_SECONDS_MIN)),
-        ("POLL_SECONDS_MAX", u64::from(POLL_SECONDS_MAX)),
-        ("SKILL_MAX_BYTES", SKILL_MAX_BYTES),
-        ("SKILL_MAX_FILES", u64::from(SKILL_MAX_FILES)),
-        ("SKILL_DESCRIPTION_MAX_CHARS", SKILL_DESCRIPTION_MAX as u64),
-        ("USTAR_NAME_BYTES", NAME_FIELD as u64),
-        ("USTAR_PREFIX_BYTES", PREFIX_FIELD as u64),
-        ("EVENTS_SILENT_SECONDS", (SAMPLE_EVERY * 4).as_secs()),
-        ("NO_MAX_SESSIONS", u64::from(Limits::NO_MAX_SESSIONS)),
-        ("NO_MIN_FREE_DISK", Limits::NO_MIN_FREE_DISK.0),
+        ("MAX_FILE_BYTES", None, json!(MAX_FILE)),
+        ("STUCK_AFTER_SECONDS", None, json!(STUCK_AFTER.as_secs())),
+        ("POLL_SECONDS_MIN", None, json!(POLL_SECONDS_MIN)),
+        ("POLL_SECONDS_MAX", None, json!(POLL_SECONDS_MAX)),
+        ("SKILL_MAX_BYTES", None, json!(SKILL_MAX_BYTES)),
+        ("SKILL_MAX_FILES", None, json!(SKILL_MAX_FILES)),
+        (
+            "SKILL_DESCRIPTION_MAX_CHARS",
+            None,
+            json!(SKILL_DESCRIPTION_MAX),
+        ),
+        ("USTAR_NAME_BYTES", None, json!(NAME_FIELD)),
+        ("USTAR_PREFIX_BYTES", None, json!(PREFIX_FIELD)),
+        (
+            "EVENTS_SILENT_SECONDS",
+            None,
+            json!((SAMPLE_EVERY * 4).as_secs()),
+        ),
+        ("NO_MAX_SESSIONS", None, json!(Limits::NO_MAX_SESSIONS)),
+        ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),
+        ("SKILL_NAME_PATTERN", None, json!(pattern)),
+        ("LOGIN_PATTERN", None, json!(login)),
+        ("LOGIN_RULE", None, json!(LOGIN_RULE)),
+        ("NO_RUN_SLOT", None, json!(NO_SLOT)),
+        (
+            "NO_MAX_LOAD_PER_CORE",
+            None,
+            json!(Limits::NO_MAX_LOAD_PER_CORE),
+        ),
+        ("EFFORTS", None, json!(EFFORTS)),
+        ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
+        (
+            "FACTORY_DEFAULTS",
+            Some("FactorySettings"),
+            json!(FactorySettings::default()),
+        ),
+        (
+            "DIRECTOR_DEFAULTS",
+            Some("DirectorSettings"),
+            json!(DirectorSettings::default()),
+        ),
     ];
-    let mut text = String::new();
-    for (name, value) in constants {
-        text.push_str(&format!("export const {name} = {value};\n"));
+    let mut text =
+        String::from("import type { DirectorSettings, FactorySettings } from \"./wire\";\n");
+    for (name, of, value) in constants {
+        let of = of.map(|of| format!(": {of}")).unwrap_or_default();
+        text.push_str(&format!("export const {name}{of} = {value};\n"));
     }
-    let pattern = format!("^[a-z0-9][a-z0-9-]{{0,{}}}$", SKILL_NAME_MAX - 1);
-    text.push_str(&format!(
-        "export const SKILL_NAME_PATTERN = {};\n",
-        serde_json::to_string(&pattern).unwrap()
-    ));
-    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
-    text.push_str(&format!(
-        "export const LOGIN_PATTERN = {};\n",
-        serde_json::to_string(&login).unwrap()
-    ));
-    text.push_str(&format!(
-        "export const LOGIN_RULE = {};\n",
-        serde_json::to_string(LOGIN_RULE).unwrap()
-    ));
-    text.push_str(&format!(
-        "export const NO_RUN_SLOT = {};\n",
-        serde_json::to_string(NO_SLOT).unwrap()
-    ));
-    text.push_str(&format!(
-        "export const NO_MAX_LOAD_PER_CORE = {};\n",
-        serde_json::to_string(&Limits::NO_MAX_LOAD_PER_CORE).unwrap()
-    ));
-    text.push_str(&format!(
-        "export const EFFORTS = {};\n",
-        serde_json::to_string(&EFFORTS).unwrap()
-    ));
-    text.push_str(&format!(
-        "export const KNOWN_MODELS = {};\n",
-        serde_json::to_string(&KNOWN_MODELS).unwrap()
-    ));
     text
 }
 
