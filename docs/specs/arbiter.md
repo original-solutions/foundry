@@ -200,7 +200,7 @@ The build makes each of these changes in the issue that builds the behaviour (Cu
 `docs/specs/gate-session.md`, "Send-back":
 
 - The list of typed lines gains "`The factory arbiter ruled`, then the findings the arbiter ruled stand, with its reasons (`arbiter.md`, A8)."
-- "The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle." gains "A stop that disputes open findings asks the arbiter for a ruling when the project names one (`arbiter.md`)."
+- "The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle." gains "A stop that disputes open findings asks the arbiter for a ruling when the fleet's **Disputed finding** mode is `rule` with Pause off and the project names an arbiter login (`arbiter.md`, A1)."
 - The counting table gains "| An arbiter ruling | nothing |".
 - "What runs once", "The same commit does not get a second receipt or a second round.": add "except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20)."
 
