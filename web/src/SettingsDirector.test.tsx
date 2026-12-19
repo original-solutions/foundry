@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
-import { DIRECTOR_SETTINGS_SINCE } from "./generated/limits";
+import { DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE } from "./generated/limits";
 import type { DirectorSettings, SharedSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
@@ -683,6 +683,47 @@ describe("director setting access", () => {
   it("leaves Pause Director editable when the acting coordinator speaks the Director's protocol", async () => {
     await behind(DIRECTOR_SETTINGS_SINCE);
     expect(pause().disabled).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+});
+
+describe("learning access", () => {
+  const PEER = "machine-2";
+  const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const reason = `A learning can be edited once the acting coordinator speaks protocol ${LEARNINGS_SINCE}`;
+  const section = () => screen.findByRole("region", { name: "Learnings" });
+  const named = (region: HTMLElement, name: string) => within(region).getByRole("button", { name }) as HTMLButtonElement;
+
+  async function behind(coordinator: number) {
+    const daemon = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [{ number: 1, text: "Prefer small steps" }] }) });
+    const state = { ...emptyState, synced: true, settings: settings({ projects: [demo] }), protocol: LEARNINGS_SINCE, protocols: { [PEER]: coordinator } };
+    await renderApp(<SettingsDirector {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />);
+    await screen.findByText("Prefer small steps");
+    return daemon;
+  }
+
+  it("disables Add a learning, Edit and Discard and says why in the section when the acting coordinator is too old for learnings, and a click sends nothing", async () => {
+    const daemon = await behind(LEARNINGS_SINCE - 1);
+    const learnings = await section();
+    for (const name of ["Add a learning", "Edit", "Discard"]) expect(named(learnings, name).disabled).toBe(true);
+    expect(within(learnings).getByText(reason)).toBeDefined();
+    for (const name of ["Add a learning", "Edit", "Discard"]) fireEvent.click(named(learnings, name));
+    await act(async () => {});
+    expect(screen.queryByRole("textbox", { name: "Learning" })).toBeNull();
+    expect(within(learnings).queryByRole("button", { name: "Discard learning" })).toBeNull();
+    expect(daemon.calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("leaves the Director rows editable when only learnings are out of the coordinator's reach", async () => {
+    await behind(LEARNINGS_SINCE - 1);
+    expect(pause().disabled).toBe(false);
+  });
+
+  it("leaves the learnings editable when the acting coordinator speaks the learnings protocol", async () => {
+    await behind(LEARNINGS_SINCE);
+    const learnings = await section();
+    for (const name of ["Add a learning", "Edit", "Discard"]) expect(named(learnings, name).disabled).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
   });
 });
