@@ -265,16 +265,28 @@ const ANSWERED: Record<Answer, string> = {
 
 const isAnswer = (does: unknown): does is Answer => does === "send" || does === "leave";
 
+const answeredCall: Forget = (m) => isAnswer(m.options.meta?.does) && m.state.status === "success";
+
 function useDraftAnswer(card: Placed) {
   const mutationKey = needKey(card);
   const sending = useSettle(mutationKey, ({ item }: Answering) => sendItem(item.id), "send");
   const leaving = useSettle(mutationKey, ({ item }: Answering) => leaveItem(item.id), "leave");
-  const answers = JSON.stringify(needsInfoDraft(card) ?? null);
+  const client = useQueryClient();
+  const draftNow = needsInfoDraft(card);
+  const answers = JSON.stringify(draftNow ?? null);
+  const drafted = draftNow?.state === "drafted";
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, does: m.options.meta?.does, answers: (m.state.variables as Partial<Answering> | undefined)?.answers }) });
   const pending = rows.some((r) => r.state.status === "pending");
   const last = rows.at(-1)?.state;
   const answered = [...rows].reverse().find((r) => isAnswer(r.does) && r.state.status === "success" && r.answers === answers)?.does;
   const done = isAnswer(answered) ? answered : null;
+  const succeeded = rows.filter((r) => isAnswer(r.does) && r.state.status === "success").length;
+  const id = JSON.stringify(mutationKey);
+  useEffect(() => {
+    if (drafted || succeeded === 0) return;
+    const cache = client.getMutationCache();
+    for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: answeredCall })) cache.remove(m);
+  }, [client, id, drafted, succeeded]);
   const pressed = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const button = pressed.current;
