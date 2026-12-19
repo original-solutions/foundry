@@ -820,4 +820,147 @@ mod tests {
         let next = json["next"].as_u64();
         assert!(next.is_some() && next >= low && next <= high, "{body}");
     }
+
+    mod change {
+        use super::*;
+
+        fn changed() -> Value {
+            json!({
+                "model": "claude-opus-5-5",
+                "prompt": "bump the lockfile",
+                "when": { "every": "week", "day": "tue", "hour": 7, "minute": 45 },
+            })
+        }
+
+        #[tokio::test]
+        async fn a_change_answers_204_and_the_list_shows_the_new_task_model_and_time() {
+            let p = project("foundry");
+            let mut mine = held(p.id, "nightly", true);
+            mine.base = Some("release".into());
+            mine.fired = Some(EpochMs(5));
+            let id = mine.id;
+            let before = mine.clone();
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 204, "{body}");
+            assert!(body.is_empty(), "{body}");
+            let (status, body) = served.get("/api/schedules").await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            let rows = json["schedules"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{body}");
+            let row = &rows[0];
+            assert_eq!(row["model"], "claude-opus-5-5");
+            assert_eq!(row["prompt"], "bump the lockfile");
+            assert_eq!(
+                row["when"],
+                json!({ "every": "week", "day": "tue", "hour": 7, "minute": 45 })
+            );
+            assert_eq!(row["id"], id.to_string());
+            assert_eq!(row["project"], before.project.to_string());
+            assert_eq!(row["name"], "nightly");
+            assert_eq!(row["base"], "release");
+            assert_eq!(row["zone"], "Australia/Brisbane");
+            assert_eq!(row["paused"], true);
+            assert_eq!(row["fired"], json!(before.fired));
+        }
+
+        #[tokio::test]
+        async fn a_change_the_schedule_cannot_hold_is_422_as_a_create_would_answer() {
+            let p = project("foundry");
+            let mine = held(p.id, "nightly", false);
+            let id = mine.id;
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            let path = format!("/api/schedules/{id}/change");
+            let mut blank = changed();
+            blank["prompt"] = json!("  \n");
+            let (status, text) = served.post(&path, Some(blank)).await;
+            assert_eq!(status, 422, "{text}");
+            assert_eq!(error_of(&text), "a schedule needs a prompt");
+            let with = |field: &str, value: Value| {
+                let mut body = changed();
+                body[field] = value;
+                body
+            };
+            let cases = [
+                ("prompt", with("prompt", json!("a\0b"))),
+                ("model", with("model", json!("two words"))),
+                ("model", with("model", json!("-x"))),
+                (
+                    "hour",
+                    with("when", json!({ "every": "day", "hour": 24, "minute": 0 })),
+                ),
+                (
+                    "minute",
+                    with(
+                        "when",
+                        json!({ "every": "weekday", "hour": 9, "minute": 60 }),
+                    ),
+                ),
+            ];
+            for (field, body) in cases {
+                let (status, text) = served.post(&path, Some(body)).await;
+                assert_eq!(status, 422, "{field}: {text}");
+                assert!(error_of(&text).contains(field), "{field}: {text}");
+            }
+            let stored = &served.settings().schedules[&id];
+            assert_eq!(stored.prompt, "update the dependencies");
+            assert_eq!(stored.model, "sonnet");
+        }
+
+        #[tokio::test]
+        async fn a_change_of_an_unknown_id_is_404() {
+            let p = project("foundry");
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let path = format!("/api/schedules/{}/change", ScheduleId::random());
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 404, "{body}");
+            let (status, body) = served
+                .post("/api/schedules/nonsense/change", Some(changed()))
+                .await;
+            assert_eq!(status, 404, "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_change_the_coordinator_refuses_is_409_and_keeps_the_schedule() {
+            let peer = MachineId::random();
+            let p = project("foundry");
+            let mine = held(p.id, "nightly", false);
+            let id = mine.id;
+            let served = Served::new(move |me, s| {
+                s.machines = vec![Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: Hex::default(),
+                }];
+                s.priority = vec![me, peer];
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            let copy = served.settings();
+            served
+                .coordinator
+                .take_settings(peer, 8, copy)
+                .await
+                .unwrap();
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 409, "{body}");
+            assert_eq!(
+                served.settings().schedules[&id].prompt,
+                "update the dependencies"
+            );
+        }
+    }
 }
