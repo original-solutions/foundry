@@ -25,7 +25,7 @@ The two reviews disagree for four reasons:
 
 ## Goal
 
-A factory pull request reaches `factory:pr-open` only with a saved review-gate round of 5/5 on its head, posted on the pull request, in which no finding was settled by the factory, except by the project's arbiter login on a ruling (`arbiter.md`). It is the round `babysit-prs` and a person would run, by the same tool, so nobody reviews it again before merging.
+A factory pull request reaches `factory:pr-open` only with a saved review-gate round of 5/5 on its head, posted on the pull request, in which no finding was settled by the factory, except by the project's Director login on a ruling (`arbiter.md`). It is the round `babysit-prs` and a person would run, by the same tool, so nobody reviews it again before merging.
 
 Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr-open` through the review stage after `babysit-prs` reads Foundry's review (see "Foundry's own config"), none gets a code commit after `pr-open` other than a merge of the base, before it merges.
 
@@ -44,7 +44,7 @@ In:
 
 Out:
 
-- Any settle by a factory session, or by Foundry under any login but the project's arbiter (R2, `arbiter.md`).
+- Any settle by a factory session, or by Foundry under any login but the project's Director login on a ruling (R2, `arbiter.md`).
 - The council, in any form. Its seats exist on one machine only.
 - Reviews on a Vims host. A Vims project's review runs on a fleet machine.
 - A new lane on the board. A run under review stays in the "gate" lane.
@@ -149,7 +149,7 @@ Each stop makes the run stuck. When a saved round exists, the stuck comment name
 - **Unchanged head** with open findings: `review-no-change`, unless it is a posted round the run never read (exit 14 above). A round on a head already reviewed can mark open findings fixed that nobody fixed (`review.py` warns of it), so none runs.
 - **`.review.md` changed**: `review-file-changed`, before any round. Its reviewers would read the session's own instructions to them. A person reviews it.
 - **Review state changed under the run**: `review-state-changed`.
-- **The session disputes a finding, or needs more information.** It ends `FACTORY-STOP: stuck`. When the **Disputed finding** mode is `rule`, Pause is off, the project names an arbiter login and the message names an open finding id, the run asks for a ruling (`arbiter.md`, A1), with its own stops `arbiter-ruled-again`, `arbiter-could-not-rule` and `arbiter-unsure`. Otherwise it makes the run stuck with its message in the comment.
+- **The session disputes a finding, or needs more information.** It ends `FACTORY-STOP: stuck`. When the **Disputed finding** mode is `rule`, Pause is off, the project names a Director login that passes `director.md` D10 and the message names an open finding id, the run asks for a ruling (`arbiter.md`, A1), with its own stops `arbiter-ruled-again`, `arbiter-could-not-rule` and `arbiter-unsure`. Otherwise it makes the run stuck with its message in the comment.
 - **Handed off, or could not run**: above.
 - **The same commit reported again** after a send-back, with the gate session: `gate-no-change`. With it, a failed receipt also counts toward `review-rounds-spent`, and `review-no-progress` compares saved review rounds only (`gate-session.md`, "Send-back").
 
@@ -257,7 +257,7 @@ On foundry, the canary runs are read from their run records: one run with findin
 - A project without `review_gate` gates exactly as before.
 - With `review_gate`, no pull request is marked ready or labelled `factory:pr-open` without a saved review-gate round of 5/5 on its head, posted on the pull request by the factory's login.
 - Open findings reach the build session, and every stop with a saved round names its open ids.
-- A settle from the factory's login is never counted. A settle from the arbiter login is counted, and is posted only by the worker's arbiter step.
+- A settle from the factory's login is never counted. A settle from the project's Director login on a ruling is counted, and is posted only by the worker's arbiter step.
 - No round runs on a head already reviewed while findings are open on it.
 - No text from the pull request or the issue is run as a command.
 - The exit criterion above holds over 10 foundry runs.
