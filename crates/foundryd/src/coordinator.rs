@@ -8863,7 +8863,7 @@ mod tests {
         fn from_older(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
             let speaks =
                 BTreeMap::from([(id(A), DIRECTOR_SETTINGS_SINCE), (id(B), BEFORE_DIRECTOR)]);
-            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks)
+            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks).0
         }
 
         fn director_of(settings: &SharedSettings) -> &str {
@@ -9168,6 +9168,98 @@ mod tests {
             assert!(out.project_factory[&portal().id].paused);
             assert_eq!(director_of(&out), "boss");
             assert_eq!(factory_stamp(&out), factory_stamp(&copy));
+        }
+
+        fn other() -> ProjectId {
+            project(8, "other").id
+        }
+
+        fn refused_from_older(
+            held: &SharedSettings,
+            copy: SharedSettings,
+        ) -> (SharedSettings, BTreeSet<SettingKey>) {
+            let speaks =
+                BTreeMap::from([(id(A), DIRECTOR_SETTINGS_SINCE), (id(B), BEFORE_DIRECTOR)]);
+            with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks)
+        }
+
+        #[test]
+        fn an_older_peers_copy_carrying_an_unseen_newer_change_is_refused_only_for_the_projects_it_may_have_touched_and_its_overall_factory_settings_are_taken()
+         {
+            let stale = directed();
+            let (_, refused) = refused_from_older(
+                &stale,
+                numbered(&as_older(&stale), &edit_of(paused("")), id(B)),
+            );
+            assert!(refused.is_empty(), "{refused:?}");
+            let at_a = numbered(
+                &stale,
+                &Edit::SetProjectFactory {
+                    project: other(),
+                    factory: factory(&["builder"], "", "amy"),
+                },
+                id(A),
+            );
+            let at_b = numbered(
+                &as_older(&at_a),
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(B),
+            );
+            let at_b = numbered(&at_b, &edit_of(paused("")), id(B));
+            let (at_c, refused) = refused_from_older(&stale, at_b.clone());
+            assert_eq!(
+                refused,
+                BTreeSet::from([
+                    SettingKey::ProjectFactory(portal().id),
+                    SettingKey::ProjectFactory(other()),
+                ])
+            );
+            assert_eq!(at_c.factory, at_b.factory);
+            assert_eq!(at_c.project_factory, stale.project_factory);
+            assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
+            let (again, refused_again) = refused_from_older(&at_c, at_b);
+            assert_eq!(refused_again, refused);
+            assert_eq!(again.project_factory, stale.project_factory);
+            assert_eq!(again.factory, at_c.factory);
+        }
+
+        #[test]
+        fn overall_factory_settings_a_newer_machine_changed_unseen_here_are_refused_with_the_projects_an_older_peer_saved_after()
+         {
+            let stale = directed();
+            let at_a = numbered(
+                &stale,
+                &Edit::SetFactory {
+                    settings: factory_settings(7),
+                },
+                id(A),
+            );
+            let at_b = numbered(&as_older(&at_a), &edit_of(paused("")), id(B));
+            let (at_c, refused) = refused_from_older(&stale, at_b);
+            assert_eq!(
+                refused,
+                BTreeSet::from([SettingKey::Factory, SettingKey::ProjectFactory(portal().id)])
+            );
+            assert_eq!(at_c.factory, stale.factory);
+            assert_eq!(at_c.project_factory, stale.project_factory);
+        }
+
+        #[test]
+        fn a_kept_director_login_is_lost_once_the_older_machine_that_numbered_the_save_runs_the_current_foundry()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            let at_c = from_older(&held, older.clone());
+            assert_eq!(director_of(&at_c), "boss");
+            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, older.clone());
+            let b_takes_c = with_copy(&older, DIRECTOR_SETTINGS_SINCE, at_c);
+            for out in [c_takes_b, b_takes_c] {
+                assert!(out.project_factory[&portal().id].paused);
+                assert_eq!(director_of(&out), "");
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
         }
 
         #[test]
