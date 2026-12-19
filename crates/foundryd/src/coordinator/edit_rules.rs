@@ -11,7 +11,7 @@ use foundry_proto::messages::{
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
-    StampKey,
+    StampKey, learning_text,
 };
 use foundry_proto::units::EpochMs;
 
@@ -50,6 +50,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = lesson_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
+    if let Some(verdict) = learning_verdict(held, edit) {
         return Ok(verdict);
     }
     if let Some(verdict) = account_verdict(held, edit) {
@@ -247,21 +250,17 @@ fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusa
     if factory.director.is_empty() {
         return None;
     }
-    let refusal = director_refusal(&factory.director, &factory.logins, &factory.arbiter, &[])?;
-    let field = match refusal {
-        DirectorRefusal::FactoryLogin(_) => field::DIRECTOR,
-        DirectorRefusal::Arbiter => field::ARBITER,
-        DirectorRefusal::NoneNamed | DirectorRefusal::Bot | DirectorRefusal::Instructor(_) => {
-            return None;
-        }
-    };
+    let refusal = director_refusal(&factory.director, &factory.logins, &[])?;
+    if !matches!(refusal, DirectorRefusal::FactoryLogin(_)) {
+        return None;
+    }
     Some(Refusal::of(
         format!(
             "keeps the project's Director login, as the machine that sent the edit speaks \
              protocol {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}, so the edit \
              was not made: {refusal}"
         ),
-        Some(field),
+        Some(field::DIRECTOR),
     ))
 }
 
@@ -569,7 +568,7 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     }
 }
 
-pub const LESSON_ROLLOUT: &str = "cannot add a lesson while";
+pub(super) const LESSON_ROLLOUT: &str = "cannot add a lesson while";
 
 fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, Some("lesson"))));
@@ -635,6 +634,71 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
         }),
         _ => None,
     }
+}
+
+fn learning_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
+    let (project, number, text) = match edit {
+        Edit::AddLearning { project, text } => (project, None, Some(text)),
+        Edit::SetLearning {
+            project,
+            number,
+            text,
+        } => (project, Some(*number), Some(text)),
+        Edit::RemoveLearning { project, number } => (project, Some(*number), None),
+        _ => return None,
+    };
+    let breaks =
+        |why: &str, field: &'static str| Some(Verdict::Breaks(Refusal::of(why, Some(field))));
+    let has_learnings = held
+        .learnings
+        .get(project)
+        .is_some_and(|learnings| !learnings.is_empty());
+    if !held.projects.iter().any(|p| p.id == *project) && (text.is_some() || !has_learnings) {
+        return breaks(
+            "holds no project with that id to add a learning to",
+            "project",
+        );
+    }
+    if let Some(number) = number
+        && !held
+            .learnings
+            .get(project)
+            .is_some_and(|learnings| learnings.contains_key(&number))
+    {
+        return breaks("holds no learning with that number", "number");
+    }
+    let Some(text) = text else {
+        return Some(Verdict::Holds(edit.clone()));
+    };
+    let text = match learning_text(text) {
+        Ok(text) => text,
+        Err(rule) => return breaks(rule, "text"),
+    };
+    let number = match number {
+        Some(number) => number,
+        None => next_learning(held, *project),
+    };
+    Some(Verdict::Holds(Edit::SetLearning {
+        project: *project,
+        number,
+        text: text.to_owned(),
+    }))
+}
+
+fn next_learning(held: &SharedSettings, project: ProjectId) -> u64 {
+    let stamped = held.stamps.keys().filter_map(|key| match key {
+        StampKey::Setting(SettingKey::Learning(of, n)) if *of == project => Some(*n),
+        _ => None,
+    });
+    let kept = held
+        .learnings
+        .get(&project)
+        .into_iter()
+        .flat_map(|learnings| learnings.keys().copied());
+    stamped
+        .chain(kept)
+        .max()
+        .map_or(1, |top| top.saturating_add(1))
 }
 
 fn host_refusal(

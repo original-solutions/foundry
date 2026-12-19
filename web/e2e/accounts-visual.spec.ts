@@ -206,9 +206,9 @@ async function settle(page: Page, guard: Guard) {
 
 function lines(locator: Locator): Promise<string[]> {
   return locator.evaluate((element) => {
-    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].map((area) => {
+    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("textarea, input, select")].map((area) => {
       const stand = document.createElement("div");
-      stand.textContent = area.value || area.placeholder;
+      stand.textContent = area instanceof HTMLSelectElement ? (area.selectedOptions[0]?.text ?? "") : area.value || area.placeholder;
       area.replaceWith(stand);
       return () => stand.replaceWith(area);
     });
@@ -288,7 +288,7 @@ async function openPicker(page: Page, guard: Guard, theme: Theme) {
   const dialog = await openDialog(page, theme);
   await dialog.getByRole("button", { name: "Claude · opus · high" }).click();
   await expect(page.getByTestId(PICKER.testId)).toBeVisible();
-  await expect(page.getByTestId(PICKER.testId).getByRole("radio", { name: "high", exact: true })).toBeChecked();
+  await expect(page.getByTestId(PICKER.testId).getByRole("combobox", { name: "Effort" })).toHaveValue("high");
   await settle(page, guard);
   return dialog;
 }

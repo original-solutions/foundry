@@ -658,8 +658,13 @@ pub(crate) struct Start {
 
 impl Start {
     fn choice(&self) -> Result<StartChoice, ApiError> {
-        if let Some(effort) = &self.effort {
-            super::factory::one_word("an effort", effort)?;
+        if let Some(effort) = &self.effort
+            && !foundry_proto::settings::is_effort(effort)
+        {
+            return Err(unprocessable_field(
+                super::factory::known_efforts(),
+                "effort",
+            ));
         }
         Ok(StartChoice {
             account: self.account.clone(),

@@ -14,7 +14,6 @@ use foundry_proto::settings::{
 use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
-use crate::coordinator::{Coordinator, CoordinatorError, LESSON_ROLLOUT};
 use crate::lock::lock;
 use crate::skills::deliver::{Prepare, plugin};
 
@@ -546,13 +545,17 @@ pub fn adds(
 }
 
 pub trait Edits: Send + Sync {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>>;
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>>;
 }
 
-impl Edits for Coordinator {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
-        Box::pin(Coordinator::edit(self, edit))
-    }
+#[derive(Debug, thiserror::Error)]
+pub enum NotAdded {
+    #[error("{0}")]
+    Again(String),
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    Failed(String),
 }
 
 struct Queued {
@@ -631,7 +634,7 @@ impl Queue {
             let id = queued.lesson.id;
             match sent {
                 Ok(_) => sender.settled(id),
-                Err(error) if again(&error) && queued.tries + 1 < TRIES => {
+                Err(error @ NotAdded::Again(_)) if queued.tries + 1 < TRIES => {
                     tracing::debug!(%skill, %error, "lessons: a lesson was not added; trying again");
                     let again = sender.clone();
                     tokio::spawn(async move {
@@ -645,28 +648,16 @@ impl Queue {
                         }
                     });
                 }
-                Err(
-                    error @ (CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. }),
-                ) if !again(&error) => {
+                Err(error @ NotAdded::Refused(_)) => {
                     sender.settled(id);
                     tracing::debug!(%skill, %error, "lessons: a lesson was refused");
                 }
-                Err(error) => {
+                Err(error @ (NotAdded::Again(_) | NotAdded::Failed(_))) => {
                     sender.settled(id);
                     tracing::warn!(%skill, %error, tries = queued.tries + 1, "lessons: a lesson was not added and is given up");
                 }
             }
         }
-    }
-}
-
-fn again(error: &CoordinatorError) -> bool {
-    match error {
-        CoordinatorError::NoAnswer { .. }
-        | CoordinatorError::NotLinked(_)
-        | CoordinatorError::Refused { .. } => true,
-        CoordinatorError::Conflict { reason, .. } => reason.contains(LESSON_ROLLOUT),
-        _ => false,
     }
 }
 
@@ -678,8 +669,7 @@ pub(crate) mod fixture {
     use foundry_proto::settings::{Edit, Lesson, Stamp};
     use futures::future::BoxFuture;
 
-    use super::{DELIVERED_BEGIN, DELIVERED_END, Edits, LESSONS_BEGIN, LESSONS_END};
-    use crate::coordinator::CoordinatorError;
+    use super::{DELIVERED_BEGIN, DELIVERED_END, Edits, LESSONS_BEGIN, LESSONS_END, NotAdded};
 
     pub(crate) fn harvest_output(lessons: &[(&str, &str)], delivered: &[(&str, &str)]) -> String {
         format!(
@@ -717,7 +707,7 @@ pub(crate) mod fixture {
     }
 
     impl Edits for Recorder {
-        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+        fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
             if let Edit::AddLesson { lesson } = edit {
                 self.0.lock().unwrap().push(lesson);
             }
@@ -744,7 +734,6 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::coordinator::CoordinatorError;
     use crate::test_log::Logged;
 
     const SESSION: SessionId = SessionId(uuid::Uuid::from_u128(7));
@@ -1559,7 +1548,9 @@ mod tests {
             let sender = queue.sender();
             sender.add(lesson("- one"));
             sender.add(lesson("- one"));
-            let edits = Recorded::new(vec![Err(CoordinatorError::NoAnswer { acting })]);
+            let edits = Recorded::new(vec![Err(NotAdded::Again(format!(
+                "no answer from {acting}"
+            )))]);
             tokio::spawn(queue.run(edits.clone()));
             settle().await;
             assert_eq!(edits.seen(), 1);
@@ -1580,15 +1571,10 @@ mod tests {
             let logged = Logged::default();
             let _capture = logged.capture();
             let acting = MachineId::random();
-            let mut answers: Vec<Result<Stamp, CoordinatorError>> = (0..TRIES)
-                .map(|_| Err(CoordinatorError::NotLinked(acting)))
+            let mut answers: Vec<Result<Stamp, NotAdded>> = (0..TRIES)
+                .map(|_| Err(NotAdded::Again(format!("no link to {acting}"))))
                 .collect();
-            answers.push(Err(CoordinatorError::Store(
-                crate::store::StoreError::TooLarge {
-                    what: "version",
-                    value: u64::MAX,
-                },
-            )));
+            answers.push(Err(NotAdded::Failed("the store could not be read".into())));
             let queue = Queue::new();
             let sender = queue.sender();
             let edits = Recorded::new(answers);
@@ -1618,11 +1604,11 @@ mod tests {
 
         struct Recorded {
             seen: Mutex<Vec<Edit>>,
-            answers: Mutex<Vec<Result<Stamp, CoordinatorError>>>,
+            answers: Mutex<Vec<Result<Stamp, NotAdded>>>,
         }
 
         impl Recorded {
-            fn new(answers: Vec<Result<Stamp, CoordinatorError>>) -> Arc<Self> {
+            fn new(answers: Vec<Result<Stamp, NotAdded>>) -> Arc<Self> {
                 Arc::new(Self {
                     seen: Mutex::default(),
                     answers: Mutex::new(answers),
@@ -1635,7 +1621,7 @@ mod tests {
         }
 
         impl Edits for Recorded {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, CoordinatorError>> {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
                 self.seen.lock().unwrap().push(edit);
                 let mut answers = self.answers.lock().unwrap();
                 let answer = if answers.is_empty() {
@@ -1687,28 +1673,27 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_final_conflict_or_too_old_an_acting_machine_drops_the_add_and_the_next_is_sent()
-        {
+        async fn a_final_refusal_drops_the_add_and_the_next_is_sent() {
             for reason in [
                 "holds a lesson with that id, or held one that was removed",
                 "holds no skill with that name to add a lesson to",
                 "the skill already holds 50 lessons",
             ] {
-                a_final_refusal_drops_the_add(CoordinatorError::Conflict {
-                    reason: format!("{} {reason}", MachineId::random()),
-                    field: Some("lesson".into()),
-                    runs: Vec::new(),
-                })
+                a_final_refusal_drops_the_add(NotAdded::Refused(format!(
+                    "{} {reason}",
+                    MachineId::random()
+                )))
                 .await;
             }
-            a_final_refusal_drops_the_add(CoordinatorError::Older {
-                acting: MachineId::random(),
-                speaks: 12,
-            })
+            a_final_refusal_drops_the_add(NotAdded::Refused(format!(
+                "{} speaks protocol {}",
+                MachineId::random(),
+                foundry_proto::messages::LESSONS_SINCE - 1
+            )))
             .await;
         }
 
-        async fn a_final_refusal_drops_the_add(refusal: CoordinatorError) {
+        async fn a_final_refusal_drops_the_add(refusal: NotAdded) {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
@@ -1736,11 +1721,11 @@ mod tests {
             let acting = MachineId::random();
             let failures = (0..20)
                 .map(|n| {
-                    Err(if n % 2 == 0 {
-                        CoordinatorError::NoAnswer { acting }
+                    Err(NotAdded::Again(if n % 2 == 0 {
+                        format!("no answer from {acting}")
                     } else {
-                        CoordinatorError::NotLinked(acting)
-                    })
+                        format!("no link to {acting}")
+                    }))
                 })
                 .collect();
             let queue = Queue::new();
@@ -1765,40 +1750,21 @@ mod tests {
             assert_eq!(edits.seen(), 10);
         }
 
-        fn refused() -> CoordinatorError {
-            CoordinatorError::Refused {
-                reason: "the store could not be written".into(),
-                field: None,
-            }
+        fn to_wait_out() -> NotAdded {
+            NotAdded::Again(format!(
+                "{} the edit waits for machine {} to speak the lessons protocol",
+                MachineId::random(),
+                MachineId::random()
+            ))
         }
-
-        fn behind() -> CoordinatorError {
-            CoordinatorError::Conflict {
-                reason: format!(
-                    "{} {LESSON_ROLLOUT} the protocol of machine {} is not known",
-                    MachineId::random(),
-                    MachineId::random()
-                ),
-                field: Some("lesson".into()),
-                runs: Vec::new(),
-            }
-        }
-
-        const REFUSALS: [fn() -> CoordinatorError; 2] = [refused, behind];
 
         #[tokio::test(start_paused = true)]
-        async fn a_refused_or_conflicting_add_is_sent_again_after_30_seconds_and_accepted() {
-            for refusal in REFUSALS {
-                a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal()).await;
-            }
-        }
-
-        async fn a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal: CoordinatorError) {
+        async fn an_add_to_wait_out_is_sent_again_after_30_seconds_and_accepted() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refusal)]);
+            let edits = Recorded::new(vec![Err(to_wait_out())]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
@@ -1818,20 +1784,12 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn an_add_refused_or_conflicting_10_times_is_given_up_and_warned_without_its_text() {
-            for refusal in REFUSALS {
-                an_add_refused_10_times_is_given_up_and_warned_without_its_text(refusal).await;
-            }
-        }
-
-        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text(
-            refusal: fn() -> CoordinatorError,
-        ) {
+        async fn an_add_waited_out_10_times_is_given_up_and_warned_without_its_text() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refusal())).collect());
+            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(to_wait_out())).collect());
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- secret-ish refused"));
@@ -1851,17 +1809,10 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_refused_or_conflicting_add_stays_pending_while_it_waits_so_it_is_not_queued_twice()
-         {
-            for refusal in REFUSALS {
-                a_refusal_stays_pending_while_it_waits(refusal()).await;
-            }
-        }
-
-        async fn a_refusal_stays_pending_while_it_waits(refusal: CoordinatorError) {
+        async fn an_add_to_wait_out_stays_pending_while_it_waits_so_it_is_not_queued_twice() {
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refusal)]);
+            let edits = Recorded::new(vec![Err(to_wait_out())]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
@@ -1883,7 +1834,7 @@ mod tests {
             let acting = MachineId::random();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(CoordinatorError::NotLinked(acting))]);
+            let edits = Recorded::new(vec![Err(NotAdded::Again(format!("no link to {acting}")))]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));

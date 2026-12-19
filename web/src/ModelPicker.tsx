@@ -1,0 +1,109 @@
+import { useState, type ReactElement, type ReactNode } from "react";
+import { Popover } from "radix-ui";
+import { CheckIcon, PencilIcon, SearchIcon } from "./accountIcons";
+import { KNOWN_MODELS, providerLabel } from "./accounts";
+import { outlined, shadow } from "./AddAccount";
+
+export const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
+
+function ModelRows({ model, onPick }: { model: string; onPick: (model: string) => void }) {
+  const known = KNOWN_MODELS.includes(model);
+  const [search, setSearch] = useState("");
+  const [custom, setCustom] = useState(!known);
+  const needle = search.trim().toLowerCase();
+  const shown = KNOWN_MODELS.filter((m) => m.toLowerCase().includes(needle));
+  return (
+    <div className="flex w-full shrink-0 flex-col items-start">
+      <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
+        <SearchIcon className="text-(--set-dim)" />
+        <input
+          aria-label="Search models"
+          placeholder="Search models"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
+        />
+      </div>
+      <div className="flex w-full shrink-0 flex-col items-start gap-px p-1.5">
+        <div role="group" aria-label="Models" className="contents">
+          {shown.map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={m === model}
+              onClick={() => onPick(m)}
+              className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] text-(--set-text) ${m === model ? "bg-(--set-raised) font-semibold" : ""}`}
+            >
+              <span className="flex-1">{m}</span>
+              {m === model && <CheckIcon className="text-(--set-accent-text)" />}
+            </button>
+          ))}
+        </div>
+        {custom ? (
+          <div className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[3px] ${known ? "" : "bg-(--set-raised)"}`}>
+            <PencilIcon className="text-(--set-dim)" />
+            <input
+              autoFocus={known}
+              aria-label="Custom model"
+              placeholder="Model name"
+              defaultValue={known ? "" : model}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                const typed = event.currentTarget.value.trim();
+                if (typed === "") return;
+                onPick(typed);
+              }}
+              className={`min-w-0 flex-1 bg-transparent py-1 text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim) ${known ? "" : "font-semibold"}`}
+            />
+          </div>
+        ) : (
+          <button type="button" onClick={() => setCustom(true)} className="flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] whitespace-nowrap text-(--set-muted)">
+            <PencilIcon />
+            Custom model…
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ModelPicker({
+  model,
+  onModel,
+  trigger,
+  children,
+  keepOpen = false,
+  disabled = false,
+}: {
+  model: string;
+  onModel: (model: string) => void;
+  trigger: (open: boolean) => ReactElement;
+  children?: ReactNode;
+  keepOpen?: boolean;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const pick = (next: string) => {
+    onModel(next);
+    if (!keepOpen) setOpen(false);
+  };
+  return (
+    <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !disabled)}>
+      <Popover.Trigger asChild>{trigger(open)}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)] max-md:flex-col`}>
+          <div className="mr-[-0.5px] box-content flex w-[119.5px] shrink-0 flex-col items-start gap-0.5 self-stretch border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
+            <div data-testid="provider" className="flex w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 py-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-text)">
+              {providerLabel("claude")}
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
+            <ModelRows model={model} onPick={pick} />
+            {children}
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

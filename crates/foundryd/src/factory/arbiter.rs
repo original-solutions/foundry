@@ -381,22 +381,27 @@ pub fn could_not_rule_text(failure: &Failure, posted: Option<&Posted>) -> String
         failure_words(failure)
     );
     if let Some(posted) = posted {
-        let from = if posted.logins.is_empty() {
-            "the arbiter".to_string()
-        } else {
-            posted
-                .logins
-                .iter()
-                .map(|login| format!("`{}`", for_github(login)))
-                .collect::<Vec<_>>()
-                .join(" or ")
-        };
-        text.push_str(&format!(
-            " The arbiter's comment may still have reached the pull request: check {} for a comment from {from} that settles a finding before you set the label back.",
-            for_github(&posted.pull_request),
-        ));
+        text.push(' ');
+        text.push_str(&posted_text(posted));
     }
     text
+}
+
+pub fn posted_text(posted: &Posted) -> String {
+    let from = if posted.logins.is_empty() {
+        "the arbiter".to_string()
+    } else {
+        posted
+            .logins
+            .iter()
+            .map(|login| format!("`{}`", for_github(login)))
+            .collect::<Vec<_>>()
+            .join(" or ")
+    };
+    format!(
+        "The arbiter's comment may still have reached the pull request: check {} for a comment from {from} that settles a finding before you set the label back.",
+        for_github(&posted.pull_request),
+    )
 }
 
 pub fn first_message(disputed: &[String]) -> String {

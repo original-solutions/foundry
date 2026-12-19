@@ -299,6 +299,25 @@ impl DirectorRecords {
     }
 }
 
+pub const DECIDED_SAMPLE: usize = 20;
+
+pub fn newest_decided(
+    store: &Store,
+    repo: &str,
+    of: impl Fn(&DirectorStop) -> bool,
+    sample: usize,
+) -> Result<Vec<DirectorDecision>, StoreError> {
+    Ok(store
+        .director_records(repo)?
+        .into_iter()
+        .rev()
+        .filter(|held| of(&held.record.stop))
+        .filter_map(|held| held.record.decision)
+        .filter(|decision| !matches!(decision, DirectorDecision::Director))
+        .take(sample)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -1077,6 +1096,202 @@ mod tests {
             assert!(!later.holds(&held, &DirectorState::Waiting, Some(&reason)));
             let other = DirectorRecords::new(store.clone(), MachineId::random(), 3, hiding(TOKEN));
             assert!(!other.holds(&held, &DirectorState::Waiting, Some(&reason)));
+        }
+    }
+
+    mod director_decided {
+        use foundry_proto::factory::{
+            DirectorDecision, DirectorState, DirectorStateName, DirectorStop,
+        };
+        use foundry_proto::ids::MachineId;
+        use foundry_proto::settings::{NeedsInfoMode, StuckRetryMode};
+
+        use super::super::{DECIDED_SAMPLE, newest_decided};
+        use super::{Move, New, answer, new, records, run, setup};
+
+        fn decided(
+            records: &super::DirectorRecords,
+            stopped: &foundry_proto::factory::RunId,
+            stop: DirectorStop,
+            decision: Option<DirectorDecision>,
+        ) {
+            records
+                .write(New {
+                    stop,
+                    ..new(stopped.clone())
+                })
+                .unwrap();
+            records
+                .move_to(
+                    stopped,
+                    DirectorStateName::Waiting,
+                    Move {
+                        draft: Some(answer("Use the run and the generation.")),
+                        ..Move::to(DirectorState::Drafted)
+                    },
+                )
+                .unwrap();
+            if let Some(decision) = decision {
+                let to = match decision {
+                    DirectorDecision::Left { .. } => DirectorState::Left,
+                    _ => DirectorState::Sending,
+                };
+                records
+                    .move_to(
+                        stopped,
+                        DirectorStateName::Drafted,
+                        Move {
+                            decision: Some(decision),
+                            ..Move::to(to)
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        const NEEDS_INFO: DirectorStop = DirectorStop::NeedsInfo {
+            mode: NeedsInfoMode::Draft,
+        };
+        const STUCK_RETRY: DirectorStop = DirectorStop::StuckRetry {
+            mode: StuckRetryMode::Draft,
+        };
+
+        fn needs_info(stop: &DirectorStop) -> bool {
+            matches!(stop, DirectorStop::NeedsInfo { .. })
+        }
+
+        #[test]
+        fn the_sample_is_twenty() {
+            assert_eq!(DECIDED_SAMPLE, 20);
+        }
+
+        #[test]
+        fn the_newest_decided_come_first_and_only_a_persons_decisions_count() {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            decided(
+                &records,
+                &run(1, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Left { machine }),
+            );
+            decided(
+                &records,
+                &run(2, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Director),
+            );
+            decided(&records, &run(3, 1), NEEDS_INFO, None);
+            decided(
+                &records,
+                &run(4, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::SentEdited {
+                    machine,
+                    text: "Use the generation.".into(),
+                }),
+            );
+            decided(
+                &records,
+                &run(5, 1),
+                STUCK_RETRY,
+                Some(DirectorDecision::Sent { machine }),
+            );
+            decided(
+                &records,
+                &run(6, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Sent { machine }),
+            );
+
+            let held = newest_decided(&store.lock().unwrap(), "acme/app", needs_info, 20).unwrap();
+
+            let names: Vec<_> = held.iter().map(DirectorDecision::name).collect();
+            assert_eq!(names, vec!["sent", "sent_edited", "left"]);
+        }
+
+        #[test]
+        fn only_the_newest_of_the_sample_are_read() {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            for issue in 1..=3 {
+                decided(
+                    &records,
+                    &run(issue, 1),
+                    NEEDS_INFO,
+                    Some(DirectorDecision::Sent { machine }),
+                );
+            }
+            for issue in 4..=5 {
+                decided(
+                    &records,
+                    &run(issue, 1),
+                    NEEDS_INFO,
+                    Some(DirectorDecision::Left { machine }),
+                );
+            }
+
+            let held = newest_decided(&store.lock().unwrap(), "acme/app", needs_info, 2).unwrap();
+
+            let names: Vec<_> = held.iter().map(DirectorDecision::name).collect();
+            assert_eq!(names, vec!["left", "left"]);
+        }
+
+        #[test]
+        fn a_directors_decision_or_none_among_the_newest_still_leaves_a_full_sample_of_a_persons() {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            for issue in 1..=24 {
+                decided(
+                    &records,
+                    &run(issue, 1),
+                    NEEDS_INFO,
+                    Some(DirectorDecision::Left { machine }),
+                );
+            }
+            decided(
+                &records,
+                &run(25, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Director),
+            );
+            decided(&records, &run(26, 1), NEEDS_INFO, None);
+
+            let held = newest_decided(
+                &store.lock().unwrap(),
+                "acme/app",
+                needs_info,
+                DECIDED_SAMPLE,
+            )
+            .unwrap();
+
+            assert_eq!(held.len(), DECIDED_SAMPLE);
+        }
+
+        #[test]
+        fn a_record_of_a_later_generation_is_newer_than_a_later_version_of_an_earlier_one() {
+            let (_dir, store, me, _) = setup();
+            let machine = MachineId::random();
+            decided(
+                &records(&store, me, 2),
+                &run(1, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Left { machine }),
+            );
+            decided(
+                &records(&store, me, 1),
+                &run(2, 1),
+                NEEDS_INFO,
+                Some(DirectorDecision::Sent { machine }),
+            );
+
+            let held = newest_decided(&store.lock().unwrap(), "acme/app", needs_info, 1).unwrap();
+
+            let names: Vec<_> = held.iter().map(DirectorDecision::name).collect();
+            assert_eq!(names, vec!["left"]);
         }
     }
 }

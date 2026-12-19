@@ -286,7 +286,7 @@ struct Rig {
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
-    watched_arbiter: Option<String>,
+    watched_director: Option<String>,
     sending: Sending,
 }
 
@@ -451,7 +451,7 @@ impl Rig {
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
-            watched_arbiter: None,
+            watched_director: None,
             sending: Sending::default(),
         }
     }
@@ -482,16 +482,15 @@ impl Rig {
             Some(_) => &hosted,
             None => &self.view,
         };
-        let arbiter = self.watched_arbiter.clone().unwrap_or_else(|| {
+        let director = self.watched_director.clone().unwrap_or_else(|| {
             self.shared
                 .project_factory
                 .get(&self.project.id)
-                .map(|factory| factory.arbiter.clone())
+                .map(|factory| factory.director.clone())
                 .unwrap_or_default()
         });
         let world = World {
-            arbiter: &arbiter,
-            director: "",
+            director: &director,
             credential: self.credential.clone(),
             project: &self.project,
             lease: &self.lease,
@@ -1089,27 +1088,7 @@ mod the_arbiter {
         rig.project_settings(|p| p.arbiter = login.into());
     }
 
-    fn idle(rig: &Rig) -> String {
-        let status = rig.status();
-        assert!(status.holds, "{status:?}");
-        status.idle.unwrap_or_default()
-    }
-
-    fn refused(rig: &Rig) {
-        assert!(rig.claimed_issues().is_empty());
-        let idle = idle(rig);
-        assert!(
-            idle.starts_with("the .dw/config.yml on main does not load: "),
-            "{idle}"
-        );
-        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
-        assert!(idle.contains("Settings → Projects"), "{idle}");
-    }
-
-    #[test]
-    fn the_arbiter_on_with_a_settings_login_that_is_no_project_login_loads_and_claims() {
-        let mut rig = Rig::new();
-        turned_on(&mut rig, "foundry-arbiter");
+    fn claims(rig: &mut Rig) {
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
@@ -1118,49 +1097,47 @@ mod the_arbiter {
     }
 
     #[test]
-    fn the_arbiter_on_with_no_login_in_settings_leaves_the_project_idle() {
+    fn the_arbiter_on_with_a_settings_login_that_is_no_project_login_loads_and_claims() {
+        let mut rig = Rig::new();
+        turned_on(&mut rig, "foundry-arbiter");
+        claims(&mut rig);
+    }
+
+    #[test]
+    fn the_key_true_with_no_login_in_settings_claims() {
         let mut rig = Rig::new();
         turned_on(&mut rig, "");
-        rig.hub.ready(5);
-        let report = rig.pass();
-        assert_eq!(report.failed, None);
-        refused(&rig);
+        claims(&mut rig);
     }
 
     #[test]
-    fn a_settings_login_equal_to_the_factory_login_in_any_case_leaves_the_project_idle() {
+    fn the_key_true_with_a_settings_login_equal_to_the_factory_login_in_any_case_claims() {
         let mut rig = Rig::new();
         turned_on(&mut rig, &LOGIN.to_uppercase());
-        rig.hub.ready(5);
-        let report = rig.pass();
-        assert_eq!(report.failed, None);
-        refused(&rig);
+        claims(&mut rig);
     }
 
     #[test]
-    fn a_settings_login_equal_to_another_of_the_project_logins_leaves_the_project_idle() {
+    fn the_key_true_with_a_settings_login_equal_to_another_of_the_project_logins_claims() {
         let mut rig = Rig::new();
         rig.project.logins = vec![LOGIN.into(), "Second-Login".into()];
         turned_on(&mut rig, "second-login");
-        rig.hub.ready(5);
-        rig.pass();
-        refused(&rig);
+        claims(&mut rig);
     }
 
     #[test]
-    fn a_login_the_project_takes_on_later_is_refused_though_the_head_has_not_moved() {
+    fn a_login_the_project_takes_on_later_leaves_the_key_true_project_not_idle() {
         let mut rig = Rig::new();
         turned_on(&mut rig, "second-login");
-        rig.pass();
-        assert_eq!(rig.status().idle, None);
+        claims(&mut rig);
         rig.project.logins = vec![LOGIN.into(), "second-login".into()];
-        rig.hub.ready(5);
-        rig.pass();
-        refused(&rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        assert_eq!(rig.status().idle, None);
     }
 
     #[test]
-    fn a_login_in_the_config_leaves_the_project_idle_and_asks_for_no_arbiter_token() {
+    fn a_login_in_the_config_claims_and_asks_for_no_arbiter_token() {
         let mut rig = Rig::new();
         let asked = Arc::new(AtomicUsize::new(0));
         let counted = asked.clone();
@@ -1171,10 +1148,7 @@ mod the_arbiter {
             }));
         rig.hub.lock().config = format!("{CONFIG}  arbiter: other-bot\n");
         rig.project_settings(|p| p.arbiter = "foundry-arbiter".into());
-        rig.hub.ready(5);
-        rig.pass();
-        refused(&rig);
-        assert!(!idle(&rig).contains("other-bot"), "{}", idle(&rig));
+        claims(&mut rig);
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
@@ -1182,29 +1156,28 @@ mod the_arbiter {
     fn a_clashing_settings_login_with_the_arbiter_off_is_never_read_and_the_project_claims() {
         let mut rig = Rig::new();
         rig.project_settings(|p| p.arbiter = LOGIN.into());
-        rig.hub.ready(5);
-        let report = rig.pass();
-        assert_eq!(report.failed, None);
-        assert_eq!(rig.status().idle, None);
-        assert_eq!(rig.claimed_issues(), vec![5]);
+        claims(&mut rig);
     }
 }
 
-mod the_watched_arbiter_login {
+mod the_watched_director_login {
     use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
     use super::*;
     use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
 
     fn turned_on(rig: &mut Rig, shared: &str, watched: &str) {
         rig.hub.lock().config = format!("{CONFIG}  arbiter: true\n");
-        rig.project_settings(|p| p.arbiter = shared.into());
-        rig.watched_arbiter = Some(watched.into());
+        rig.project_settings(|p| {
+            p.director = shared.into();
+            p.arbiter = "old-arbiter".into();
+        });
+        rig.watched_director = Some(watched.into());
     }
 
     #[test]
     fn a_watched_login_the_shared_copy_lacks_loads_the_config_and_claims() {
         let mut rig = Rig::new();
-        turned_on(&mut rig, "", "foundry-arbiter");
+        turned_on(&mut rig, "", "foundry-director");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
@@ -1213,22 +1186,11 @@ mod the_watched_arbiter_login {
     }
 
     #[test]
-    fn a_watched_login_that_clashes_is_refused_though_the_shared_copy_names_another() {
-        let mut rig = Rig::new();
-        turned_on(&mut rig, "foundry-arbiter", LOGIN);
-        rig.hub.ready(5);
-        rig.pass();
-        assert!(rig.claimed_issues().is_empty());
-        let idle = rig.status().idle.unwrap_or_default();
-        assert!(idle.contains(".dw/config.yml: factory.arbiter: "), "{idle}");
-    }
-
-    #[test]
     fn a_fleet_projects_run_settings_name_the_watched_login() {
         let mut rig = Rig::new();
-        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        turned_on(&mut rig, "old-director", "foundry-director");
         let settings = rig.with_world(|world, _| run_settings(world));
-        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert_eq!(settings.project.director, "foundry-director");
         assert!(settings.project.on);
         assert_eq!(settings.project.logins, vec![LOGIN.to_owned()]);
     }
@@ -1246,9 +1208,9 @@ mod the_watched_arbiter_login {
                 options: HostOptions::Vims(VimsOptions::default()),
             },
         );
-        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        turned_on(&mut rig, "old-director", "foundry-director");
         let settings = rig.with_world(|world, _| run_settings(world));
-        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert_eq!(settings.project.director, "foundry-director");
         assert!(settings.project.paused);
     }
 
@@ -1256,8 +1218,86 @@ mod the_watched_arbiter_login {
     fn a_dispute_starts_the_arbiter_for_the_watched_login_after_the_shared_copy_cleared() {
         let mut rig = Rig::new();
         disputing(&mut rig);
-        rig.project_settings(|p| p.arbiter = String::new());
-        rig.watched_arbiter = Some(ARB.into());
+        rig.project_settings(|p| p.director = String::new());
+        rig.watched_director = Some(ARB.into());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_dispute_with_no_watched_director_starts_no_arbiter_though_an_arbiter_is_stored() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.project_settings(|p| {
+            p.director = String::new();
+            p.arbiter = ARB.into();
+        });
+        rig.watched_director = Some(String::new());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
+    }
+}
+
+mod disputed_finding {
+    use super::a_dispute_the_arbiter_rules_on::{arbiter_starts, disputing};
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
+    use foundry_proto::settings::{
+        AnswersPerIssue, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode,
+    };
+
+    fn ruling() -> DirectorSettings {
+        DirectorSettings::new(
+            NeedsInfoMode::Draft,
+            StuckRetryMode::Off,
+            AnswersPerIssue::new(2).unwrap(),
+            false,
+            DisputedFindingMode::Rule,
+        )
+    }
+
+    #[test]
+    fn a_fleet_projects_run_settings_carry_the_shared_director() {
+        let mut rig = Rig::new();
+        rig.shared.director = ruling();
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.director, ruling());
+    }
+
+    #[test]
+    fn a_host_projects_run_settings_carry_the_shared_director() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.shared.project_host.insert(
+            project_id(),
+            ProjectHost {
+                on: true,
+                paused: false,
+                login: LOGIN.into(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            },
+        );
+        rig.shared.director = ruling();
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.director, ruling());
+    }
+
+    #[test]
+    fn a_dispute_with_the_mode_off_starts_no_arbiter_though_the_config_key_is_on() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.shared.director.disputed_finding = DisputedFindingMode::Off;
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_dispute_with_the_mode_rule_starts_the_arbiter() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
@@ -1288,16 +1328,15 @@ mod each_run_as_its_own_hosts_login {
     }
 
     #[test]
-    fn an_arbiter_equal_to_the_hosts_login_leaves_the_project_idle() {
+    fn an_arbiter_equal_to_the_hosts_login_with_the_key_true_claims() {
         let rig = arbiter_is_the_hosts_login(true);
-        assert!(rig.claimed_issues().is_empty());
         assert!(
-            idle_reason(&rig).contains(
-                "is true, but the arbiter login in Settings → Projects, Vims-Login, is one of the project's factory logins, and review-gate ignores a settle by the factory's own logins"
-            ),
+            !idle_reason(&rig).contains("factory.arbiter"),
             "{:?}",
             rig.status()
         );
+        assert_eq!(rig.status().idle, None);
+        assert_eq!(rig.claimed_issues(), vec![5]);
     }
 
     #[test]
@@ -3929,7 +3968,6 @@ mod a_comment_made_while_the_gate_waits {
 
     fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -6697,7 +6735,6 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
         let tracker = Reviewed(rig.hub.clone());
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -7291,7 +7328,6 @@ mod the_book_and_the_lease {
             forgot: AtomicBool::new(false),
         };
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -9663,9 +9699,7 @@ mod director {
     }
 
     fn directed(rig: &mut Rig, director: &str) -> PassReport {
-        let arbiter = rig.watched_arbiter.clone().unwrap_or_default();
         let world = World {
-            arbiter: &arbiter,
             director,
             credential: rig.credential.clone(),
             project: &rig.project,
@@ -10063,6 +10097,7 @@ mod director {
             DirectorResult::Answer {
                 text: "Use the shared login.".into(),
                 citations: vec![Cited::Issue, Cited::Read("src/lib.rs".into())],
+                learnings: Vec::new(),
             }
         }
 
@@ -11257,6 +11292,7 @@ mod director {
                 done(DirectorResult::Answer {
                     text: "Use the shared login.".into(),
                     citations: vec![Cited::Read(format!("docs/{SECRET}.md"))],
+                    learnings: Vec::new(),
                 }),
             );
             directed(&mut rig, DIRECTOR);
@@ -11270,6 +11306,125 @@ mod director {
             };
             assert!(!path.contains(SECRET), "{path}");
             assert!(path.starts_with("docs/"), "{path}");
+        }
+
+        mod director_learnings {
+            use super::*;
+            use foundry_proto::settings::Learning;
+
+            fn hold(rig: &mut Rig, number: u64, text: &str) {
+                rig.shared
+                    .learnings
+                    .entry(project_id())
+                    .or_default()
+                    .insert(number, Learning { text: text.into() });
+            }
+
+            #[test]
+            fn a_start_carries_the_projects_learnings_as_the_shared_settings_hold_them() {
+                let mut rig = Rig::new();
+                hold(&mut rig, 7, "Ask before turning.");
+                hold(&mut rig, 3, "Widgets turn left.");
+                rig.shared
+                    .learnings
+                    .entry(ProjectId(uuid::Uuid::from_u128(99)))
+                    .or_default()
+                    .insert(
+                        1,
+                        Learning {
+                            text: "Elsewhere.".into(),
+                        },
+                    );
+                started(&mut rig);
+                assert_eq!(
+                    sends(&rig)[0].request.learnings,
+                    vec![
+                        DirectorLearning {
+                            number: 3,
+                            text: "Widgets turn left.".into(),
+                        },
+                        DirectorLearning {
+                            number: 7,
+                            text: "Ask before turning.".into(),
+                        },
+                    ]
+                );
+            }
+
+            #[test]
+            fn a_draft_keeps_the_text_its_start_gave_after_the_learning_is_changed() {
+                let mut rig = Rig::new();
+                hold(&mut rig, 3, "Widgets turn left.");
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                hold(&mut rig, 3, "Widgets turn right.");
+                script(
+                    &rig,
+                    done(DirectorResult::Answer {
+                        text: "Turn it left.".into(),
+                        citations: vec![Cited::Learning(3)],
+                        learnings: vec![foundry_proto::factory::DirectorLearning {
+                            number: 3,
+                            text: "Widgets turn left.".into(),
+                        }],
+                    }),
+                );
+                directed(&mut rig, DIRECTOR);
+                let Some(DirectorDraft::Answer { learnings, .. }) =
+                    record(&rig, &run).unwrap().draft
+                else {
+                    panic!("no answer");
+                };
+                assert_eq!(
+                    learnings,
+                    vec![foundry_proto::factory::DirectorLearning {
+                        number: 3,
+                        text: "Widgets turn left.".into(),
+                    }]
+                );
+            }
+
+            #[test]
+            fn a_drafted_records_cited_learning_text_goes_through_the_ledgers_hide() {
+                const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+                let mut rig = Rig::new();
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                rig.ledger = Ledger::new(
+                    rig.store.clone(),
+                    me(),
+                    1,
+                    crate::factory::ledger::testing::hiding(SECRET),
+                );
+                script(
+                    &rig,
+                    done(DirectorResult::Answer {
+                        text: "Use the shared login.".into(),
+                        citations: vec![Cited::Learning(3)],
+                        learnings: vec![foundry_proto::factory::DirectorLearning {
+                            number: 3,
+                            text: format!("Log in with {SECRET} first."),
+                        }],
+                    }),
+                );
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafted"));
+                let Some(DirectorDraft::Answer { learnings, .. }) =
+                    record(&rig, &run).unwrap().draft
+                else {
+                    panic!("no answer");
+                };
+                let [learning] = learnings.as_slice() else {
+                    panic!("{learnings:?}");
+                };
+                assert_eq!(learning.number, 3);
+                assert!(!learning.text.contains(SECRET), "{}", learning.text);
+                assert!(
+                    learning.text.starts_with("Log in with "),
+                    "{}",
+                    learning.text
+                );
+            }
         }
     }
 
@@ -11323,28 +11478,6 @@ mod director {
     fn a_stop_after_a_review_send_back_is_left_for_a_person_with_the_arbiter_off() {
         let mut rig = Rig::new();
         drafting(&mut rig);
-        rig.hub.issue(5, &["factory:needs-info"]);
-        let run = stopped(
-            &rig,
-            5,
-            1,
-            Stop {
-                sent_back: Some("review"),
-                ..Stop::default()
-            },
-        );
-        directed(&mut rig, DIRECTOR);
-        assert_eq!(
-            state_of(&rig, &run),
-            Some(("left_for_person", Some(REVIEWED.into())))
-        );
-    }
-
-    #[test]
-    fn a_stop_after_an_arbiter_send_back_is_left_for_a_person_with_the_arbiter_on() {
-        let mut rig = Rig::new();
-        drafting(&mut rig);
-        rig.watched_arbiter = Some("judge".into());
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(
             &rig,
@@ -15226,7 +15359,6 @@ mod feedback_and_the_fleets_slots {
             found: Vec::new(),
         });
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -15280,7 +15412,6 @@ mod feedback_and_the_fleets_slots {
             found,
         });
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -15657,7 +15788,6 @@ mod the_book_follows_the_ledger {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -16311,7 +16441,6 @@ mod one_machine_s_session_limit_across_projects {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             project: &rig.project,
             lease: &rig.lease,
@@ -21122,7 +21251,8 @@ mod a_dispute_the_arbiter_rules_on {
 
     pub(super) fn disputing(rig: &mut Rig) -> RunId {
         rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
-        rig.project_settings(|p| p.arbiter = ARB.into());
+        rig.project_settings(|p| p.director = ARB.into());
+        rig.shared.director.disputed_finding = foundry_proto::settings::DisputedFindingMode::Rule;
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_arbiter_poster(Arc::new(|| {
                 Ok(Poster {

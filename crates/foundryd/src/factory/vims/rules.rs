@@ -31,7 +31,6 @@ pub mod field {
     pub const ON: &str = "on";
     /// The logins of a project's factory setting, which a factory edit's refusal names.
     pub const LOGINS: &str = "logins";
-    pub const ARBITER: &str = "arbiter";
     pub const DIRECTOR: &str = "director";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";

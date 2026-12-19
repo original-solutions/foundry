@@ -1,0 +1,55 @@
+import type { KeyboardEventHandler, MouseEventHandler } from "react";
+import { ChevronIcon } from "./accountIcons";
+import { EFFORTS } from "./accounts";
+
+export function EffortPicker({
+  value,
+  onChange,
+  onKeyDown,
+  onMouseDown,
+  id,
+  className,
+  disabled,
+  "aria-label": label,
+  "aria-labelledby": labelledBy,
+  "aria-disabled": ariaDisabled,
+}: {
+  value?: string;
+  onChange: (effort: string) => void;
+  onKeyDown?: KeyboardEventHandler<HTMLSelectElement>;
+  onMouseDown?: MouseEventHandler<HTMLSelectElement>;
+  id?: string;
+  className?: string;
+  disabled?: boolean;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-disabled"?: boolean;
+}) {
+  const unknown = value !== undefined && value !== "" && !EFFORTS.includes(value);
+  const dim = disabled || ariaDisabled ? "opacity-50" : "";
+  return (
+    <div className={`flex items-center ${dim} ${className ?? ""}`}>
+      <select
+        id={id}
+        aria-label={label}
+        aria-labelledby={labelledBy}
+        aria-disabled={ariaDisabled || undefined}
+        disabled={disabled}
+        value={value ?? ""}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        onMouseDown={onMouseDown}
+        className="h-full w-full min-w-0 appearance-none bg-transparent pr-8 pl-2.5 disabled:cursor-not-allowed"
+      >
+        {value === undefined && <option value="">auto</option>}
+        {EFFORTS.map((effort) => (
+          <option key={effort} value={effort}>
+            {effort}
+          </option>
+        ))}
+        {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
+      </select>
+      <ChevronIcon className="pointer-events-none mr-2.5 -ml-6 text-(--set-muted)" />
+    </div>
+  );
+}

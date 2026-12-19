@@ -246,7 +246,11 @@ pub fn settings_around(command: &str) -> Value {
             (event_name(*event).to_owned(), json!([entry]))
         })
         .collect();
-    json!({ "hooks": hooks, "enableAllProjectMcpServers": true })
+    json!({
+        "hooks": hooks,
+        "enableAllProjectMcpServers": true,
+        "attribution": {"commit": "", "pr": "", "sessionUrl": false},
+    })
 }
 
 /// The command that posts a hook's event to the daemon: see [`settings_json`].
@@ -294,7 +298,6 @@ pub fn factory_settings_around(command: &str) -> Value {
     let mut settings = settings_around(command);
     settings["enableAllProjectMcpServers"] = json!(false);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
-    settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
     let refusal = json!({"hookSpecificOutput": {
         "hookEventName": event_name(Hook::PermissionRequest),
         "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
@@ -1809,7 +1812,11 @@ mod tests {
     fn a_plain_session_approves_project_mcp_servers_and_a_factory_session_disables_them() {
         let plain = settings_json(Path::new(CURL));
         assert_eq!(plain["enableAllProjectMcpServers"], true, "{plain}");
-        assert!(plain.get("attribution").is_none(), "{plain}");
+        assert_eq!(
+            plain["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{plain}"
+        );
 
         let factory = factory_settings_json(Path::new(CURL));
         assert_eq!(factory["enableAllProjectMcpServers"], false, "{factory}");

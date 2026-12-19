@@ -23,6 +23,7 @@ fn settings(fleet_paused: bool, project_paused: bool) -> super::super::RunSettin
         },
         machines: Vec::new(),
         claim_mode: foundry_proto::factory::TurnMode::Headless,
+        director: foundry_proto::settings::DirectorSettings::default(),
     }
 }
 
@@ -4894,6 +4895,51 @@ mod the_launch {
             assert!(matches!(error, RunError::Store(_)), "{error:?}");
             let error = director_error(DirectorRecordError::Missing { run: stopped() });
             assert!(matches!(error, RunError::Invalid(_)), "{error:?}");
+        }
+
+        mod a_host_projects_director_label {
+            use super::*;
+            use foundry_proto::factory::HostKind;
+
+            fn at_vims(rig: &mut Rig) -> Target {
+                rig.project.host = Some(HostKind::Vims);
+                rig.worker.takes_hosts();
+                Target::Host(HostKind::Vims)
+            }
+
+            #[test]
+            fn a_host_projects_director_label_with_a_sent_answer_is_accepted() {
+                let mut rig = needs_info_rig();
+                let host = at_vims(&mut rig);
+                answered(&rig, 2, sent(&rig));
+                match claim(&rig.ctx(), ISSUE, host).unwrap() {
+                    ClaimOutcome::Claimed { run } => assert_eq!(run, run_id(2)),
+                    other => panic!("{other:?}"),
+                }
+                assert!(
+                    rig.steps(&run_id(2))
+                        .contains(&format!("director-accepted {}", stopped())),
+                    "{:?}",
+                    rig.steps(&run_id(2))
+                );
+            }
+
+            #[test]
+            fn a_host_project_naming_no_director_refuses_the_same_label_as_a_non_instructor_s() {
+                let mut rig = needs_info_rig();
+                let host = at_vims(&mut rig);
+                answered(&rig, 2, sent(&rig));
+                rig.settings.project.director.clear();
+                assert_eq!(
+                    claim(&rig.ctx(), ISSUE, host).unwrap(),
+                    ClaimOutcome::Refused {
+                        reason:
+                            "issue #8 was not approved: factory:ready was not applied by an instructor"
+                                .into()
+                    }
+                );
+                no_second_run(&rig);
+            }
         }
     }
 

@@ -318,7 +318,6 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
     pub pool: &'a dyn PoolView,
     pub zone: &'a jiff::tz::TimeZone,
-    pub arbiter: &'a str,
     pub director: &'a str,
 }
 
@@ -981,11 +980,11 @@ fn run_settings(world: &World<'_>) -> RunSettings {
                     .project_host
                     .get(&project)
                     .is_some_and(|host| host.paused),
-                arbiter: world.arbiter.to_owned(),
+                director: world.director.to_owned(),
                 ..Default::default()
             },
             None => foundry_proto::factory::ProjectFactory {
-                arbiter: world.arbiter.to_owned(),
+                director: world.director.to_owned(),
                 ..world
                     .shared
                     .project_factory
@@ -996,6 +995,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
         },
         machines: world.shared.machines.clone(),
         claim_mode: claim_mode(world.shared, world.project.claims_on()),
+        director: world.shared.director.clone(),
     }
 }
 
@@ -1018,16 +1018,7 @@ fn read_config(
             config
         }
     };
-    let logins = world.project.identity().logins;
-    Ok(config.and_then(
-        |config| match config::arbiter_refusal(&config, world.arbiter, &logins) {
-            Some(error) => Err(format!(
-                "the {} on {branch} does not load: {error}",
-                config::PATH
-            )),
-            None => Ok(config),
-        },
-    ))
+    Ok(config)
 }
 
 /// One pass that holds the lease.
@@ -2676,7 +2667,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         let refusal = directing::refusal(
             world.director,
             &world.project.identity().logins,
-            world.arbiter,
             &self.config.instructors,
         );
         let asking = world.shared.director.needs_info != NeedsInfoMode::Off;

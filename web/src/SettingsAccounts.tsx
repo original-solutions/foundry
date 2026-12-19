@@ -4,18 +4,18 @@ import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddClaudeAccount, outlined, type AddAccountOpen } from "./AddAccount";
+import { EffortPicker } from "./EffortPicker";
 import {
   dots,
-  EFFORTS,
   fullOrder,
   groupAccounts,
-  MODELS,
   moved,
   providerLabel,
   saveDefaults,
   saveOrder,
   sendAction,
   sessionDefaults,
+  startEffort,
   tones,
   withAction,
   withDefaults,
@@ -28,7 +28,10 @@ import {
 import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { lostFocus } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
+import { LockedReason } from "./SettingsFactory";
 import { pageAction, type PageProps } from "./SettingsRow";
+import { actingCoordinator, settingAccess } from "./settingAccess";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
 
@@ -65,10 +68,11 @@ interface Option {
 const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
 const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
 
-function DefaultRow({ label, sub, value, current, options, onChoose, pending }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; pending: boolean }) {
-  const id = useId();
+const defaultControl = `flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`;
+
+function DefaultShell({ id, label, sub, reason, children }: { id: string; label: string; sub: string; reason?: string; children: ReactNode }) {
   return (
-    <div className="mb-[-0.5px] box-content flex h-[59.5px] w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3">
+    <div className={`mb-[-0.5px] box-content flex ${reason ? "min-h-[59.5px]" : "h-[59.5px]"} w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3`}>
       <div className="flex flex-1 flex-col items-start gap-[3px]">
         <p id={`${id}-label`} className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">
           {label}
@@ -76,32 +80,80 @@ function DefaultRow({ label, sub, value, current, options, onChoose, pending }: 
         <p className="w-full text-[12px] leading-[17px] text-(--set-dim)">{sub}</p>
       </div>
       <div className="flex w-[340px] flex-col items-end max-md:w-auto">
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(pending)} onKeyDown={ignoreWhile(pending, menuKeys)}>
-            <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`}>
-              <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
-                {value}
-              </span>
-              <ChevronIcon className="text-(--set-muted)" />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} aria-label={label} className={menu} style={{ minWidth: "var(--radix-dropdown-menu-trigger-width)" }}>
-              <DropdownMenu.RadioGroup value={current} onValueChange={onChoose}>
-                {options.map((option) => (
-                  <DropdownMenu.RadioItem key={option.value} value={option.value} className={menuItem}>
-                    <span className="flex-1">{option.label}</span>
-                    <DropdownMenu.ItemIndicator className="flex">
-                      <CheckIcon className="text-(--set-accent-text)" />
-                    </DropdownMenu.ItemIndicator>
-                  </DropdownMenu.RadioItem>
-                ))}
-              </DropdownMenu.RadioGroup>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+        {children}
+        <LockedReason reason={reason} className="pt-1 text-right max-md:text-left" />
       </div>
     </div>
+  );
+}
+
+function DefaultModel({ sub, model, onChoose, pending, reason }: { sub: string; model: string; onChoose: (model: string) => void; pending: boolean; reason?: string }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label="Model" sub={sub} reason={reason}>
+      <ModelPicker
+        model={model}
+        onModel={onChoose}
+        disabled={pending}
+        trigger={() => (
+          <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={defaultControl}>
+            <span id={`${id}-value`} className="flex-1 truncate text-[12px] text-(--set-text)">
+              {model}
+            </span>
+            <ChevronIcon className="text-(--set-muted)" />
+          </button>
+        )}
+      />
+    </DefaultShell>
+  );
+}
+
+function DefaultEffort({ sub, effort, onChoose, pending, reason }: { sub: string; effort: string; onChoose: (effort: string) => void; pending: boolean; reason?: string }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label="Effort" sub={sub} reason={reason}>
+      <EffortPicker
+        aria-labelledby={`${id}-label`}
+        aria-disabled={pending}
+        value={effort}
+        onChange={(next) => !pending && onChoose(next)}
+        onKeyDown={ignoreWhile(pending, menuKeys)}
+        onMouseDown={ignoreWhile(pending)}
+        className={`h-8 w-40 rounded-md bg-(--set-card) text-[12px] text-(--set-text) ${outlined}`}
+      />
+    </DefaultShell>
+  );
+}
+
+function DefaultRow({ label, sub, value, current, options, onChoose, pending, reason }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; pending: boolean; reason?: string }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label={label} sub={sub} reason={reason}>
+      <DropdownMenu.Root modal={false}>
+        <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(pending)} onKeyDown={ignoreWhile(pending, menuKeys)}>
+          <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={defaultControl}>
+            <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
+              {value}
+            </span>
+            <ChevronIcon className="text-(--set-muted)" />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} aria-label={label} className={menu} style={{ minWidth: "var(--radix-dropdown-menu-trigger-width)" }}>
+            <DropdownMenu.RadioGroup value={current} onValueChange={onChoose}>
+              {options.map((option) => (
+                <DropdownMenu.RadioItem key={option.value} value={option.value} className={menuItem}>
+                  <span className="flex-1">{option.label}</span>
+                  <DropdownMenu.ItemIndicator className="flex">
+                    <CheckIcon className="text-(--set-accent-text)" />
+                  </DropdownMenu.ItemIndicator>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+    </DefaultShell>
   );
 }
 
@@ -221,7 +273,7 @@ interface Reorder {
   step: (identity: IdentityKey, by: -1 | 1) => void;
 }
 
-function AccountRow({ identity, position, machines, records, reorder, act, pending, onAdd }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean; onAdd: (open: AddAccountOpen) => void }) {
+function AccountRow({ identity, position, machines, records, reorder, act, pending, reason, onAdd }: { identity: Identity; position: number; machines: string[]; records: AnyRecord[]; reorder: Reorder; act: (action: AccountAction) => void; pending: boolean; reason?: string; onAdd: (open: AddAccountOpen) => void }) {
   const line = hasLine(identity);
   const signedIn = new Set(identity.signins.map((s) => s.machine));
   const another = identity.signins.every((s) => s.record.status === "ready") && machines.some((m) => !signedIn.has(m));
@@ -281,6 +333,7 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
           )}
         </div>
         <StatusLine identity={identity} records={records} onSignIn={(machine) => onAdd({ selected: machine, email: identity.email })} />
+        <LockedReason reason={reason} className="max-md:w-full" />
       </div>
       <div className="flex items-center gap-2 max-md:w-full max-md:pl-[52px]">
         <RowButton pending={pending} data-landing={identity.identity} onClick={() => act("disable")}>
@@ -292,9 +345,9 @@ function AccountRow({ identity, position, machines, records, reorder, act, pendi
   );
 }
 
-function DisabledRow({ identity, act, pending }: { identity: Identity; act: (action: AccountAction) => void; pending: boolean }) {
+function DisabledRow({ identity, act, pending, reason }: { identity: Identity; act: (action: AccountAction) => void; pending: boolean; reason?: string }) {
   return (
-    <li className="flex w-full items-center gap-3 p-3.5 max-md:flex-wrap">
+    <li className={`flex w-full items-center gap-3 p-3.5 ${reason ? "flex-wrap" : "max-md:flex-wrap"}`}>
       <div className="flex min-w-0 flex-1 items-center gap-2 pl-[52px] opacity-50 max-md:flex-wrap">
         <span className="font-flow-mono text-[13px] font-semibold whitespace-nowrap text-(--set-text) max-md:whitespace-normal max-md:break-all">{identity.email}</span>
         <PlanChip plan={identity.plan} disabled />
@@ -309,6 +362,7 @@ function DisabledRow({ identity, act, pending }: { identity: Identity; act: (act
         </RowButton>
         <RemoveButton email={identity.email} pending={pending} onConfirm={() => act("remove")} />
       </div>
+      <LockedReason reason={reason} className="w-full pl-[52px]" />
     </li>
   );
 }
@@ -373,6 +427,9 @@ export function SettingsAccounts(props: PageProps) {
   const { state, machines } = props;
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
   const { shown, refusal, apply, pending } = useEdits(state.settings.seq, state.settings.accounts);
+  const access = settingAccess("account", actingCoordinator(machines, props.here), state.protocols, state.protocol);
+  const reason = access.editable ? undefined : access.reason;
+  const held = pending || !access.editable;
   const { enabled, disabled } = groupAccounts(state.accounts, shown, nameOf);
   const defaults = sessionDefaults(shown);
   const fleet = machines.map((m) => m.id);
@@ -393,6 +450,7 @@ export function SettingsAccounts(props: PageProps) {
   }, [pending, shown]);
   const keys = [...enabled, ...disabled].map((i) => i.identity);
   const reorderTo = (from: IdentityKey, to: IdentityKey) => {
+    if (!access.editable) return;
     const order = moved(fullOrder(shown, keys), from, to);
     if (order) apply({ where: "accounts", next: withOrder(shown, order), send: () => saveOrder(order) });
   };
@@ -420,8 +478,6 @@ export function SettingsAccounts(props: PageProps) {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
   };
-  const models = MODELS.includes(defaults.model) ? MODELS : [...MODELS, defaults.model];
-  const options = (values: string[]): Option[] => values.map((value) => ({ value, label: value }));
   return (
     <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-6">
@@ -432,7 +488,7 @@ export function SettingsAccounts(props: PageProps) {
           </div>
         </div>
         <section className="flex w-full flex-col items-start">
-          <SectionHead title="Defaults for new sessions" />
+          <SectionHead title="Manual sessions and schedules start with" />
           <DefaultRow
             label="Provider"
             sub="Where new sessions get their model."
@@ -440,10 +496,11 @@ export function SettingsAccounts(props: PageProps) {
             current={defaults.provider}
             options={[{ value: "claude", label: providerLabel("claude") }]}
             onChoose={(provider) => choose({ provider })}
-            pending={pending}
+            pending={held}
+            reason={reason}
           />
-          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} pending={pending} />
-          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} pending={pending} />
+          <DefaultModel sub="The model a new session starts with." model={defaults.model} onChoose={(model) => choose({ model })} pending={held} reason={reason} />
+          <DefaultEffort sub={startEffort(defaults.effort) === defaults.effort ? "The effort a new session starts with." : "Not a known effort, so a new session starts at high."} effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={held} reason={reason} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim) max-md:whitespace-normal">The factory keeps its own model and effort.</p>
@@ -467,7 +524,7 @@ export function SettingsAccounts(props: PageProps) {
             {enabled.length > 0 && (
               <ul aria-label="Claude accounts" className={table}>
                 {enabled.map((identity, at) => (
-                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={pending} onAdd={setAdding} />
+                  <AccountRow key={identity.identity} identity={identity} position={at + 1} machines={fleet} records={state.records} reorder={reorder} act={act(identity.identity)} pending={held} reason={reason} onAdd={setAdding} />
                 ))}
               </ul>
             )}
@@ -478,7 +535,7 @@ export function SettingsAccounts(props: PageProps) {
                 </div>
                 <ul aria-label="Disabled accounts" className={table}>
                   {disabled.map((identity) => (
-                    <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} pending={pending} />
+                    <DisabledRow key={identity.identity} identity={identity} act={act(identity.identity)} pending={held} reason={reason} />
                   ))}
                 </ul>
               </>

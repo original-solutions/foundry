@@ -96,31 +96,25 @@ describe("saveProjectFactory", () => {
 });
 
 describe("saveProjectFactory and the arbiter login", () => {
-  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, arbiter: "•••" } });
+  const edit = { on: true, logins: ["bot"], paused: false, arbiter: "foundry-arbiter" };
+  const held = { priority: "normal" as const, arbiter: "foundry-arbiter", director: "foundry-director" };
 
-  it("keeps the arbiter login the caller holds when the answer is unreadable and none was sent", async () => {
-    mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("foundry-arbiter");
+  it("sends no arbiter login, even one handed to it", async () => {
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
+    await saveProjectFactory("p1", edit);
+    expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"] });
   });
 
-  it("gives the arbiter login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
-    mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: " new-arbiter " }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("new-arbiter");
-  });
-
-  it("gives a cleared arbiter login sent over the one held when the answer is unreadable", async () => {
-    mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, arbiter: "" }, undefined, { priority: "normal", arbiter: "foundry-arbiter" })).arbiter).toBe("");
-  });
-
-  it("never shows the daemon's placeholder as the arbiter login when nothing is sent or held", async () => {
-    mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).arbiter).toBe("");
+  it("gives back no arbiter login when the answer is unreadable, even one handed to it or held", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }));
+    const answer = await saveProjectFactory("p1", edit, undefined, held);
+    expect("arbiter" in answer).toBe(false);
+    expect(answer.director).toBe("foundry-director");
   });
 });
 
 describe("saveProjectFactory and the director login", () => {
-  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, arbiter: "•••", director: "•••" } });
+  const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, director: "•••" } });
 
   it("sends the director login trimmed only when one is given", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, director: "foundry-director" } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
@@ -132,17 +126,17 @@ describe("saveProjectFactory and the director login", () => {
 
   it("keeps the director login the caller holds when the answer is unreadable and none was sent", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("foundry-director");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, { priority: "normal", director: "foundry-director" })).director).toBe("foundry-director");
   });
 
   it("gives the director login sent, trimmed, in place of the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " new-director " }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("new-director");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: " new-director " }, undefined, { priority: "normal", director: "foundry-director" })).director).toBe("new-director");
   });
 
   it("gives a cleared director login sent over the one held when the answer is unreadable", async () => {
     mockFetch(unreadable());
-    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: "" }, undefined, { priority: "normal", arbiter: "foundry-arbiter", director: "foundry-director" })).director).toBe("");
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false, director: "" }, undefined, { priority: "normal", director: "foundry-director" })).director).toBe("");
   });
 
   it("never shows the daemon's placeholder as the director login when nothing is sent or held", async () => {

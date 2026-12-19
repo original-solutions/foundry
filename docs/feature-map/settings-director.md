@@ -1,17 +1,20 @@
 # Settings: Director
 
-A user pauses the Director, sees which kinds of stop it may answer, and sets how many answers it gives one issue, at `/settings/director`.
+A user pauses the Director, sees which kinds of stop it may answer, turns rulings on disputed review findings on or off, sets how many answers it gives one issue, and keeps each project's learnings, at `/settings/director`.
 
 Source: web/src/SettingsDirector.tsx, web/src/directorApi.ts, web/src/settingsNav.ts, crates/foundryd/src/api/director_settings.rs
 
 ## Sub-features
 
-- **Page**: heading `Director` with `Drafts the answer to a run that stopped for you. You send, edit or leave each draft.`
-- **Pause**: switch `Pause Director` with `Drafts stay. Nothing is sent.` It saves at once with `POST /api/director/settings`, sending the saved values with `paused` changed and the values it loaded as `loaded`, and never shows the save bar. A failed save turns the switch back and shows the reason in its row.
-- **What it may answer**: section `What it may answer` (`Each kind of stop earns its own trust. Draft shows you the answer first.`) with radiogroup `Run needs info` (`The run asked questions before building.`) and radiogroup `Stuck on a fault that is not the run's` (`A server error from the model, or a required check that is red on main too. The factory writes the retry itself.`). Each offers only radio `Off` until its draft is built.
+- **Page**: heading `Director` with `Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.`
+- **Pause**: switch `Pause Director` with `Drafts stay. Nothing is sent, and no ruling is asked.` It saves at once with `POST /api/director/settings`, sending the saved values with `paused` changed and the values it loaded as `loaded`, and never shows the save bar. A failed save turns the switch back and shows the reason in its row.
+- **What it may answer**: section `What it may answer` (`Each kind of stop earns its own trust. Draft shows you the answer first.`) with radiogroup `Run needs info` (`The run asked questions before building.`) the row `Stuck on a fault that is not the run's` (`A server error from the model, or a required check that is red on main too. The factory writes the retry itself.`) and radiogroup `Disputed finding` (`When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.`). `Run needs info` offers radios `Off` and `Draft`, and `Disputed finding` offers `Off` and `Rule`, default `Off`. `Stuck on a fault that is not the run's` offers only `Off` until its draft is built, so while it is stored Off the row reads as the text `Off · not offered yet`, with no radiogroup; when the stored value is not Off it shows its buttons, radiogroup `Stuck on a fault that is not the run's` with radio `Off` and a radio for the stored value. `Rule` with Pause off is what turns rulings on: the pass asks for one only then, for a project with `review_gate` on and an arbiter login that is not one of its factory logins. The `factory.arbiter` key in `.dw/config.yml` does not turn rulings on.
+- **Project**: select `Project` (`The learnings below belong to this project.`) under the Pause switch, which also picks the project the counts beside each kind read, listing each project by name and then each removed project that still holds learnings as `<id> (removed)`, shown only when it has two or more entries. With one project that project is chosen, and with none the Learnings section is left out.
+- **Counts**: beside the rows `Run needs info` and `Stuck on a fault that is not the run's`, not beside `Disputed finding`, the line `N of last M sent unchanged` with a thin bar (`data-count-bar`, `aria-hidden`) filled to N of M, or `no drafts decided yet` with no bar. It loads `GET /api/director/counts?project=<id>`, which answers `{"needs_info":{"decided":M,"unchanged":N},"stuck_retry":{...}}` from the project's director records on each request: the newest 20 drafts of each kind by (generation, version) that a person decided, where `sent`, `sent_edited` and `left` count as decided and only `sent` as unchanged, and a `director` decision or none is in neither number. Nothing stores the counts. They disable no mode and block no save. A removed project asks for no counts.
+- **Learnings**: section `Learnings` between `What it may answer` and `Limits`, with the count line `N learnings · you wrote each one` (`1 learning` for one) and, when the project has none, `No learnings yet. Add one, or add one after you edit an answer.` It loads `GET /api/director/learnings?project=<id>` and lists each learning's number and text, highest number first, the 20 highest shown and a `N more` button for the rest. Button `Add a learning` opens textbox `Learning` with `Save` and `Cancel`; Save sends `POST /api/director/learnings` with `project`, `text` and a client-made `id`, and a Save pressed again after a 504 or no answer sends the same `id` until the text changes, so the route numbers it once; after any other refusal the next Save sends a new `id`. The route answers 409 naming `id` when that `id` already added a learning with another project or text. A failed Save shows the reason beside the field, keeps the text and reloads the list. Each row's `Edit` turns it into the field and saves with `POST /api/director/learnings/<project>/<number>`. Its `Discard` asks `Discard learning N? Drafts that used it keep its text.` with `Cancel` focused and `Discard learning`, which sends `POST /api/director/learnings/<project>/<number>/remove`. A removed project's learnings can still be listed and removed, but not added to or changed: on the page the removed project shows no `Add a learning` and no `Edit`, only `Discard`.
 - **Limits**: section `Limits` (`What stops it from going round in circles`) with spinbutton `Answers per issue` (`A run that stops again after the Director answered goes to you.`) and buttons `Lower Answers per issue` and `Raise Answers per issue`, kept from 1 to 5.
-- **Save bar**: a change to a kind or to `Answers per issue` waits in region `Unsaved changes`, such as `Answers per issue 1 → 3`. Save sends all four values whole, with the values it loaded as `loaded`; the route lands only the fields that differ from them, and answers 422 when `loaded` is missing. A refusal shows in the row of the field it names.
-- **Category summary**: the `Director` entry, after `Factory` in the settings list, reads `needs info: off · retry: off · 1 answer per issue`, with `paused · ` in front while paused.
+- **Save bar**: a change to a kind or to `Answers per issue` waits in region `Unsaved changes`, such as `Answers per issue 1 → 3`. Save sends all five values whole, with the values it loaded as `loaded`; the route lands only the fields that differ from them, and answers 422 when `loaded` is missing. A refusal shows in the row of the field it names.
+- **Category summary**: the `Director` entry, after `Factory` in the settings list, reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while paused.
 
 ## How to get to it (user POV)
 
@@ -21,9 +24,33 @@ Source: web/src/SettingsDirector.tsx, web/src/directorApi.ts, web/src/settingsNa
 
 ## Driving it
 
-Not driven yet. Nobody has driven this page on a build of the branch that added it. The sub-features above come from the code and its tests. A drive is owed, and only steps from that drive go here.
+Only the `What it may answer` section has been driven in a browser. The other sub-features above come from the code and its tests. A browser drive is owed for the rest, including the `Project` select and the `Learnings` section, and only steps from that drive go here.
+
+`What it may answer` was driven in headless Chromium with Playwright, on a build of `main` that holds #1869, after doctor, with the Director settings at their defaults. Set `UI=http://localhost:$UI_PORT` and `A=http://127.0.0.1:$API_PORT`.
+
+1. Open `$UI/settings/director`. The page shows two radiogroups, `Run needs info` with radios `Off` and `Draft`, and `Disputed finding` with radios `Off` and `Rule`. There is no radiogroup `Stuck on a fault that is not the run's`: that row reads `Off · not offered yet` as plain text beside its help.
+2. Click radio `Draft` in `Run needs info`. Region `Unsaved changes` reads `1 change · Run needs info Off → Draft`, and the stuck row still reads `Off · not offered yet`.
+3. `curl -s -X POST -H 'content-type: application/json' -d '{"paused":false,"needs_info":"off","stuck_retry":"draft","disputed_finding":"off","answers_per_issue":1,"loaded":{"paused":false,"needs_info":"off","stuck_retry":"off","disputed_finding":"off","answers_per_issue":1}}' $A/api/director/settings` answers 422 `{"error":"The retry draft is not built yet.","field":"stuck_retry"}`.
+
+The learnings routes were driven with `curl` on the build of the branch that added them, after doctor. Set `A=http://127.0.0.1:$API_PORT`, and take a project's id from `curl -s $A/api/state`, under `settings.projects`.
+
+1. `curl -s "$A/api/director/learnings?project=<demo id>"` answers `{"learnings":[]}` on a fresh launch.
+2. `curl -s -X POST -H 'content-type: application/json' -d '{"project":"<demo id>","text":"fm-settings-director-add"}' $A/api/director/learnings` answers `{"number":1}`. A second add answers `{"number":2}`.
+3. The same add with `"text":"   "`, or with 501 characters, answers 422 `{"error":"a learning is 1 to 500 characters","field":"text"}`.
+4. `POST $A/api/director/learnings/<demo id>/1` with `{"text":"fm-settings-director-edit"}` answers `{}`, and the list shows the new text under number 1.
+5. `POST $A/api/director/learnings/<demo id>/1/remove` with `{}` answers `{}`. Removing it again, or changing it, answers 404 `{"error":"no learning 1 here"}`.
+6. The next add answers `{"number":3}`: a discarded number is never given again. The list answers numbers 2 and 3, lowest first.
+7. A second project added with `POST $A/api/projects` lists `{"learnings":[]}`: learnings belong to one project.
+8. An unknown project id, or one that is not a UUID, answers 404 `{"error":"no project \"<id>\" here"}` on the list and on an add.
+9. `curl -s $A/api/state` shows `protocol` at `LEARNINGS_SINCE` and the learnings under `settings.learnings`, keyed by project id and then by number.
+
+The counts route was driven with `curl` on the build of the branch that added it, after doctor showed the served path was that checkout. A browser drive of the count line and bar is owed: headless Chromium did not start on that machine.
+
+1. `curl -s "$A/api/director/counts?project=<demo id>"` answers `{"needs_info":{"decided":0,"unchanged":0},"stuck_retry":{"decided":0,"unchanged":0}}` on a fresh launch.
+2. An unknown project id, or `project=nope`, answers 404 `{"error":"no project \"<id>\" here"}`.
+3. With no `project` parameter it answers 400 ``Failed to deserialize query string: missing field `project` ``.
 
 ## Gotchas
 
 - `Pause Director` applies at once, not through the save bar. An edit waiting in the bar stays there when the switch is pressed.
-- The daemon refuses `draft` for `needs_info` with `The draft is not built yet.` and `draft` or `send` for `stuck_retry` with `The retry draft is not built yet.`, so the page offers only `Off`.
+- The daemon refuses `draft` or `send` for `stuck_retry` with `The retry draft is not built yet.`, so while it is stored Off the page shows that row as the text `Off · not offered yet`, not as buttons. It refuses a `disputed_finding` other than `off` or `rule` with 422 naming `disputed_finding`.

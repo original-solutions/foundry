@@ -9,8 +9,6 @@ use super::github::{Tracker, TrackerError};
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
-const ARBITER: &str = "factory.arbiter";
-
 const DEFAULT_MINUTES: u64 = 180;
 const DEFAULT_CHECKS_MINUTES: u64 = 30;
 const DEFAULT_INTERRUPTION_RESUMES: u64 = 2;
@@ -85,7 +83,7 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
-    pub arbiter: bool,
+    pub arbiter_set: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -283,20 +281,6 @@ impl Checker {
         })
     }
 
-    fn arbiter(&mut self, factory: Option<&Mapping>) -> Option<bool> {
-        match get(factory?, "arbiter") {
-            None => Some(false),
-            Some(Value::Bool(on)) => Some(*on),
-            Some(_) => {
-                self.err(
-                    ARBITER,
-                    "must be true or false: the arbiter's login is set in Settings → Projects",
-                );
-                None
-            }
-        }
-    }
-
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
         let found = self.child(Some(root), "", "factory");
         let factory = self.mapping(found, "factory");
@@ -327,7 +311,7 @@ impl Checker {
         }
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
-        let arbiter = self.arbiter(factory);
+        let arbiter_set = factory.map(|f| get(f, "arbiter").is_some());
 
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
@@ -353,36 +337,11 @@ impl Checker {
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
             review_gate: review_gate?,
-            arbiter: arbiter?,
+            arbiter_set: arbiter_set?,
             limits: limits?,
             owner_set: owner_set?,
         })
     }
-}
-
-pub fn arbiter_refusal(
-    config: &ProjectConfig,
-    arbiter: &str,
-    logins: &[String],
-) -> Option<ConfigError> {
-    if !config.arbiter {
-        return None;
-    }
-    let message = if arbiter.is_empty() {
-        "is true, but the project names no arbiter login in Settings → Projects".to_string()
-    } else {
-        let login = logins
-            .iter()
-            .find(|login| login.eq_ignore_ascii_case(arbiter))?;
-        format!(
-            "is true, but the arbiter login in Settings → Projects, {login}, is one of the project's factory logins, and review-gate ignores a settle by the factory's own logins"
-        )
-    };
-    Some(ConfigError {
-        file: PATH.to_string(),
-        field: Some(ARBITER.to_string()),
-        message,
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,7 +349,6 @@ pub enum DirectorRefusal {
     NoneNamed,
     Bot,
     FactoryLogin(String),
-    Arbiter,
     Instructor(String),
 }
 
@@ -405,9 +363,6 @@ impl fmt::Display for DirectorRefusal {
                 f,
                 "the Director login is `{login}`, one of the project's GitHub logins, so its answers would read as the factory's own"
             ),
-            DirectorRefusal::Arbiter => f.write_str(
-                "the Director login is the project's arbiter, and the two must act under different logins",
-            ),
             DirectorRefusal::Instructor(login) => write!(
                 f,
                 "the Director login is `{login}`, an instructor in {PATH}, so its answers would read as a person's instructions"
@@ -419,7 +374,6 @@ impl fmt::Display for DirectorRefusal {
 pub fn director_refusal(
     director: &str,
     logins: &[String],
-    arbiter: &str,
     instructors: &[String],
 ) -> Option<DirectorRefusal> {
     if director.is_empty() {
@@ -433,9 +387,6 @@ pub fn director_refusal(
         .find(|login| login.eq_ignore_ascii_case(director))
     {
         return Some(DirectorRefusal::FactoryLogin(login.clone()));
-    }
-    if !arbiter.is_empty() && arbiter.eq_ignore_ascii_case(director) {
-        return Some(DirectorRefusal::Arbiter);
     }
     instructors
         .iter()
@@ -532,7 +483,6 @@ mod tests {
             director_refusal(
                 director,
                 &list(&["Softfac-Bot", "tomkaczocha-factory"]),
-                "Foundry-Arbiter",
                 &list(&["TomKaczocha", "rawphp"]),
             )
         }
@@ -570,8 +520,8 @@ mod tests {
         }
 
         #[test]
-        fn the_arbiter_login_is_refused_in_any_case() {
-            assert_eq!(refusal("foundry-ARBITER"), Some(DirectorRefusal::Arbiter));
+        fn a_login_once_stored_as_the_arbiter_may_act_as_the_director() {
+            assert_eq!(refusal("Foundry-Arbiter"), None);
         }
 
         #[test]
@@ -587,22 +537,13 @@ mod tests {
         }
 
         #[test]
-        fn a_project_naming_no_arbiter_does_not_refuse_a_director_for_it() {
-            assert_eq!(director_refusal(DIRECTOR, &[], "", &[]), None);
-        }
-
-        #[test]
         fn each_reason_says_why_in_a_sentence_naming_the_login_it_matched() {
             let factory = DirectorRefusal::FactoryLogin("Softfac-Bot".to_owned()).to_string();
             assert!(factory.contains("Softfac-Bot"), "{factory}");
             let instructor = DirectorRefusal::Instructor("rawphp".to_owned()).to_string();
             assert!(instructor.contains("rawphp"), "{instructor}");
             assert!(instructor.contains(PATH), "{instructor}");
-            for reason in [
-                DirectorRefusal::NoneNamed,
-                DirectorRefusal::Bot,
-                DirectorRefusal::Arbiter,
-            ] {
+            for reason in [DirectorRefusal::NoneNamed, DirectorRefusal::Bot] {
                 assert!(!reason.to_string().is_empty(), "{reason:?}");
             }
         }
@@ -612,7 +553,7 @@ mod tests {
             let yaml = "factory:\n  instructors: [foundry-director]\n  base: main\n  provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
             let config = parse(yaml).expect("the config loads");
             assert_eq!(
-                director_refusal("foundry-director", &[], "", &config.instructors),
+                director_refusal("foundry-director", &[], &config.instructors),
                 Some(DirectorRefusal::Instructor("foundry-director".to_owned()))
             );
         }
@@ -1128,154 +1069,56 @@ factory:
             use super::*;
 
             const KEY: &str = "factory.arbiter";
-            const ARB: &str = "foundry-arbiter";
 
-            fn on() -> String {
-                edit(PROJECT, |t| set(t, KEY, "true"))
-            }
+            const VALUES: [&str; 10] = [
+                "true",
+                "false",
+                "foundry-arbiter",
+                "\"other-bot\"",
+                "\"\"",
+                "5",
+                "null",
+                "[true]",
+                "{ login: foundry-arbiter }",
+                "{}",
+            ];
 
-            fn logins(items: &[&str]) -> Vec<String> {
-                strs(items)
+            #[test]
+            fn an_absent_key_loads_with_arbiter_set_false() {
+                assert!(!project(PROJECT).arbiter_set);
             }
 
             #[test]
-            fn the_arbiter_is_off_and_the_config_loads_as_today_when_the_key_is_absent() {
-                let c = project(PROJECT);
-                assert!(!c.arbiter);
-                assert_eq!(arbiter_refusal(&c, "", &logins(&["softfac-bot"])), None);
-            }
-
-            #[test]
-            fn true_turns_the_arbiter_on_and_changes_nothing_else() {
-                assert_eq!(
-                    project(&on()),
-                    ProjectConfig {
-                        arbiter: true,
-                        ..project(PROJECT)
-                    }
-                );
-            }
-
-            #[test]
-            fn false_leaves_the_arbiter_off() {
-                let c = project(&edit(PROJECT, |t| set(t, KEY, "false")));
-                assert_eq!(c, project(PROJECT));
-            }
-
-            #[test]
-            fn any_value_but_true_or_false_does_not_load_and_says_the_login_is_set_in_settings() {
-                for bad in [
-                    "foundry-arbiter",
-                    "\"other-bot\"",
-                    "\"\"",
-                    "5",
-                    "null",
-                    "yes",
-                    "[true]",
-                    "{ login: foundry-arbiter }",
-                ] {
-                    let errs = project_err(&edit(PROJECT, |t| set(t, KEY, bad)));
-                    assert_one(&errs, KEY);
-                    assert!(
-                        errs[0].message.contains("Settings → Projects"),
-                        "{bad}: {}",
-                        errs[0].message
-                    );
-                    assert!(
-                        !errs[0].message.contains("foundry-arbiter")
-                            && !errs[0].message.contains("other-bot"),
-                        "{bad}: {}",
-                        errs[0].message
+            fn any_value_of_the_key_loads_with_arbiter_set_and_changes_nothing_else() {
+                for value in VALUES {
+                    let c = project(&edit(PROJECT, |t| set(t, KEY, value)));
+                    assert_eq!(
+                        c,
+                        ProjectConfig {
+                            arbiter_set: true,
+                            ..project(PROJECT)
+                        },
+                        "{value}"
                     );
                 }
             }
 
             #[test]
-            fn on_with_the_setting_naming_a_login_no_factory_login_matches_is_not_refused() {
-                let ours = logins(&["softfac-bot", "tomkaczocha-factory"]);
-                for login in [ARB, "softfac-bot2", "softfac"] {
-                    assert_eq!(arbiter_refusal(&project(&on()), login, &ours), None);
-                }
-            }
-
-            #[test]
-            fn on_with_the_setting_naming_no_login_is_refused_on_the_key() {
-                let refusal = arbiter_refusal(&project(&on()), "", &logins(&["softfac-bot"]))
-                    .expect("an arbiter turned on with no login was not refused");
-                assert_eq!(refusal.field.as_deref(), Some(KEY));
-                assert_eq!(refusal.file, PATH);
-                assert!(
-                    refusal
-                        .to_string()
-                        .starts_with(".dw/config.yml: factory.arbiter: "),
-                    "{refusal}"
-                );
-                assert!(refusal.message.contains("Settings → Projects"), "{refusal}");
-            }
-
-            #[test]
-            fn on_with_the_setting_naming_a_factory_login_in_any_case_is_refused_on_the_key() {
-                let ours = logins(&["softfac-bot", "tomkaczocha-factory"]);
-                for login in ["softfac-bot", "SoftFac-Bot", "TOMKACZOCHA-FACTORY"] {
-                    let refusal = arbiter_refusal(&project(&on()), login, &ours)
-                        .unwrap_or_else(|| panic!("{login} was not refused"));
-                    assert_eq!(refusal.field.as_deref(), Some(KEY));
-                    assert_eq!(refusal.file, PATH);
-                    assert!(
-                        refusal
-                            .to_string()
-                            .starts_with(".dw/config.yml: factory.arbiter: "),
-                        "{refusal}"
-                    );
-                }
-            }
-
-            #[test]
-            fn off_never_refuses_whatever_the_setting_names() {
-                let ours = logins(&["softfac-bot"]);
-                for c in [
-                    project(PROJECT),
-                    project(&edit(PROJECT, |t| set(t, KEY, "false"))),
-                ] {
-                    for login in ["", "softfac-bot", "SOFTFAC-BOT", ARB] {
-                        assert_eq!(arbiter_refusal(&c, login, &ours), None, "{login}");
-                    }
-                }
-            }
-
-            #[test]
-            fn the_arbiter_on_without_the_review_stage_loads_and_changes_nothing_else() {
-                for flag in [None, Some("false")] {
-                    let text = edit(PROJECT, |t| {
+            fn the_key_with_or_without_the_review_stage_loads_with_arbiter_set() {
+                for flag in [None, Some("false"), Some("true")] {
+                    let c = project(&edit(PROJECT, |t| {
                         set(t, KEY, "true");
                         if let Some(flag) = flag {
                             set(t, "factory.review_gate", flag);
                         }
-                    });
-                    let c = project(&text);
-                    assert!(!c.review_gate);
-                    assert_eq!(
-                        c,
-                        ProjectConfig {
-                            arbiter: true,
-                            ..project(PROJECT)
-                        }
-                    );
+                    }));
+                    assert!(c.arbiter_set, "{flag:?}");
+                    assert_eq!(c.review_gate, flag == Some("true"), "{flag:?}");
                 }
             }
 
             #[test]
-            fn the_arbiter_on_with_the_review_stage_loads() {
-                let c = project(&edit(PROJECT, |t| {
-                    set(t, KEY, "true");
-                    set(t, "factory.review_gate", "true");
-                }));
-                assert!(c.review_gate);
-                assert!(c.arbiter);
-            }
-
-            #[test]
-            fn errors_are_reported_with_the_others_in_the_check_order() {
+            fn the_key_beside_other_errors_adds_none_of_its_own() {
                 let t = edit(PROJECT, |tree| {
                     set(tree, "factory.autonomy", "merge");
                     set(tree, "factory.limits.minutes", "0");
@@ -1288,7 +1131,6 @@ factory:
                     [
                         "factory.gate_in_ci",
                         "factory.review_gate",
-                        KEY,
                         "factory.limits.minutes",
                         "factory.autonomy",
                     ]

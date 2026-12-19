@@ -81,6 +81,7 @@ use foundry_proto::settings::{
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
+use crate::accounts::{NotOrdered, Orders};
 use crate::factory::vims::Listed;
 use crate::factory::vims::Vims;
 use crate::factory::vims::admission::{Book, Count, Grant, Placed, Reply, RoomAsk};
@@ -88,6 +89,7 @@ use crate::factory::vims::relay::keys::{WorkspaceStep, create_key_of, workspace_
 use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering};
+use crate::lessons::{Edits, NotAdded};
 use crate::lock::lock;
 use crate::schedule::{Fires, NotFired};
 use crate::store::{Store, StoreError};
@@ -99,11 +101,10 @@ use futures::future::BoxFuture;
 mod edit_rules;
 mod merge;
 
-pub use edit_rules::LESSON_ROLLOUT;
 use edit_rules::{
-    Held, breaks, changes_director, changes_pool, changes_schedule, held_back_for_director,
-    held_back_for_pool, held_back_for_relay, held_back_for_schedule_change, held_pool,
-    keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
+    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
+    held_pool, keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -217,6 +218,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Lesson => "a lesson",
         Family::Account => "an account setting",
         Family::Director => "a Director setting",
+        Family::Learning => "a learning",
     }
 }
 
@@ -241,7 +243,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Schedule
         | Family::Skill
         | Family::Lesson
-        | Family::Director => "a",
+        | Family::Director
+        | Family::Learning => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -507,8 +510,11 @@ impl Coordinator {
     /// no link to the acting machine is open or it speaks a protocol that does not answer
     /// edits, when the edit cannot be written, or when the store fails before any send.
     pub async fn edit(&self, edit: Edit) -> Result<Stamp, CoordinatorError> {
-        self.run_edit(None, Instant::now(), EditId::random(), edit)
-            .await
+        self.edit_as(EditId::random(), edit).await
+    }
+
+    pub async fn edit_as(&self, id: EditId, edit: Edit) -> Result<Stamp, CoordinatorError> {
+        self.run_edit(None, Instant::now(), id, edit).await
     }
 
     /// Takes the answer to the edit sent under `id`, when this machine knows the id ([`Known`]).
@@ -1716,6 +1722,57 @@ impl From<CoordinatorError> for NotFired {
     }
 }
 
+impl Orders for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+        Box::pin(async move {
+            Coordinator::edit(self, edit)
+                .await
+                .map(drop)
+                .map_err(NotOrdered::from)
+        })
+    }
+}
+
+impl From<CoordinatorError> for NotOrdered {
+    fn from(error: CoordinatorError) -> Self {
+        match error {
+            CoordinatorError::NotLinked(_)
+            | CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Passing(error.to_string()),
+            CoordinatorError::Older { .. } => Self::Older(error.to_string()),
+            CoordinatorError::Refused { .. }
+            | CoordinatorError::Conflict { .. }
+            | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl Edits for Coordinator {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map_err(NotAdded::from) })
+    }
+}
+
+impl From<CoordinatorError> for NotAdded {
+    fn from(error: CoordinatorError) -> Self {
+        match &error {
+            CoordinatorError::NoAnswer { .. }
+            | CoordinatorError::NotLinked(_)
+            | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
+            CoordinatorError::Conflict { reason, .. } if reason.contains(LESSON_ROLLOUT) => {
+                Self::Again(error.to_string())
+            }
+            CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
+                Self::Refused(error.to_string())
+            }
+            CoordinatorError::Unwritable(_)
+            | CoordinatorError::Unsettled { .. }
+            | CoordinatorError::Store(_) => Self::Failed(error.to_string()),
+        }
+    }
+}
+
 impl Coordinates for Coordinator {
     fn take_settings(
         &self,
@@ -2614,65 +2671,81 @@ mod tests {
 
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
-            use foundry_proto::messages::{ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE};
+            use foundry_proto::messages::{
+                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE,
+            };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
-                    "which does not carry host, schedule, skill, lesson, account or director \
-                     settings, so the edit was not sent; a host setting can be edited once the \
+                    "which does not carry host, schedule, skill, lesson, account, director or \
+                     learning settings, so the edit was not sent; a host setting can be edited once the \
                      acting coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
                      protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, \
                      a lesson once it speaks protocol {LESSONS_SINCE}, an account setting once \
-                     it speaks protocol {ACCOUNTS_SINCE} and a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}"
+                     it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account or director settings, \
-                     so the edit was not sent; a schedule can be edited once the acting \
+                    "which does not carry schedule, skill, lesson, account, director or learning \
+                     settings, so the edit was not sent; a schedule can be edited once the acting \
                      coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
                      protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}"
+                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE} and a learning \
+                     once it speaks protocol {LEARNINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill, lesson, account or director settings, so the \
-                     edit was not sent; a skill can be edited once the acting coordinator speaks \
+                    "which does not carry skill, lesson, account, director or learning settings, \
+                     so the edit was not sent; a skill can be edited once the acting coordinator speaks \
                      protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE} and a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}"
+                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE} and a learning \
+                     once it speaks protocol {LEARNINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson, account or director settings, so the edit was \
-                     not sent; a lesson can be edited once the acting coordinator speaks \
-                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}"
+                    "which does not carry lesson, account, director or learning settings, so \
+                     the edit was not sent; a lesson can be edited once the acting coordinator \
+                     speaks protocol {LESSONS_SINCE}, an account setting once it speaks \
+                     protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account or director settings, so the edit was not \
-                     sent; an account setting can be edited once the acting coordinator speaks \
-                     protocol {ACCOUNTS_SINCE} and a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}"
+                    "which does not carry account, director or learning settings, so the edit \
+                     was not sent; an account setting can be edited once the acting coordinator \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director settings, so the edit was not sent; a \
-                     Director setting can be edited once the acting coordinator speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}"
+                    "which does not carry director or learning settings, so the edit was not \
+                     sent; a Director setting can be edited once the acting coordinator speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(DIRECTOR_SETTINGS_SINCE),
+                format!(
+                    "which does not carry learning settings, so the edit was not sent; a \
+                     learning can be edited once the acting coordinator speaks protocol \
+                     {LEARNINGS_SINCE}"
                 )
             );
         }
@@ -2700,6 +2773,10 @@ mod tests {
                     SettingKey::AccountOrder(foundry_proto::factory::Provider::Claude),
                 ),
                 (Family::Director, SettingKey::Director),
+                (
+                    Family::Learning,
+                    SettingKey::Learning(ProjectId::random(), 1),
+                ),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -8930,19 +9007,16 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_refused_naming_arbiter()
-        {
+        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_kept() {
             let held = factory(&["builder"], "judge", "boss");
             let (made, stored) = taken_from(
                 Some(BEFORE_DIRECTOR),
-                held.clone(),
+                held,
                 factory(&["builder"], "Boss", ""),
             )
             .await;
-            let (reason, field) = refused(made);
-            assert_eq!(field.as_deref(), Some(field::ARBITER), "{reason}");
-            assert!(reason.contains("the project's arbiter"), "{reason}");
-            assert_eq!(stored, held);
+            made.unwrap();
+            assert_eq!(stored.director, "boss");
         }
 
         #[tokio::test]
@@ -10667,6 +10741,266 @@ mod tests {
         }
     }
 
+    mod director_learnings {
+        use foundry_proto::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
+        use foundry_proto::settings::{LEARNING_MAX_CHARS, LEARNING_TEXT_RULE};
+
+        use super::*;
+
+        const BEFORE_LEARNINGS: u16 = SCHEDULE_CHANGES_SINCE;
+
+        fn portal() -> ProjectId {
+            project(7, "portal").id
+        }
+
+        fn holding() -> SharedSettings {
+            let mut held = base();
+            held.projects.push(project(7, "portal"));
+            held
+        }
+
+        fn facts() -> Facts {
+            Facts {
+                me: id(A),
+                protocols: [(id(A), LEARNINGS_SINCE), (id(B), LEARNINGS_SINCE)].into(),
+                now: 0,
+                vims: None,
+                sender_speaks: None,
+            }
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, &facts()).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about a learning"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled"),
+            }
+        }
+
+        fn add(text: &str) -> Edit {
+            Edit::AddLearning {
+                project: portal(),
+                text: text.into(),
+            }
+        }
+
+        fn set(number: u64, text: &str) -> Edit {
+            Edit::SetLearning {
+                project: portal(),
+                number,
+                text: text.into(),
+            }
+        }
+
+        fn remove(number: u64) -> Edit {
+            Edit::RemoveLearning {
+                project: portal(),
+                number,
+            }
+        }
+
+        fn added(held: &SharedSettings, text: &str) -> SharedSettings {
+            let edit = judged(held, &add(text)).unwrap();
+            assert!(matches!(edit, Edit::SetLearning { .. }), "{edit:?}");
+            numbered(held, &edit, id(A))
+        }
+
+        fn text_of(held: &SharedSettings, number: u64) -> Option<String> {
+            held.learnings
+                .get(&portal())
+                .and_then(|learnings| learnings.get(&number))
+                .map(|learning| learning.text.clone())
+        }
+
+        fn refusal_of(held: &SharedSettings, edit: &Edit, field: &str) -> Refusal {
+            let refusal = judged(held, edit).unwrap_err();
+            assert_eq!(refusal.field, Some(field), "{refusal:?}");
+            refusal
+        }
+
+        #[test]
+        fn two_adds_in_a_row_are_numbered_one_and_two() {
+            let held = added(&holding(), "first");
+            let held = added(&held, "second");
+            assert_eq!(text_of(&held, 1).as_deref(), Some("first"));
+            assert_eq!(text_of(&held, 2).as_deref(), Some("second"));
+            assert_eq!(held.learnings[&portal()].len(), 2);
+        }
+
+        #[test]
+        fn the_first_add_holds_as_a_set_of_number_one() {
+            assert_eq!(judged(&holding(), &add("first")), Ok(set(1, "first")));
+        }
+
+        #[test]
+        fn a_number_is_not_given_again_after_the_learning_is_removed() {
+            let held = added(&added(&holding(), "first"), "second");
+            let held = numbered(&held, &remove(2), id(A));
+            assert_eq!(text_of(&held, 2), None);
+            assert_eq!(judged(&held, &add("third")), Ok(set(3, "third")));
+            let held = numbered(&held, &remove(1), id(A));
+            let held = numbered(&held, &remove(3), id(A));
+            assert_eq!(judged(&held, &add("fourth")), Ok(set(4, "fourth")));
+        }
+
+        #[test]
+        fn an_add_and_a_set_trim_the_text() {
+            let held = holding();
+            assert_eq!(judged(&held, &add("  \n padded \n")), Ok(set(1, "padded")));
+            let held = added(&held, "first");
+            assert_eq!(judged(&held, &set(1, "  edited\n")), Ok(set(1, "edited")));
+        }
+
+        #[test]
+        fn a_text_of_nothing_or_over_500_characters_is_refused_naming_text() {
+            let held = added(&holding(), "first");
+            for text in ["", "   ", "\n\t "] {
+                refusal_of(&held, &add(text), "text");
+                refusal_of(&held, &set(1, text), "text");
+            }
+            let long = "x".repeat(LEARNING_MAX_CHARS + 1);
+            refusal_of(&held, &add(&long), "text");
+            refusal_of(&held, &set(1, &long), "text");
+            let padded_long = format!("  {}  ", "x".repeat(LEARNING_MAX_CHARS));
+            assert_eq!(
+                judged(&held, &add(&padded_long)),
+                Ok(set(2, &"x".repeat(LEARNING_MAX_CHARS)))
+            );
+            let wide = "é".repeat(LEARNING_MAX_CHARS);
+            assert!(judged(&held, &add(&wide)).is_ok());
+        }
+
+        #[test]
+        fn a_text_refusal_gives_the_one_rule_the_route_gives() {
+            let held = added(&holding(), "first");
+            assert_eq!(refusal_of(&held, &add(""), "text").why, LEARNING_TEXT_RULE);
+            let long = "x".repeat(LEARNING_MAX_CHARS + 1);
+            assert_eq!(
+                refusal_of(&held, &set(1, &long), "text").why,
+                LEARNING_TEXT_RULE
+            );
+        }
+
+        #[test]
+        fn a_project_that_is_not_held_is_refused_naming_project() {
+            let held = base();
+            refusal_of(&held, &add("first"), "project");
+        }
+
+        #[test]
+        fn a_set_or_remove_of_a_number_not_held_is_refused_naming_number() {
+            let held = added(&holding(), "first");
+            refusal_of(&held, &set(2, "x"), "number");
+            refusal_of(&held, &remove(2), "number");
+            refusal_of(&held, &set(0, "x"), "number");
+            let gone = numbered(&held, &remove(1), id(A));
+            refusal_of(&gone, &set(1, "x"), "number");
+            refusal_of(&gone, &remove(1), "number");
+            assert_eq!(judged(&held, &remove(1)), Ok(remove(1)));
+            assert_eq!(judged(&held, &set(1, "x")), Ok(set(1, "x")));
+        }
+
+        #[test]
+        fn a_set_on_one_learning_never_changes_another() {
+            let held = added(&added(&holding(), "first"), "second");
+            let after = numbered(&held, &set(1, "changed"), id(A));
+            assert_eq!(text_of(&after, 1).as_deref(), Some("changed"));
+            assert_eq!(text_of(&after, 2).as_deref(), Some("second"));
+            let key = |n| StampKey::Setting(SettingKey::Learning(portal(), n));
+            assert_eq!(after.stamps[&key(2)], held.stamps[&key(2)]);
+            assert_ne!(after.stamps[&key(1)], held.stamps[&key(1)]);
+        }
+
+        #[test]
+        fn an_add_is_not_sent_to_an_acting_machine_below_learnings_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_LEARNINGS);
+            for edit in [add("first"), set(1, "first"), remove(1)] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Held::default()),
+                    Some(BEFORE_LEARNINGS),
+                    "{edit:?}"
+                );
+            }
+            lock(&coordinator.speaks).insert(id(B), LEARNINGS_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &add("first"), Held::default()),
+                None
+            );
+            assert!(
+                older(BEFORE_LEARNINGS).contains(&format!("protocol {LEARNINGS_SINCE}")),
+                "{}",
+                older(BEFORE_LEARNINGS)
+            );
+        }
+
+        #[test]
+        fn a_remove_on_one_side_wins_over_a_later_change_of_the_same_learning_on_the_other() {
+            let start = added(&holding(), "first");
+            let removed = numbered(&start, &remove(1), id(A));
+            let changed = numbered(
+                &numbered(&start, &set(1, "once"), id(B)),
+                &set(1, "twice"),
+                id(B),
+            );
+            let both = merged(&removed, &changed);
+            assert_eq!(text_of(&both, 1), None);
+            let both = with_copy(&removed, LEARNINGS_SINCE, changed.clone());
+            assert_eq!(text_of(&both, 1), None);
+            let both = with_copy(&changed, LEARNINGS_SINCE, removed);
+            assert_eq!(text_of(&both, 1), None);
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_learnings_since_keeps_the_held_learnings() {
+            let held = added(&added(&holding(), "first"), "second");
+            let mut copy = holding();
+            copy.seq = held.seq + 5;
+            let out = with_copy(&held, BEFORE_LEARNINGS, copy);
+            assert_eq!(out.learnings, held.learnings);
+            assert_eq!(out.learning_seen, held.learning_seen);
+            let speaks = BTreeMap::from([(id(B), BEFORE_LEARNINGS)]);
+            let copy = holding();
+            let (out, _) = with_copy_among(&held, BEFORE_LEARNINGS, copy, &speaks);
+            assert_eq!(out.learnings, held.learnings);
+        }
+
+        #[test]
+        fn a_removed_projects_learnings_can_be_removed_but_not_added_to_or_changed() {
+            let held = added(&added(&holding(), "first"), "second");
+            let gone = numbered(&held, &Edit::RemoveProject { id: portal() }, id(A));
+            assert!(gone.projects.iter().all(|p| p.id != portal()));
+            assert_eq!(text_of(&gone, 1).as_deref(), Some("first"));
+            refusal_of(&gone, &add("third"), "project");
+            refusal_of(&gone, &set(1, "x"), "project");
+            refusal_of(&gone, &remove(3), "number");
+            assert_eq!(judged(&gone, &remove(1)), Ok(remove(1)));
+            let after = numbered(&gone, &remove(1), id(A));
+            assert_eq!(text_of(&after, 1), None);
+            assert_eq!(judged(&after, &remove(2)), Ok(remove(2)));
+            let empty = numbered(&after, &remove(2), id(A));
+            refusal_of(&empty, &remove(2), "project");
+        }
+
+        #[tokio::test]
+        async fn an_add_made_twice_under_one_id_is_numbered_once() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal")]);
+            let edit = EditId::random();
+            let first = coordinator.edit_as(edit, add("first")).await.unwrap();
+            let again = coordinator.edit_as(edit, add("first")).await.unwrap();
+            assert_eq!(again, first);
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.learnings[&portal()].len(), 1, "{:?}", held.learnings);
+            let other = coordinator.edit(add("first")).await.unwrap();
+            assert_ne!(other, first);
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.learnings[&portal()].len(), 2);
+        }
+    }
+
     mod lesson_setting {
         use foundry_proto::ids::{LessonId, SessionId, SkillId};
         use foundry_proto::messages::LESSONS_SINCE;
@@ -11455,6 +11789,27 @@ mod tests {
                 let (_store, coordinator) = reopened(&dir);
                 let why = refusal(&coordinator).await;
                 assert!(why.contains("is not known"), "{why}");
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn an_add_refused_for_the_rollout_reaches_the_lessons_queue_as_one_to_wait_out() {
+                for kept in [&[][..], &[(B, BEFORE_LESSONS)][..]] {
+                    let dir = seeded(kept);
+                    let (_store, coordinator) = reopened(&dir);
+                    match Edits::edit(&*coordinator, add(lesson(1))).await {
+                        Err(NotAdded::Again(text)) => {
+                            assert!(text.contains("cannot add a lesson while"), "{text}");
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn an_add_every_listed_machine_can_hold_passes_the_lessons_port() {
+                let dir = seeded(&[(B, LESSONS_SINCE)]);
+                let (_store, coordinator) = reopened(&dir);
+                Edits::edit(&*coordinator, add(lesson(1))).await.unwrap();
             }
 
             #[tokio::test]
@@ -12911,6 +13266,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(answers).unwrap(),
                 paused,
+                foundry_proto::settings::DisputedFindingMode::Off,
             )
         }
 
@@ -13099,6 +13455,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                foundry_proto::settings::DisputedFindingMode::Off,
             );
             coordinator
                 .edit(Edit::SetDirector {
@@ -14598,6 +14955,159 @@ mod schedule_fires {
             let not_fired = NotFired::from(error);
             assert!(matches!(&not_fired, NotFired::Refused(_)), "{not_fired:?}");
             assert_eq!(not_fired.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod accounts_orders {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        vec![
+            (CoordinatorError::NotLinked(MachineId::random()), "passing"),
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "passing",
+            ),
+            (CoordinatorError::Store(store), "passing"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "older",
+            ),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "refused",
+            ),
+            (
+                CoordinatorError::Conflict {
+                    reason: "no".into(),
+                    field: None,
+                    runs: Vec::new(),
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "refused"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_order_keeper_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_ordered = NotOrdered::from(error);
+            let sorted = match &not_ordered {
+                NotOrdered::Passing(_) => "passing",
+                NotOrdered::Older(_) => "older",
+                NotOrdered::Refused(_) => "refused",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_ordered.to_string(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lessons_edits {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    fn conflict(reason: String) -> CoordinatorError {
+        CoordinatorError::Conflict {
+            reason,
+            field: None,
+            runs: Vec::new(),
+        }
+    }
+
+    fn every_error() -> Vec<(CoordinatorError, &'static str)> {
+        let unwritable = serde_json::from_str::<u8>("x").unwrap_err();
+        let store = StoreError::Json(serde_json::from_str::<u8>("y").unwrap_err());
+        vec![
+            (
+                CoordinatorError::NoAnswer {
+                    acting: MachineId::random(),
+                },
+                "again",
+            ),
+            (CoordinatorError::NotLinked(MachineId::random()), "again"),
+            (
+                CoordinatorError::Refused {
+                    reason: "no".into(),
+                    field: None,
+                },
+                "again",
+            ),
+            (conflict("the skill is not held".into()), "refused"),
+            (
+                CoordinatorError::Older {
+                    acting: MachineId::random(),
+                    speaks: 3,
+                },
+                "refused",
+            ),
+            (CoordinatorError::Unwritable(unwritable), "failed"),
+            (
+                CoordinatorError::Unsettled {
+                    from: MachineId::random(),
+                    acting: MachineId::random(),
+                },
+                "failed",
+            ),
+            (CoordinatorError::Store(store), "failed"),
+        ]
+    }
+
+    #[test]
+    fn each_error_is_sorted_as_the_lessons_queue_treats_it_and_keeps_its_text() {
+        for (error, class) in every_error() {
+            let text = error.to_string();
+            let not_added = NotAdded::from(error);
+            let sorted = match &not_added {
+                NotAdded::Again(_) => "again",
+                NotAdded::Refused(_) => "refused",
+                NotAdded::Failed(_) => "failed",
+            };
+            assert_eq!(sorted, class, "{text}");
+            assert_eq!(not_added.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn the_rollout_refusal_in_the_words_an_older_build_sends_is_waited_out() {
+        let (acting, machine) = (MachineId::random(), MachineId::random());
+        let older = LESSONS_SINCE - 1;
+        for reason in [
+            format!(
+                "{acting} cannot add a lesson while machine {machine} speaks protocol {older}, \
+                 below {LESSONS_SINCE}"
+            ),
+            format!(
+                "{acting} cannot add a lesson while the protocol of machine {machine} is not known"
+            ),
+        ] {
+            let sorted = NotAdded::from(conflict(reason.clone()));
+            assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
         }
     }
 }

@@ -145,7 +145,9 @@ use foundry_proto::factory::{
     VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
+use foundry_proto::settings::{
+    EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1826,7 +1828,7 @@ fn fleet_field_takes(key: &str) -> Option<String> {
             u32::MAX
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
-        "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        "effort" => Some(known_efforts()),
         "pool" => Some(format!(
             "the pool setting is {}",
             PoolMode::ALL
@@ -1835,6 +1837,11 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+pub(super) fn known_efforts() -> String {
+    let (last, rest) = EFFORTS.split_last().unwrap_or((&"", &[]));
+    format!("an effort is one of {} or {last}", rest.join(", "))
 }
 
 fn fleet_field_refused(key: &str) -> ApiError {
@@ -1858,10 +1865,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     {
         return Err(fleet_field_refused("pool"));
     }
-    let held_pool = on_store(&view.store, |store| {
-        Ok(store.settings()?.factory.unwrap_or_default().pool)
+    let held = on_store(&view.store, |store| {
+        Ok(store.settings()?.factory.unwrap_or_default())
     })
     .await?;
+    let held_pool = held.pool;
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
     if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
@@ -1888,10 +1896,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
-    for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
-        if one_word(key, text).is_err() {
-            return Err(fleet_field_refused(key));
-        }
+    if one_word("model", &settings.model).is_err() {
+        return Err(fleet_field_refused("model"));
+    }
+    if settings.effort != held.effort && !is_effort(&settings.effort) {
+        return Err(fleet_field_refused("effort"));
     }
     view.readable().await?;
     view.edit(Edit::SetFactory {
@@ -1928,9 +1937,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     priority: Option<Priority>,
-    #[serde(default)]
+    #[serde(default, rename = "arbiter")]
     #[cfg_attr(test, ts(optional))]
-    arbiter: Option<String>,
+    _arbiter: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
@@ -1948,13 +1957,6 @@ async fn project_factory(
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
             rules::field::LOGINS,
-        ));
-    }
-    let arbiter = edit.arbiter.as_deref().map(str::trim);
-    if arbiter.is_some_and(|arbiter| !arbiter.is_empty() && !secrets::is_login(arbiter)) {
-        return Err(unprocessable_field(
-            format!("an arbiter login is {}", secrets::LOGIN_RULE),
-            rules::field::ARBITER,
         ));
     }
     let given_director = edit.director.as_deref().map(str::trim);
@@ -2080,21 +2082,7 @@ async fn project_factory(
     let held_director = held
         .map(|factory| factory.director.as_str())
         .unwrap_or_default();
-    let arbiter_changed = arbiter.is_some_and(|arbiter| arbiter != held_arbiter);
-    let arbiter = arbiter.unwrap_or(held_arbiter).to_owned();
-    if let Some(login) = logins
-        .iter()
-        .find(|login| login.eq_ignore_ascii_case(&arbiter))
-    {
-        return Err(unprocessable_field(
-            format!(
-                "the arbiter login of {:?} must not be {login:?}, one of its GitHub logins: \
-                 review-gate ignores a settle by the factory's own logins",
-                held_project.name
-            ),
-            rules::field::ARBITER,
-        ));
-    }
+    let arbiter = held_arbiter.to_owned();
     let director_changed = given_director.is_some_and(|director| director != held_director);
     let director = given_director.unwrap_or(held_director).to_owned();
     let logins_changed = held.is_none_or(|factory| {
@@ -2106,16 +2094,6 @@ async fn project_factory(
                 .any(|(held, given)| !held.eq_ignore_ascii_case(given))
     });
     if !director.is_empty() {
-        if arbiter_changed && arbiter.eq_ignore_ascii_case(&director) {
-            return Err(unprocessable_field(
-                format!(
-                    "the arbiter login of {:?} must not be {director:?}, its Director login: the \
-                     two act under different logins",
-                    held_project.name
-                ),
-                rules::field::ARBITER,
-            ));
-        }
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(
                 format!(
@@ -2126,7 +2104,7 @@ async fn project_factory(
             )
         };
         if director_changed {
-            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &[]) {
+            if let Some(reason) = director_refusal(&director, &logins, &[]) {
                 return Err(refused(reason));
             }
         } else if logins_changed
@@ -2154,7 +2132,7 @@ async fn project_factory(
                     rules::field::DIRECTOR,
                 ));
             };
-            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &instructors) {
+            if let Some(reason) = director_refusal(&director, &logins, &instructors) {
                 return Err(refused(reason));
             }
         }
@@ -4180,6 +4158,7 @@ mod director {
                         DirectorCitation::Read("a.rs".into()),
                         DirectorCitation::Issue,
                     ],
+                    learnings: Vec::new(),
                 },
             }
         );
@@ -6015,131 +5994,95 @@ mod view_tests {
 
         const ARB: &str = "foundry-arbiter";
 
-        async fn refused(machine: &Served, body: Value) {
+        fn held_arbiter(machine: &Served, arbiter: &str) -> ProjectFactory {
+            let stored = ProjectFactory {
+                arbiter: arbiter.into(),
+                ..ProjectFactory::default()
+            };
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings
+                .project_factory
+                .insert(project_id(), stored.clone());
+            assert!(store.apply_settings(settings).unwrap());
+            stored
+        }
+
+        async fn saved(machine: &Served, body: Value) -> Value {
             let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
-            assert_eq!(status, 422, "{body}: {answer}");
-            assert_eq!(answer["field"], json!("arbiter"), "{body}: {answer}");
-            assert!(answer["error"].is_string(), "{answer}");
+            assert_eq!(status, 200, "{body}: {answer}");
+            answer
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_edit_naming_an_arbiter_stores_it_one_leaving_it_out_keeps_it_and_a_blank_clears_it()
-         {
+        async fn an_edit_naming_an_arbiter_saves_and_keeps_the_held_arbiter_unchanged() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+            held_arbiter(alone, ARB);
+            for arbiter in ["someone-else", "", ARB] {
+                let answer = saved(
+                    alone,
+                    json!({ "on": false, "paused": arbiter.is_empty(), "arbiter": arbiter }),
                 )
                 .await;
-            assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer["factory"]["arbiter"], ARB);
-            until(|| factory_of(alone).is_some_and(|f| f.arbiter == ARB)).await;
-
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": true })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer["factory"]["arbiter"], ARB);
-            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
-            assert_eq!(factory_of(alone).unwrap().arbiter, ARB);
-
+                assert_eq!(answer["factory"]["arbiter"], ARB, "{arbiter}: {answer}");
+            }
+            let answer = saved(alone, json!({ "on": false, "paused": false })).await;
+            assert_eq!(answer["factory"]["arbiter"], ARB, "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| !f.paused && f.arbiter == ARB)).await;
             let (_, view) = alone.get("/api/factory").await;
             assert_eq!(view["projects"][0]["factory"]["arbiter"], ARB);
-
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": true, "arbiter": "" })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
-            until(|| factory_of(alone).is_some_and(|f| f.arbiter.is_empty())).await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_that_is_no_login_is_refused_naming_arbiter_and_changes_nothing() {
+        async fn an_edit_naming_an_arbiter_with_none_held_stores_none() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            for arbiter in [
-                json!("foundry-app[bot]"),
-                json!("bad/name"),
-                json!("x".repeat(40)),
-                json!(7),
-            ] {
-                let body = json!({ "on": false, "paused": false, "arbiter": arbiter });
-                let (status, answer) = alone.post(&project_path(), Some(body.clone())).await;
-                assert_eq!(status, 422, "{body}: {answer}");
-            }
-            refused(
+            let answer = saved(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+                json!({ "on": false, "paused": true, "arbiter": ARB }),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), None);
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
+            assert_eq!(factory_of(alone).unwrap().arbiter, "");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_equal_to_a_login_the_save_stores_in_any_case_is_refused() {
+        async fn an_arbiter_that_is_no_login_or_equals_a_login_is_not_checked() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             for body in [
+                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+                json!({ "on": false, "paused": false, "arbiter": "bad/name" }),
                 json!({ "on": true, "paused": false, "logins": ["Builder-Bot"], "arbiter": "builder-bot" }),
-                json!({ "on": true, "paused": false, "logins": ["first", "second"], "arbiter": "SECOND" }),
                 json!({ "on": true, "paused": false, "login": "solo-bot", "arbiter": "Solo-Bot" }),
             ] {
-                refused(alone, body).await;
+                let answer = saved(alone, body.clone()).await;
+                assert!(
+                    answer["factory"].get("arbiter").is_none(),
+                    "{body}: {answer}"
+                );
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), None);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_equal_to_the_coordinators_default_login_it_takes_is_refused() {
-            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
-            let (coordinator, other) = (&fleet[0], &fleet[1]);
-            coordinator
-                .secrets
-                .set(GITHUB_DEFAULT, "coord-bot")
-                .unwrap();
-            refused(
-                other,
-                json!({ "on": true, "paused": false, "arbiter": "COORD-BOT" }),
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(coordinator), None);
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_that_clash_with_the_held_arbiter_are_refused_and_the_setting_is_kept() {
+        async fn logins_equal_to_the_held_arbiter_are_saved_and_the_arbiter_is_kept() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            let stored = ProjectFactory {
-                arbiter: ARB.into(),
-                ..Default::default()
-            };
-            until(|| factory_of(alone).as_ref() == Some(&stored)).await;
-            refused(
+            held_arbiter(alone, ARB);
+            let answer = saved(
                 alone,
                 json!({ "on": true, "paused": false, "logins": ["Foundry-Arbiter"] }),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), Some(stored));
+            assert_eq!(answer["factory"]["arbiter"], ARB, "{answer}");
+            until(|| {
+                factory_of(alone)
+                    .is_some_and(|f| f.logins == ["Foundry-Arbiter"] && f.arbiter == ARB)
+            })
+            .await;
         }
     }
 
@@ -6332,33 +6275,38 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_director_equal_to_the_arbiter_the_save_leaves_is_refused() {
+        async fn a_director_equal_to_the_stored_arbiter_in_any_case_is_saved() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             instructors(alone, &["tomkaczocha"]);
-            refused(
+            {
+                let mut store = alone.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.project_factory.insert(
+                    project_id(),
+                    ProjectFactory {
+                        arbiter: "foundry-arbiter".into(),
+                        ..Default::default()
+                    },
+                );
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let answer = saved(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter", "director": "Foundry-Arbiter" }),
-                "arbiter",
+                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter", "director": "FOUNDRY-ARBITER" }),
             )
             .await;
-            saved(
+            assert_eq!(answer["factory"]["director"], "FOUNDRY-ARBITER", "{answer}");
+            holding(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter" }),
+                ProjectFactory {
+                    arbiter: "foundry-arbiter".into(),
+                    director: "FOUNDRY-ARBITER".into(),
+                    ..Default::default()
+                },
             )
             .await;
-            let stored = ProjectFactory {
-                arbiter: "foundry-arbiter".into(),
-                ..Default::default()
-            };
-            holding(alone, stored.clone()).await;
-            refused(
-                alone,
-                json!({ "on": false, "paused": false, "director": "FOUNDRY-ARBITER" }),
-                "director",
-            )
-            .await;
-            unchanged(alone, Some(stored)).await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6400,7 +6348,7 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_or_an_arbiter_that_clash_with_the_held_director_are_refused_and_the_setting_is_kept()
+        async fn logins_that_clash_with_the_held_director_are_refused_and_a_sent_arbiter_is_not_stored()
          {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
@@ -6418,10 +6366,9 @@ mod view_tests {
                 "director",
             )
             .await;
-            refused(
+            saved(
                 alone,
                 json!({ "on": false, "paused": false, "arbiter": "FOUNDRY-director" }),
-                "arbiter",
             )
             .await;
             unchanged(alone, Some(stored)).await;
@@ -6619,7 +6566,12 @@ mod view_tests {
             (
                 "effort",
                 json!("two words"),
-                "an effort is one word that does not start with \"-\"".into(),
+                "an effort is one of low, medium, high, xhigh or max".into(),
+            ),
+            (
+                "effort",
+                json!("hihg"),
+                "an effort is one of low, medium, high, xhigh or max".into(),
             ),
         ];
         for (key, value, sentence) in cases {
@@ -6642,6 +6594,76 @@ mod view_tests {
             .await;
         assert_eq!(status, 422, "{answer}");
         assert!(answer.get("field").is_none(), "{answer}");
+    }
+
+    mod effort_on_change {
+        use super::*;
+
+        fn holding_effort(served: &Served, effort: &str) {
+            let mut store = served.store.lock().unwrap();
+            let held = store.settings().unwrap();
+            let next = SharedSettings {
+                seq: held.seq + 1,
+                factory: Some(FactorySettings {
+                    effort: effort.into(),
+                    ..FactorySettings::default()
+                }),
+                ..held
+            };
+            assert!(store.apply_settings(next).unwrap());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_save_changing_only_runs_at_once_over_a_stored_legacy_effort_succeeds() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            holding_effort(alone, "hihg");
+            let body = fleet_body(|body| {
+                body.insert("effort".into(), json!("hihg"));
+                body.insert("max_runs".into(), json!(7));
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| {
+                alone
+                    .settings()
+                    .factory
+                    .is_some_and(|f| f.max_runs == 7 && f.effort == "hihg")
+            })
+            .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_changed_effort_outside_the_list_is_422_naming_the_field_and_the_list() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            holding_effort(alone, "hihg");
+            let body = fleet_body(|body| {
+                body.insert("effort".into(), json!("ultra"));
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], "effort", "{answer}");
+            assert_eq!(
+                answer["error"], "an effort is one of low, medium, high, xhigh or max",
+                "{answer}"
+            );
+            assert_eq!(alone.settings().factory.unwrap().effort, "hihg");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn each_listed_effort_is_taken_as_a_change() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for effort in foundry_proto::settings::EFFORTS {
+                let body = fleet_body(|body| {
+                    body.insert("effort".into(), json!(effort));
+                });
+                let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+                assert_eq!(status, 200, "{effort}: {answer}");
+                until(|| alone.settings().factory.is_some_and(|f| f.effort == effort)).await;
+            }
+        }
     }
 
     // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----
@@ -8109,7 +8131,7 @@ mod view_tests {
         use super::*;
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_and_an_arbiter_with_an_underscore_are_stored() {
+        async fn logins_with_an_underscore_are_stored_and_a_sent_arbiter_is_not() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             let (status, answer) = alone
@@ -8123,10 +8145,9 @@ mod view_tests {
                 .await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["factory"]["logins"], json!(["octo_acme"]));
-            assert_eq!(answer["factory"]["arbiter"], "rev_bot");
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
             until(|| {
-                factory_of(alone)
-                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter == "rev_bot")
+                factory_of(alone).is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
             })
             .await;
         }

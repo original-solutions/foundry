@@ -1,27 +1,36 @@
-import { useEffect, useId, useRef, useState, type FC } from "react";
-import { refusedField } from "./api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
+import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
-import { directorDefaults, saveDirector } from "./directorApi";
+import { addLearning, changeLearning, directorCounts, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
-import type { DirectorSettings, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
+import type { DirectorCount } from "./generated/rest";
+import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import { plural } from "./labels";
+import { button, dangerButton, field, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
+import { newId } from "./projectApi";
+import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
 interface DirectorTexts {
   needs_info: NeedsInfoMode;
   stuck_retry: StuckRetryMode;
+  disputed_finding: DisputedFindingMode;
   answers_per_issue: string;
 }
 
-type Mode = NeedsInfoMode | StuckRetryMode;
+type Mode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
 
-const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send" };
+const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
 
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
 const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off"];
+const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
 
 const ANSWERS_MIN = 1;
 const ANSWERS_MAX = 5;
@@ -29,10 +38,13 @@ const ANSWERS_MAX = 5;
 const fields: Field<DirectorTexts>[] = [
   { key: "needs_info", label: "Run needs info", show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "stuck_retry", label: "Stuck on a fault that is not the run's", show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "disputed_finding", label: "Disputed finding", show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "answers_per_issue", label: "Answers per issue", numeric: true },
 ];
 
-const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, answers_per_issue: String(s.answers_per_issue) });
+const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, disputed_finding: s.disputed_finding ?? "off", answers_per_issue: String(s.answers_per_issue) });
+
+const byDefault = texts(directorDefaults);
 
 const answersWithin = (text: string) => {
   const n = numberIn(text);
@@ -43,8 +55,11 @@ const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message
 
 type Send = (build: (held: DirectorSettings) => DirectorSettings) => Promise<DirectorSettings>;
 
-export const SettingsDirector: FC<PageProps> = ({ state }) => {
+export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const seq = state.settings.seq;
+  const acting = actingCoordinator(machines, here);
+  const access = settingAccess("director", acting, state.protocols, state.protocol);
+  const learningAccess = settingAccess("learning", acting, state.protocols, state.protocol);
   const [answered, setAnswered] = useState<{ seq: number; settings: DirectorSettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
   const latest = useRef(saved);
@@ -62,15 +77,33 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
     queue.current = run.catch(() => undefined);
     return run;
   };
+  const named = state.settings.projects;
+  const removed = Object.entries(state.settings.learnings ?? {})
+    .filter(([id, held]) => !named.some((p) => p.id === id) && Object.keys(held).length > 0)
+    .map(([id]) => ({ id, name: `${id} (removed)`, removed: true }));
+  const projects = [...named.map((p) => ({ id: p.id, name: p.name, removed: false })), ...removed];
+  const [picked, setPicked] = useState<string>();
+  const project = projects.find((p) => p.id === picked) ?? projects[0];
   return (
-    <Page title="Director" intro="Drafts the answer to a run that stopped for you. You send, edit or leave each draft.">
-      <Pause saved={saved} send={send} />
-      <Form saved={saved} send={send} />
+    <Page title="Director" intro="Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.">
+      <Pause saved={saved} send={send} access={access} />
+      {projects.length > 1 && (
+        <Row label="Project" help="The learnings below belong to this project." htmlFor="director-project">
+          <select id="director-project" aria-label="Project" value={project.id} onChange={(e) => setPicked(e.target.value)} className="rounded-md border border-(--set-border) bg-(--set-card) px-2 py-1 text-[13px] text-(--set-text) max-sm:min-h-10">
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+      <Form saved={saved} send={send} access={access} counted={project && !project.removed ? { project: project.id, seq } : undefined} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
     </Page>
   );
 };
 
-function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
+function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; access: Access }) {
   const id = useId();
   const [pressed, setPressed] = useState<boolean>();
   const [error, setError] = useState<string>();
@@ -88,7 +121,7 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
   return (
     <Row
       label="Pause Director"
-      help="Drafts stay. Nothing is sent."
+      help="Drafts stay. Nothing is sent, and no ruling is asked."
       note={
         error && (
           <p role="alert" className="mt-1 text-xs text-red-400">
@@ -97,12 +130,19 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
         )
       }
     >
-      <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined} tone="warn" onChange={(paused) => void press(paused)} />
+      <Locked access={access}>
+        <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined || !access.editable} tone="warn" onChange={(paused) => void press(paused)} />
+      </Locked>
     </Row>
   );
 }
 
-function Modes<M extends Mode>({ name, offered, value, onChange }: { name: string; offered: M[]; value: M; onChange: (mode: M) => void }) {
+const onlyOff = (offered: Mode[]) => offered.length === 1 && offered[0] === "off";
+
+const asText = (offered: Mode[], value: Mode, stored: Mode) => onlyOff(offered) && value === "off" && stored === "off";
+
+function Modes<M extends Mode>({ name, offered, value, stored, disabled, onChange }: { name: string; offered: M[]; value: M; stored: M; disabled: boolean; onChange: (mode: M) => void }) {
+  if (asText(offered, value, stored)) return <p className="py-1 text-[13px] text-(--set-muted)">Off · not offered yet</p>;
   const shown = offered.includes(value) ? offered : [...offered, value];
   return (
     <div role="radiogroup" aria-label={name} onKeyDown={(event) => rove(event, "[role=radio]", "x")?.click()} className="inline-flex rounded-md border border-(--set-border) bg-(--set-card) p-0.5">
@@ -115,6 +155,7 @@ function Modes<M extends Mode>({ name, offered, value, onChange }: { name: strin
             role="radio"
             aria-checked={on}
             tabIndex={on ? 0 : -1}
+            disabled={disabled}
             onClick={() => onChange(mode)}
             className={`min-w-14 rounded px-3 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) max-sm:min-h-10 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
           >
@@ -126,8 +167,27 @@ function Modes<M extends Mode>({ name, offered, value, onChange }: { name: strin
   );
 }
 
-function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
+function Count({ count }: { count: DirectorCount | undefined }) {
+  if (!count) return null;
+  if (count.decided === 0) return <p className="mb-2 font-mono text-[11px] text-(--set-dim)">no drafts decided yet</p>;
+  return (
+    <div className="mb-2">
+      <p className="font-mono text-[11px] text-(--set-dim)">
+        {count.unchanged} of last {count.decided} sent unchanged
+      </p>
+      <div data-count-bar aria-hidden="true" className="mt-1 h-1 max-w-48 overflow-hidden rounded-full bg-(--set-border)">
+        <div className="h-full rounded-full bg-(--set-ok)" style={{ width: `${(count.unchanged / count.decided) * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+const countsKey = ["director-counts"];
+
+function Form({ saved, send, access, counted, between }: { saved: DirectorSettings; send: Send; access: Access; counted: { project: string; seq: number } | undefined; between: ReactNode }) {
   const id = useId();
+  const counts = useQuery({ queryKey: [...countsKey, counted?.project, counted?.seq], queryFn: () => directorCounts(counted!.project), enabled: counted !== undefined, retry: false });
+  const shownCounts = counted ? counts.data : undefined;
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
@@ -137,6 +197,7 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
   useLeaveGuard(changes.length > 0);
 
   const set = <K extends keyof DirectorTexts>(key: K, value: DirectorTexts[K]) => {
+    if (!access.editable) return;
     setRefusals((r) => r.filter((x) => x.key !== key));
     draft.set({ [key]: value } as Partial<DirectorTexts>);
   };
@@ -152,6 +213,7 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
       stuck_retry: values.stuck_retry,
       answers_per_issue: numberIn(values.answers_per_issue),
       paused: held.paused,
+      disputed_finding: values.disputed_finding,
     });
     const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
     const settle = draft.send(sent);
@@ -169,6 +231,24 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
     }
   };
 
+  const offDefault = (key: keyof DirectorTexts) => diff(values, { ...values, [key]: byDefault[key] }, fields.filter((f) => f.key === key)).length > 0;
+
+  const withDefault = (key: keyof DirectorTexts, help: string) => {
+    const def = fields.find((f) => f.key === key)!;
+    return {
+      help: <DefaultHelp help={help} value={def.show?.(byDefault[key]) ?? byDefault[key]} />,
+      reset: offDefault(key) && <UseDefault label={def.label} onUse={() => set(key, byDefault[key])} />,
+    };
+  };
+
+  const mode = <K extends "needs_info" | "stuck_retry" | "disputed_finding">(key: K, help: string, offered: Mode[]) =>
+    asText(offered, values[key], now[key]) ? { help, reset: undefined } : withDefault(key, help);
+
+  const needsInfo = mode("needs_info", "The run asked questions before building.", NEEDS_INFO_OFFERED);
+  const stuckRetry = mode("stuck_retry", "A server error from the model, or a required check that is red on main too. The factory writes the retry itself.", STUCK_RETRY_OFFERED);
+  const disputed = mode("disputed_finding", "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.", DISPUTED_FINDING_OFFERED);
+  const answersLimit = withDefault("answers_per_issue", "A run that stops again after the Director answered goes to you.");
+
   const mark = (key: keyof DirectorTexts) => {
     const note = refusals.find((r) => r.key === key);
     const isStale = stale.includes(key);
@@ -183,19 +263,208 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
   return (
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
-        <Row label="Run needs info" help="The run asked questions before building." {...mark("needs_info")}>
-          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} onChange={(mode) => set("needs_info", mode)} />
+        <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
+          <Count count={shownCounts?.needs_info} />
+          <Locked access={access}>
+            <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
+            {needsInfo.reset}
+          </Locked>
         </Row>
-        <Row label="Stuck on a fault that is not the run's" help="A server error from the model, or a required check that is red on main too. The factory writes the retry itself." {...mark("stuck_retry")}>
-          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+        <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} {...mark("stuck_retry")}>
+          <Count count={shownCounts?.stuck_retry} />
+          <Locked access={access}>
+            <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
+            {stuckRetry.reset}
+          </Locked>
+        </Row>
+        <Row label="Disputed finding" help={disputed.help} {...mark("disputed_finding")}>
+          <Locked access={access}>
+            <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
+            {disputed.reset}
+          </Locked>
         </Row>
       </Section>
+      {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
-        <Row label="Answers per issue" help="A run that stops again after the Director answered goes to you." htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
-          <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+        <Row label="Answers per issue" help={answersLimit.help} htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
+          <Locked access={access}>
+            <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+            {answersLimit.reset}
+          </Locked>
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
     </>
+  );
+}
+
+const SHOWN = 20;
+const learningsKey = ["director-learnings"];
+
+function Learnings({ project, removed, seq, access }: { project: string; removed: boolean; seq: number; access: Access }) {
+  const client = useQueryClient();
+  const list = useQuery({ queryKey: [...learningsKey, project, seq], queryFn: () => listLearnings(project), retry: false, placeholderData: (previous) => previous });
+  const [adding, setAdding] = useState(false);
+  const [all, setAll] = useState(false);
+  const attempt = useRef<{ text: string; id: string }>(undefined);
+  const reload = () => client.invalidateQueries({ queryKey: learningsKey });
+  const held = [...(list.data ?? [])].sort((a, b) => b.number - a.number);
+  const shown = all ? held : held.slice(0, SHOWN);
+  const rest = held.length - shown.length;
+  return (
+    <Section
+      title="Learnings"
+      sub={`${plural(held.length, "learning")} · you wrote each one`}
+      className="mt-8"
+      action={
+        !adding &&
+        !removed && (
+          <button type="button" onClick={() => setAdding(true)} disabled={!access.editable} className={button}>
+            Add a learning
+          </button>
+        )
+      }
+    >
+      <LockedReason reason={access.editable ? undefined : access.reason} />
+      {list.error && (
+        <p role="alert" className="mt-2 text-xs text-red-400">
+          {failed(list.error, "The learnings were not loaded.")}
+        </p>
+      )}
+      {adding && (
+        <div className="mt-3">
+          <LearningField
+            initial=""
+            save={async (text) => {
+              if (attempt.current?.text !== text) attempt.current = { text, id: newId() };
+              try {
+                await addLearning(project, text, attempt.current.id);
+              } catch (e) {
+                if (e instanceof ApiError && e.status !== 504) attempt.current = undefined;
+                void reload();
+                throw e;
+              }
+              attempt.current = undefined;
+              await reload();
+              setAdding(false);
+            }}
+            cancel={() => setAdding(false)}
+          />
+        </div>
+      )}
+      {list.data && held.length === 0 && !adding && <p className="mt-3 text-[13px] text-(--set-muted)">No learnings yet. Add one, or add one after you edit an answer.</p>}
+      <ul className="mt-2 divide-y divide-(--set-border)">
+        {shown.map((l) => (
+          <LearningItem key={l.number} project={project} removed={removed} learning={l} reload={reload} editable={access.editable} />
+        ))}
+      </ul>
+      {rest > 0 && (
+        <button type="button" onClick={() => setAll(true)} className={`${button} mt-2`}>
+          {rest} more
+        </button>
+      )}
+    </Section>
+  );
+}
+
+function LearningItem({ project, removed, learning, reload, editable }: { project: string; removed: boolean; learning: DirectorLearning; reload: () => Promise<unknown>; editable: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (confirming) cancel.current?.focus();
+  }, [confirming]);
+  const discard = useMutation({ mutationFn: () => removeLearning(project, learning.number), onSuccess: reload, onSettled: () => setConfirming(false) });
+  if (editing) {
+    return (
+      <li className="py-3">
+        <LearningField
+          initial={learning.text}
+          save={async (text) => {
+            await changeLearning(project, learning.number, text);
+            await reload();
+            setEditing(false);
+          }}
+          cancel={() => setEditing(false)}
+        />
+      </li>
+    );
+  }
+  return (
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-1 py-3 text-[13px]">
+      <span className="w-8 shrink-0 font-mono text-(--set-dim)">{learning.number}</span>
+      <span className="min-w-0 flex-1 basis-56 whitespace-pre-wrap text-(--set-text)">{learning.text}</span>
+      <span className="flex items-center gap-2">
+        {confirming ? (
+          <>
+            <span className="text-xs text-(--set-muted)">Discard learning {learning.number}? Drafts that used it keep its text.</span>
+            <button type="button" ref={cancel} onClick={() => setConfirming(false)} disabled={discard.isPending} className={button}>
+              Cancel
+            </button>
+            <button type="button" onClick={() => discard.mutate()} disabled={discard.isPending} className={dangerButton}>
+              Discard learning
+            </button>
+          </>
+        ) : (
+          <>
+            {!removed && (
+              <button type="button" onClick={() => setEditing(true)} disabled={!editable} className={button}>
+                Edit
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                discard.reset();
+                setConfirming(true);
+              }}
+              disabled={!editable}
+              className={button}
+            >
+              Discard
+            </button>
+          </>
+        )}
+      </span>
+      {discard.error && (
+        <p role="alert" className="basis-full text-xs text-red-400">
+          {discard.error.message}
+        </p>
+      )}
+    </li>
+  );
+}
+
+function LearningField({ initial, save, cancel }: { initial: string; save: (text: string) => Promise<void>; cancel: () => void }) {
+  const [text, setText] = useState(initial);
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const submit = async () => {
+    setPending(true);
+    setError(undefined);
+    try {
+      await save(text);
+    } catch (e) {
+      setError(failed(e, "The learning was not saved."));
+      setPending(false);
+    }
+  };
+  return (
+    <div>
+      <textarea aria-label="Learning" value={text} rows={2} autoFocus disabled={pending} onChange={(e) => setText(e.target.value)} className={`${field} mt-0`} />
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => void submit()} disabled={pending} className={primaryButton}>
+          Save
+        </button>
+        <button type="button" onClick={cancel} disabled={pending} className={button}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }

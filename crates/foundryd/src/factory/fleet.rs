@@ -387,7 +387,11 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
     let state = match read.state {
         DirectorState::Done { result } => DirectorState::Done {
             result: match result {
-                DirectorResult::Answer { text, citations } => DirectorResult::Answer {
+                DirectorResult::Answer {
+                    text,
+                    citations,
+                    learnings,
+                } => DirectorResult::Answer {
                     text: redact(&text),
                     citations: citations
                         .into_iter()
@@ -397,6 +401,13 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                                 DirectorCitation::Unknown(serde_json::Value::Null)
                             }
                             other => other,
+                        })
+                        .collect(),
+                    learnings: learnings
+                        .into_iter()
+                        .map(|learning| foundry_proto::factory::DirectorLearning {
+                            text: redact(&learning.text),
+                            ..learning
                         })
                         .collect(),
                 },
@@ -1641,9 +1652,10 @@ mod tests {
     mod director {
         use super::*;
         use crate::factory::worker::{
-            DirectorCitation, DirectorLearning, DirectorRead, DirectorRequest, DirectorResult,
-            DirectorStart, DirectorState,
+            DirectorCitation, DirectorRead, DirectorRequest, DirectorResult, DirectorStart,
+            DirectorState,
         };
+        use foundry_proto::factory::DirectorLearning;
 
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -1797,6 +1809,7 @@ mod tests {
                             DirectorCitation::Unknown(serde_json::Value::Null),
                             DirectorCitation::Learning(2),
                         ],
+                        learnings: Vec::new(),
                     }
                 }
             );
@@ -1826,6 +1839,35 @@ mod tests {
                     assert_eq!(citations[2], DirectorCitation::Issue);
                 }
             }
+        }
+
+        #[test]
+        fn a_done_answers_cited_learning_has_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "answer",
+                    "text": "Turn it left.",
+                    "citations": [{"learning": 3}],
+                    "learnings": [{
+                        "number": 3,
+                        "text": "see https://bot:ghs_secret0123@github.com/a/b",
+                    }],
+                },
+            })
+            .to_string();
+            let read = director_state_read(&answer(200, &body)).unwrap();
+            let shown = serde_json::to_string(&read).unwrap();
+            assert!(!shown.contains("ghs_secret0123"), "{shown}");
+            let DirectorState::Done {
+                result: DirectorResult::Answer { learnings, .. },
+            } = read.state
+            else {
+                panic!("{shown}");
+            };
+            assert_eq!(learnings.len(), 1, "{shown}");
+            assert_eq!(learnings[0].number, 3);
+            assert_eq!(learnings[0].text, "see https://***@github.com/a/b");
         }
     }
 

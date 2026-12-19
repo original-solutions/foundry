@@ -1,21 +1,57 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type FC } from "react";
+import { useId, useRef, useState, type FC, type ReactNode } from "react";
+import { ChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
-import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
+import { EffortPicker } from "./EffortPicker";
+import { defaultText, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
-import { field } from "./Modal";
+import { button, field, fieldLook } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
+import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { spotOn } from "./settingSpots";
 
 
-export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
+export function DefaultHelp({ help, value }: { help: ReactNode; value: string }) {
+  return (
+    <>
+      {help} <span className="whitespace-nowrap">Default: {value}</span>
+    </>
+  );
+}
+
+export function UseDefault({ label, onUse }: { label: string; onUse: () => void }) {
+  return (
+    <button type="button" aria-label={`Use default for ${label}`} className={`${button} mt-1.5`} onClick={onUse}>
+      Use default
+    </button>
+  );
+}
+
+export function LockedReason({ reason, className = "mt-1" }: { reason: string | undefined; className?: string }) {
+  return reason ? <p className={`text-xs text-(--set-muted) ${className}`}>{reason}</p> : null;
+}
+
+export function Locked({ access, children }: { access: Access; children: ReactNode }) {
+  return (
+    <>
+      <fieldset disabled={!access.editable} className="m-0 min-w-0 border-0 p-0">
+        {children}
+      </fieldset>
+      <LockedReason reason={access.editable ? undefined : access.reason} />
+    </>
+  );
+}
+
+export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
+  const access = settingAccess("factory", actingCoordinator(machines, here), state.protocols, state.protocol);
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
     <Page title="Factory" intro="How the factory claims issues and builds them, for every project at once.">
@@ -25,13 +61,13 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
         </p>
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
-      {overview && <Form saved={overview.settings} />}
+      {overview && <Form saved={overview.settings} access={access} />}
       <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
     </Page>
   );
 };
 
-function Form({ saved }: { saved: FactorySettings }) {
+function Form({ saved, access }: { saved: FactorySettings; access: Access }) {
   const client = useQueryClient();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -46,6 +82,7 @@ function Form({ saved }: { saved: FactorySettings }) {
   useLeaveGuard(changes.length > 0);
 
   const set = <K extends keyof FactoryTexts>(key: K, value: FactoryTexts[K]) => {
+    if (!access.editable) return;
     setRefusals((r) => r.filter((x) => x.key !== key));
     draft.set({ [key]: value } as Partial<FactoryTexts>);
   };
@@ -96,12 +133,13 @@ function Form({ saved }: { saved: FactorySettings }) {
           const note = refusals.find((r) => r.key === key);
           const isStale = stale.includes(key);
           const shown = def.show ? def.show(now[key]) : now[key];
+          const offDefault = diff(values, { ...values, [key]: factoryDefaults[key] }, [def]).length > 0;
           return (
             <Row
               key={key}
               land={key}
               label={def.label}
-              help={def.help}
+              help={<DefaultHelp help={def.help} value={defaultText(def)} />}
               htmlFor={control}
               changed={changes.some((c) => c.key === key)}
               stale={isStale}
@@ -113,21 +151,38 @@ function Form({ saved }: { saved: FactorySettings }) {
                 )
               }
             >
-              {def.kind === "switch" ? (
-                <ClaimSwitch id={control} paused={values.paused} onChange={(paused) => set("paused", paused)} />
-              ) : def.kind === "select" ? (
-                <select id={control} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={field} {...name}>
-                  {POOL_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.text}
-                    </option>
-                  ))}
-                </select>
-              ) : def.numeric ? (
-                <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
-              ) : (
-                <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />
-              )}
+              <Locked access={access}>
+                {def.kind === "switch" ? (
+                  <ClaimSwitch id={control} paused={values.paused} onChange={(paused) => set("paused", paused)} />
+                ) : def.kind === "select" ? (
+                  <select id={control} value={values.pool} onChange={(e) => set("pool", e.target.value as PoolMode)} className={field} {...name}>
+                    {POOL_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.text}
+                      </option>
+                    ))}
+                  </select>
+                ) : def.kind === "model" ? (
+                  <ModelPicker
+                    model={values.model}
+                    onModel={(model) => set("model", model)}
+                    disabled={!access.editable}
+                    trigger={() => (
+                      <button type="button" id={control} className={`${field} flex items-center gap-2 text-left font-mono`} {...name}>
+                        <span className="min-w-0 flex-1 truncate">{values.model}</span>
+                        <ChevronIcon className="shrink-0 text-(--set-muted)" />
+                      </button>
+                    )}
+                  />
+                ) : def.kind === "effort" ? (
+                  <EffortPicker id={control} disabled={!access.editable} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`} />
+                ) : def.numeric ? (
+                  <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
+                ) : (
+                  <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />
+                )}
+                {offDefault && <UseDefault label={def.label} onUse={() => set(key, factoryDefaults[key])} />}
+              </Locked>
             </Row>
           );
         })}

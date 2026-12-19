@@ -203,7 +203,7 @@ If the gate session is still open, the factory ends it. It sends one message to 
 
 Once a receipt failure is recorded for a commit, a check result for that same commit sends nothing and spends nothing. The builder's next commit starts a new suite.
 
-The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle. A stop that disputes open findings asks the arbiter for a ruling when the project names one (`arbiter.md`). The new commit drops the receipt, the suite result, and the review on the previous commit.
+The build session fixes the branch and pushes, or stops `FACTORY-STOP: stuck`. It does not settle. A stop that disputes open findings asks the arbiter for a ruling when the fleet's **Disputed finding** mode is `rule` with Pause off and the project names a Director login that passes `director.md` D10 (`arbiter.md`, A1). The new commit drops the receipt, the suite result, and the review on the previous commit.
 
 A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, or open findings, sticks the run with `gate-no-change`. No second receipt and no second review session. After a send-back for failed required checks, the factory first reads the required checks on that commit again: when none of them is failed now, as after a CI re-run, the commit is gated again and does not stick. A read that fails decides nothing and is asked again next pass.
 

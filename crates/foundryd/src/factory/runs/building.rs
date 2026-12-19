@@ -850,6 +850,10 @@ impl Step<'_, '_> {
                             let stop = ruling::ruled_again_stop(&rulings, session_text.as_deref());
                             return self.stuck(at, arbiter::Stuck::RuledAgain.into(), stop);
                         }
+                        Dispute::Refused(why) => {
+                            let stop = ruling::refused_stop(reason, &why, session_text.as_deref());
+                            return self.stuck(at, StuckCode::SessionStuck, stop);
+                        }
                         Dispute::None => {}
                     }
                 }

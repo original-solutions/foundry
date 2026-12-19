@@ -1,18 +1,23 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use foundry_proto::factory::{DirectorDecision, DirectorLearning, DirectorStop};
+use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_TEXT_RULE,
+    NeedsInfoMode, SettingKey, SharedSettings, Stamp, StampKey, StuckRetryMode, learning_text,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
-use crate::coordinator::Coordinator;
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
+use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::factory::director_records::{DECIDED_SAMPLE, newest_decided};
 use crate::store::Store;
 
 struct Held {
@@ -23,6 +28,19 @@ struct Held {
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/director/settings", post(save))
+        .route("/api/director/counts", get(counts))
+        .route(
+            "/api/director/learnings",
+            get(list_learnings).post(add_learning),
+        )
+        .route(
+            "/api/director/learnings/{project}/{number}",
+            post(change_learning),
+        )
+        .route(
+            "/api/director/learnings/{project}/{number}/remove",
+            post(remove_learning),
+        )
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -86,6 +104,306 @@ async fn save(
     }
 }
 
+const NUMBER_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearnings {
+    learnings: Vec<DirectorLearning>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearningAdded {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearningSaved {}
+
+#[derive(Deserialize)]
+struct LearningsOf {
+    project: String,
+}
+
+#[derive(Deserialize)]
+struct LearningAdd {
+    project: String,
+    text: String,
+    #[serde(default)]
+    id: Option<EditId>,
+}
+
+#[derive(Deserialize)]
+struct LearningText {
+    text: String,
+}
+
+async fn held_settings(held: &Held) -> Result<SharedSettings, ApiError> {
+    Ok(on_store(&held.store, |store| store.settings()).await?)
+}
+
+fn known_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
+    let id = parse_id(text, "project", ProjectId)?;
+    if settings.projects.iter().any(|p| p.id == id) {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no project {text:?} here")))
+    }
+}
+
+fn learnings_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
+    let id = parse_id(text, "project", ProjectId)?;
+    let held = settings.projects.iter().any(|p| p.id == id)
+        || settings
+            .learnings
+            .get(&id)
+            .is_some_and(|learnings| !learnings.is_empty());
+    if held {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no project {text:?} here")))
+    }
+}
+
+fn known_number(
+    settings: &SharedSettings,
+    project: ProjectId,
+    number: u64,
+) -> Result<(), ApiError> {
+    if settings
+        .learnings
+        .get(&project)
+        .is_some_and(|learnings| learnings.contains_key(&number))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!("no learning {number} here")))
+    }
+}
+
+fn checked_text(text: &str) -> Result<(), ApiError> {
+    learning_text(text)
+        .map(|_| ())
+        .map_err(|rule| unprocessable_field(rule.to_owned(), "text"))
+}
+
+fn learning_refusal(error: CoordinatorError) -> ApiError {
+    if let CoordinatorError::Refused {
+        reason,
+        field: Some(field),
+    } = &error
+    {
+        match field.as_str() {
+            "text" => return unprocessable_field(LEARNING_TEXT_RULE.to_owned(), "text"),
+            "project" | "number" => return ApiError::NotFound(reason.clone()),
+            _ => {}
+        }
+    }
+    ApiError::Rejected(edit_status(&error), error.to_string())
+}
+
+struct Added {
+    project: ProjectId,
+    number: u64,
+    text: String,
+}
+
+fn added_under(settings: &SharedSettings, stamp: Stamp) -> Option<Added> {
+    settings.learnings.iter().find_map(|(project, learnings)| {
+        learnings.iter().find_map(|(number, learning)| {
+            (settings
+                .stamps
+                .get(&StampKey::Setting(SettingKey::Learning(*project, *number)))
+                == Some(&stamp))
+            .then(|| Added {
+                project: *project,
+                number: *number,
+                text: learning.text.clone(),
+            })
+        })
+    })
+}
+
+async fn wait_for_added(
+    store: &Arc<Mutex<Store>>,
+    stamp: Stamp,
+    within: Duration,
+) -> Option<Added> {
+    let mut changes = store.lock().ok()?.changes();
+    let look = async {
+        loop {
+            let settings = on_store(store, |store| store.settings()).await.ok()?;
+            if let Some(added) = added_under(&settings, stamp) {
+                return Some(added);
+            }
+            changes.changed().await.ok()?;
+        }
+    };
+    tokio::time::timeout(within, look).await.ok().flatten()
+}
+
+fn same_add(added: Option<Added>, project: ProjectId, text: &str) -> Result<u64, ApiError> {
+    match added {
+        Some(added) if added.project == project && added.text == text.trim() => Ok(added.number),
+        _ => Err(ApiError::Refused {
+            status: axum::http::StatusCode::CONFLICT,
+            message: "this id was used for another learning; send the add under a new id".into(),
+            field: Some("id".into()),
+            runs: Vec::new(),
+        }),
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorCount {
+    decided: u32,
+    unchanged: u32,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorCounts {
+    needs_info: DirectorCount,
+    stuck_retry: DirectorCount,
+}
+
+fn counted(decisions: &[DirectorDecision]) -> DirectorCount {
+    let unchanged = decisions
+        .iter()
+        .filter(|decision| matches!(decision, DirectorDecision::Sent { .. }))
+        .count();
+    DirectorCount {
+        decided: u32::try_from(decisions.len()).unwrap_or(u32::MAX),
+        unchanged: u32::try_from(unchanged).unwrap_or(u32::MAX),
+    }
+}
+
+async fn counts(
+    State(held): State<Arc<Held>>,
+    Query(of): Query<LearningsOf>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &of.project)?;
+    let repo = settings
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .and_then(|p| crate::factory::github_repo(&p.repo))
+        .unwrap_or_default();
+    let (needs_info, stuck_retry) = on_store(&held.store, move |store| {
+        Ok((
+            newest_decided(
+                store,
+                &repo,
+                |stop| matches!(stop, DirectorStop::NeedsInfo { .. }),
+                DECIDED_SAMPLE,
+            )?,
+            newest_decided(
+                store,
+                &repo,
+                |stop| matches!(stop, DirectorStop::StuckRetry { .. }),
+                DECIDED_SAMPLE,
+            )?,
+        ))
+    })
+    .await?;
+    Ok(Json(DirectorCounts {
+        needs_info: counted(&needs_info),
+        stuck_retry: counted(&stuck_retry),
+    })
+    .into_response())
+}
+
+async fn list_learnings(
+    State(held): State<Arc<Held>>,
+    Query(of): Query<LearningsOf>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = learnings_project(&settings, &of.project)?;
+    let learnings = settings
+        .learnings
+        .get(&project)
+        .into_iter()
+        .flatten()
+        .map(|(number, learning)| DirectorLearning {
+            number: *number,
+            text: learning.text.clone(),
+        })
+        .collect();
+    Ok(Json(DirectorLearnings { learnings }).into_response())
+}
+
+async fn add_learning(
+    State(held): State<Arc<Held>>,
+    Body(add): Body<LearningAdd>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &add.project)?;
+    checked_text(&add.text)?;
+    let id = add.id.unwrap_or_else(EditId::random);
+    if let Some(stamp) = settings.numbered.get(&id) {
+        let number = same_add(added_under(&settings, *stamp), project, &add.text)?;
+        return Ok(Json(DirectorLearningAdded {
+            number: Some(number),
+        })
+        .into_response());
+    }
+    let stamp = held
+        .coordinator
+        .edit_as(
+            id,
+            Edit::AddLearning {
+                project,
+                text: add.text.clone(),
+            },
+        )
+        .await
+        .map_err(learning_refusal)?;
+    let number = match wait_for_added(&held.store, stamp, NUMBER_WAIT).await {
+        Some(added) => Some(same_add(Some(added), project, &add.text)?),
+        None => None,
+    };
+    Ok(Json(DirectorLearningAdded { number }).into_response())
+}
+
+async fn change_learning(
+    State(held): State<Arc<Held>>,
+    Path((project, number)): Path<(String, u64)>,
+    Body(change): Body<LearningText>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &project)?;
+    known_number(&settings, project, number)?;
+    checked_text(&change.text)?;
+    held.coordinator
+        .edit(Edit::SetLearning {
+            project,
+            number,
+            text: change.text,
+        })
+        .await
+        .map_err(learning_refusal)?;
+    Ok(Json(DirectorLearningSaved {}).into_response())
+}
+
+async fn remove_learning(
+    State(held): State<Arc<Held>>,
+    Path((project, number)): Path<(String, u64)>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = learnings_project(&settings, &project)?;
+    known_number(&settings, project, number)?;
+    held.coordinator
+        .edit(Edit::RemoveLearning { project, number })
+        .await
+        .map_err(learning_refusal)?;
+    Ok(Json(DirectorLearningSaved {}).into_response())
+}
+
 fn values(
     base: &Map<String, Value>,
     sent: &Map<String, Value>,
@@ -96,18 +414,31 @@ fn values(
         .find(|(name, value)| !fields.contains(&name.as_str()) && base.get(*name) != Some(value))
         .map(|(name, _)| name)
     {
-        let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+        let [
+            needs_info,
+            stuck_retry,
+            answers_per_issue,
+            paused,
+            disputed_finding,
+        ] = fields;
         return Err(unprocessable(format!(
             "{other} is not a Director setting; send {needs_info}, {stuck_retry}, \
-             {answers_per_issue} and {paused}"
+             {answers_per_issue}, {paused} and {disputed_finding}"
         )));
     }
-    let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+    let [
+        needs_info,
+        stuck_retry,
+        answers_per_issue,
+        paused,
+        disputed_finding,
+    ] = fields;
     Ok(vec![
         field::<NeedsInfoMode>(base, sent, needs_info, "off or draft")?,
         field::<StuckRetryMode>(base, sent, stuck_retry, "off, draft or send")?,
         field::<AnswersPerIssue>(base, sent, answers_per_issue, "a whole number from 1 to 5")?,
         field::<bool>(base, sent, paused, "true or false")?,
+        field::<DisputedFindingMode>(base, sent, disputed_finding, "off or rule")?,
     ])
 }
 
@@ -146,7 +477,8 @@ mod tests {
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::{
-        AnswersPerIssue, Machine, NeedsInfoMode, SharedSettings, StuckRetryMode,
+        AnswersPerIssue, DisputedFindingMode, Machine, NeedsInfoMode, SharedSettings,
+        StuckRetryMode,
     };
     use futures::future::BoxFuture;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -265,6 +597,7 @@ mod tests {
             "stuck_retry": "off",
             "answers_per_issue": 1,
             "paused": false,
+            "disputed_finding": "off",
         });
         body[field] = value;
         body
@@ -284,6 +617,7 @@ mod tests {
                 "stuck_retry": "off",
                 "answers_per_issue": 4,
                 "paused": true,
+                "disputed_finding": "rule",
             });
             let (status, answer) = served.post(&body).await;
 
@@ -293,6 +627,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(4).unwrap(),
                 true,
+                DisputedFindingMode::Rule,
             );
             assert_eq!(answer, serde_json::json!({ "settings": body }));
             let after = served.settings();
@@ -313,6 +648,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             ));
             let before = served.settings();
 
@@ -341,6 +677,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             ));
             let page = whole("paused", Value::Bool(false));
 
@@ -353,6 +690,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(2).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             );
             assert_eq!(served.settings().director, wanted);
             assert_eq!(answer["settings"], serde_json::to_value(&wanted).unwrap());
@@ -375,6 +713,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             );
             served.hold(paused.clone());
             let before = served.settings();
@@ -402,6 +741,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(3).unwrap(),
                 false,
+                DisputedFindingMode::Off,
             );
             served.hold(held.clone());
             let before = served.settings();
@@ -432,6 +772,7 @@ mod tests {
                 "stuck_retry": "off",
                 "answers_per_issue": 9,
                 "paused": false,
+                "disputed_finding": "off",
                 "budget": 4,
             });
             let mut pause = page.clone();
@@ -495,6 +836,7 @@ mod tests {
                 ("needs_info", Value::from(1)),
                 ("stuck_retry", Value::from("always")),
                 ("stuck_retry", Value::Null),
+                ("disputed_finding", Value::from("maybe")),
             ] {
                 let (error, named) = served.refused(whole(field, value.clone())).await;
                 assert_eq!(named, field, "{value}: {error}");
@@ -534,6 +876,7 @@ mod tests {
                 StuckRetryMode::Draft,
                 AnswersPerIssue::default(),
                 false,
+                DisputedFindingMode::Off,
             );
             served.hold(held.clone());
             let mut body = whole("paused", Value::Bool(true));
@@ -566,6 +909,7 @@ mod tests {
                 "stuck_retry": "draft",
                 "answers_per_issue": 9,
                 "paused": false,
+                "disputed_finding": "off",
                 "budget": 4,
             });
             served.hold(serde_json::from_value(later.clone()).unwrap());
@@ -583,6 +927,7 @@ mod tests {
                 "stuck_retry": "draft",
                 "answers_per_issue": 2,
                 "paused": true,
+                "disputed_finding": "off",
             });
             let (status, answer) = served.post(&form).await;
             assert_eq!(status, 200, "{answer}");
@@ -620,6 +965,7 @@ mod tests {
                 "stuck_retry": "",
                 "answers_per_issue": 4.0,
                 "paused": false,
+                "disputed_finding": "off",
             });
             served.hold(serde_json::from_value(odd.clone()).unwrap());
             let mut pause = odd.clone();
@@ -637,6 +983,7 @@ mod tests {
                     "stuck_retry": "off",
                     "answers_per_issue": 3,
                     "paused": true,
+                    "disputed_finding": "off",
                 }))
                 .await;
             assert_eq!(status, 200, "{answer}");
@@ -675,9 +1022,15 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_four_values_are_sent_whole_and_nothing_else_is_taken() {
+        async fn each_value_is_sent_whole_and_nothing_else_is_taken() {
             let served = Served::new().await;
-            for left_out in ["needs_info", "stuck_retry", "answers_per_issue", "paused"] {
+            for left_out in [
+                "needs_info",
+                "stuck_retry",
+                "answers_per_issue",
+                "paused",
+                "disputed_finding",
+            ] {
                 let mut body = whole("paused", Value::Bool(true));
                 body.as_object_mut().unwrap().remove(left_out);
                 let (error, _) = served.refused(body).await;
@@ -687,6 +1040,885 @@ mod tests {
             body["learnings"] = Value::Bool(true);
             let (error, _) = served.refused(body).await;
             assert!(error.contains("learnings"), "{error}");
+        }
+    }
+
+    mod director_learnings {
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::{
+            LEARNING_TEXT_RULE, Learning, Project, SettingKey, Stamp, StampKey,
+        };
+
+        use super::super::wait_for_added;
+        use super::*;
+
+        impl Served {
+            fn project(&self) -> ProjectId {
+                let mut store = self.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let id = ProjectId::random();
+                held.projects.push(Project {
+                    id,
+                    name: "demo".into(),
+                    repo: "acme/demo".into(),
+                });
+                store.apply_settings(held).unwrap();
+                id
+            }
+
+            async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+                let body = body.map(Value::to_string).unwrap_or_default();
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+
+            async fn list(&self, project: ProjectId) -> (u16, Value) {
+                self.call(
+                    "GET",
+                    &format!("/api/director/learnings?project={project}"),
+                    None,
+                )
+                .await
+            }
+
+            async fn add(&self, project: ProjectId, text: &str) -> (u16, Value) {
+                let body = serde_json::json!({ "project": project.to_string(), "text": text });
+                self.call("POST", "/api/director/learnings", Some(&body))
+                    .await
+            }
+
+            async fn change(&self, project: ProjectId, number: u64, text: &str) -> (u16, Value) {
+                let body = serde_json::json!({ "text": text });
+                self.call(
+                    "POST",
+                    &format!("/api/director/learnings/{project}/{number}"),
+                    Some(&body),
+                )
+                .await
+            }
+
+            async fn remove(&self, project: ProjectId, number: u64) -> (u16, Value) {
+                self.call(
+                    "POST",
+                    &format!("/api/director/learnings/{project}/{number}/remove"),
+                    None,
+                )
+                .await
+            }
+
+            fn texts(&self, project: ProjectId) -> Vec<(u64, String)> {
+                self.settings()
+                    .learnings
+                    .get(&project)
+                    .map(|learnings| {
+                        learnings
+                            .iter()
+                            .map(|(n, l)| (*n, l.text.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_removed_projects_learnings_are_listed_and_removed_but_not_added_to_or_changed() {
+            let served = Served::new().await;
+            let project = served.project();
+            assert_eq!(served.add(project, "first").await.0, 200);
+            assert_eq!(served.add(project, "second").await.0, 200);
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects.retain(|p| p.id != project);
+                store.apply_settings(held).unwrap();
+            }
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "learnings": [
+                    { "number": 1, "text": "first" },
+                    { "number": 2, "text": "second" },
+                ] })
+            );
+            assert_eq!(served.add(project, "third").await.0, 404);
+            assert_eq!(served.change(project, 1, "x").await.0, 404);
+            let (status, answer) = served.remove(project, 1).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(2, "second".to_owned())]);
+            assert_eq!(served.remove(project, 2).await.0, 200);
+            assert_eq!(served.texts(project), Vec::new());
+            assert_eq!(served.list(project).await.0, 404);
+        }
+
+        #[tokio::test]
+        async fn an_add_sent_again_under_its_id_answers_the_same_number_and_adds_nothing() {
+            let served = Served::new().await;
+            let project = served.project();
+            let id = uuid::Uuid::new_v4().to_string();
+            let body = serde_json::json!({
+                "project": project.to_string(),
+                "text": "Read the whole thread.",
+                "id": id,
+            });
+            let (status, first) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert_eq!(status, 200, "{first}");
+            assert_eq!(first, serde_json::json!({ "number": 1 }));
+            let (status, again) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert_eq!(status, 200, "{again}");
+            assert_eq!(again, serde_json::json!({ "number": 1 }));
+            assert_eq!(
+                served.texts(project),
+                vec![(1, "Read the whole thread.".to_owned())]
+            );
+            let (status, other) = served.add(project, "Read the whole thread.").await;
+            assert_eq!(status, 200, "{other}");
+            assert_eq!(other, serde_json::json!({ "number": 2 }));
+        }
+
+        #[tokio::test]
+        async fn an_add_under_an_id_already_used_for_another_text_or_project_is_refused_naming_id()
+        {
+            let served = Served::new().await;
+            let project = served.project();
+            let other = served.project();
+            let id = uuid::Uuid::new_v4().to_string();
+            let body = |project: ProjectId, text: &str| serde_json::json!({ "project": project.to_string(), "text": text, "id": id });
+            let (status, first) = served
+                .call(
+                    "POST",
+                    "/api/director/learnings",
+                    Some(&body(project, "Read the whole thread.")),
+                )
+                .await;
+            assert_eq!(status, 200, "{first}");
+            for (project, text) in [
+                (project, "Name the file."),
+                (other, "Read the whole thread."),
+            ] {
+                let started = std::time::Instant::now();
+                let (status, answer) = served
+                    .call(
+                        "POST",
+                        "/api/director/learnings",
+                        Some(&body(project, text)),
+                    )
+                    .await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(answer["field"], "id", "{answer}");
+                assert!(started.elapsed() < Duration::from_secs(2), "{answer}");
+            }
+            assert_eq!(
+                served.texts(project),
+                vec![(1, "Read the whole thread.".to_owned())]
+            );
+            assert_eq!(served.texts(other), Vec::new());
+        }
+
+        #[tokio::test]
+        async fn an_add_whose_id_the_coordinator_numbered_for_another_learning_is_refused_naming_id_after_the_wait()
+         {
+            let served = Served::new().await;
+            let project = served.project();
+            let other = served.project();
+            let id = uuid::Uuid::new_v4().to_string();
+            let body = |project: ProjectId, text: &str| serde_json::json!({ "project": project.to_string(), "text": text, "id": id });
+            let (status, first) = served
+                .call(
+                    "POST",
+                    "/api/director/learnings",
+                    Some(&body(project, "Read the whole thread.")),
+                )
+                .await;
+            assert_eq!(status, 200, "{first}");
+            for (project, text) in [
+                (project, "Name the file."),
+                (other, "Read the whole thread."),
+            ] {
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut held = store.settings().unwrap();
+                    held.seq += 1;
+                    held.numbered.clear();
+                    store.apply_settings(held).unwrap();
+                }
+                let (status, answer) = served
+                    .call(
+                        "POST",
+                        "/api/director/learnings",
+                        Some(&body(project, text)),
+                    )
+                    .await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(answer["field"], "id", "{answer}");
+            }
+            assert_eq!(
+                served.texts(project),
+                vec![(1, "Read the whole thread.".to_owned())]
+            );
+            assert_eq!(served.texts(other), Vec::new());
+        }
+
+        #[tokio::test]
+        async fn an_add_with_an_id_that_is_not_a_uuid_is_refused() {
+            let served = Served::new().await;
+            let project = served.project();
+            let body = serde_json::json!({
+                "project": project.to_string(),
+                "text": "Read the whole thread.",
+                "id": "seven",
+            });
+            let (status, answer) = served
+                .call("POST", "/api/director/learnings", Some(&body))
+                .await;
+            assert!((400..500).contains(&status), "{status} {answer}");
+            assert_eq!(served.texts(project), Vec::new());
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_learnings_lists_none() {
+            let served = Served::new().await;
+            let project = served.project();
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "learnings": [] }));
+        }
+
+        #[tokio::test]
+        async fn the_list_is_in_number_order() {
+            let served = Served::new().await;
+            let project = served.project();
+            {
+                let mut store = served.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let learnings = held.learnings.entry(project).or_default();
+                for n in [10, 2, 3] {
+                    learnings.insert(
+                        n,
+                        Learning {
+                            text: format!("learning {n}"),
+                        },
+                    );
+                }
+                store.apply_settings(held).unwrap();
+            }
+            let (status, answer) = served.list(project).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "learnings": [
+                    { "number": 2, "text": "learning 2" },
+                    { "number": 3, "text": "learning 3" },
+                    { "number": 10, "text": "learning 10" },
+                ] })
+            );
+        }
+
+        #[tokio::test]
+        async fn an_add_answers_the_number_it_was_given_and_the_next_add_the_next() {
+            let served = Served::new().await;
+            let project = served.project();
+            let (status, first) = served.add(project, "  Read the whole thread.  ").await;
+            assert_eq!(status, 200, "{first}");
+            assert_eq!(first, serde_json::json!({ "number": 1 }));
+            let (status, second) = served.add(project, "Name the file.").await;
+            assert_eq!(status, 200, "{second}");
+            assert_eq!(second, serde_json::json!({ "number": 2 }));
+            assert_eq!(
+                served.texts(project),
+                vec![
+                    (1, "Read the whole thread.".to_owned()),
+                    (2, "Name the file.".to_owned())
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_add_after_the_highest_was_removed_gets_a_fresh_number() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            served.add(project, "two").await;
+            let (status, answer) = served.remove(project, 2).await;
+            assert_eq!(status, 200, "{answer}");
+            let (status, answer) = served.add(project, "three").await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "number": 3 }));
+        }
+
+        #[tokio::test]
+        async fn a_change_replaces_the_text() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "before").await;
+            let (status, answer) = served.change(project, 1, "after").await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(1, "after".to_owned())]);
+        }
+
+        #[tokio::test]
+        async fn a_remove_drops_the_learning() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            served.add(project, "two").await;
+            let (status, answer) = served.remove(project, 1).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.texts(project), vec![(2, "two".to_owned())]);
+            let (_, listed) = served.list(project).await;
+            assert_eq!(
+                listed,
+                serde_json::json!({ "learnings": [{ "number": 2, "text": "two" }] })
+            );
+        }
+
+        #[tokio::test]
+        async fn text_that_is_empty_or_too_long_is_422_naming_text_on_add_and_change() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "kept").await;
+            let before = served.settings().seq;
+            let too_long = "x".repeat(501);
+            for text in ["", "   ", too_long.as_str()] {
+                let (status, answer) = served.add(project, text).await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["field"], "text", "{answer}");
+                assert_eq!(answer["error"], LEARNING_TEXT_RULE, "{answer}");
+                let (status, answer) = served.change(project, 1, text).await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["field"], "text", "{answer}");
+                assert_eq!(answer["error"], LEARNING_TEXT_RULE, "{answer}");
+            }
+            assert_eq!(served.settings().seq, before);
+            assert_eq!(served.texts(project), vec![(1, "kept".to_owned())]);
+            let longest = "y".repeat(500);
+            let (status, answer) = served.add(project, &longest).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+
+        #[tokio::test]
+        async fn a_coordinator_refusal_naming_text_is_422_naming_text_and_one_naming_number_is_404()
+        {
+            let response = learning_refusal(CoordinatorError::Refused {
+                reason: format!("mac {LEARNING_TEXT_RULE}"),
+                field: Some("text".into()),
+            })
+            .into_response();
+            assert_eq!(response.status(), 422);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["field"], "text", "{body}");
+            assert_eq!(body["error"], LEARNING_TEXT_RULE, "{body}");
+            let response = learning_refusal(CoordinatorError::Refused {
+                reason: "no learning 4 here".into(),
+                field: Some("number".into()),
+            })
+            .into_response();
+            assert_eq!(response.status(), 404);
+        }
+
+        #[tokio::test]
+        async fn an_unknown_project_is_404_on_every_route() {
+            let served = Served::new().await;
+            let nobody = ProjectId::random();
+            assert_eq!(served.list(nobody).await.0, 404);
+            assert_eq!(served.add(nobody, "text").await.0, 404);
+            assert_eq!(served.change(nobody, 1, "text").await.0, 404);
+            assert_eq!(served.remove(nobody, 1).await.0, 404);
+        }
+
+        #[tokio::test]
+        async fn an_unknown_number_is_404_on_change_and_remove() {
+            let served = Served::new().await;
+            let project = served.project();
+            served.add(project, "one").await;
+            assert_eq!(served.change(project, 9, "text").await.0, 404);
+            assert_eq!(served.remove(project, 9).await.0, 404);
+            assert_eq!(served.texts(project), vec![(1, "one".to_owned())]);
+        }
+
+        fn stamped(served: &Served, project: ProjectId, number: u64, stamp: Stamp) {
+            let mut store = served.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.learnings.entry(project).or_default().insert(
+                number,
+                Learning {
+                    text: "late".into(),
+                },
+            );
+            held.stamps.insert(
+                StampKey::Setting(SettingKey::Learning(project, number)),
+                stamp,
+            );
+            store.apply_settings(held).unwrap();
+        }
+
+        #[tokio::test]
+        async fn the_wait_finds_the_number_a_later_copy_brings() {
+            let served = Served::new().await;
+            let project = served.project();
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            let waiting = wait_for_added(&served.store, stamp, Duration::from_secs(5));
+            let arriving = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stamped(&served, project, 7, stamp);
+            };
+            let (found, ()) = tokio::join!(waiting, arriving);
+            assert_eq!(
+                found.map(|added| (added.project, added.number)),
+                Some((project, 7))
+            );
+        }
+
+        #[tokio::test]
+        async fn the_wait_gives_up_with_no_number_when_the_copy_never_comes() {
+            let served = Served::new().await;
+            let stamp = Stamp {
+                seq: 500,
+                by: MachineId::random(),
+            };
+            let found = wait_for_added(&served.store, stamp, Duration::from_millis(150)).await;
+            assert!(found.is_none());
+        }
+    }
+
+    mod disputed_finding {
+        use super::*;
+
+        #[tokio::test]
+        async fn rule_and_off_are_saved_through_the_coordinator_naming_the_field() {
+            let served = Served::new().await;
+            let (status, answer) = served.post(&whole("disputed_finding", "rule".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["disputed_finding"], "rule", "{answer}");
+            assert_eq!(
+                served.settings().director.disputed_finding,
+                DisputedFindingMode::Rule
+            );
+
+            let (status, answer) = served.post(&whole("disputed_finding", "off".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["disputed_finding"], "off", "{answer}");
+            assert_eq!(
+                served.settings().director.disputed_finding,
+                DisputedFindingMode::Off
+            );
+            assert_eq!(served.settings().director, DirectorSettings::default());
+        }
+
+        #[tokio::test]
+        async fn rule_lands_beside_a_pause_saved_from_a_page_that_loaded_it_off() {
+            let served = Served::new().await;
+            served.hold(DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::default(),
+                true,
+                DisputedFindingMode::Off,
+            ));
+            let page = whole("paused", Value::Bool(false));
+            let mut body = whole("disputed_finding", "rule".into());
+            body["loaded"] = page;
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            let held = served.settings().director;
+            assert_eq!(held.disputed_finding, DisputedFindingMode::Rule);
+            assert!(held.paused);
+        }
+
+        #[tokio::test]
+        async fn any_other_value_is_422_naming_disputed_finding() {
+            let served = Served::new().await;
+            for value in [
+                Value::from("maybe"),
+                Value::from("Rule"),
+                Value::from("draft"),
+                Value::from(""),
+                Value::from(1),
+                Value::Bool(true),
+                Value::Null,
+            ] {
+                let (error, named) = served
+                    .refused(whole("disputed_finding", value.clone()))
+                    .await;
+                assert_eq!(named, "disputed_finding", "{value}: {error}");
+                assert!(error.contains("off or rule"), "{value}: {error}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_with_no_disputed_finding_is_refused_as_missing() {
+            let served = Served::new().await;
+            let mut body = whole("paused", Value::Bool(true));
+            body.as_object_mut().unwrap().remove("disputed_finding");
+            let (error, named) = served.refused(body).await;
+            assert_eq!(named, "disputed_finding", "{error}");
+            assert!(error.starts_with("disputed_finding is missing"), "{error}");
+        }
+    }
+
+    mod director_counts {
+        use foundry_proto::factory::{
+            DirectorDecision, DirectorDraft, DirectorState, DirectorStateName, DirectorStop, RunId,
+        };
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::settings::Project;
+
+        use super::*;
+        use crate::factory::director_records::{DirectorRecords, Move, New};
+        use crate::factory::ledger::testing::shown;
+
+        const NEEDS_INFO: DirectorStop = DirectorStop::NeedsInfo {
+            mode: NeedsInfoMode::Draft,
+        };
+        const STUCK_RETRY: DirectorStop = DirectorStop::StuckRetry {
+            mode: StuckRetryMode::Draft,
+        };
+
+        enum Ends {
+            Undecided,
+            Decided(DirectorDecision),
+            BackToDrafted,
+        }
+
+        impl Served {
+            fn project_of(&self, repo: &str) -> ProjectId {
+                self.project_at(&format!("https://github.com/{repo}.git"))
+            }
+
+            fn project_at(&self, repo: &str) -> ProjectId {
+                let mut store = self.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                let id = ProjectId::random();
+                held.projects.push(Project {
+                    id,
+                    name: repo.into(),
+                    repo: repo.into(),
+                });
+                store.apply_settings(held).unwrap();
+                id
+            }
+
+            fn stopped(&self, repo: &str, issue: u64, stop: DirectorStop, ends: Ends) {
+                let records =
+                    DirectorRecords::new(self.store.clone(), MachineId::random(), 1, shown());
+                let run = RunId::new(repo, issue, 1).unwrap();
+                records
+                    .write(New {
+                        run: run.clone(),
+                        stop,
+                        title: "Count the drafts",
+                        body: "## Outcome\n\nA count.",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                let draft = match stop {
+                    DirectorStop::NeedsInfo { .. } => DirectorDraft::Answer {
+                        text: "Use the generation.".into(),
+                        citations: Vec::new(),
+                        learnings: Vec::new(),
+                    },
+                    DirectorStop::StuckRetry { .. } => DirectorDraft::Retry {
+                        reason: "The model answered 529.".into(),
+                        checks: Vec::new(),
+                        default_commit: None,
+                    },
+                };
+                records
+                    .move_to(
+                        &run,
+                        DirectorStateName::Waiting,
+                        Move {
+                            draft: Some(draft),
+                            ..Move::to(DirectorState::Drafted)
+                        },
+                    )
+                    .unwrap();
+                let back = matches!(ends, Ends::BackToDrafted);
+                let decision = match ends {
+                    Ends::Undecided => return,
+                    Ends::Decided(decision) => decision,
+                    Ends::BackToDrafted => DirectorDecision::Sent {
+                        machine: MachineId::random(),
+                    },
+                };
+                let to = match decision {
+                    DirectorDecision::Left { .. } => DirectorState::Left,
+                    _ => DirectorState::Sending,
+                };
+                records
+                    .move_to(
+                        &run,
+                        DirectorStateName::Drafted,
+                        Move {
+                            decision: Some(decision),
+                            ..Move::to(to)
+                        },
+                    )
+                    .unwrap();
+                if back {
+                    records
+                        .move_to(
+                            &run,
+                            DirectorStateName::Sending,
+                            Move::to(DirectorState::Drafted),
+                        )
+                        .unwrap();
+                }
+            }
+
+            async fn counts(&self, project: &str) -> (u16, Value) {
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "GET /api/director/counts?project={project} HTTP/1.1\r\nHost: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    self.addr
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+
+            async fn counted(&self, project: ProjectId) -> Value {
+                let (status, answer) = self.counts(&project.to_string()).await;
+                assert_eq!(status, 200, "{answer}");
+                answer
+            }
+        }
+
+        fn sent() -> Ends {
+            Ends::Decided(DirectorDecision::Sent {
+                machine: MachineId::random(),
+            })
+        }
+
+        fn edited() -> Ends {
+            Ends::Decided(DirectorDecision::SentEdited {
+                machine: MachineId::random(),
+                text: "Use the generation, then the version.".into(),
+            })
+        }
+
+        fn left() -> Ends {
+            Ends::Decided(DirectorDecision::Left {
+                machine: MachineId::random(),
+            })
+        }
+
+        fn count(decided: u32, unchanged: u32) -> Value {
+            serde_json::json!({ "decided": decided, "unchanged": unchanged })
+        }
+
+        #[tokio::test]
+        async fn a_project_with_no_decided_draft_counts_nothing_for_either_kind() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(0, 0), "stuck_retry": count(0, 0) })
+            );
+        }
+
+        #[tokio::test]
+        async fn sent_edited_and_left_are_decided_and_only_sent_is_unchanged() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, edited());
+            served.stopped("acme/demo", 3, NEEDS_INFO, left());
+            assert_eq!(served.counted(project).await["needs_info"], count(3, 1));
+        }
+
+        #[tokio::test]
+        async fn fewer_than_twenty_decided_answers_the_smaller_sample() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, STUCK_RETRY, sent());
+            served.stopped("acme/demo", 2, STUCK_RETRY, left());
+            served.stopped("acme/demo", 3, STUCK_RETRY, sent());
+            assert_eq!(served.counted(project).await["stuck_retry"], count(3, 2));
+        }
+
+        #[tokio::test]
+        async fn only_the_newest_twenty_decided_count() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            for issue in 1..=5 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, sent());
+            }
+            for issue in 6..=23 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, left());
+            }
+            for issue in 24..=25 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, sent());
+            }
+            assert_eq!(served.counted(project).await["needs_info"], count(20, 2));
+        }
+
+        #[tokio::test]
+        async fn a_directors_decision_an_undecided_draft_and_one_returned_to_drafted_are_left_out()
+        {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped(
+                "acme/demo",
+                2,
+                NEEDS_INFO,
+                Ends::Decided(DirectorDecision::Director),
+            );
+            served.stopped("acme/demo", 3, NEEDS_INFO, Ends::Undecided);
+            served.stopped("acme/demo", 4, NEEDS_INFO, Ends::BackToDrafted);
+            served.stopped(
+                "acme/demo",
+                5,
+                STUCK_RETRY,
+                Ends::Decided(DirectorDecision::Director),
+            );
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(1, 1), "stuck_retry": count(0, 0) })
+            );
+        }
+
+        #[tokio::test]
+        async fn two_projects_and_two_kinds_are_counted_apart() {
+            let served = Served::new().await;
+            let demo = served.project_of("acme/demo");
+            let other = served.project_of("acme/other");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 3, STUCK_RETRY, left());
+            served.stopped("acme/other", 1, NEEDS_INFO, left());
+            served.stopped("acme/other", 2, STUCK_RETRY, sent());
+            served.stopped("acme/other", 3, STUCK_RETRY, edited());
+            served.stopped("acme/other", 4, STUCK_RETRY, sent());
+            assert_eq!(
+                served.counted(demo).await,
+                serde_json::json!({ "needs_info": count(2, 2), "stuck_retry": count(1, 0) })
+            );
+            assert_eq!(
+                served.counted(other).await,
+                serde_json::json!({ "needs_info": count(1, 0), "stuck_retry": count(3, 2) })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_project_saved_with_its_github_url_counts_the_records_of_its_owner_and_name() {
+            let served = Served::new().await;
+            let https = served.project_at("https://github.com/acme/demo");
+            let ssh = served.project_at("git@github.com:acme/other.git");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, left());
+            served.stopped("acme/other", 1, STUCK_RETRY, sent());
+            assert_eq!(
+                served.counted(https).await,
+                serde_json::json!({ "needs_info": count(2, 1), "stuck_retry": count(0, 0) })
+            );
+            assert_eq!(
+                served.counted(ssh).await,
+                serde_json::json!({ "needs_info": count(0, 0), "stuck_retry": count(1, 1) })
+            );
+        }
+
+        #[tokio::test]
+        async fn the_counts_are_read_again_each_time_they_are_asked_for() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            assert_eq!(served.counted(project).await["needs_info"], count(1, 1));
+            served.stopped("acme/demo", 2, NEEDS_INFO, left());
+            assert_eq!(served.counted(project).await["needs_info"], count(2, 1));
+        }
+
+        #[tokio::test]
+        async fn an_unknown_project_is_404_and_a_malformed_one_is_refused() {
+            let served = Served::new().await;
+            served.project_of("acme/demo");
+            assert_eq!(served.counts(&ProjectId::random().to_string()).await.0, 404);
+            let (status, _) = served.counts("not-a-project").await;
+            assert!((400..500).contains(&status), "{status}");
+        }
+
+        #[tokio::test]
+        async fn every_value_the_settings_route_takes_is_saved_with_none_of_twenty_unchanged() {
+            let served = Served::new().await;
+            let project = served.project_of("acme/demo");
+            for issue in 1..=20 {
+                served.stopped("acme/demo", issue, NEEDS_INFO, left());
+                served.stopped("acme/demo", 100 + issue, STUCK_RETRY, edited());
+            }
+            assert_eq!(
+                served.counted(project).await,
+                serde_json::json!({ "needs_info": count(20, 0), "stuck_retry": count(20, 0) })
+            );
+            let taken = [
+                ("needs_info", vec![Value::from("draft"), Value::from("off")]),
+                ("stuck_retry", vec![Value::from("off")]),
+                (
+                    "answers_per_issue",
+                    (1..=5).rev().map(Value::from).collect(),
+                ),
+                ("paused", vec![Value::Bool(true), Value::Bool(false)]),
+                (
+                    "disputed_finding",
+                    vec![Value::from("rule"), Value::from("off")],
+                ),
+            ];
+            for (name, values) in taken {
+                for value in values {
+                    let mut body = serde_json::to_value(&served.settings().director).unwrap();
+                    body[name] = value.clone();
+                    let (status, answer) = served.post(&body).await;
+                    assert_eq!(status, 200, "{name} {value}: {answer}");
+                    assert_eq!(answer["settings"][name], value, "{name}: {answer}");
+                    let held = serde_json::to_value(&served.settings().director).unwrap();
+                    assert_eq!(held[name], value, "{name} was not saved");
+                }
+            }
         }
     }
 }

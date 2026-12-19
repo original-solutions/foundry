@@ -1,4 +1,4 @@
-import type { Day, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+import type { Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -22,9 +22,19 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type DirectorCount = { decided: number, unchanged: number, };
+
+export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
+
+export type DirectorLearningAdded = { number?: number | null, };
+
+export type DirectorLearningSaved = Record<symbol, never>;
+
+export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
+
 export type DirectorSaved = { settings: DirectorSettings, };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 

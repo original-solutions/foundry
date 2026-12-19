@@ -227,6 +227,7 @@ mod settings_files {
                 "SessionEnd": one,
             },
             "enableAllProjectMcpServers": true,
+            "attribution": {"commit": "", "pr": "", "sessionUrl": false},
         })
     }
 
@@ -242,7 +243,6 @@ mod settings_files {
         let mut settings = plain(command);
         settings["enableAllProjectMcpServers"] = json!(false);
         settings["skipDangerousModePermissionPrompt"] = json!(true);
-        settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
         let refuse = format!("{command}; printf '%s' {}", claude::shell_quote(&refusal()));
         settings["hooks"]["PermissionRequest"] =
             json!([{"matcher": "*", "hooks": [{"type": "command", "command": refuse}]}]);
@@ -272,6 +272,10 @@ mod settings_files {
         assert_eq!(settings["enableAllProjectMcpServers"], json!(true));
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
         assert!(settings["hooks"].get("PermissionRequest").is_none());
+        assert_eq!(
+            settings["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false})
+        );
     }
 
     #[test]
@@ -1312,5 +1316,33 @@ esac
             String::from_utf8(out.stdout).unwrap(),
             "> export TOKEN=•••;\n"
         );
+    }
+}
+
+mod agent_credit {
+    use super::*;
+
+    fn credit_once(kind: &Kind) {
+        let text = settings(kind, "/root/.foundry/s", REPO).to_string();
+        assert_eq!(text.matches("\"attribution\"").count(), 1, "{text}");
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            written["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false}),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_vims_manual_start_writes_settings_that_credit_no_agent_once() {
+        credit_once(&Kind::Manual);
+    }
+
+    #[test]
+    fn a_vims_factory_start_writes_settings_that_credit_no_agent_once() {
+        credit_once(&Kind::Factory {
+            effort: "high".into(),
+            extra: Vec::new(),
+        });
     }
 }
