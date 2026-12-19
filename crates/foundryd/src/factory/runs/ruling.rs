@@ -377,14 +377,26 @@ pub fn dispute(
     if failed {
         return Ok(Dispute::None);
     }
-    if let Some(why) = super::directing::refusal(
-        &ctx.settings.project.director,
-        &ctx.project.identity().logins,
-        &ctx.config.instructors,
-    ) {
+    if let Some(why) = refusal(ctx) {
         return Ok(Dispute::Refused(why));
     }
     Ok(Dispute::Ask(disputed))
+}
+
+fn refusal(ctx: &RunContext<'_>) -> Option<String> {
+    super::directing::refusal(
+        &ctx.settings.project.director,
+        &ctx.project.identity().logins,
+        &ctx.config.instructors,
+    )
+}
+
+pub fn refused_stop(reason: &str, why: &str, session_text: Option<&str>) -> Stop {
+    Stop {
+        reason: format!("{reason}; no ruling was asked: {why}"),
+        session_text: session_text.and_then(prepared),
+        ..Stop::default()
+    }
 }
 
 pub fn ruled_again_stop(rulings: &[arbiter::Ruling], session_text: Option<&str>) -> Stop {
@@ -726,6 +738,13 @@ impl Arbiter<'_, '_> {
         }
     }
 
+    fn refused(&self, why: &str) -> Result<GateStep, RunError> {
+        end_on_stop(self.ctx, self.run)?;
+        let said = self.said()?;
+        let stop = refused_stop(result_line::SAID_STUCK, why, said.as_deref());
+        self.stuck(StuckCode::SessionStuck, stop)
+    }
+
     fn not_on_record(&self) -> Result<GateStep, RunError> {
         let said = self.said()?;
         let stop = Stop {
@@ -758,6 +777,9 @@ impl Arbiter<'_, '_> {
             .protocol(target)
             .is_some_and(|since| since >= RULING_RESEND_SINCE);
         if resends && !log.started.contains(&ask.k) {
+            if let Some(why) = refusal(self.ctx) {
+                return self.refused(&why);
+            }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
                 return self.not_on_record();
