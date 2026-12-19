@@ -12094,6 +12094,655 @@ mod director {
             })
         );
     }
+
+    mod sending {
+        use super::*;
+        use crate::factory::director;
+        use crate::factory::github::Gh;
+        use crate::factory::runs::directing::Desk;
+        use crate::factory::runs::testing::approval_answer;
+        use foundry_proto::factory::RunEvent;
+        use std::collections::VecDeque;
+
+        const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
+        const RETRY_NOT_BUILT: &str = "Sending a retry draft is not built yet.";
+        const KIND_OFF: &str = "The Director is off for this kind of stop.";
+        const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
+        const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
+        const TEXT_CHANGED: &str = "The issue's title or body changed after the draft was made.";
+        const APPROVAL_GONE: &str = "The issue's approval no longer holds.";
+        const WAS_LEFT: &str = "The draft was left.";
+        const SENT: &str = "The answer has already been sent.";
+        const ANSWER: &str = "Use the softfac-bot login, on rawphp/softfac.";
+        const TIMED_OUT: &str = "`gh api` timed out after 30 s";
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Fault {
+            Fail,
+            Lose,
+        }
+
+        type Hook = Box<dyn FnOnce(&Hub) + Send>;
+
+        #[derive(Default)]
+        struct Faults {
+            posts: VecDeque<Fault>,
+            reads: usize,
+            moves: VecDeque<Fault>,
+            after_post: Option<Hook>,
+            log: Vec<String>,
+        }
+
+        #[derive(Clone)]
+        struct Hand {
+            hub: Arc<Hub>,
+            faults: Arc<Mutex<Faults>>,
+        }
+
+        impl std::fmt::Debug for Hand {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("Hand")
+            }
+        }
+
+        fn timeout() -> TrackerError {
+            TrackerError::Timeout {
+                command: "gh api".into(),
+                seconds: 30,
+            }
+        }
+
+        impl Hand {
+            fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
+                self.faults.lock().unwrap()
+            }
+
+            fn log(&self) -> Vec<String> {
+                self.faults().log.clone()
+            }
+
+            fn posts(&self) -> usize {
+                self.log().iter().filter(|call| *call == "post").count()
+            }
+
+            fn moves(&self) -> usize {
+                self.log()
+                    .iter()
+                    .filter(|call| call.starts_with("move"))
+                    .count()
+            }
+        }
+
+        impl DirectorPoster for Hand {
+            fn login(&self) -> &str {
+                DIRECTOR
+            }
+
+            fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+                let (fault, hook) = {
+                    let mut faults = self.faults();
+                    faults.log.push("post".into());
+                    (faults.posts.pop_front(), faults.after_post.take())
+                };
+                if fault == Some(Fault::Fail) {
+                    return Err(timeout());
+                }
+                let id = self.hub.lock().next_comment;
+                self.hub.comment_as(issue, DIRECTOR, text);
+                if let Some(hook) = hook {
+                    hook(&self.hub);
+                }
+                match fault {
+                    Some(_) => Err(timeout()),
+                    None => Ok(format!(
+                        "{}#issuecomment-{id}",
+                        crate::factory::issue_url(repo, issue)
+                    )),
+                }
+            }
+
+            fn issue_comments(&self, _: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+                {
+                    let mut faults = self.faults();
+                    faults.log.push("comments".into());
+                    if faults.reads > 0 {
+                        faults.reads -= 1;
+                        return Err(timeout());
+                    }
+                }
+                Ok(self
+                    .hub
+                    .lock()
+                    .comments
+                    .iter()
+                    .filter(|row| row.1 == issue)
+                    .map(|(id, _, author, body)| IssueComment {
+                        id: *id,
+                        author: Some(author.clone()),
+                        body: body.clone(),
+                        created_at: LABELED_AT.into(),
+                    })
+                    .collect())
+            }
+
+            fn move_label(&self, _: &str, issue: u64, from: State, to: State) -> Result<(), TrackerError> {
+                let fault = {
+                    let mut faults = self.faults();
+                    faults.log.push(format!("move {} {}", from.label(), to.label()));
+                    faults.moves.pop_front()
+                };
+                if fault == Some(Fault::Fail) {
+                    return Err(timeout());
+                }
+                let mut hub = self.hub.lock();
+                let labels = &mut hub.issues.get_mut(&issue).expect("an issue").labels;
+                labels.retain(|label| label != from.label());
+                labels.push(to.label().into());
+                match fault {
+                    Some(_) => Err(timeout()),
+                    None => Ok(()),
+                }
+            }
+        }
+
+        struct Reworded {
+            hub: Arc<Hub>,
+            clean: AtomicUsize,
+        }
+
+        impl Gh for Reworded {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                let approval = args.iter().any(|arg| arg.contains("userContentEdits"));
+                if approval
+                    && self
+                        .clean
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                        .is_err()
+                {
+                    return Ok(approval_answer(
+                        LABELED_AT,
+                        "tom",
+                        &[("2026-10-05T10:00:00Z", "mallory")],
+                    ));
+                }
+                self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        fn hand(rig: &mut Rig, gh: Arc<dyn crate::factory::github::Tracker>) -> Hand {
+            let hand = Hand {
+                hub: rig.hub.clone(),
+                faults: Arc::default(),
+            };
+            let poster = hand.clone();
+            rig.tracker = Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
+                .with_director_poster(DirectorPosting::new(
+                    || Ok(()),
+                    move || Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                ));
+            hand
+        }
+
+        fn answer() -> DirectorDraft {
+            DirectorDraft::Answer {
+                text: ANSWER.into(),
+                citations: vec![DirectorCitation::Issue],
+                learnings: vec![DirectorLearning {
+                    number: 3,
+                    text: "Builds run as softfac-bot.".into(),
+                }],
+            }
+        }
+
+        fn sendable(rig: &mut Rig) -> (RunId, Hand) {
+            sendable_with(rig, Arc::new(Reworded {
+                hub: rig.hub.clone(),
+                clean: AtomicUsize::new(usize::MAX),
+            }))
+        }
+
+        fn sendable_with(rig: &mut Rig, gh: Arc<dyn crate::factory::github::Tracker>) -> (RunId, Hand) {
+            rig.shared.director.needs_info = NeedsInfoMode::Draft;
+            rig.fleet_settings(|f| f.max_gates = 0);
+            let hand = hand(rig, gh);
+            rig.hub.issue(5, &["factory:needs-info"]);
+            rig.hub
+                .comment_as(5, LOGIN, "**Factory status:** an older stop\n\n<!-- foundry:questions 5 -->");
+            rig.hub
+                .comment_as(5, LOGIN, "**Factory status:** questions\n\n<!-- foundry:questions 5 -->");
+            let run = stopped(
+                rig,
+                5,
+                1,
+                Stop {
+                    before: vec![Event::StepChanged {
+                        step: "questions-commenting 100".into(),
+                    }],
+                    ..Stop::default()
+                },
+            );
+            put(
+                rig,
+                me(),
+                DirectorRecord {
+                    draft: Some(answer()),
+                    ..held(&run, 1, DirectorState::Drafted)
+                },
+            );
+            (run, hand)
+        }
+
+        fn at_desk<T>(
+            rig: &Rig,
+            refusal: Option<&str>,
+            act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T,
+        ) -> T {
+            let records = rig.ledger.director_records();
+            let instructors = vec!["tom".to_string()];
+            let desk = Desk {
+                repo: REPO,
+                guard: rig.guard.as_ref(),
+                tracker: &rig.tracker,
+                records: &records,
+                settings: &rig.shared.director,
+                refusal: refusal.map(str::to_owned),
+                instructors: &instructors,
+                bot: None,
+            };
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let events = rig.ledger.read(&run).unwrap();
+            act(&desk, &events)
+        }
+
+        fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
+            send_from(rig, run, me(), "studio")
+        }
+
+        fn send_from(rig: &Rig, run: &RunId, machine: MachineId, name: &str) -> Result<(), String> {
+            at_desk(rig, None, |desk, events| {
+                desk.send(run, events, machine, name)
+                    .expect("the lease is held")
+            })
+        }
+
+        fn leave(rig: &Rig, run: &RunId) -> Result<(), String> {
+            at_desk(rig, None, |desk, _| {
+                desk.leave(run, me()).expect("the lease is held")
+            })
+        }
+
+        fn director_comments(rig: &Rig) -> Vec<String> {
+            rig.hub
+                .lock()
+                .comments
+                .iter()
+                .filter(|row| row.2 == DIRECTOR)
+                .map(|row| row.3.clone())
+                .collect()
+        }
+
+        fn readied() -> DirectorState {
+            DirectorState::Readied { attempt: 2 }
+        }
+
+        fn sent_url() -> String {
+            format!("{}#issuecomment-102", crate::factory::issue_url(REPO, 5))
+        }
+
+        #[test]
+        fn leave_declines_the_draft_posts_nothing_and_it_is_never_drafted_again() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+
+            assert_eq!(leave(&rig, &run), Ok(()));
+            let left = record(&rig, &run).unwrap();
+            assert_eq!(left.state, DirectorState::Left);
+            assert_eq!(left.decision, Some(DirectorDecision::Left { machine: me() }));
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Left);
+            assert_eq!(hand.log(), Vec::<String>::new());
+            assert_eq!(rig.hub.writes(), Vec::<String>::new());
+            assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+            assert_eq!(leave(&rig, &run), Err(WAS_LEFT.into()));
+            assert_eq!(send(&rig, &run), Err(WAS_LEFT.into()));
+        }
+
+        #[test]
+        fn leave_takes_a_retry_draft_too() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let mut record_now = record(&rig, &run).unwrap();
+            record_now.draft = Some(DirectorDraft::Retry {
+                reason: "The checks failed on main.".into(),
+                checks: Vec::new(),
+                default_commit: None,
+            });
+            rig.store
+                .lock()
+                .unwrap()
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me(),
+                        version: 2,
+                        body: FactoryBody::Director(record_now),
+                    },
+                    me(),
+                )
+                .unwrap();
+
+            assert_eq!(send(&rig, &run), Err(RETRY_NOT_BUILT.into()));
+            let refused = record(&rig, &run).unwrap();
+            assert_eq!((refused.state, refused.decision), (DirectorState::Drafted, None));
+            assert_eq!(leave(&rig, &run), Ok(()));
+            assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Left);
+            assert_eq!(hand.log(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn send_posts_the_answer_as_the_director_and_moves_the_label_as_the_director() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            let sent = record(&rig, &run).unwrap();
+            assert_eq!(sent.state, readied());
+            assert_eq!(sent.reason, None);
+            assert_eq!(sent.decision, Some(DirectorDecision::Sent { machine: me() }));
+            assert_eq!(sent.comment, Some(sent_url()));
+            assert_eq!(
+                hand.log(),
+                vec!["post", "move factory:needs-info factory:ready"]
+            );
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            assert_eq!(rig.hub.writes(), Vec::<String>::new());
+            let posted = director_comments(&rig);
+            assert_eq!(posted.len(), 1);
+            assert!(posted[0].contains(ANSWER), "{}", posted[0]);
+            assert!(posted[0].contains("- 3: Builds run as softfac-bot."), "{}", posted[0]);
+            assert!(posted[0].contains("Sent by a person from studio."), "{}", posted[0]);
+            assert_eq!(
+                posted[0].lines().filter(|line| !line.trim().is_empty()).last(),
+                Some(director::marker(5, 1).as_str())
+            );
+            assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
+            assert!(!posted[0].contains("<!-- softfac"), "{}", posted[0]);
+            assert_eq!(send(&rig, &run), Err(SENT.into()));
+            assert_eq!(leave(&rig, &run), Err(SENT.into()));
+        }
+
+        #[test]
+        fn a_carried_send_records_the_carrying_machine_and_names_it_in_the_comment() {
+            let mut rig = Rig::new();
+            let (run, _hand) = sendable(&mut rig);
+
+            assert_eq!(send_from(&rig, &run, builder_machine(), "laptop"), Ok(()));
+
+            assert_eq!(
+                record(&rig, &run).unwrap().decision,
+                Some(DirectorDecision::Sent {
+                    machine: builder_machine()
+                })
+            );
+            assert!(director_comments(&rig)[0].contains("Sent by a person from laptop."));
+        }
+
+        #[test]
+        fn each_gate_failure_refuses_the_send_before_a_decision() {
+            let gates: [(&str, fn(&mut Rig), Option<&str>, &str); 5] = [
+                ("paused", |rig| rig.shared.director.paused = true, None, PAUSED),
+                (
+                    "off",
+                    |rig| rig.shared.director.needs_info = NeedsInfoMode::Off,
+                    None,
+                    KIND_OFF,
+                ),
+                ("refused", |_| {}, Some("The director login is an instructor."), "The director login is an instructor."),
+                ("never", |rig| not_posting(rig, true), None, "the App is not installed on the repo"),
+                ("later", |rig| not_posting(rig, false), None, TIMED_OUT),
+            ];
+            for (name, gate, refusal, reason) in gates {
+                let mut rig = Rig::new();
+                let (run, _) = sendable(&mut rig);
+                gate(&mut rig);
+
+                let refused = at_desk(&rig, refusal, |desk, events| {
+                    desk.send(&run, events, me(), "studio").unwrap()
+                });
+
+                assert_eq!(refused, Err(reason.into()), "{name}");
+                let kept = record(&rig, &run).unwrap();
+                assert_eq!(kept.state, DirectorState::Drafted, "{name}");
+                assert_eq!(kept.decision, None, "{name}");
+                assert_eq!(kept.comment, None, "{name}");
+                assert!(director_comments(&rig).is_empty(), "{name}");
+                assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()], "{name}");
+            }
+        }
+
+        type Change = fn(&Hub);
+
+        fn changes() -> [(&'static str, Change, &'static str); 5] {
+            [
+                (
+                    "label",
+                    |hub| hub.edit(5, |issue| issue.labels = vec!["factory:proposed".into()]),
+                    LABEL_GONE,
+                ),
+                (
+                    "comment",
+                    |hub| hub.comment_as(5, "mallory", "Actually, use the other repo."),
+                    COMMENTED,
+                ),
+                ("title", |hub| hub.edit(5, |issue| issue.title = "Issue five".into()), TEXT_CHANGED),
+                ("body", |hub| hub.edit(5, |issue| issue.body = "Do another thing.".into()), TEXT_CHANGED),
+                ("closed", |hub| hub.edit(5, |issue| issue.closed = true), LABEL_GONE),
+            ]
+        }
+
+        #[test]
+        fn each_failed_read_before_the_post_kills_the_draft_and_posts_nothing() {
+            for (name, change, reason) in changes() {
+                let mut rig = Rig::new();
+                let (run, hand) = sendable(&mut rig);
+                change(&rig.hub);
+
+                assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
+
+                assert_eq!(state_of(&rig, &run), Some(("dead", Some(reason.into()))), "{name}");
+                assert_eq!(hand.posts(), 0, "{name}");
+                assert_eq!(hand.moves(), 0, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_changed_approval_before_the_post_kills_the_draft() {
+            let mut rig = Rig::new();
+            let gh = Arc::new(Reworded {
+                hub: rig.hub.clone(),
+                clean: AtomicUsize::new(0),
+            });
+            let (run, hand) = sendable_with(&mut rig, gh);
+
+            assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
+
+            assert_eq!(state_of(&rig, &run), Some(("dead", Some(APPROVAL_GONE.into()))));
+            assert_eq!(hand.log(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn the_stop_comment_is_found_above_the_runs_questions_commenting_step() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            rig.hub.lock().comments.retain(|row| row.0 != 101);
+
+            assert_eq!(send(&rig, &run), Err("The factory's stop comment is not on the issue.".into()));
+            assert_eq!(hand.posts(), 0);
+        }
+
+        #[test]
+        fn each_failed_read_before_the_label_move_kills_the_record_after_the_post() {
+            for (name, change, reason) in changes() {
+                let mut rig = Rig::new();
+                let (run, hand) = sendable(&mut rig);
+                hand.faults().after_post = Some(Box::new(change));
+
+                assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
+
+                let dead = record(&rig, &run).unwrap();
+                assert_eq!((dead.state.name(), dead.reason), ("dead", Some(reason.into())), "{name}");
+                assert_eq!(dead.comment, Some(sent_url()), "{name}");
+                assert_eq!(hand.posts(), 1, "{name}");
+                assert_eq!(hand.moves(), 0, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_changed_approval_before_the_label_move_kills_the_record() {
+            let mut rig = Rig::new();
+            let gh = Arc::new(Reworded {
+                hub: rig.hub.clone(),
+                clean: AtomicUsize::new(1),
+            });
+            let (run, hand) = sendable_with(&mut rig, gh);
+
+            assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
+
+            assert_eq!(state_of(&rig, &run), Some(("dead", Some(APPROVAL_GONE.into()))));
+            assert_eq!((hand.posts(), hand.moves()), (1, 0));
+        }
+
+        #[test]
+        fn pause_between_the_post_and_the_move_holds_the_move_until_it_lifts() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().moves.push_back(Fault::Fail);
+            assert_eq!(send(&rig, &run), Ok(()));
+            assert_eq!(state_of(&rig, &run), Some(("readied", Some(TIMED_OUT.into()))));
+            rig.shared.director.paused = true;
+
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(state_of(&rig, &run), Some(("readied", Some(PAUSED.into()))));
+            assert_eq!((hand.posts(), hand.moves()), (1, 1));
+            assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+
+            rig.shared.director.paused = false;
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+            assert_eq!((hand.posts(), hand.moves()), (1, 2));
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_failed_label_move_is_tried_again_by_a_pass_and_never_posts_again() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().moves.extend([Fault::Fail, Fault::Fail]);
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run), Some(("readied", Some(TIMED_OUT.into()))));
+            directed(&mut rig, DIRECTOR);
+
+            let sent = record(&rig, &run).unwrap();
+            assert_eq!((sent.state, sent.reason), (readied(), None));
+            assert_eq!((hand.posts(), hand.moves()), (1, 3));
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_label_move_whose_result_was_lost_is_taken_as_made() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().moves.push_back(Fault::Lose);
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!((hand.posts(), hand.moves()), (1, 1));
+        }
+
+        #[test]
+        fn a_post_whose_result_was_lost_is_found_by_its_marker_and_never_posted_twice() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Lose);
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            let sent = record(&rig, &run).unwrap();
+            assert_eq!((sent.state, sent.comment), (readied(), Some(sent_url())));
+            assert_eq!(hand.posts(), 1);
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_record_left_sending_is_carried_on_from_the_marker_a_pass_finds() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Lose);
+            hand.faults().reads = 1;
+            assert_eq!(send(&rig, &run), Ok(()));
+            assert_eq!(state_of(&rig, &run), Some(("sending", Some(TIMED_OUT.into()))));
+
+            directed(&mut rig, DIRECTOR);
+
+            let sent = record(&rig, &run).unwrap();
+            assert_eq!((sent.state, sent.comment), (readied(), Some(sent_url())));
+            assert_eq!((hand.posts(), hand.moves()), (1, 1));
+        }
+
+        #[test]
+        fn a_failed_post_goes_back_to_drafted_no_pass_posts_and_a_later_send_posts_it() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Fail);
+
+            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+
+            let back = record(&rig, &run).unwrap();
+            assert_eq!((back.state.clone(), back.reason.clone()), (DirectorState::Drafted, Some(NOT_REACHED.into())));
+            assert_eq!(back.decision, None);
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(hand.posts(), 1);
+            assert!(director_comments(&rig).is_empty());
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+            assert_eq!(hand.posts(), 2);
+            assert_eq!(director_comments(&rig).len(), 1);
+        }
+
+        #[test]
+        fn readied_without_the_stop_label_needs_nothing_from_a_pass() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            assert_eq!(send(&rig, &run), Ok(()));
+            let before = record(&rig, &run);
+            let calls = hand.log();
+
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(record(&rig, &run), before);
+            assert_eq!(hand.log(), calls);
+        }
+    }
 }
 
 mod the_held_up_runs_of_the_status {
