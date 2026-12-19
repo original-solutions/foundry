@@ -6402,6 +6402,30 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
+                        fn a_resend_after_a_first_ask_wait_is_a_new_wait_and_written_again() {
+                            let mut flow = arbitrated();
+                            first_ask_waiting(&mut flow);
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            unanswered(&flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested 1 "), 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            fleet(&mut flow, 2, &[1], None);
+                            missing(&mut flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(
+                                step_count(&flow.rig, &flow.run, "ruling-secret-waiting 1"),
+                                2
+                            );
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            still_building(&flow);
+                        }
+
+                        #[test]
                         fn the_director_paused_ends_a_first_ask_wait_as_session_stuck() {
                             let mut flow = arbitrated();
                             first_ask_waiting(&mut flow);
