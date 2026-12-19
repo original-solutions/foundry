@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, LEARNING_MAX_CHARS, NeedsInfoMode, SettingKey,
+    AnswersPerIssue, DirectorSettings, Edit, EditId, LEARNING_MAX_CHARS, NeedsInfoMode, SettingKey,
     SharedSettings, Stamp, StampKey, StuckRetryMode,
 };
 use serde::de::DeserializeOwned;
@@ -136,6 +136,8 @@ struct LearningsOf {
 struct LearningAdd {
     project: String,
     text: String,
+    #[serde(default)]
+    id: Option<EditId>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +152,20 @@ async fn held_settings(held: &Held) -> Result<SharedSettings, ApiError> {
 fn known_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
     let id = parse_id(text, "project", ProjectId)?;
     if settings.projects.iter().any(|p| p.id == id) {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no project {text:?} here")))
+    }
+}
+
+fn learnings_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
+    let id = parse_id(text, "project", ProjectId)?;
+    let held = settings.projects.iter().any(|p| p.id == id)
+        || settings
+            .learnings
+            .get(&id)
+            .is_some_and(|learnings| !learnings.is_empty());
+    if held {
         Ok(id)
     } else {
         Err(ApiError::NotFound(format!("no project {text:?} here")))
@@ -236,7 +252,7 @@ async fn list_learnings(
     Query(of): Query<LearningsOf>,
 ) -> Result<Response, ApiError> {
     let settings = held_settings(&held).await?;
-    let project = known_project(&settings, &of.project)?;
+    let project = learnings_project(&settings, &of.project)?;
     let learnings = settings
         .learnings
         .get(&project)
@@ -259,10 +275,13 @@ async fn add_learning(
     learning_text(&add.text)?;
     let stamp = held
         .coordinator
-        .edit(Edit::AddLearning {
-            project,
-            text: add.text,
-        })
+        .edit_as(
+            add.id.unwrap_or_else(EditId::random),
+            Edit::AddLearning {
+                project,
+                text: add.text,
+            },
+        )
         .await
         .map_err(learning_refusal)?;
     let number = wait_for_number(&held.store, project, stamp, NUMBER_WAIT).await;
@@ -294,7 +313,7 @@ async fn remove_learning(
     Path((project, number)): Path<(String, u64)>,
 ) -> Result<Response, ApiError> {
     let settings = held_settings(&held).await?;
-    let project = known_project(&settings, &project)?;
+    let project = learnings_project(&settings, &project)?;
     known_number(&settings, project, number)?;
     held.coordinator
         .edit(Edit::RemoveLearning { project, number })

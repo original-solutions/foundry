@@ -513,9 +513,8 @@ impl Coordinator {
         self.edit_as(EditId::random(), edit).await
     }
 
-    pub async fn edit_as(&self, _id: EditId, edit: Edit) -> Result<Stamp, CoordinatorError> {
-        self.run_edit(None, Instant::now(), EditId::random(), edit)
-            .await
+    pub async fn edit_as(&self, id: EditId, edit: Edit) -> Result<Stamp, CoordinatorError> {
+        self.run_edit(None, Instant::now(), id, edit).await
     }
 
     /// Takes the answer to the edit sent under `id`, when this machine knows the id ([`Known`]).

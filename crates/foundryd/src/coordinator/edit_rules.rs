@@ -653,7 +653,11 @@ fn learning_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     };
     let breaks =
         |why: &str, field: &'static str| Some(Verdict::Breaks(Refusal::of(why, Some(field))));
-    if !held.projects.iter().any(|p| p.id == *project) {
+    let has_learnings = held
+        .learnings
+        .get(project)
+        .is_some_and(|learnings| !learnings.is_empty());
+    if !held.projects.iter().any(|p| p.id == *project) && (text.is_some() || !has_learnings) {
         return breaks(
             "holds no project with that id to add a learning to",
             "project",
