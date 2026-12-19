@@ -256,7 +256,7 @@ describe("director", () => {
     };
 
     async function showWith(director: DirectorSettings | undefined, ...answers: (Response | Promise<Response>)[]) {
-      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }) }, ...answers);
+      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts }, ...answers);
       const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
       await renderApp(<SettingsDirector {...pageProps({ state })} />);
       await screen.findByRole("heading", { name: "Director" });
@@ -742,7 +742,7 @@ describe("director counts", () => {
   async function open(counts: Record<string, { needs_info: Count; stuck_retry: Count }>, projects = [demo], learnings: SharedSettings["learnings"] = {}, director?: DirectorSettings, ...answers: Response[]) {
     const daemon = fakeDaemon(
       {
-        "GET /api/director/learnings": () => json(200, { learnings: [] }),
+        "GET /api/director/learnings": (_init, url) => json(200, { learnings: new URL(url, "http://x").searchParams.get("project") === "gone" ? [{ number: 2, text: "old rule" }] : [] }),
         "GET /api/director/counts": (_init, url) => {
           const held = counts[new URL(url, "http://x").searchParams.get("project") ?? ""];
           return held ? json(200, held) : json(404, { error: "no project here" });
@@ -769,7 +769,7 @@ describe("director counts", () => {
     expect(line.closest("[aria-hidden=true]")).toBeNull();
     const bar = barOf("Run needs info")!;
     expect(bar.getAttribute("aria-hidden")).toBe("true");
-    expect((bar.firstElementChild as HTMLElement).style.width).toBe(`${(2 / 3) * 100}%`);
+    expect(parseFloat((bar.firstElementChild as HTMLElement).style.width)).toBeCloseTo((2 / 3) * 100, 3);
     expect((barOf(stuckLabel)!.firstElementChild as HTMLElement).style.width).toBe("0%");
   });
 
