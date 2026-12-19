@@ -1254,6 +1254,9 @@ enum Read {
 
 type Flight = (MachineId, RunId);
 
+/// ```compile_fail
+/// let _ = foundryd::factory::runs::directing::Sending::default();
+/// ```
 #[derive(Clone, Default)]
 pub struct Sending(Arc<Mutex<BTreeSet<Flight>>>);
 
@@ -2331,5 +2334,23 @@ mod tests {
         assert_eq!(buried.record.state, DirectorState::Dead);
         assert_eq!(buried.record.reason.as_deref(), Some(LEFT_LABEL));
         assert_eq!(buried.record.generation, 5);
+    }
+
+    mod the_process_send_in_flight {
+        use foundry_proto::ids::MachineId;
+
+        use super::super::Sending;
+        use super::run;
+
+        #[test]
+        fn a_send_held_through_the_process_set_holds_back_every_other_caller_of_it() {
+            let me = MachineId(uuid::Uuid::new_v4());
+            let held = Sending::process().hold(me, &run());
+            assert!(held.is_some());
+            assert!(Sending::process().hold(me, &run()).is_none());
+            assert!(Sending::process().clone().hold(me, &run()).is_none());
+            drop(held);
+            assert!(Sending::process().hold(me, &run()).is_some());
+        }
     }
 }
