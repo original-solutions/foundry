@@ -1,5 +1,5 @@
 import type { FactorySettings, PoolMode } from "./api";
-import { POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { FACTORY_DEFAULTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { Field } from "./reviewDiff";
 
 export function factoryTexts(s: FactorySettings) {
@@ -16,6 +16,8 @@ export function factoryTexts(s: FactorySettings) {
 }
 export type FactoryTexts = ReturnType<typeof factoryTexts>;
 
+export const factoryDefaults = factoryTexts(FACTORY_DEFAULTS);
+
 export const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
   { value: "ignore", text: "Claim as usual" },
   { value: "defer_bulk", text: "Hold back issues without priority:high" },
@@ -28,10 +30,11 @@ export interface FactoryField extends Field<FactoryTexts> {
   step?: number;
   reads?: "slots" | "every";
   also?: string;
+  byDefault?: (value: FactoryTexts[keyof FactoryTexts]) => string;
 }
 
 export const factoryFields: FactoryField[] = [
-  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
+  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), byDefault: (v) => (v ? "Paused" : "Claiming"), also: "pause claims paused" },
   {
     key: "pool",
     label: "When the model pool is spent",
@@ -46,3 +49,8 @@ export const factoryFields: FactoryField[] = [
   { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, reads: "every" },
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", numeric: true, step: 60, reads: "every" },
 ];
+
+export function defaultText(def: FactoryField) {
+  const value = factoryDefaults[def.key];
+  return (def.byDefault ?? def.show ?? String)(value);
+}
