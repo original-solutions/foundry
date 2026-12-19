@@ -27,10 +27,11 @@ export interface FactoryField extends Field<FactoryTexts> {
   kind?: "switch" | "word" | "select";
   step?: number;
   reads?: "slots" | "every";
+  also?: string;
 }
 
 export const factoryFields: FactoryField[] = [
-  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on") },
+  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
   {
     key: "pool",
     label: "When the model pool is spent",

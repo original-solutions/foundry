@@ -104,7 +104,7 @@ The Composer's draft (the task, base, model, machine and workspace name) and its
 
 ## Pages
 
-Factory: pause claims, model, effort, runs at once, gates at once, the poll interval (10 to 60 seconds) and the feedback interval, with today's checks.
+Factory: claim new issues, model, effort, runs at once, gates at once, the poll interval (10 to 60 seconds) and the feedback interval, with today's checks.
 
 Claim new issues is a switch that is on and reads Claiming, or off and reads Paused. Each number has Lower and Raise buttons after its field, one step each (1 for runs and gates, 5 seconds for the poll interval, 60 for the feedback interval). Runs at once and gates at once draw one bar per slot, with the slots an edit adds or drops marked until it is saved or discarded. The two intervals read as time beside their fields, such as "every 15 min".
 

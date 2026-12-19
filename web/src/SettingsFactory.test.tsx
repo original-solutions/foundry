@@ -298,6 +298,22 @@ describe("SettingsFactory", () => {
       expect(track().hasAttribute("data-checked")).toBe(false);
       expect(row("Claim new issues").textContent).toContain("Paused");
     });
+
+    it("loads a paused factory off and reading Paused, and turning it on sends paused false", async () => {
+      const calls = mockFetch(json(200, overview({ paused: true })), json(200, { settings: saved }), json(200, overview()));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByLabelText("Runs at once");
+      const claim = screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
+      expect(claim.checked).toBe(false);
+      expect(row("Claim new issues").textContent).toContain("Paused");
+      fireEvent.click(claim);
+      expect(claim.checked).toBe(true);
+      expect(row("Claim new issues").textContent).toContain("Claiming");
+      expect(bar()?.textContent).toContain("Claim new issues off → on");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ paused: false });
+    });
   });
 
   describe("the pool setting", () => {

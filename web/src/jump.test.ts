@@ -343,6 +343,11 @@ describe("settings in the palette", () => {
     expect(loose("poll")).toEqual([["Poll interval", false]]);
   });
 
+  it("still finds Claim new issues by its old name, Pause claims", () => {
+    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
+    expect(search(all, "paused").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
+  });
+
   it("puts settings found by a number in their value after the terminals and shells, loose like any other found by its value", () => {
     const numbered = fleet([workspace(ME, "w1", "bump to 45"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
     const found = settingsToFind({ factory: { paused: false, poll_seconds: 45, feedback_seconds: 900, max_runs: 45, max_gates: 3, model: "sonnet", effort: "medium" }, machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
