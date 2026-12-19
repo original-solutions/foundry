@@ -44,15 +44,15 @@ function EffortSection({ value, takes, onPick }: { value?: string; takes: boolea
   return (
     <div className="flex w-full shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
-      <div className="relative flex w-full shrink-0 items-center">
+      <div className={`flex w-full shrink-0 items-center rounded-md bg-(--set-raised) has-disabled:opacity-50 ${outlined}`}>
         <EffortPicker
           aria-label="Effort"
           value={value}
           disabled={!takes}
           onChange={onPick}
-          className={`h-8 w-full shrink-0 appearance-none rounded-md bg-(--set-raised) pr-8 pl-2.5 text-[12px] text-(--set-text) disabled:cursor-not-allowed disabled:opacity-50 ${outlined}`}
+          className="h-8 w-full shrink-0 appearance-none bg-transparent pr-8 pl-2.5 text-[12px] text-(--set-text) disabled:cursor-not-allowed"
         />
-        <ChevronIcon className="pointer-events-none absolute right-2.5 text-(--set-muted)" />
+        <ChevronIcon className="pointer-events-none mr-2.5 -ml-6 text-(--set-muted)" />
       </div>
     </div>
   );
