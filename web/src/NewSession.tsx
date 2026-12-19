@@ -1,10 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { Dialog, DropdownMenu, Popover } from "radix-ui";
-import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, PencilIcon, SearchIcon, TriangleAlertIcon } from "./accountIcons";
-import { dots, EFFORTS, groupAccounts, MODELS, providerLabel, sessionDefaults, tones, words } from "./accounts";
+import { Dialog, DropdownMenu } from "radix-ui";
+import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
+import { dots, groupAccounts, providerLabel, sessionDefaults, startEffort, tones, words } from "./accounts";
 import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
+import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
@@ -12,10 +13,10 @@ import type { AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
 import { takesStartChoices } from "./machineAccess";
+import { ModelPicker, popover } from "./ModelPicker";
 import { button, useReturnFocus } from "./Modal";
 
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-clip rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
-const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const field = `flex h-[34px] w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 ${outlined}`;
 
 interface Where {
@@ -38,115 +39,33 @@ function Field({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Efforts({ value, takes, onPick }: { value?: string; takes: boolean; onPick: (effort: string) => void }) {
+function EffortSection({ value, takes, onPick }: { value?: string; takes: boolean; onPick: (effort: string) => void }) {
   return (
     <div className="flex w-full shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
-      <div role="radiogroup" aria-label="Effort" className={`flex w-fit shrink-0 items-start gap-0.5 rounded-lg bg-(--set-raised) p-[3px] max-md:flex-wrap ${outlined}`}>
-        {EFFORTS.map((effort) => (
-          <button
-            key={effort}
-            type="button"
-            role="radio"
-            aria-checked={effort === value}
-            disabled={!takes}
-            onClick={() => onPick(effort)}
-            className={`flex w-fit shrink-0 items-start rounded-md px-2.5 py-[5px] text-[12px] whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${effort === value ? "bg-(--set-card) font-semibold text-(--set-text)" : "text-(--set-muted)"}`}
-          >
-            {effort}
-          </button>
-        ))}
-      </div>
+      <EffortPicker aria-label="Effort" value={value} disabled={!takes} onChange={onPick} className={`h-8 w-full shrink-0 rounded-md bg-(--set-raised) text-[12px] text-(--set-text) ${outlined}`} />
     </div>
   );
 }
 
-function ModelRows({ model, onPick }: { model: string; onPick: (model: string) => void }) {
-  const [search, setSearch] = useState("");
-  const [custom, setCustom] = useState(false);
-  const needle = search.trim().toLowerCase();
-  const catalogue = MODELS.includes(model) ? MODELS : [model, ...MODELS];
-  const shown = catalogue.filter((m) => m.toLowerCase().includes(needle));
+function ModelAndEffort({ model, effort, takesEffort, onModel, onEffort }: { model: string; effort?: string; takesEffort: boolean; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
   return (
-    <div className="flex w-full shrink-0 flex-col items-start">
-      <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
-        <SearchIcon className="text-(--set-dim)" />
-        <input
-          aria-label="Search models"
-          placeholder="Search models"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
-        />
-      </div>
-      <div className="flex w-full shrink-0 flex-col items-start gap-px p-1.5">
-        <div role="group" aria-label="Models" className="contents">
-          {shown.map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={m === model}
-              onClick={() => onPick(m)}
-              className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] text-(--set-text) ${m === model ? "bg-(--set-raised) font-semibold" : ""}`}
-            >
-              <span className="flex-1">{m}</span>
-              {m === model && <CheckIcon className="text-(--set-accent-text)" />}
-            </button>
-          ))}
-        </div>
-        {custom ? (
-          <div className="flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[3px]">
-            <PencilIcon className="text-(--set-dim)" />
-            <input
-              autoFocus
-              aria-label="Custom model"
-              placeholder="Model name"
-              onKeyDown={(event) => {
-                if (event.key !== "Enter") return;
-                event.preventDefault();
-                const typed = event.currentTarget.value.trim();
-                if (typed === "") return;
-                onPick(typed);
-                setCustom(false);
-              }}
-              className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
-            />
-          </div>
-        ) : (
-          <button type="button" onClick={() => setCustom(true)} className="flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] whitespace-nowrap text-(--set-muted)">
-            <PencilIcon />
-            Custom model…
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ModelPicker({ model, effort, takesEffort, onModel, onEffort }: { model: string; effort?: string; takesEffort: boolean; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
-        className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
-      >
-        <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{`${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
-        {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)] max-md:flex-col`}>
-          <div className="mr-[-0.5px] box-content flex h-[245px] w-[119.5px] shrink-0 flex-col items-start gap-0.5 border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
-            <div data-testid="provider" className="flex w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 py-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-text)">
-              {providerLabel("claude")}
-            </div>
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
-            <ModelRows model={model} onPick={onModel} />
-            <Efforts value={effort} takes={takesEffort} onPick={onEffort} />
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+    <ModelPicker
+      model={model}
+      onModel={onModel}
+      keepOpen
+      trigger={(open) => (
+        <button
+          type="button"
+          className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
+        >
+          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{`${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
+          {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
+        </button>
+      )}
+    >
+      <EffortSection value={effort} takes={takesEffort} onPick={onEffort} />
+    </ModelPicker>
   );
 }
 
@@ -294,7 +213,7 @@ export function NewSession({
   });
   const chosenModel = model ?? defaults.model;
   const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
-  const chosenEffort = choosing ? (effort ?? defaults.effort) : undefined;
+  const chosenEffort = choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
 
   const signed: Signed[] =
     machine === undefined
@@ -409,7 +328,7 @@ export function NewSession({
                 ))}
               </FirstPrompt>
               <Field title="Model">
-                <ModelPicker model={chosenModel} effort={chosenEffort} takesEffort={choosing} onModel={setModel} onEffort={setEffort} />
+                <ModelAndEffort model={chosenModel} effort={chosenEffort} takesEffort={choosing} onModel={setModel} onEffort={setEffort} />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine && !choosing ? (

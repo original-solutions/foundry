@@ -1,4 +1,5 @@
 import { post, refused } from "./api";
+import { EFFORTS, KNOWN_MODELS } from "./generated/limits";
 import type { AccountRecord, AccountSettings, AccountStatus, IdentityKey, Plan, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 
@@ -58,11 +59,11 @@ export function sessionDefaults(settings: AccountSettings | undefined): SessionD
   return settings?.defaults ?? { provider: "claude", model: "opus", effort: "high" };
 }
 
+export const startEffort = (effort: string) => (EFFORTS.includes(effort) ? effort : "high");
+
 export const providerLabel = (provider: string) => (provider === "claude" ? "Claude" : provider);
 
-export const MODELS = ["opus", "sonnet", "haiku"];
-
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export { EFFORTS, KNOWN_MODELS };
 
 export type AccountAction = "disable" | "enable" | "remove";
 

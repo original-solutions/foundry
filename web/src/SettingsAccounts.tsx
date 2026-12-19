@@ -4,18 +4,18 @@ import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddClaudeAccount, outlined, type AddAccountOpen } from "./AddAccount";
+import { EffortPicker } from "./EffortPicker";
 import {
   dots,
-  EFFORTS,
   fullOrder,
   groupAccounts,
-  MODELS,
   moved,
   providerLabel,
   saveDefaults,
   saveOrder,
   sendAction,
   sessionDefaults,
+  startEffort,
   tones,
   withAction,
   withDefaults,
@@ -28,6 +28,7 @@ import {
 import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { lostFocus } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
 import { pageAction, type PageProps } from "./SettingsRow";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
@@ -65,8 +66,9 @@ interface Option {
 const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
 const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";
 
-function DefaultRow({ label, sub, value, current, options, onChoose, pending }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; pending: boolean }) {
-  const id = useId();
+const defaultControl = `flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`;
+
+function DefaultShell({ id, label, sub, children }: { id: string; label: string; sub: string; children: ReactNode }) {
   return (
     <div className="mb-[-0.5px] box-content flex h-[59.5px] w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3">
       <div className="flex flex-1 flex-col items-start gap-[3px]">
@@ -75,33 +77,78 @@ function DefaultRow({ label, sub, value, current, options, onChoose, pending }: 
         </p>
         <p className="w-full text-[12px] leading-[17px] text-(--set-dim)">{sub}</p>
       </div>
-      <div className="flex w-[340px] flex-col items-end max-md:w-auto">
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(pending)} onKeyDown={ignoreWhile(pending, menuKeys)}>
-            <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={`flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`}>
-              <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
-                {value}
-              </span>
-              <ChevronIcon className="text-(--set-muted)" />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} aria-label={label} className={menu} style={{ minWidth: "var(--radix-dropdown-menu-trigger-width)" }}>
-              <DropdownMenu.RadioGroup value={current} onValueChange={onChoose}>
-                {options.map((option) => (
-                  <DropdownMenu.RadioItem key={option.value} value={option.value} className={menuItem}>
-                    <span className="flex-1">{option.label}</span>
-                    <DropdownMenu.ItemIndicator className="flex">
-                      <CheckIcon className="text-(--set-accent-text)" />
-                    </DropdownMenu.ItemIndicator>
-                  </DropdownMenu.RadioItem>
-                ))}
-              </DropdownMenu.RadioGroup>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-      </div>
+      <div className="flex w-[340px] flex-col items-end max-md:w-auto">{children}</div>
     </div>
+  );
+}
+
+function DefaultModel({ sub, model, onChoose, pending }: { sub: string; model: string; onChoose: (model: string) => void; pending: boolean }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label="Model" sub={sub}>
+      <ModelPicker
+        model={model}
+        onModel={onChoose}
+        disabled={pending}
+        trigger={() => (
+          <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={defaultControl}>
+            <span id={`${id}-value`} className="flex-1 truncate text-[12px] text-(--set-text)">
+              {model}
+            </span>
+            <ChevronIcon className="text-(--set-muted)" />
+          </button>
+        )}
+      />
+    </DefaultShell>
+  );
+}
+
+function DefaultEffort({ sub, effort, onChoose, pending }: { sub: string; effort: string; onChoose: (effort: string) => void; pending: boolean }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label="Effort" sub={sub}>
+      <EffortPicker
+        aria-labelledby={`${id}-label`}
+        aria-disabled={pending}
+        value={effort}
+        onChange={(next) => !pending && onChoose(next)}
+        onKeyDown={ignoreWhile(pending, menuKeys)}
+        onMouseDown={ignoreWhile(pending)}
+        className={`h-8 w-40 rounded-md bg-(--set-card) text-[12px] text-(--set-text) ${outlined}`}
+      />
+    </DefaultShell>
+  );
+}
+
+function DefaultRow({ label, sub, value, current, options, onChoose, pending }: { label: string; sub: string; value: string; current: string; options: Option[]; onChoose: (value: string) => void; pending: boolean }) {
+  const id = useId();
+  return (
+    <DefaultShell id={id} label={label} sub={sub}>
+      <DropdownMenu.Root modal={false}>
+        <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(pending)} onKeyDown={ignoreWhile(pending, menuKeys)}>
+          <button type="button" aria-disabled={pending || undefined} aria-labelledby={`${id}-label ${id}-value`} className={defaultControl}>
+            <span id={`${id}-value`} className="flex-1 text-[12px] text-(--set-text)">
+              {value}
+            </span>
+            <ChevronIcon className="text-(--set-muted)" />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} aria-label={label} className={menu} style={{ minWidth: "var(--radix-dropdown-menu-trigger-width)" }}>
+            <DropdownMenu.RadioGroup value={current} onValueChange={onChoose}>
+              {options.map((option) => (
+                <DropdownMenu.RadioItem key={option.value} value={option.value} className={menuItem}>
+                  <span className="flex-1">{option.label}</span>
+                  <DropdownMenu.ItemIndicator className="flex">
+                    <CheckIcon className="text-(--set-accent-text)" />
+                  </DropdownMenu.ItemIndicator>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+    </DefaultShell>
   );
 }
 
@@ -420,8 +467,6 @@ export function SettingsAccounts(props: PageProps) {
     const next = { ...defaults, ...change };
     apply({ where: "defaults", next: withDefaults(shown, next), send: () => saveDefaults(next) });
   };
-  const models = MODELS.includes(defaults.model) ? MODELS : [...MODELS, defaults.model];
-  const options = (values: string[]): Option[] => values.map((value) => ({ value, label: value }));
   return (
     <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start gap-8 px-10 py-7 max-md:px-4 max-md:py-5 font-flow leading-[normal]" style={mainStyle}>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-6">
@@ -432,7 +477,7 @@ export function SettingsAccounts(props: PageProps) {
           </div>
         </div>
         <section className="flex w-full flex-col items-start">
-          <SectionHead title="Defaults for new sessions" />
+          <SectionHead title="Manual sessions and schedules start with" />
           <DefaultRow
             label="Provider"
             sub="Where new sessions get their model."
@@ -442,8 +487,8 @@ export function SettingsAccounts(props: PageProps) {
             onChoose={(provider) => choose({ provider })}
             pending={pending}
           />
-          <DefaultRow label="Model" sub="The model a new session starts with." value={defaults.model} current={defaults.model} options={options(models)} onChoose={(model) => choose({ model })} pending={pending} />
-          <DefaultRow label="Effort" sub="The effort a new session starts with." value={defaults.effort} current={defaults.effort} options={options(EFFORTS)} onChoose={(effort) => choose({ effort })} pending={pending} />
+          <DefaultModel sub="The model a new session starts with." model={defaults.model} onChoose={(model) => choose({ model })} pending={pending} />
+          <DefaultEffort sub={startEffort(defaults.effort) === defaults.effort ? "The effort a new session starts with." : "Not a known effort, so a new session starts at high."} effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={pending} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim) max-md:whitespace-normal">The factory keeps its own model and effort.</p>

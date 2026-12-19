@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use foundry_proto::factory::{POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::settings::{
-    Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SKILL_NAME_MAX,
+    EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES,
+    SKILL_NAME_MAX,
 };
 
 use crate::api::files::MAX_FILE;
@@ -58,6 +59,14 @@ fn build() -> String {
     text.push_str(&format!(
         "export const NO_MAX_LOAD_PER_CORE = {};\n",
         serde_json::to_string(&Limits::NO_MAX_LOAD_PER_CORE).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const EFFORTS = {};\n",
+        serde_json::to_string(&EFFORTS).unwrap()
+    ));
+    text.push_str(&format!(
+        "export const KNOWN_MODELS = {};\n",
+        serde_json::to_string(&KNOWN_MODELS).unwrap()
     ));
     text
 }
@@ -182,6 +191,21 @@ fn the_no_limit_values_of_a_machine_limit_reach_the_web() {
         "export const NO_MIN_FREE_DISK = 0;",
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in {text}");
+    }
+}
+
+mod known_efforts {
+    use super::build;
+
+    #[test]
+    fn the_effort_and_model_lists_reach_the_web_in_order() {
+        let text = build();
+        for line in [
+            "export const EFFORTS = [\"low\",\"medium\",\"high\",\"xhigh\",\"max\"];",
+            "export const KNOWN_MODELS = [\"opus\",\"sonnet\",\"haiku\",\"fable\"];",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
     }
 }
 
