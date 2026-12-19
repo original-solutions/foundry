@@ -1266,7 +1266,7 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
 
 pub struct Desk<'a> {
     pub repo: &'a str,
-    pub store: &'a Mutex<Store>,
+    pub me: MachineId,
     pub guard: &'a dyn Guard,
     pub tracker: &'a dyn Commenting,
     pub records: &'a DirectorRecords,
@@ -1282,7 +1282,7 @@ enum Read {
     Dead(&'static str),
 }
 
-type Flight = (usize, RunId);
+type Flight = (MachineId, RunId);
 
 static SENDING: Mutex<BTreeSet<Flight>> = Mutex::new(BTreeSet::new());
 
@@ -1297,8 +1297,8 @@ impl Drop for InFlight {
     }
 }
 
-fn in_flight(store: &Mutex<Store>, run: &RunId) -> Option<InFlight> {
-    let flight = (std::ptr::from_ref(store).addr(), run.clone());
+fn in_flight(me: MachineId, run: &RunId) -> Option<InFlight> {
+    let flight = (me, run.clone());
     SENDING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1391,7 +1391,7 @@ impl Desk<'_> {
         else {
             return Ok(Err(RETRY_NOT_BUILT.into()));
         };
-        let Some(_flight) = in_flight(self.store, run) else {
+        let Some(_flight) = in_flight(self.me, run) else {
             return Ok(Err(BEING_SENT.into()));
         };
         if let Err(reason) = self.gate(&record.stop) {
@@ -1445,7 +1445,7 @@ impl Desk<'_> {
         if !self.record(run).is_ok_and(|record| carried(&record)) {
             return Ok(());
         }
-        let Some(_flight) = in_flight(self.store, run) else {
+        let Some(_flight) = in_flight(self.me, run) else {
             return Ok(());
         };
         self.guard.check()?;
@@ -1910,7 +1910,7 @@ impl Counter<'_> {
         let records = ledger.director_records();
         let desk = Desk {
             repo: &watched.repo,
-            store: self.store,
+            me: self.me,
             guard: &*guard,
             tracker: &tracker,
             records: &records,

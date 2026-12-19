@@ -12346,6 +12346,14 @@ mod director {
             rig: &mut Rig,
             gh: Arc<dyn crate::factory::github::Tracker>,
         ) -> (RunId, Hand) {
+            sendable_as(rig, gh, me())
+        }
+
+        fn sendable_as(
+            rig: &mut Rig,
+            gh: Arc<dyn crate::factory::github::Tracker>,
+            owner: MachineId,
+        ) -> (RunId, Hand) {
             rig.shared.director.needs_info = NeedsInfoMode::Draft;
             rig.fleet_settings(|f| f.max_gates = 0);
             let hand = hand(rig, gh);
@@ -12373,7 +12381,7 @@ mod director {
             );
             put(
                 rig,
-                me(),
+                owner,
                 DirectorRecord {
                     draft: Some(answer()),
                     ..held(&run, 1, DirectorState::Drafted)
@@ -12391,7 +12399,7 @@ mod director {
             let instructors = vec!["tom".to_string()];
             let desk = Desk {
                 repo: REPO,
-                store: &rig.store,
+                me: me(),
                 guard: rig.guard.as_ref(),
                 tracker: &rig.tracker,
                 records: &records,
@@ -12406,7 +12414,7 @@ mod director {
         }
 
         struct Beside {
-            store: Arc<Mutex<Store>>,
+            me: MachineId,
             records: DirectorRecords,
             tracker: Hiding,
             settings: DirectorSettings,
@@ -12415,10 +12423,10 @@ mod director {
 
         impl Beside {
             fn of(rig: &Rig, hand: &Hand) -> Self {
-                Self::over(rig, hand, rig.store.clone())
+                Self::over(rig, hand, rig.store.clone(), me())
             }
 
-            fn over(rig: &Rig, hand: &Hand, store: Arc<Mutex<Store>>) -> Self {
+            fn over(rig: &Rig, hand: &Hand, store: Arc<Mutex<Store>>, mine: MachineId) -> Self {
                 let poster = hand.clone();
                 let gh = Arc::new(Reworded {
                     hub: rig.hub.clone(),
@@ -12426,14 +12434,14 @@ mod director {
                 });
                 let generation = rig.ledger.director_records().generation();
                 Beside {
+                    me: mine,
                     records: Ledger::new(
-                        store.clone(),
-                        me(),
+                        store,
+                        mine,
                         generation,
                         crate::factory::ledger::testing::shown(),
                     )
                     .director_records(),
-                    store,
                     tracker: Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
                         .with_director_poster(DirectorPosting::new(
                             || Ok(()),
@@ -12448,7 +12456,7 @@ mod director {
                 let instructors = vec!["tom".to_string()];
                 let desk = Desk {
                     repo: REPO,
-                    store: &self.store,
+                    me: self.me,
                     guard: &AlwaysHeld(1),
                     tracker: &self.tracker,
                     records: &self.records,
@@ -12497,12 +12505,16 @@ mod director {
         }
 
         #[test]
-        fn a_send_in_flight_on_one_store_does_not_hold_back_the_same_run_on_another() {
+        fn a_send_in_flight_on_one_machine_does_not_hold_back_the_same_run_on_another() {
             let mut rig = Rig::new();
             let (run, hand) = sendable(&mut rig);
             let mut other = Rig::new();
-            let (_, other_hand) = sendable(&mut other);
-            let beside = Beside::of(&other, &other_hand);
+            let gh = Arc::new(Reworded {
+                hub: other.hub.clone(),
+                clean: AtomicUsize::new(usize::MAX),
+            });
+            let (_, other_hand) = sendable_as(&mut other, gh, builder_machine());
+            let beside = Beside::over(&other, &other_hand, other.store.clone(), builder_machine());
             let (told, heard) = std::sync::mpsc::channel();
             let inner = run.clone();
             hand.faults().during_post = Some(Box::new(move || {
@@ -12528,7 +12540,7 @@ mod director {
             let reopened = Arc::new(Mutex::new(
                 Store::open(rig._dir.path().join("foundry.db")).unwrap(),
             ));
-            let beside = Beside::over(&rig, &hand, reopened.clone());
+            let beside = Beside::over(&rig, &hand, reopened.clone(), me());
             let (told, heard) = std::sync::mpsc::channel();
             let inner = run.clone();
             hand.faults().during_post = Some(Box::new(move || {

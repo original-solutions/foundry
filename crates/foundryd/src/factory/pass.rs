@@ -2725,7 +2725,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let sent = self.ledger.director_records();
         let desk = directing::Desk {
             repo: &world.project.repo,
-            store: world.store,
+            me: world.me,
             guard: world.guard,
             tracker: world.tracker,
             records: &sent,
