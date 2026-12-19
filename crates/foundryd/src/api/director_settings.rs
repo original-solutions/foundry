@@ -1403,7 +1403,6 @@ mod tests {
         #[tokio::test]
         async fn the_wait_gives_up_with_no_number_when_the_copy_never_comes() {
             let served = Served::new().await;
-            let project = served.project();
             let stamp = Stamp {
                 seq: 500,
                 by: MachineId::random(),
