@@ -1146,7 +1146,32 @@ describe("director on the need you card", () => {
     expect((leave as HTMLButtonElement).disabled).toBe(true);
     expect(leave.getAttribute("aria-busy")).toBeNull();
     act(() => answer(ok()));
-    await waitFor(() => expect((leave as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(send.getAttribute("aria-busy")).toBeNull());
+  });
+
+  it.each(["Send answer", "Leave"])("offers no second call after %s succeeds while the draft still reads drafted", async (pressed) => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/leave": ok });
+    const card = await showCard(asked(drafted()));
+    const send = within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const leave = within(card).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
+    const button = pressed === "Leave" ? leave : send;
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull());
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1));
+    expect(send.disabled).toBe(true);
+    expect(leave.disabled).toBe(true);
+    fireEvent.click(send);
+    fireEvent.click(leave);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
+  });
+
+  it("offers Send answer again after a refused send", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
+    await within(card).findByRole("alert");
+    expect((within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows a refused send's reason under the buttons", async () => {

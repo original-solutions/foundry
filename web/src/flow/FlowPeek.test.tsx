@@ -1485,6 +1485,22 @@ describe("flow peek director", () => {
     await waitFor(() => expect(posted(daemon, "/api/attention/n1/leave")).toBe(true));
   });
 
+  it("offers no second call from the foot after Send answer succeeds while the draft still reads drafted", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/leave": ok });
+    const drawer = await peekAs(card(drafted()));
+    const send = within(footOf(drawer)).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const leave = within(footOf(drawer)).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
+    fireEvent.click(send);
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/send")).toBe(true));
+    await waitFor(() => expect(send.getAttribute("aria-busy")).toBeNull());
+    expect(send.disabled).toBe(true);
+    expect(leave.disabled).toBe(true);
+    fireEvent.click(send);
+    fireEvent.click(leave);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
+  });
+
   it("disables both foot buttons while a call runs and shows a refusal", async () => {
     let answer: (r: Response) => void = () => {};
     fakeDaemon({ "POST /api/attention/:id/leave": () => new Promise<Response>((done) => (answer = done)) });
