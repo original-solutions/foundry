@@ -45,7 +45,7 @@ function isPoint(value: unknown): value is UsagePoint {
 
 export function isOlder(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
-  return error.status === 404 || (error.status === 400 && error.reason === "not_carried");
+  return error.status === 404 || (error.status === 400 && (error.reason === "not_carried" || error.reason === undefined));
 }
 
 export function percent(n: number): string {
