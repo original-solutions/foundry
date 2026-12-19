@@ -1361,7 +1361,7 @@ mod tests {
             }
         }
 
-        fn settings(director: &str, on: bool) -> foundry_proto::settings::SharedSettings {
+        pub(super) fn settings(director: &str, on: bool) -> foundry_proto::settings::SharedSettings {
             let mut settings = foundry_proto::settings::SharedSettings::default();
             let id = ProjectId(uuid::Uuid::from_u128(1));
             settings.projects.push(foundry_proto::settings::Project {
@@ -1413,6 +1413,64 @@ mod tests {
                 retrier().director_posting(&settings("foundry-director", true), "rawphp/other"),
             );
             assert!(reason.contains("rawphp/other"), "{reason}");
+        }
+    }
+
+    mod the_director_desk {
+        use super::*;
+        use crate::attention::{Act, Desking as _, Refusal};
+
+        fn desk(on: bool) -> (tempfile::TempDir, FactoryDesk) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            store
+                .apply_settings(super::the_director_posting::settings("foundry-director", on))
+                .unwrap();
+            let secrets: Arc<dyn crate::secrets::Secrets> =
+                Arc::new(crate::secrets::MemorySecrets::default());
+            let desk = FactoryDesk {
+                me: foundry_proto::ids::MachineId(uuid::Uuid::from_u128(7)),
+                store: Arc::new(Mutex::new(store)),
+                leases: Arc::new(crate::factory::Leases::default()),
+                trackers: crate::factory::Trackers::new(
+                    secrets.clone(),
+                    Arc::new(crate::clock::FakeClock::new()),
+                ),
+                secrets,
+            };
+            (data, desk)
+        }
+
+        fn run() -> foundry_proto::factory::RunId {
+            foundry_proto::factory::RunId::new("rawphp/softfac", 12, 1).unwrap()
+        }
+
+        fn conflict(refusal: Refusal) -> String {
+            match refusal {
+                Refusal::Conflict(reason) => reason,
+                other => panic!("expected a conflict, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_desk_for_a_repo_no_watched_project_works_refuses_and_changes_nothing() {
+            let (_data, desk) = desk(false);
+            for act in [Act::Send, Act::Leave] {
+                let machine = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(9));
+                let reason = conflict(desk.act(&run(), act, machine, "laptop").unwrap_err());
+                assert!(reason.contains("rawphp/softfac"), "{reason}");
+            }
+        }
+
+        #[test]
+        fn a_desk_on_a_machine_without_the_projects_lease_refuses_and_says_to_try_again() {
+            let (_data, desk) = desk(true);
+            for act in [Act::Send, Act::Leave] {
+                let machine = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(9));
+                let reason = conflict(desk.act(&run(), act, machine, "laptop").unwrap_err());
+                assert!(reason.contains("lease"), "{reason}");
+                assert!(reason.contains("try again"), "{reason}");
+            }
         }
     }
 
