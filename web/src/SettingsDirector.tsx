@@ -4,7 +4,7 @@ import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
 import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
-import { DefaultHelp, UseDefault } from "./SettingsFactory";
+import { DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
 import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
 import { button, dangerButton, field, primaryButton } from "./Modal";
@@ -12,6 +12,7 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
 import { newId } from "./projectApi";
+import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
@@ -53,8 +54,9 @@ const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message
 
 type Send = (build: (held: DirectorSettings) => DirectorSettings) => Promise<DirectorSettings>;
 
-export const SettingsDirector: FC<PageProps> = ({ state }) => {
+export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const seq = state.settings.seq;
+  const access = settingAccess("director", actingCoordinator(machines, here), state.protocols, state.protocol);
   const [answered, setAnswered] = useState<{ seq: number; settings: DirectorSettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.director ?? directorDefaults);
   const latest = useRef(saved);
@@ -81,7 +83,7 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
   const project = projects.find((p) => p.id === picked) ?? projects[0];
   return (
     <Page title="Director" intro="Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.">
-      <Pause saved={saved} send={send} />
+      <Pause saved={saved} send={send} access={access} />
       {projects.length > 1 && (
         <Row label="Project" help="The learnings below belong to this project." htmlFor="director-project">
           <select id="director-project" aria-label="Project" value={project.id} onChange={(e) => setPicked(e.target.value)} className="rounded-md border border-(--set-border) bg-(--set-card) px-2 py-1 text-[13px] text-(--set-text) max-sm:min-h-10">
@@ -93,12 +95,12 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
           </select>
         </Row>
       )}
-      <Form saved={saved} send={send} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} />} />
+      <Form saved={saved} send={send} access={access} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} />} />
     </Page>
   );
 };
 
-function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
+function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; access: Access }) {
   const id = useId();
   const [pressed, setPressed] = useState<boolean>();
   const [error, setError] = useState<string>();
@@ -125,7 +127,9 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
         )
       }
     >
-      <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined} tone="warn" onChange={(paused) => void press(paused)} />
+      <Locked access={access}>
+        <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined || !access.editable} tone="warn" onChange={(paused) => void press(paused)} />
+      </Locked>
     </Row>
   );
 }
@@ -134,7 +138,7 @@ const onlyOff = (offered: Mode[]) => offered.length === 1 && offered[0] === "off
 
 const asText = (offered: Mode[], value: Mode, stored: Mode) => onlyOff(offered) && value === "off" && stored === "off";
 
-function Modes<M extends Mode>({ name, offered, value, stored, onChange }: { name: string; offered: M[]; value: M; stored: M; onChange: (mode: M) => void }) {
+function Modes<M extends Mode>({ name, offered, value, stored, disabled, onChange }: { name: string; offered: M[]; value: M; stored: M; disabled: boolean; onChange: (mode: M) => void }) {
   if (asText(offered, value, stored)) return <p className="py-1 text-[13px] text-(--set-muted)">Off · not offered yet</p>;
   const shown = offered.includes(value) ? offered : [...offered, value];
   return (
@@ -148,6 +152,7 @@ function Modes<M extends Mode>({ name, offered, value, stored, onChange }: { nam
             role="radio"
             aria-checked={on}
             tabIndex={on ? 0 : -1}
+            disabled={disabled}
             onClick={() => onChange(mode)}
             className={`min-w-14 rounded px-3 py-1 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--set-accent-text) max-sm:min-h-10 ${on ? "bg-(--set-raised) font-semibold text-(--set-text)" : "text-(--set-muted) hover:text-(--set-text)"}`}
           >
@@ -159,7 +164,7 @@ function Modes<M extends Mode>({ name, offered, value, stored, onChange }: { nam
   );
 }
 
-function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; between: ReactNode }) {
+function Form({ saved, send, access, between }: { saved: DirectorSettings; send: Send; access: Access; between: ReactNode }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
@@ -170,6 +175,7 @@ function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; b
   useLeaveGuard(changes.length > 0);
 
   const set = <K extends keyof DirectorTexts>(key: K, value: DirectorTexts[K]) => {
+    if (!access.editable) return;
     setRefusals((r) => r.filter((x) => x.key !== key));
     draft.set({ [key]: value } as Partial<DirectorTexts>);
   };
@@ -236,23 +242,31 @@ function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; b
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
         <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
-          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} onChange={(mode) => set("needs_info", mode)} />
-          {needsInfo.reset}
+          <Locked access={access}>
+            <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
+            {needsInfo.reset}
+          </Locked>
         </Row>
         <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} {...mark("stuck_retry")}>
-          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
-          {stuckRetry.reset}
+          <Locked access={access}>
+            <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
+            {stuckRetry.reset}
+          </Locked>
         </Row>
         <Row label="Disputed finding" help={disputed.help} {...mark("disputed_finding")}>
-          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
-          {disputed.reset}
+          <Locked access={access}>
+            <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
+            {disputed.reset}
+          </Locked>
         </Row>
       </Section>
       {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
         <Row label="Answers per issue" help={answersLimit.help} htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
-          <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
-          {answersLimit.reset}
+          <Locked access={access}>
+            <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+            {answersLimit.reset}
+          </Locked>
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
