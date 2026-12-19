@@ -6317,6 +6317,69 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(arbiter_calls(&flow), 2);
                         never_leaks(&flow);
                     }
+
+                    mod a_director_refused_before_the_resend {
+                        use super::*;
+
+                        fn refused_resend(refuse: impl FnOnce(&mut Flow), why: &str) {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            refuse(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            let step = pass(&flow);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            let shown = format!(
+                                "{}; no ruling was asked: {why}",
+                                crate::factory::lifecycle::result_line::SAID_STUCK
+                            );
+                            assert!(comment.contains(&format!("Reason: {shown}")), "{comment}");
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(state_reads(&flow), 0);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            assert!(calls(&flow.rig).contains(&Call::EndSessions {
+                                workspace: arb_ws(1)
+                            }));
+                            assert!(
+                                flow.rig
+                                    .sim
+                                    .comments()
+                                    .iter()
+                                    .all(|comment| !comment.contains("foundry-arbiter")),
+                                "{:?}",
+                                flow.rig.sim.comments()
+                            );
+                            never_leaks(&flow);
+                        }
+
+                        #[test]
+                        fn a_director_made_an_instructor_is_not_sent_the_start_again_and_sticks_with_the_d10_reason()
+                         {
+                            refused_resend(
+                                |flow| flow.rig.config.instructors = vec!["Softfac-Arbiter".into()],
+                                "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions",
+                            );
+                        }
+
+                        #[test]
+                        fn a_director_login_cleared_is_not_sent_the_start_again_and_sticks_saying_none_is_named()
+                         {
+                            refused_resend(
+                                |flow| flow.rig.settings.project.director = String::new(),
+                                "the project names no Director login",
+                            );
+                        }
+
+                        #[test]
+                        fn a_director_login_that_still_passes_is_sent_the_start_again() {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            flow.rig.config.instructors = vec!["someone-else".into()];
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                        }
+                    }
                 }
             }
         }
