@@ -309,6 +309,7 @@ pub struct World<'a> {
     pub store: &'a Mutex<Store>,
     /// This machine.
     pub me: MachineId,
+    pub sending: &'a directing::Sending,
     /// The shared settings: the fleet's and the project's factory settings, the limits.
     pub shared: &'a SharedSettings,
     /// What every project's pass shares: the fleet's slots and reservations.
@@ -2665,19 +2666,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
+        let refusal = directing::refusal(
+            world.director,
+            &world.project.identity().logins,
+            world.arbiter,
+            &self.config.instructors,
+        );
         let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
             project: world.project,
             guard: world.guard,
             ledger: self.ledger,
             tracker: world.tracker,
             settings: &world.shared.director,
-            refusal: config::director_refusal(
-                world.director,
-                &world.project.identity().logins,
-                world.arbiter,
-                &self.config.instructors,
-            )
-            .map(|refusal| refusal.to_string()),
+            refusal: refusal.clone(),
             snapshot: self.memo.snapshot.as_deref(),
             endings: self
                 .memo
@@ -2720,6 +2721,19 @@ impl<'a, 'w> Pass<'a, 'w> {
             resent: &self.memo.resent,
             director: self.ledger.director_records(),
             drafts: &self.drafts,
+        };
+        let sent = self.ledger.director_records();
+        let desk = directing::Desk {
+            repo: &world.project.repo,
+            me: world.me,
+            sending: world.sending,
+            guard: world.guard,
+            tracker: world.tracker,
+            records: &sent,
+            settings: &world.shared.director,
+            refusal,
+            instructors: &self.config.instructors,
+            bot: world.project.bot.as_deref(),
         };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
@@ -2770,7 +2784,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     // A finished run's events are read only while a person holds it up. One
                     // that cannot be read names no workspace or session; it is still held up,
                     // and the failed read is logged so a store that keeps failing shows.
-                    let progress = self
+                    let events = self
                         .ledger
                         .read(&done.run.run)
                         .inspect_err(|error| {
@@ -2780,8 +2794,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 "factory: a held-up run's events could not be read, so it names no workspace or session: {error}"
                             );
                         })
-                        .map(|events| read_progress(&events))
                         .ok();
+                    if let Some(events) = &events {
+                        desk.carry_on(&done.run.run, events)
+                            .map_err(|_| Ended::Lost)?;
+                    }
+                    let progress = events.as_deref().map(read_progress);
                     if kind == HeldUpKind::NeedsInfo && progress.is_some() {
                         visited.insert(done.run.run.clone());
                     }

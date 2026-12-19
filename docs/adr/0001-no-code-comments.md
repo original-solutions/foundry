@@ -24,7 +24,7 @@ Exempt, because a tool reads them:
 
 - A `// SAFETY:` comment, with the `//` lines that continue it, when the code on the line directly below it uses the `unsafe` keyword. Clippy's `undocumented_unsafe_blocks` requires it.
 - The comments ESLint reads as directives (`eslint-disable…`, `/* eslint … */`, `/* global … */`), TypeScript's `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck` and `@ts-check`, `@vitest-environment` and `/// <reference>`.
-- A `compile_fail` doctest in a `///` or `//!` comment: its fence and the code inside it. `rustdoc` runs it, and no unit test can show that code fails to compile. Two hold one today: the one on `RunId` in `crates/foundry-proto/src/factory.rs` proves code outside the module cannot build a `RunId` without the repo check, and the one on `Commenting` in `crates/foundryd/src/factory/github/mod.rs` proves a tracker built without a hider cannot post. The prose around a doctest counts like any other comment.
+- A `compile_fail` doctest in a `///` or `//!` comment: its fence and the code inside it. `rustdoc` runs it, and no unit test can show that code fails to compile. Three hold one today: the one on `RunId` in `crates/foundry-proto/src/factory.rs` proves code outside the module cannot build a `RunId` without the repo check, the one on `Commenting` in `crates/foundryd/src/factory/github/mod.rs` proves a tracker built without a hider cannot post, and the one on `Sending` in `crates/foundryd/src/factory/runs/directing.rs` proves code outside the tests cannot build a second set of sends in flight beside `Sending::process()`. The prose around a doctest counts like any other comment.
 
 ## Enforcement
 

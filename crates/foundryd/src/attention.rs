@@ -1221,6 +1221,7 @@ impl Held {
 /// The attention list of one machine: the fleet's items and those of each [`Source`].
 pub struct Attention {
     retrier: Option<Arc<dyn Retrier>>,
+    desk: Option<Arc<dyn Desking>>,
     me: MachineId,
     store: Arc<Mutex<Store>>,
     peers: Peers,
@@ -1240,6 +1241,7 @@ impl Attention {
     ) -> Self {
         Self {
             retrier: None,
+            desk: None,
             me,
             store,
             peers,
@@ -1255,6 +1257,11 @@ impl Attention {
     /// `503`, as it cannot reach GitHub.
     pub fn with_retrier(mut self, retrier: Arc<dyn Retrier>) -> Self {
         self.retrier = Some(retrier);
+        self
+    }
+
+    pub fn with_desk(mut self, desk: Arc<dyn Desking>) -> Self {
+        self.desk = Some(desk);
         self
     }
 
@@ -1513,6 +1520,85 @@ impl Attention {
         self.retry_here(&run, &approved_at)
             .await
             .map(|()| Retry::Done)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Acted {
+    Done,
+    Carry(MachineId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Send,
+    Leave,
+}
+
+pub trait Desking: Send + Sync {
+    fn act(&self, run: &RunId, act: Act, machine: MachineId, name: &str) -> Result<(), Refusal>;
+}
+
+impl Attention {
+    pub async fn act(
+        &self,
+        id: &str,
+        act: Act,
+        carried: bool,
+        machine: MachineId,
+    ) -> Result<Acted, Refusal> {
+        let items = self
+            .items()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        let Some(item) = items.iter().find(|item| item.id == id) else {
+            return Err(Refusal::Missing(format!("no attention item {id:?}")));
+        };
+        let stopped = [
+            ("run_needs_info:", Kind::RunNeedsInfo),
+            ("run_stuck:", Kind::RunStuck),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| {
+            id.strip_prefix(prefix)
+                .filter(|_| item.kind == kind)
+                .and_then(|run| run.parse::<RunId>().ok())
+        });
+        let Some(run) = stopped else {
+            return Err(Refusal::Conflict(
+                "only a \"run needs info\" or \"run stuck\" item has a draft to send or leave"
+                    .to_owned(),
+            ));
+        };
+        let acting = self
+            .coordinator
+            .acting()
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?;
+        match acting_for(acting, self.me, carried) {
+            Acting::Here => {}
+            Acting::Carry(acting) => return Ok(Acted::Carry(acting)),
+            Acting::NoLonger => {
+                return Err(Refusal::Unavailable(
+                    "this machine no longer acts as coordinator, so nothing was changed; try again"
+                        .to_owned(),
+                ));
+            }
+        }
+        let Some(desk) = self.desk.clone() else {
+            return Err(Refusal::Unavailable(format!(
+                "machine {} cannot reach GitHub for the Director, so nothing was changed",
+                self.me
+            )));
+        };
+        let name = on_store(&self.store, |store| store.settings())
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?
+            .machine_name(machine);
+        tokio::task::spawn_blocking(move || desk.act(&run, act, machine, &name))
+            .await
+            .map_err(|e| Refusal::Failed(format!("the Director's desk did not finish: {e}")))?
+            .map(|()| Acted::Done)
     }
 }
 
@@ -3246,6 +3332,380 @@ mod tests {
                 ),
                 "{what}"
             );
+        }
+
+        mod sending {
+            use super::*;
+
+            struct Desk {
+                acts: Mutex<Vec<(RunId, Act, MachineId, String)>>,
+                refusal: Option<&'static str>,
+            }
+
+            impl Desking for Desk {
+                fn act(
+                    &self,
+                    run: &RunId,
+                    act: Act,
+                    machine: MachineId,
+                    name: &str,
+                ) -> Result<(), Refusal> {
+                    self.acts
+                        .lock()
+                        .unwrap()
+                        .push((run.clone(), act, machine, name.to_owned()));
+                    match self.refusal {
+                        Some(reason) => Err(Refusal::Conflict(reason.to_owned())),
+                        None => Ok(()),
+                    }
+                }
+            }
+
+            fn desk(refusal: Option<&'static str>) -> Arc<Desk> {
+                Arc::new(Desk {
+                    acts: Mutex::new(Vec::new()),
+                    refusal,
+                })
+            }
+
+            type Call = (String, Option<String>, Vec<u8>);
+
+            struct Bodies {
+                status: u16,
+                calls: Arc<Mutex<Vec<Call>>>,
+            }
+
+            impl Dialer for Bodies {
+                fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                    let (near, far) = Conn::pair();
+                    let (status, calls) = (self.status, self.calls.clone());
+                    tokio::spawn(async move {
+                        let Conn { send, mut recv } = far;
+                        let Some(text) = recv.recv().await else {
+                            return;
+                        };
+                        if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
+                            calls.lock().unwrap().push((
+                                call.path,
+                                call.content_type,
+                                call.body.bytes(),
+                            ));
+                        }
+                        let answer = serde_json::json!({
+                            "type": "answer",
+                            "status": status,
+                            "body": "",
+                            "version": 0,
+                        });
+                        let _ = send.send(answer.to_string()).await;
+                    });
+                    Box::pin(async { Ok(near) })
+                }
+            }
+
+            fn named(machines: &[(MachineId, &str)]) -> Vec<Machine> {
+                machines
+                    .iter()
+                    .map(|(id, name)| Machine {
+                        id: *id,
+                        name: (*name).into(),
+                        address: "100.64.0.9".into(),
+                        key: Hex::default(),
+                    })
+                    .collect()
+            }
+
+            fn path(id: &str, act: &str) -> String {
+                format!("/api/attention/{id}/{act}")
+            }
+
+            fn acts() -> [(&'static str, Act); 2] {
+                [("send", Act::Send), ("leave", Act::Leave)]
+            }
+
+            async fn at_desk(
+                desk: Option<Arc<Desk>>,
+                kind: HeldUpKind,
+                peer: MachineId,
+            ) -> (Served, String) {
+                served_desking(
+                    None,
+                    desk.map(|desk| desk as Arc<dyn Desking>),
+                    Arc::new(NoDial),
+                    held_up(12, kind, "no"),
+                    move |me, settings| {
+                        settings.machines = named(&[(me, "forge-mac"), (peer, "trilogy-mac")]);
+                        settings.priority = vec![me, peer];
+                    },
+                )
+                .await
+            }
+
+            fn carried(machine: &str) -> String {
+                serde_json::json!({ "machine": machine }).to_string()
+            }
+
+            fn marked() -> String {
+                format!(
+                    "{}: 1\r\nContent-Type: application/json\r\n",
+                    crate::sync::call::CARRIED
+                )
+            }
+
+            #[tokio::test]
+            async fn a_send_or_leave_made_on_the_coordinator_records_this_machine_by_name_and_answers_204()
+             {
+                for kind in [HeldUpKind::NeedsInfo, HeldUpKind::Stuck] {
+                    for (route, act) in acts() {
+                        let desk = desk(None);
+                        let (served, id) =
+                            at_desk(Some(desk.clone()), kind, MachineId::random()).await;
+                        let (status, body) = served.call("POST", &path(&id, route)).await;
+                        assert_eq!(status, 204, "{route}: {body}");
+                        assert_eq!(
+                            *desk.acts.lock().unwrap(),
+                            [(run(12), act, served.me, "forge-mac".to_owned())],
+                            "{route}"
+                        );
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn a_carried_send_or_leave_records_the_machine_its_body_names_by_name() {
+                for (route, act) in acts() {
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, route),
+                            &marked(),
+                            &carried(&peer.to_string()),
+                        )
+                        .await;
+                    assert_eq!(status, 204, "{route}: {body}");
+                    assert_eq!(
+                        *desk.acts.lock().unwrap(),
+                        [(run(12), act, peer, "trilogy-mac".to_owned())],
+                        "{route}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn a_carried_call_without_a_readable_machine_is_400_and_changes_nothing() {
+                let unreadable = [
+                    String::new(),
+                    "{}".to_owned(),
+                    "not json".to_owned(),
+                    carried("forge-mac"),
+                    r#"{"machine":7}"#.to_owned(),
+                ];
+                for (route, _) in acts() {
+                    for body in &unreadable {
+                        let desk = desk(None);
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
+                        let (status, answer) = served
+                            .request("POST", &path(&id, route), &marked(), body)
+                            .await;
+                        assert_eq!(status, 400, "{route} {body:?}: {answer}");
+                        assert!(answer.contains("machine"), "{route} {body:?}: {answer}");
+                        assert!(desk.acts.lock().unwrap().is_empty(), "{route} {body:?}");
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn a_send_or_leave_for_an_acting_peer_is_carried_with_this_machine_in_its_body() {
+                for (route, _) in acts() {
+                    for status in [204, 409] {
+                        let peer = MachineId::random();
+                        let desk = desk(None);
+                        let calls = Arc::new(Mutex::new(Vec::new()));
+                        let (served, id) = served_desking(
+                            None,
+                            Some(desk.clone()),
+                            Arc::new(Bodies {
+                                status,
+                                calls: calls.clone(),
+                            }),
+                            held_up(12, HeldUpKind::NeedsInfo, "no"),
+                            acting_peer(peer),
+                        )
+                        .await;
+                        let numbered = Outcome::Numbered {
+                            stamp: Stamp { seq: 2, by: peer },
+                        };
+                        served.answering(peer, numbered).await;
+                        let (got, body) = served.call("POST", &path(&id, route)).await;
+                        assert_eq!(got, status, "{route}: {body}");
+                        let calls = calls.lock().unwrap();
+                        assert_eq!(calls.len(), 1, "{route}");
+                        let (carried_path, content_type, sent) = &calls[0];
+                        assert_eq!(*carried_path, path(&id, route));
+                        assert_eq!(content_type.as_deref(), Some("application/json"));
+                        let sent: serde_json::Value = serde_json::from_slice(sent).unwrap();
+                        assert_eq!(sent, serde_json::json!({ "machine": served.me }), "{route}");
+                        assert!(desk.acts.lock().unwrap().is_empty(), "{route}");
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn a_send_or_leave_is_acted_here_or_carried_to_the_acting_peer() {
+                for (_, act) in acts() {
+                    let (served, id) =
+                        at_desk(Some(desk(None)), HeldUpKind::NeedsInfo, MachineId::random()).await;
+                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    assert!(matches!(acted, Ok(Acted::Done)), "{acted:?}");
+
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(NoDial),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering(peer, numbered).await;
+                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    assert!(
+                        matches!(acted, Ok(Acted::Carry(acting)) if acting == peer),
+                        "{acted:?}"
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+            }
+
+            #[tokio::test]
+            async fn a_carried_send_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
+                let peer = MachineId::random();
+                let desk = desk(None);
+                let (served, id) = served_desking(
+                    None,
+                    Some(desk.clone()),
+                    Arc::new(NoDial),
+                    held_up(12, HeldUpKind::NeedsInfo, "no"),
+                    acting_peer(peer),
+                )
+                .await;
+                served.hear(peer).await;
+                for (route, _) in acts() {
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, route),
+                            &marked(),
+                            &carried(&peer.to_string()),
+                        )
+                        .await;
+                    assert_eq!(status, 503, "{route}: {body}");
+                }
+                assert!(desk.acts.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_refused_send_or_leave_answers_409_with_the_desks_reason() {
+                for (route, _) in acts() {
+                    let desk = desk(Some("The draft was left, so it is not sent."));
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::Stuck, MachineId::random()).await;
+                    let (status, body) = served.call("POST", &path(&id, route)).await;
+                    assert_eq!(status, 409, "{route}: {body}");
+                    assert!(
+                        body.contains("The draft was left, so it is not sent."),
+                        "{route}: {body}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn only_a_stopped_runs_standing_item_can_be_sent_or_left() {
+                let desk = desk(None);
+                let (served, _) =
+                    at_desk(Some(desk.clone()), HeldUpKind::Stuck, MachineId::random()).await;
+                let other = served
+                    .attention
+                    .items()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|item| item.kind == Kind::GatewayUnhealthy)
+                    .unwrap()
+                    .id;
+                for (route, _) in acts() {
+                    for id in [format!("run_needs_info:{}", run(12)), "nonsense".to_owned()] {
+                        let (status, body) = served.call("POST", &path(&id, route)).await;
+                        assert_eq!(status, 404, "{route} {id}: {body}");
+                    }
+                    let (status, body) = served.call("POST", &path(&other, route)).await;
+                    assert_eq!(status, 409, "{route}: {body}");
+                }
+                assert!(desk.acts.lock().unwrap().is_empty());
+            }
+
+            struct Mislabelled;
+
+            impl Source for Mislabelled {
+                fn items(&self, fleet: &Fleet) -> Vec<Item> {
+                    vec![Item {
+                        id: format!("run_stuck:{}", run(12)),
+                        ..fleet.item(
+                            Kind::GatewayUnhealthy,
+                            fleet.me,
+                            fleet.me,
+                            "mislabelled".into(),
+                            "nothing".into(),
+                        )
+                    }]
+                }
+            }
+
+            #[tokio::test]
+            async fn an_item_whose_id_names_a_stopped_run_but_whose_kind_does_not_is_refused() {
+                let data = tempfile::tempdir().unwrap();
+                let me = MachineId::random();
+                let store = Arc::new(Mutex::new(
+                    Store::open(data.path().join("foundry.db")).unwrap(),
+                ));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+                let desk = desk(None);
+                let attention = Attention::new(me, store, peers, coordinator)
+                    .with_source(Arc::new(Mislabelled))
+                    .with_desk(desk.clone());
+                let id = format!("run_stuck:{}", run(12));
+                for (route, act) in acts() {
+                    let refused = attention.act(&id, act, false, me).await;
+                    assert!(
+                        matches!(&refused, Err(Refusal::Conflict(reason)) if reason.starts_with("only a")),
+                        "{route}: {refused:?}"
+                    );
+                }
+                assert!(desk.acts.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn without_a_desk_a_send_or_leave_is_503() {
+                let (served, id) = at_desk(None, HeldUpKind::NeedsInfo, MachineId::random()).await;
+                for (route, _) in acts() {
+                    let (status, body) = served.call("POST", &path(&id, route)).await;
+                    assert_eq!(status, 503, "{route}: {body}");
+                }
+            }
         }
     }
 
@@ -5053,6 +5513,15 @@ mod tests {
             dialer: Arc<dyn Dialer>,
             settings: impl FnOnce(MachineId, &mut SharedSettings),
         ) -> Self {
+            Self::desking(retrier, None, dialer, settings).await
+        }
+
+        async fn desking(
+            retrier: Option<Arc<dyn Retrier>>,
+            desk: Option<Arc<dyn Desking>>,
+            dialer: Arc<dyn Dialer>,
+            settings: impl FnOnce(MachineId, &mut SharedSettings),
+        ) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -5069,6 +5538,9 @@ mod tests {
                 .with_source(source.clone());
             if let Some(retrier) = retrier {
                 attention = attention.with_retrier(retrier);
+            }
+            if let Some(desk) = desk {
+                attention = attention.with_desk(desk);
             }
             let attention = Arc::new(attention);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5101,10 +5573,21 @@ mod tests {
         }
 
         async fn send(&self, method: &str, path: &str, headers: &str) -> (u16, String) {
+            self.request(method, path, headers, "").await
+        }
+
+        async fn request(
+            &self,
+            method: &str,
+            path: &str,
+            headers: &str,
+            body: &str,
+        ) -> (u16, String) {
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{headers}Connection: close\r\nContent-Length: 0\r\n\r\n",
-                self.addr
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
             );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
@@ -5759,8 +6242,18 @@ mod tests {
         held: HeldUp,
         more: impl FnOnce(MachineId, &mut SharedSettings),
     ) -> (Served, String) {
+        served_desking(retrier, None, dialer, held, more).await
+    }
+
+    async fn served_desking(
+        retrier: Option<Arc<dyn Retrier>>,
+        desk: Option<Arc<dyn Desking>>,
+        dialer: Arc<dyn Dialer>,
+        held: HeldUp,
+        more: impl FnOnce(MachineId, &mut SharedSettings),
+    ) -> (Served, String) {
         let project = Arc::new(Mutex::new(None));
-        let served = Served::dialing(retrier, dialer, {
+        let served = Served::desking(retrier, desk, dialer, {
             let project = project.clone();
             move |me, settings| {
                 *project.lock().unwrap() = Some(with_factory_on(me, settings));
@@ -5769,7 +6262,10 @@ mod tests {
         })
         .await;
         let project = project.lock().unwrap().unwrap();
-        let id = format!("run_stuck:{}", held.run);
+        let id = match held.kind {
+            HeldUpKind::NeedsInfo => format!("run_needs_info:{}", held.run),
+            _ => format!("run_stuck:{}", held.run),
+        };
         let mut status = holding(project, 1, 1);
         status.held_up.push(held);
         let record = FactoryRecord {

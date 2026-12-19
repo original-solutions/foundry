@@ -613,6 +613,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         fetcher.clone(),
+        leases.clone(),
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention, peers.clone());
@@ -834,11 +835,20 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     fetcher: Arc<crate::skills::fetch::Fetcher>,
+    leases: Arc<crate::factory::Leases>,
 ) -> Arc<Attention> {
+    let desk = FactoryDesk {
+        me,
+        store: store.clone(),
+        leases,
+        trackers: trackers.clone(),
+        secrets: secrets.clone(),
+    };
     Arc::new(
         Attention::new(me, store.clone(), peers.clone(), coordinator)
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
+            .with_desk(Arc::new(desk))
             .with_source(gateway)
             .with_source(login)
             .with_source(placements.clone())
@@ -896,6 +906,48 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
                 "no project whose factory is on works {repo}"
             )),
         }
+    }
+}
+
+struct FactoryDesk {
+    me: foundry_proto::ids::MachineId,
+    store: Arc<Mutex<Store>>,
+    leases: Arc<crate::factory::Leases>,
+    trackers: crate::factory::Trackers,
+    secrets: Arc<dyn secrets::Secrets>,
+}
+
+impl crate::attention::Desking for FactoryDesk {
+    fn act(
+        &self,
+        run: &foundry_proto::factory::RunId,
+        act: crate::attention::Act,
+        machine: foundry_proto::ids::MachineId,
+        name: &str,
+    ) -> Result<(), crate::attention::Refusal> {
+        use crate::attention::{Act, Refusal};
+        use crate::factory::runs::directing::{Asked, Counter, Refused, Sending};
+        let secrets = self.secrets.clone();
+        let counter = Counter {
+            me: self.me,
+            sending: Sending::process(),
+            store: &self.store,
+            leases: &self.leases,
+            reach: &self.trackers,
+            hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
+        };
+        let asked = match act {
+            Act::Send => Asked::Send { name },
+            Act::Leave => Asked::Leave,
+        };
+        counter
+            .act(run, asked, machine)
+            .map_err(|refused| match refused {
+                Refused::Conflict(reason) => Refusal::Conflict(reason),
+                Refused::Unavailable(reason) => Refusal::Unavailable(reason),
+                Refused::Upstream(reason) => Refusal::Upstream(reason),
+                Refused::Failed(reason) => Refusal::Failed(reason),
+            })
     }
 }
 
@@ -1217,6 +1269,7 @@ mod tests {
                 store.clone(),
                 Arc::new(peers.clone()),
             )),
+            Arc::new(crate::factory::Leases::default()),
         );
         placements.wait(
             Want {
@@ -1295,6 +1348,7 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             fetcher.clone(),
+            Arc::new(crate::factory::Leases::default()),
         );
 
         fetcher.want(std::slice::from_ref(&skill.digest));
@@ -1361,7 +1415,10 @@ mod tests {
             }
         }
 
-        fn settings(director: &str, on: bool) -> foundry_proto::settings::SharedSettings {
+        pub(super) fn settings(
+            director: &str,
+            on: bool,
+        ) -> foundry_proto::settings::SharedSettings {
             let mut settings = foundry_proto::settings::SharedSettings::default();
             let id = ProjectId(uuid::Uuid::from_u128(1));
             settings.projects.push(foundry_proto::settings::Project {
@@ -1413,6 +1470,64 @@ mod tests {
                 retrier().director_posting(&settings("foundry-director", true), "rawphp/other"),
             );
             assert!(reason.contains("rawphp/other"), "{reason}");
+        }
+    }
+
+    mod the_director_desk {
+        use super::*;
+        use crate::attention::{Act, Desking as _, Refusal};
+
+        fn desk(on: bool) -> (tempfile::TempDir, FactoryDesk) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut settings = super::the_director_posting::settings("foundry-director", on);
+            settings.seq = 1;
+            assert!(store.apply_settings(settings).unwrap());
+            let secrets: Arc<dyn crate::secrets::Secrets> =
+                Arc::new(crate::secrets::MemorySecrets::default());
+            let desk = FactoryDesk {
+                me: foundry_proto::ids::MachineId(uuid::Uuid::from_u128(7)),
+                store: Arc::new(Mutex::new(store)),
+                leases: Arc::new(crate::factory::Leases::default()),
+                trackers: crate::factory::Trackers::new(
+                    secrets.clone(),
+                    Arc::new(crate::clock::FakeClock::new()),
+                ),
+                secrets,
+            };
+            (data, desk)
+        }
+
+        fn run() -> foundry_proto::factory::RunId {
+            foundry_proto::factory::RunId::new("rawphp/softfac", 12, 1).unwrap()
+        }
+
+        fn conflict(refusal: Refusal) -> String {
+            match refusal {
+                Refusal::Conflict(reason) => reason,
+                other => panic!("expected a conflict, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_desk_for_a_repo_no_watched_project_works_refuses_and_changes_nothing() {
+            let (_data, desk) = desk(false);
+            for act in [Act::Send, Act::Leave] {
+                let machine = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(9));
+                let reason = conflict(desk.act(&run(), act, machine, "laptop").unwrap_err());
+                assert!(reason.contains("rawphp/softfac"), "{reason}");
+            }
+        }
+
+        #[test]
+        fn a_desk_on_a_machine_without_the_projects_lease_refuses_and_says_to_try_again() {
+            let (_data, desk) = desk(true);
+            for act in [Act::Send, Act::Leave] {
+                let machine = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(9));
+                let reason = conflict(desk.act(&run(), act, machine, "laptop").unwrap_err());
+                assert!(reason.contains("lease"), "{reason}");
+                assert!(reason.contains("try again"), "{reason}");
+            }
         }
     }
 
