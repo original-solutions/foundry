@@ -125,6 +125,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub director_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, BTreeMap<u64, Learning>>>")
+    )]
+    pub learnings: BTreeMap<ProjectId, BTreeMap<u64, Learning>>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub learning_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,6 +622,7 @@ impl SharedSettings {
             Family::Lesson => &self.lesson_seen,
             Family::Account => &self.account_seen,
             Family::Director => &self.director_seen,
+            Family::Learning => &self.learning_seen,
         }
     }
 
@@ -622,6 +635,7 @@ impl SharedSettings {
             Family::Lesson => &mut self.lesson_seen,
             Family::Account => &mut self.account_seen,
             Family::Director => &mut self.director_seen,
+            Family::Learning => &mut self.learning_seen,
         }
     }
 
@@ -641,6 +655,7 @@ impl SharedSettings {
             Family::Lesson => self.lessons.clear(),
             Family::Account => self.accounts = AccountSettings::default(),
             Family::Director => self.director = DirectorSettings::default(),
+            Family::Learning => self.learnings.clear(),
         }
         self.seen_mut(family).clear();
     }
@@ -754,6 +769,7 @@ pub enum SettingKey {
     AccountRemoved(Provider),
     AccountDefaults,
     Director,
+    Learning(ProjectId, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -765,10 +781,11 @@ pub enum Family {
     Lesson,
     Account,
     Director,
+    Learning,
 }
 
 impl Family {
-    pub const ALL: [Family; 7] = [
+    pub const ALL: [Family; 8] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -776,6 +793,7 @@ impl Family {
         Family::Lesson,
         Family::Account,
         Family::Director,
+        Family::Learning,
     ];
 
     pub fn since(self) -> u16 {
@@ -787,6 +805,7 @@ impl Family {
             Family::Lesson => crate::messages::LESSONS_SINCE,
             Family::Account => crate::messages::ACCOUNTS_SINCE,
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
+            Family::Learning => crate::messages::LEARNINGS_SINCE,
         }
     }
 
@@ -799,6 +818,7 @@ impl Family {
             Family::Lesson => "lesson",
             Family::Account => "account",
             Family::Director => "director",
+            Family::Learning => "learning",
         }
     }
 }
@@ -817,6 +837,7 @@ impl SettingKey {
             | Self::AccountRemoved(_)
             | Self::AccountDefaults => Some(Family::Account),
             Self::Director => Some(Family::Director),
+            Self::Learning(..) => Some(Family::Learning),
         }
     }
 
@@ -846,6 +867,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_learning(&self) -> bool {
+        self.family() == Some(Family::Learning)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -894,6 +919,7 @@ impl fmt::Display for SettingKey {
             Self::AccountRemoved(provider) => write!(f, "account_removed:{}", provider.as_str()),
             Self::AccountDefaults => f.write_str("account_defaults"),
             Self::Director => f.write_str("director"),
+            Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
         }
     }
 }
@@ -923,6 +949,14 @@ impl FromStr for SettingKey {
                 .parse::<LessonId>()
                 .map(Self::Lesson)
                 .map_err(|_| refused()),
+            "learning" => {
+                let (project, number) = rest.split_once(':').ok_or_else(refused)?;
+                let parsed = number.parse::<u64>().map_err(|_| refused())?;
+                if parsed.to_string() != number {
+                    return Err(refused());
+                }
+                Ok(Self::Learning(ProjectId(id(project)?), parsed))
+            }
             "account_order" => known_provider(rest)
                 .map(Self::AccountOrder)
                 .ok_or_else(refused),
@@ -1048,6 +1082,7 @@ pub enum SettingValue {
     AccountRemoved(BTreeSet<IdentityKey>),
     AccountDefaults(SessionDefaults),
     Director(DirectorSettings),
+    Learning(Learning),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1173,6 +1208,19 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fields: Vec<String>,
     },
+    AddLearning {
+        project: ProjectId,
+        text: String,
+    },
+    SetLearning {
+        project: ProjectId,
+        number: u64,
+        text: String,
+    },
+    RemoveLearning {
+        project: ProjectId,
+        number: u64,
+    },
 }
 
 impl Edit {
@@ -1190,40 +1238,46 @@ impl Edit {
     }
 
     pub fn key(&self) -> StampKey {
-        let setting =
-            match self {
-                Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
-                Self::RemoveMachine { id } => SettingKey::Machine(*id),
-                Self::Priority { .. } => SettingKey::Priority,
-                Self::SetProject { project } => SettingKey::Project(project.id),
-                Self::RemoveProject { id } => SettingKey::Project(*id),
-                Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
-                    SettingKey::Limits(*machine)
-                }
-                Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
-                Self::SetFactory { .. } => SettingKey::Factory,
-                Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
-                Self::SetHost { settings } => SettingKey::Host(settings.kind()),
-                Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
-                Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
-                Self::PauseSchedule { id, .. }
-                | Self::ScheduleFired { id, .. }
-                | Self::RemoveSchedule { id }
-                | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
-                Self::PutSkill { skill } => SettingKey::Skill(skill.id),
-                Self::RemoveSkill { id } => SettingKey::Skill(*id),
-                Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
-                Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
-                Self::SetAccountOrder { provider, .. } | Self::AppendAccount { provider, .. } => {
-                    SettingKey::AccountOrder(*provider)
-                }
-                Self::SetDisabledAccounts { provider, .. }
-                | Self::DisableAccount { provider, .. } => SettingKey::AccountDisabled(*provider),
-                Self::SetRemovedAccounts { provider, .. }
-                | Self::RemoveAccount { provider, .. } => SettingKey::AccountRemoved(*provider),
-                Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
-                Self::SetDirector { .. } => SettingKey::Director,
-            };
+        let setting = match self {
+            Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
+            Self::RemoveMachine { id } => SettingKey::Machine(*id),
+            Self::Priority { .. } => SettingKey::Priority,
+            Self::SetProject { project } => SettingKey::Project(project.id),
+            Self::RemoveProject { id } => SettingKey::Project(*id),
+            Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
+                SettingKey::Limits(*machine)
+            }
+            Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
+            Self::SetFactory { .. } => SettingKey::Factory,
+            Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
+            Self::SetHost { settings } => SettingKey::Host(settings.kind()),
+            Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
+            Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
+            Self::PauseSchedule { id, .. }
+            | Self::ScheduleFired { id, .. }
+            | Self::RemoveSchedule { id }
+            | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
+            Self::PutSkill { skill } => SettingKey::Skill(skill.id),
+            Self::RemoveSkill { id } => SettingKey::Skill(*id),
+            Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
+            Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
+            Self::SetAccountOrder { provider, .. } | Self::AppendAccount { provider, .. } => {
+                SettingKey::AccountOrder(*provider)
+            }
+            Self::SetDisabledAccounts { provider, .. } | Self::DisableAccount { provider, .. } => {
+                SettingKey::AccountDisabled(*provider)
+            }
+            Self::SetRemovedAccounts { provider, .. } | Self::RemoveAccount { provider, .. } => {
+                SettingKey::AccountRemoved(*provider)
+            }
+            Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
+            Self::SetDirector { .. } => SettingKey::Director,
+            Self::AddLearning { project, .. } => SettingKey::Learning(*project, 0),
+            Self::SetLearning {
+                project, number, ..
+            }
+            | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
+        };
         StampKey::Setting(setting)
     }
 
@@ -1265,14 +1319,19 @@ impl Edit {
             Self::SetDirector { settings, .. } => {
                 EditValue::Sets(SettingValue::Director(settings.clone()))
             }
+            Self::SetLearning { text, .. } => {
+                EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
+            | Self::AddLearning { .. }
             | Self::ExportLesson { .. }
             | Self::AppendAccount { .. }
             | Self::DisableAccount { .. }
             | Self::RemoveAccount { .. } => EditValue::AdjustsHeld,
             Self::RemoveLesson { .. }
+            | Self::RemoveLearning { .. }
             | Self::RemoveSkill { .. }
             | Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
@@ -1460,6 +1519,14 @@ impl Skill {
         }
         None
     }
+}
+
+pub const LEARNING_MAX_CHARS: usize = 500;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Learning {
+    pub text: String,
 }
 
 pub const LESSON_MAX_BYTES: usize = 4096;

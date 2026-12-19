@@ -217,6 +217,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Lesson => "a lesson",
         Family::Account => "an account setting",
         Family::Director => "a Director setting",
+        Family::Learning => "a learning",
     }
 }
 
@@ -241,7 +242,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Schedule
         | Family::Skill
         | Family::Lesson
-        | Family::Director => "a",
+        | Family::Director
+        | Family::Learning => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2614,7 +2616,9 @@ mod tests {
 
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
-            use foundry_proto::messages::{ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE};
+            use foundry_proto::messages::{
+                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE,
+            };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
@@ -2714,7 +2718,10 @@ mod tests {
                     SettingKey::AccountOrder(foundry_proto::factory::Provider::Claude),
                 ),
                 (Family::Director, SettingKey::Director),
-                (Family::Learning, SettingKey::Learning(ProjectId::random(), 1)),
+                (
+                    Family::Learning,
+                    SettingKey::Learning(ProjectId::random(), 1),
+                ),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -10684,7 +10691,7 @@ mod tests {
 
     mod director_learnings {
         use foundry_proto::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
-        use foundry_proto::settings::{Learning, LEARNING_MAX_CHARS};
+        use foundry_proto::settings::{LEARNING_MAX_CHARS, Learning};
 
         use super::*;
 
@@ -10773,10 +10780,7 @@ mod tests {
 
         #[test]
         fn the_first_add_holds_as_a_set_of_number_one() {
-            assert_eq!(
-                judged(&holding(), &add("first")),
-                Ok(set(1, "first"))
-            );
+            assert_eq!(judged(&holding(), &add("first")), Ok(set(1, "first")));
         }
 
         #[test]

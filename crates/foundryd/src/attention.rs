@@ -563,6 +563,12 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             }
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
             SettingKey::Director => "the Director setting".to_owned(),
+            SettingKey::Learning(id, _) => {
+                match fleet.settings.projects.iter().find(|p| p.id == *id) {
+                    Some(project) => format!("a learning of the project {}", project.name),
+                    None => "a learning of a project".to_owned(),
+                }
+            }
         };
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
@@ -1089,6 +1095,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             defaults.provider, defaults.model, defaults.effort
         ),
         Some(SettingValue::Director(director)) => director_line(director),
+        Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
 }
 

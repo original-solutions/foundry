@@ -316,7 +316,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::AccountDisabled(_)
         | SettingKey::AccountRemoved(_)
         | SettingKey::AccountDefaults
-        | SettingKey::Director => {}
+        | SettingKey::Director
+        | SettingKey::Learning(..) => {}
     }
 }
 
@@ -382,6 +383,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
         Family::Director => copy.director = held.director.clone(),
+        Family::Learning => copy.learnings.clone_from(&held.learnings),
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -453,6 +455,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
             StampKey::Setting(SettingKey::Lesson(id)) => {
                 (lesson_removed(a, *id), lesson_removed(b, *id))
             }
+            StampKey::Setting(SettingKey::Learning(project, n)) => (
+                learning_removed(a, *project, *n),
+                learning_removed(b, *project, *n),
+            ),
             _ => (false, false),
         };
         let a_holds = match (ra, rb, sa.cmp(&sb)) {
@@ -618,6 +624,8 @@ fn same_settings_with_seens(
         account_seen: _,
         director,
         director_seen: _,
+        learnings,
+        learning_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -637,6 +645,7 @@ fn same_settings_with_seens(
         && lessons == &b.lessons
         && accounts == &b.accounts
         && director == &b.director
+        && learnings == &b.learnings
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -670,6 +679,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         account_seen,
         director,
         director_seen,
+        learnings,
+        learning_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -696,6 +707,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && account_seen == &b.account_seen
         && director == &b.director
         && director_seen == &b.director_seen
+        && learnings == &b.learnings
+        && learning_seen == &b.learning_seen
 }
 
 fn higher_of_each(
@@ -735,6 +748,16 @@ fn lesson_removed(settings: &SharedSettings, id: LessonId) -> bool {
         && settings
             .stamps
             .contains_key(&StampKey::Setting(SettingKey::Lesson(id)))
+}
+
+fn learning_removed(settings: &SharedSettings, project: ProjectId, n: u64) -> bool {
+    !settings
+        .learnings
+        .get(&project)
+        .is_some_and(|held| held.contains_key(&n))
+        && settings
+            .stamps
+            .contains_key(&StampKey::Setting(SettingKey::Learning(project, n)))
 }
 
 fn skill_removed(settings: &SharedSettings, id: SkillId) -> bool {
@@ -819,6 +842,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         account_seen: _,
         director,
         director_seen: _,
+        learnings,
+        learning_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -857,6 +882,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if !director.is_default() {
         plain.push(SettingKey::Director);
+    }
+    for (project, held) in learnings {
+        plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
     }
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
@@ -934,6 +962,12 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .map(SettingValue::AccountDefaults),
         SettingKey::Director => (!settings.director.is_default())
             .then(|| SettingValue::Director(settings.director.clone())),
+        SettingKey::Learning(project, n) => settings
+            .learnings
+            .get(project)
+            .and_then(|held| held.get(n))
+            .cloned()
+            .map(SettingValue::Learning),
     };
     value.map(Value::Setting)
 }
@@ -1058,6 +1092,23 @@ pub(super) fn put(
                 _ => None,
             };
         }
+        StampKey::Setting(SettingKey::Learning(project, n)) => match value {
+            Some(Value::Setting(SettingValue::Learning(learning))) => {
+                settings
+                    .learnings
+                    .entry(*project)
+                    .or_default()
+                    .insert(*n, learning);
+            }
+            _ => {
+                if let Some(held) = settings.learnings.get_mut(project) {
+                    held.remove(n);
+                    if held.is_empty() {
+                        settings.learnings.remove(project);
+                    }
+                }
+            }
+        },
         StampKey::Setting(SettingKey::Director) => {
             settings.director = match value {
                 Some(Value::Setting(SettingValue::Director(director))) => director,
