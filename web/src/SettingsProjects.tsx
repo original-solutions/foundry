@@ -55,7 +55,7 @@ const HELP = {
   logins:
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   arbiter:
-    "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.",
+    "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. Settings → Director turns rulings on.",
   director:
     "The GitHub login the Director posts answers and retries under. It must not be one of the project's GitHub logins, its arbiter or an instructor. Settings → Director turns the Director on.",
 };
@@ -683,7 +683,13 @@ const proposeKey = (project: string) => ["factory-config-propose", project];
 async function readFactoryConfig(project: string): Promise<FactoryConfig> {
   const json = await get(configPath(project));
   if (typeof json.text !== "string" || typeof json.head !== "string" || typeof json.branch !== "string") throw new Error("This daemon gives no factory config.");
-  return { text: json.text, head: json.head, branch: json.branch, errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [] };
+  return {
+    text: json.text,
+    head: json.head,
+    branch: json.branch,
+    errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [],
+    ...(json.arbiter_set === true ? { arbiter_set: true } : {}),
+  };
 }
 
 async function proposeFactoryConfig(project: string, proposal: Proposal): Promise<ConfigProposed> {
@@ -717,6 +723,11 @@ function FactoryConfigBlock({ project }: { project: Project }) {
   return (
     <div data-testid="factory-config-block" className="mt-1 border-t border-neutral-800 pt-3">
       <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
+      {read.data?.arbiter_set && (
+        <p className="mt-2 text-xs text-neutral-400">
+          <code>factory.arbiter</code> is ignored. Turn rulings on in Settings → Director.
+        </p>
+      )}
       {read.isError && (
         <p role="alert" className="mt-2 text-xs text-red-400">
           {read.error.message}

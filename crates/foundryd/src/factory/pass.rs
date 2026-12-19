@@ -1019,16 +1019,7 @@ fn read_config(
             config
         }
     };
-    let logins = world.project.identity().logins;
-    Ok(config.and_then(
-        |config| match config::arbiter_refusal(&config, world.arbiter, &logins) {
-            Some(error) => Err(format!(
-                "the {} on {branch} does not load: {error}",
-                config::PATH
-            )),
-            None => Ok(config),
-        },
-    ))
+    Ok(config)
 }
 
 /// One pass that holds the lease.

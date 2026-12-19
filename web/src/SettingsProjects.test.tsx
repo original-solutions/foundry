@@ -554,7 +554,7 @@ describe("SettingsProjects", () => {
   describe("arbiter", () => {
     const ARB = "foundry-arbiter";
     const arbiter = (name: string) => input(`Arbiter login for ${name}`);
-    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.";
+    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. Settings → Director turns rulings on.";
 
     it("shows an Arbiter column after GitHub logins with what it does, and each project's login, blank for none", async () => {
       await show({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } });
@@ -2112,6 +2112,34 @@ describe("SettingsProjects: factory config", () => {
     return daemon;
   };
   const edit = (text = edited) => fireEvent.change(area(), { target: { value: text } });
+
+  describe("the ignored factory.arbiter key", () => {
+    const NOTE = "factory.arbiter is ignored. Turn rulings on in Settings → Director.";
+    const notes = () => within(block("foundry")).queryAllByText((_, el) => el?.tagName === "P" && el.textContent === NOTE);
+
+    it("shows the note in neutral text under the Factory config heading when the config sets the key", async () => {
+      await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, arbiter_set: true } satisfies FactoryConfig) });
+      await waitFor(() => expect(notes()).toHaveLength(1));
+      const note = notes()[0];
+      expect(note.querySelector("code")?.textContent).toBe("factory.arbiter");
+      expect(note.closest('[role="alert"]')).toBeNull();
+      expect(note.getAttribute("role")).toBeNull();
+      expect(within(block("foundry")).queryByRole("alert")).toBeNull();
+      before(within(block("foundry")).getByRole("heading", { name: "Factory config" }), note);
+      before(note, area());
+    });
+
+    it.each([
+      ["the key absent", loaded],
+      ["arbiter_set false", { ...loaded, arbiter_set: false }],
+      ["arbiter_set not a boolean", { ...loaded, arbiter_set: "true" }],
+    ])("shows no note with %s", async (_, answer) => {
+      await showConfig({ [`GET ${path}`]: () => json(200, answer) });
+      expect(area().value).toBe(loaded.text);
+      expect(notes()).toHaveLength(0);
+      expect(within(block("foundry")).queryByText(/is ignored/)).toBeNull();
+    });
+  });
 
   it("shows no block for a project whose repo is a local path, and reads nothing for it", async () => {
     const daemon = fakeDaemon({});

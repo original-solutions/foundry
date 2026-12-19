@@ -24,7 +24,7 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type DirectorSaved = { settings: DirectorSettings, };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 
