@@ -291,3 +291,16 @@ describe("SettingsMachines", () => {
     });
   });
 });
+
+describe("Token on every machine", () => {
+  it("sits directly after the coordinator order, saying what it does, with a box for each machine", async () => {
+    await show();
+    const section = screen.getByRole("region", { name: "Token on every machine" });
+    expect(screen.getByRole("region", { name: "Coordinator order" }).nextElementSibling).toBe(section);
+    expect(document.getElementById(section.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Store one GitHub login's token on the machines you choose. A machine's own page still sets a token for that machine alone.",
+    );
+    expect(within(section).getAllByRole("checkbox").map((b) => b.getAttribute("aria-label"))).toEqual(["laptop offline", "studio"]);
+    expect(within(section).getByLabelText("Token").getAttribute("type")).toBe("password");
+  });
+});
