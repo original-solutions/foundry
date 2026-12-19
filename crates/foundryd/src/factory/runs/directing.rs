@@ -1254,7 +1254,7 @@ enum Read {
 
 type Flight = (MachineId, RunId);
 
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// let _ = foundryd::factory::runs::directing::Sending::default();
 /// ```
 #[derive(Clone)]
@@ -2341,8 +2341,8 @@ mod tests {
     mod the_process_send_in_flight {
         use foundry_proto::ids::MachineId;
 
-        use super::super::Sending;
         use super::run;
+        use crate::factory::runs::directing::Sending;
 
         #[test]
         fn a_send_held_through_the_process_set_holds_back_every_other_caller_of_it() {
