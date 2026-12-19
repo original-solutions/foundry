@@ -12098,10 +12098,12 @@ mod director {
     mod sending {
         use super::*;
         use crate::factory::director;
+        use crate::factory::director_records::DirectorRecords;
         use crate::factory::github::Gh;
         use crate::factory::runs::directing::Desk;
         use crate::factory::runs::testing::approval_answer;
         use foundry_proto::factory::RunEvent;
+        use foundry_proto::settings::DirectorSettings;
         use std::collections::VecDeque;
 
         const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
@@ -12117,6 +12119,7 @@ mod director {
         const TIMED_OUT: &str = "`gh api` timed out after 30 s";
         const POST_UNKNOWN: &str =
             "The post's result is not known yet; a pass will look for it on the issue.";
+        const BEING_SENT: &str = "The answer is being sent.";
 
         #[derive(Clone, Copy, PartialEq)]
         enum Fault {
@@ -12132,6 +12135,7 @@ mod director {
             reads: usize,
             moves: VecDeque<Fault>,
             after_post: Option<Hook>,
+            during_post: Option<Box<dyn FnOnce() + Send>>,
             log: Vec<String>,
         }
 
@@ -12186,11 +12190,18 @@ mod director {
                 issue: u64,
                 text: &str,
             ) -> Result<String, TrackerError> {
-                let (fault, hook) = {
+                let (fault, hook, during) = {
                     let mut faults = self.faults();
                     faults.log.push("post".into());
-                    (faults.posts.pop_front(), faults.after_post.take())
+                    (
+                        faults.posts.pop_front(),
+                        faults.after_post.take(),
+                        faults.during_post.take(),
+                    )
                 };
+                if let Some(during) = during {
+                    during();
+                }
                 if fault == Some(Fault::Fail) {
                     return Err(timeout());
                 }
@@ -12391,6 +12402,48 @@ mod director {
             act(&desk, &events)
         }
 
+        struct Beside {
+            records: DirectorRecords,
+            tracker: Hiding,
+            settings: DirectorSettings,
+            events: Vec<RunEvent>,
+        }
+
+        impl Beside {
+            fn of(rig: &Rig, hand: &Hand) -> Self {
+                let poster = hand.clone();
+                let gh = Arc::new(Reworded {
+                    hub: rig.hub.clone(),
+                    clean: AtomicUsize::new(usize::MAX),
+                });
+                Beside {
+                    records: rig.ledger.director_records(),
+                    tracker: Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
+                        .with_director_poster(DirectorPosting::new(
+                            || Ok(()),
+                            move || Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                        )),
+                    settings: rig.shared.director.clone(),
+                    events: rig.ledger.read(&RunId::new(REPO, 5, 1).unwrap()).unwrap(),
+                }
+            }
+
+            fn at<T>(&self, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
+                let instructors = vec!["tom".to_string()];
+                let desk = Desk {
+                    repo: REPO,
+                    guard: &AlwaysHeld(1),
+                    tracker: &self.tracker,
+                    records: &self.records,
+                    settings: &self.settings,
+                    refusal: None,
+                    instructors: &instructors,
+                    bot: None,
+                };
+                act(&desk, &self.events)
+            }
+        }
+
         fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
             send_from(rig, run, me(), "studio")
         }
@@ -12424,6 +12477,61 @@ mod director {
 
         fn sent_url() -> String {
             format!("{}#issuecomment-102", crate::factory::issue_url(REPO, 5))
+        }
+
+        #[test]
+        fn a_send_in_flight_on_one_store_does_not_hold_back_the_same_run_on_another() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let mut other = Rig::new();
+            let (_, other_hand) = sendable(&mut other);
+            let beside = Beside::of(&other, &other_hand);
+            let (told, heard) = std::sync::mpsc::channel();
+            let inner = run.clone();
+            hand.faults().during_post = Some(Box::new(move || {
+                let sent = beside.at(|desk, events| {
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held")
+                });
+                told.send(sent).unwrap();
+            }));
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(heard.recv().unwrap(), Ok(()));
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(director_comments(&other).len(), 1);
+            assert_eq!(record(&other, &run).unwrap().state, readied());
+        }
+
+        #[test]
+        fn a_send_or_a_pass_during_a_post_in_flight_changes_nothing_and_it_posts_once() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let beside = Beside::of(&rig, &hand);
+            let store = rig.store.clone();
+            let (told, heard) = std::sync::mpsc::channel();
+            let inner = run.clone();
+            hand.faults().during_post = Some(Box::new(move || {
+                let stored = || store.lock().unwrap().director_record(&inner).unwrap();
+                let before = stored();
+                let sent = beside.at(|desk, events| {
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held")
+                });
+                beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
+                told.send((sent, before.clone(), stored())).unwrap();
+            }));
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            let (sent, before, after) = heard.recv().unwrap();
+            assert_eq!(sent, Err(BEING_SENT.into()));
+            assert_eq!(after, before);
+            assert_eq!(before.unwrap().record.state, DirectorState::Sending);
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(hand.posts(), 1);
+            assert_eq!(record(&rig, &run).unwrap().state, readied());
         }
 
         #[test]
