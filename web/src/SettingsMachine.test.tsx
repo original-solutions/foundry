@@ -1,20 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  AnyRecord,
-  Capabilities,
-  MachineHeld,
-  MachineSample,
-  SharedSettings,
-} from "./api";
+import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE } from "./generated/limits";
 import { SettingsMachine } from "./SettingsMachine";
@@ -34,110 +22,39 @@ const limited = settings({
     { id: OTHER, name: "laptop", address: "", key: "" },
   ],
   priority: [ME, OTHER],
-  limits: {
-    [OTHER]: {
-      max_sessions: 4,
-      max_load_per_core: 1.5,
-      min_free_disk: 20_000_000_000,
-    },
-  },
+  limits: { [OTHER]: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } },
 });
 
-function at(
-  owner: string,
-  version: number,
-  update: Partial<
-    Pick<MachineSample, "version" | "update_ready" | "update_refused">
-  > = {},
-): AnyRecord {
+function at(owner: string, version: number, update: Partial<Pick<MachineSample, "version" | "update_ready" | "update_refused">> = {}): AnyRecord {
   const r = sample(owner, version) as AnyRecord & { kind: "machine_sample" };
   return { ...r, body: { ...r.body, ...update } };
 }
 
-function show(
-  id: string,
-  extra: {
-    records?: AnyRecord[];
-    given?: SharedSettings;
-    online?: string[];
-    here?: string;
-    capabilities?: Record<string, Capabilities>;
-    held?: Record<string, MachineHeld>;
-    path?: string;
-  } = {},
-) {
+function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld>; path?: string } = {}) {
   const given = extra.given ?? limited;
-  const machines = fleet(
-    extra.records ?? [at(ME, 1), at(OTHER, 1)],
-    given,
-    {},
-    extra.online ?? [ME, OTHER],
-  );
-  const state = {
-    ...emptyState,
-    synced: true,
-    settings: given,
-    capabilities: extra.capabilities ?? {},
-    held: extra.held ?? {},
-  };
-  return renderApp(
-    <SettingsMachine
-      {...pageProps({ state, machines, here: extra.here ?? ME })}
-      machineId={id}
-    />,
-    extra.path,
-  );
+  const machines = fleet(extra.records ?? [at(ME, 1), at(OTHER, 1)], given, {}, extra.online ?? [ME, OTHER]);
+  const state = { ...emptyState, synced: true, settings: given, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
+  return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />, extra.path);
 }
 
-const field = (label: string) =>
-  screen
-    .getAllByLabelText<HTMLInputElement>(label)
-    .find((el) => el.tagName === "INPUT")!;
-const type = (label: string, value: string) =>
-  fireEvent.change(field(label), { target: { value } });
+const field = (label: string) => screen.getAllByLabelText<HTMLInputElement>(label).find((el) => el.tagName === "INPUT")!;
+const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-const row = (label: string) =>
-  field(label).closest("[data-row]") as HTMLElement;
+const row = (label: string) => field(label).closest("[data-row]") as HTMLElement;
 
 describe("SettingsMachine", () => {
   it("shows its sections in order: the update, the shared settings, then Remove", async () => {
-    await show(OTHER, {
-      records: [
-        at(ME, 1),
-        at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-      ],
-    });
-    const headings = screen
-      .getAllByRole("heading", { level: 3 })
-      .map((h) => h.textContent);
-    expect(headings).toEqual([
-      "Update",
-      "In the shared settings",
-      "Model gateway",
-      "Kept on this machine",
-      "Remove from the fleet",
-    ]);
+    await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(headings).toEqual(["Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
   });
 
   it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
-    const held: MachineHeld = {
-      logins: ["octo"],
-      skill: true,
-      default: "octo",
-      gateway: { key: true, management: false },
-      vims: true,
-    };
-    await show(OTHER, {
-      capabilities: { [OTHER]: { machine_settings: true, hosts: false } },
-      held: { [OTHER]: held },
-    });
+    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true };
+    await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
     expect(screen.getByLabelText("New gateway key")).toBeTruthy();
     expect(screen.queryByLabelText("New Vims token")).toBeNull();
-    expect(
-      screen.getByText(
-        "Changing this from here needs a newer Foundry on laptop.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
   });
 
   it("fills the name and limits from the settings, the disk in gigabytes, with no review bar until an edit", async () => {
@@ -150,10 +67,7 @@ describe("SettingsMachine", () => {
   });
 
   it("joins name and limits in the review bar and saves them with one request each", async () => {
-    const calls = mockFetch(
-      new Response(null, { status: 204 }),
-      new Response(null, { status: 204 }),
-    );
+    const calls = mockFetch(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await show(OTHER);
 
     type("Name", "  desk ");
@@ -166,47 +80,20 @@ describe("SettingsMachine", () => {
 
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/rename`,
-        method: "POST",
-        body: { name: "desk" },
-      },
-      {
-        url: `/api/machines/${OTHER}/limits`,
-        method: "POST",
-        body: {
-          max_sessions: 6,
-          max_load_per_core: 1.5,
-          min_free_disk_gb: 4.35,
-        },
-      },
+      { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
+      { url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 6, max_load_per_core: 1.5, min_free_disk_gb: 4.35 } },
     ]);
     expect(field("Name").value).toBe("desk");
   });
 
   it("sends the stored disk limit exactly when its field is left alone", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
-    await show(OTHER, {
-      given: {
-        ...limited,
-        limits: {
-          [OTHER]: {
-            max_sessions: 4,
-            max_load_per_core: 1.5,
-            min_free_disk: 4_355_500_000,
-          },
-        },
-      },
-    });
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk: 4_355_500_000 } } } });
     expect(field("Min free disk (GB)").value).toBe("4.3555");
     type("Max sessions", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls[0].body).toEqual({
-      max_sessions: 5,
-      max_load_per_core: 1.5,
-      min_free_disk_gb: 4.3555,
-    });
+    expect(calls[0].body).toEqual({ max_sessions: 5, max_load_per_core: 1.5, min_free_disk_gb: 4.3555 });
   });
 
   it("takes 0 sessions, which pauses the machine, and saves it", async () => {
@@ -218,45 +105,20 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/limits`,
-        method: "POST",
-        body: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk_gb: 20 },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk_gb: 20 } }]);
   });
 
   it("says in Max sessions' help that 0 pauses the machine", async () => {
     await show(OTHER);
-    expect(row("Max sessions").textContent).toContain(
-      "0 pauses the machine: placement starts no new runs there.",
-    );
+    expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
   });
 
   it("says Paused, that gates still come, and how to resume, for a machine whose session limit is 0", async () => {
-    await show(OTHER, {
-      given: {
-        ...limited,
-        limits: {
-          [OTHER]: {
-            max_sessions: 0,
-            max_load_per_core: 1.5,
-            min_free_disk: 20_000_000_000,
-          },
-        },
-      },
-    });
-    const shared = screen.getByRole("region", {
-      name: "In the shared settings",
-    });
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
+    const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused")).toBeDefined();
-    expect(shared.textContent).toContain(
-      "Placement starts no new runs here, but gates still come.",
-    );
-    expect(shared.textContent).toContain(
-      "To resume, set Max sessions back to what it was, or clear the limits.",
-    );
+    expect(shared.textContent).toContain("Placement starts no new runs here, but gates still come.");
+    expect(shared.textContent).toContain("To resume, set Max sessions back to what it was, or clear the limits.");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
@@ -270,52 +132,30 @@ describe("SettingsMachine", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
     expect(bar()?.textContent).toContain("1 change");
-    expect(bar()?.textContent).toContain(
-      "Limits At most 4 sessions · load 1.5 per core · 20 GB disk free → none",
-    );
+    expect(bar()?.textContent).toContain("Limits At most 4 sessions · load 1.5 per core · 20 GB disk free → none");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/limits/clear`,
-        method: "POST",
-        body: undefined,
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits/clear`, method: "POST", body: undefined }]);
   });
 
   it("offers no Clear limits for a machine with none", async () => {
     await show(ME);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" })
-        .disabled,
-    ).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
   });
 
   it("says a blank limit is no limit, in the field", async () => {
     await show(ME);
-    for (const label of [
-      "Max sessions",
-      "Max load per core",
-      "Min free disk (GB)",
-    ])
-      expect(field(label).placeholder).toBe("No limit");
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
   });
 
   it("says no limit in a limit emptied beside two set ones, and nothing in the two that hold values", async () => {
     await show(OTHER);
     type("Max load per core", "");
     expect(field("Max load per core").placeholder).toBe("No limit");
-    for (const label of ["Max sessions", "Min free disk (GB)"])
-      expect(field(label).placeholder).toBe("");
+    for (const label of ["Max sessions", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
-    for (const label of [
-      "Max sessions",
-      "Max load per core",
-      "Min free disk (GB)",
-    ])
-      expect(field(label).placeholder).toBe("No limit");
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
   });
 
   it("saves Max sessions 0 alone on a machine with no limits, sending the other two blank", async () => {
@@ -328,32 +168,11 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${ME}/limits`,
-        method: "POST",
-        body: {
-          max_sessions: 0,
-          max_load_per_core: null,
-          min_free_disk_gb: null,
-        },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: null, min_free_disk_gb: null } }]);
   });
 
   it("shows a limit stored at its no-limit value as a blank box that says No limit", async () => {
-    await show(OTHER, {
-      given: {
-        ...limited,
-        limits: {
-          [OTHER]: {
-            max_sessions: 0,
-            max_load_per_core: NO_MAX_LOAD_PER_CORE,
-            min_free_disk: 0,
-          },
-        },
-      },
-    });
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } } });
     expect(field("Max sessions").value).toBe("0");
     expect(field("Max sessions").placeholder).toBe("");
     for (const label of ["Max load per core", "Min free disk (GB)"]) {
@@ -372,38 +191,23 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/limits`,
-        method: "POST",
-        body: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: 0 },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: 0 } }]);
     expect(field("Min free disk (GB)").value).toBe("");
     expect(field("Min free disk (GB)").placeholder).toBe("No limit");
     expect(field("Max sessions").value).toBe("4");
   });
 
   it("shows the daemon's refusal of a lone limit at its no-limit value beside that limit, and keeps the change", async () => {
-    mockFetch(
-      json(422, { error: "set at least one limit, or clear the limits" }),
-    );
+    mockFetch(json(422, { error: "set at least one limit, or clear the limits" }));
     await show(ME);
 
     type("Min free disk (GB)", "0");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
-    await waitFor(() =>
-      expect(row("Min free disk (GB)").textContent).toContain(
-        "set at least one limit, or clear the limits",
-      ),
-    );
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain("set at least one limit, or clear the limits"));
     expect(bar()?.textContent).toContain("1 change");
     expect(field("Min free disk (GB)").value).toBe("0");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" })
-        .disabled,
-    ).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(false);
   });
 
   it("Discard puts the saved values back", async () => {
@@ -417,21 +221,14 @@ describe("SettingsMachine", () => {
   });
 
   it("keeps a refused change in the bar with the daemon's reason, and lets the saved one leave", async () => {
-    const calls = mockFetch(
-      json(409, { error: 'another machine is named "studio"' }),
-      new Response(null, { status: 204 }),
-    );
+    const calls = mockFetch(json(409, { error: 'another machine is named "studio"' }), new Response(null, { status: 204 }));
     await show(OTHER);
 
     type("Name", "studio");
     type("Max sessions", "6");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
-    await waitFor(() =>
-      expect(row("Name").textContent).toContain(
-        'another machine is named "studio"',
-      ),
-    );
+    await waitFor(() => expect(row("Name").textContent).toContain('another machine is named "studio"'));
     expect(bar()?.textContent).toContain("1 change");
     expect(bar()?.textContent).toContain("Name laptop → studio");
     expect(bar()?.textContent).not.toContain("Max sessions");
@@ -439,87 +236,40 @@ describe("SettingsMachine", () => {
   });
 
   it("keeps a refused limits change in the bar with the daemon's reason beside its field", async () => {
-    const calls = mockFetch(
-      new Response(null, { status: 204 }),
-      json(503, { error: "the coordinator is not reachable" }),
-    );
+    const calls = mockFetch(new Response(null, { status: 204 }), json(503, { error: "the coordinator is not reachable" }));
     await show(OTHER);
 
     type("Name", "desk");
     type("Max sessions", "6");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
-    await waitFor(() =>
-      expect(row("Max sessions").textContent).toContain(
-        "the coordinator is not reachable",
-      ),
-    );
+    await waitFor(() => expect(row("Max sessions").textContent).toContain("the coordinator is not reachable"));
     expect(bar()?.textContent).toContain("Max sessions 4 → 6");
     expect(bar()?.textContent).not.toContain("Name laptop");
     expect(calls).toHaveLength(2);
   });
 
   it.each([
-    [
-      "Max sessions",
-      "-1",
-      "max_sessions",
-      "the maximum sessions is a whole number from 0 to 4294967295",
-      { max_sessions: -1, max_load_per_core: 1.5, min_free_disk_gb: 20 },
-    ],
-    [
-      "Max sessions",
-      "",
-      "max_sessions",
-      "the maximum sessions is a whole number from 0 to 4294967295",
-      { max_sessions: null, max_load_per_core: 1.5, min_free_disk_gb: 20 },
-    ],
-    [
-      "Max load per core",
-      "",
-      "max_load_per_core",
-      "the maximum load per core is a number above 0",
-      { max_sessions: 4, max_load_per_core: null, min_free_disk_gb: 20 },
-    ],
-    [
-      "Max load per core",
-      "0",
-      "max_load_per_core",
-      "the maximum load per core is a number above 0",
-      { max_sessions: 4, max_load_per_core: 0, min_free_disk_gb: 20 },
-    ],
-    [
-      "Min free disk (GB)",
-      "-1",
-      "min_free_disk_gb",
-      "the minimum free disk is a number of gigabytes, 0 or more",
-      { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: -1 },
-    ],
-  ])(
-    "sends %s %j and places the daemon's refusal naming %s beside that field",
-    async (label, value, key, message, body) => {
-      const calls = mockFetch(
-        new Response(null, { status: 204 }),
-        json(422, { error: message, field: key }),
-      );
-      await show(OTHER);
+    ["Max sessions", "-1", "max_sessions", "the maximum sessions is a whole number from 0 to 4294967295", { max_sessions: -1, max_load_per_core: 1.5, min_free_disk_gb: 20 }],
+    ["Max sessions", "", "max_sessions", "the maximum sessions is a whole number from 0 to 4294967295", { max_sessions: null, max_load_per_core: 1.5, min_free_disk_gb: 20 }],
+    ["Max load per core", "", "max_load_per_core", "the maximum load per core is a number above 0", { max_sessions: 4, max_load_per_core: null, min_free_disk_gb: 20 }],
+    ["Max load per core", "0", "max_load_per_core", "the maximum load per core is a number above 0", { max_sessions: 4, max_load_per_core: 0, min_free_disk_gb: 20 }],
+    ["Min free disk (GB)", "-1", "min_free_disk_gb", "the minimum free disk is a number of gigabytes, 0 or more", { max_sessions: 4, max_load_per_core: 1.5, min_free_disk_gb: -1 }],
+  ])("sends %s %j and places the daemon's refusal naming %s beside that field", async (label, value, key, message, body) => {
+    const calls = mockFetch(new Response(null, { status: 204 }), json(422, { error: message, field: key }));
+    await show(OTHER);
 
-      type("Name", "desk");
-      type(label, value);
-      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    type("Name", "desk");
+    type(label, value);
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
-      await waitFor(() => expect(row(label).textContent).toContain(message));
-      expect(calls).toEqual([
-        {
-          url: `/api/machines/${OTHER}/rename`,
-          method: "POST",
-          body: { name: "desk" },
-        },
-        { url: `/api/machines/${OTHER}/limits`, method: "POST", body },
-      ]);
-      expect(bar()?.textContent).toContain(label.replace(" (GB)", ""));
-    },
-  );
+    await waitFor(() => expect(row(label).textContent).toContain(message));
+    expect(calls).toEqual([
+      { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
+      { url: `/api/machines/${OTHER}/limits`, method: "POST", body },
+    ]);
+    expect(bar()?.textContent).toContain(label.replace(" (GB)", ""));
+  });
 
   it("places the daemon's refusal naming another limit beside the field it names", async () => {
     const message = "the minimum free disk is a number of gigabytes, 0 or more";
@@ -529,47 +279,28 @@ describe("SettingsMachine", () => {
     type("Max sessions", "6");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
-    await waitFor(() =>
-      expect(row("Min free disk (GB)").textContent).toContain(message),
-    );
+    await waitFor(() => expect(row("Min free disk (GB)").textContent).toContain(message));
     expect(row("Max sessions").textContent).not.toContain(message);
   });
 
   it.each([
     ["no field", { error: "the limits are not taken" }],
-    [
-      "a field the form does not show",
-      { error: "the limits are not taken", field: "colour" },
-    ],
-  ])(
-    "places a limits refusal naming %s beside the limit that changed, and keeps the edit",
-    async (_, answer) => {
-      mockFetch(json(422, answer));
-      await show(OTHER);
+    ["a field the form does not show", { error: "the limits are not taken", field: "colour" }],
+  ])("places a limits refusal naming %s beside the limit that changed, and keeps the edit", async (_, answer) => {
+    mockFetch(json(422, answer));
+    await show(OTHER);
 
-      type("Max load per core", "2");
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    type("Max load per core", "2");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
-      await waitFor(() =>
-        expect(row("Max load per core").textContent).toContain(
-          "the limits are not taken",
-        ),
-      );
-      expect(row("Max sessions").textContent).not.toContain(
-        "the limits are not taken",
-      );
-      expect(bar()?.textContent).toContain("Max load per core 1.5 → 2");
-    },
-  );
+    await waitFor(() => expect(row("Max load per core").textContent).toContain("the limits are not taken"));
+    expect(row("Max sessions").textContent).not.toContain("the limits are not taken");
+    expect(bar()?.textContent).toContain("Max load per core 1.5 → 2");
+  });
 
   it("puts no range on the limit inputs, only their step", async () => {
     await show(OTHER);
-    for (const label of [
-      "Max sessions",
-      "Max load per core",
-      "Min free disk (GB)",
-    ])
-      expect(field(label).hasAttribute("min")).toBe(false);
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).hasAttribute("min")).toBe(false);
     expect(field("Max sessions").getAttribute("step")).toBe("1");
   });
 
@@ -581,40 +312,21 @@ describe("SettingsMachine", () => {
 
   it("compares the name as text, so a name of digits typed another way is a change", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
-    const given = settings({
-      ...limited,
-      machines: [
-        limited.machines[0],
-        { id: OTHER, name: "1", address: "", key: "" },
-      ],
-    });
+    const given = settings({ ...limited, machines: [limited.machines[0], { id: OTHER, name: "1", address: "", key: "" }] });
     await show(OTHER, { given });
     type("Name", "01");
     expect(bar()?.textContent).toContain("Name 1 → 01");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/rename`,
-        method: "POST",
-        body: { name: "01" },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "01" } }]);
   });
 
   describe("leaving with unsaved edits", () => {
     async function withWayOut() {
       function Path() {
-        return (
-          <output aria-label="Path">
-            {useRouterState({ select: (s) => s.location.pathname })}
-          </output>
-        );
+        return <output aria-label="Path">{useRouterState({ select: (s) => s.location.pathname })}</output>;
       }
-      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [
-        ME,
-        OTHER,
-      ]);
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
       await renderApp(
         <>
           <Link to="/settings/machines/$machine" params={{ machine: OTHER }}>
@@ -622,14 +334,7 @@ describe("SettingsMachine", () => {
           </Link>
           <Link to="/settings">Away</Link>
           <Path />
-          <SettingsMachine
-            {...pageProps({
-              state: { ...emptyState, synced: true, settings: limited },
-              machines,
-              here: ME,
-            })}
-            machineId={OTHER}
-          />
+          <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: ME })} machineId={OTHER} />
         </>,
       );
       fireEvent.click(screen.getByRole("link", { name: "In" }));
@@ -664,21 +369,13 @@ describe("SettingsMachine", () => {
   });
 
   it("locks the name, limits and Clear limits, and offers no Remove, for a machine the machine list does not hold", async () => {
-    const given = settings({
-      machines: [{ id: ME, name: "studio", address: "", key: "" }],
-      priority: [ME],
-    });
+    const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] });
     await show(OTHER, { given });
     expect(screen.getByText(/does not hold this machine yet/)).toBeDefined();
     expect(field("Name").disabled).toBe(true);
     expect(field("Max sessions").disabled).toBe(true);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" })
-        .disabled,
-    ).toBe(true);
-    expect(
-      screen.queryByRole("button", { name: "Remove from fleet" }),
-    ).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Remove from fleet" })).toBeNull();
   });
 
   it("keeps the shared section editable, and saving, while the machine is offline", async () => {
@@ -691,13 +388,7 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/rename`,
-        method: "POST",
-        body: { name: "desk" },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } }]);
   });
 
   async function live() {
@@ -706,37 +397,17 @@ describe("SettingsMachine", () => {
       const [given, setGiven] = useState(limited);
       change = setGiven;
       const machines = fleet([at(ME, 1), at(OTHER, 1)], given, {}, [ME, OTHER]);
-      return (
-        <SettingsMachine
-          {...pageProps({
-            state: { ...emptyState, synced: true, settings: given },
-            machines,
-            here: ME,
-          })}
-          machineId={OTHER}
-        />
-      );
+      return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines, here: ME })} machineId={OTHER} />;
     }
     await renderApp(<Live />);
-    return (next: Partial<SharedSettings>) =>
-      act(() => change({ ...limited, seq: 2, ...next }));
+    return (next: Partial<SharedSettings>) => act(() => change({ ...limited, seq: 2, ...next }));
   }
-  const renamed = (name: string) => ({
-    machines: [limited.machines[0], { id: OTHER, name, address: "", key: "" }],
-  });
+  const renamed = (name: string) => ({ machines: [limited.machines[0], { id: OTHER, name, address: "", key: "" }] });
 
   it("lets untouched fields follow the settings as they change", async () => {
     const change = await live();
     type("Name", "desk");
-    change({
-      limits: {
-        [OTHER]: {
-          max_sessions: 9,
-          max_load_per_core: 1.5,
-          min_free_disk: 20_000_000_000,
-        },
-      },
-    });
+    change({ limits: { [OTHER]: { max_sessions: 9, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } });
     expect(field("Max sessions").value).toBe("9");
     expect(field("Name").value).toBe("desk");
     expect(bar()?.textContent).toContain("1 change");
@@ -755,13 +426,7 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/rename`,
-        method: "POST",
-        body: { name: "desk" },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } }]);
   });
 
   it("shows a saved name until the settings carry it, then follows them again", async () => {
@@ -780,18 +445,7 @@ describe("SettingsMachine", () => {
 
   it("keeps a decimal as typed over a saved whole number, and counts it a change only once it differs", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
-    await show(ME, {
-      given: {
-        ...limited,
-        limits: {
-          [ME]: {
-            max_sessions: 4,
-            max_load_per_core: 1,
-            min_free_disk: 20_000_000_000,
-          },
-        },
-      },
-    });
+    await show(ME, { given: { ...limited, limits: { [ME]: { max_sessions: 4, max_load_per_core: 1, min_free_disk: 20_000_000_000 } } } });
     type("Max load per core", "1.0");
     expect(field("Max load per core").value).toBe("1.0");
     expect(bar()).toBeNull();
@@ -800,48 +454,24 @@ describe("SettingsMachine", () => {
     expect(bar()?.textContent).toContain("Max load per core 1 → 1.05");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect(calls).toEqual([
-      {
-        url: `/api/machines/${ME}/limits`,
-        method: "POST",
-        body: {
-          max_sessions: 4,
-          max_load_per_core: 1.05,
-          min_free_disk_gb: 20,
-        },
-      },
-    ]);
+    expect(calls).toEqual([{ url: `/api/machines/${ME}/limits`, method: "POST", body: { max_sessions: 4, max_load_per_core: 1.05, min_free_disk_gb: 20 } }]);
   });
 
   it("shows a refused Clear limits on the limit rows when the rename went through", async () => {
-    mockFetch(
-      new Response(null, { status: 204 }),
-      json(503, { error: "the coordinator is not reachable" }),
-    );
+    mockFetch(new Response(null, { status: 204 }), json(503, { error: "the coordinator is not reachable" }));
     await show(OTHER);
     type("Name", "desk");
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
-    await waitFor(() =>
-      expect(row("Max sessions").textContent).toContain(
-        "the coordinator is not reachable",
-      ),
-    );
+    await waitFor(() => expect(row("Max sessions").textContent).toContain("the coordinator is not reachable"));
     expect(bar()?.textContent).toContain("1 change");
     type("Max sessions", "6");
-    expect(row("Max sessions").textContent).not.toContain(
-      "the coordinator is not reachable",
-    );
-    expect(row("Max load per core").textContent).not.toContain(
-      "the coordinator is not reachable",
-    );
+    expect(row("Max sessions").textContent).not.toContain("the coordinator is not reachable");
+    expect(row("Max load per core").textContent).not.toContain("the coordinator is not reachable");
   });
 
   it("saves a rename and Clear limits together with one request each", async () => {
-    const calls = mockFetch(
-      new Response(null, { status: 204 }),
-      new Response(null, { status: 204 }),
-    );
+    const calls = mockFetch(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await show(OTHER);
     type("Name", "desk");
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
@@ -851,16 +481,8 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(bar()).toBeNull());
     expect(calls).toEqual([
-      {
-        url: `/api/machines/${OTHER}/rename`,
-        method: "POST",
-        body: { name: "desk" },
-      },
-      {
-        url: `/api/machines/${OTHER}/limits/clear`,
-        method: "POST",
-        body: undefined,
-      },
+      { url: `/api/machines/${OTHER}/rename`, method: "POST", body: { name: "desk" } },
+      { url: `/api/machines/${OTHER}/limits/clear`, method: "POST", body: undefined },
     ]);
   });
 
@@ -868,15 +490,7 @@ describe("SettingsMachine", () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const change = await live();
     fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
-    change({
-      limits: {
-        [OTHER]: {
-          max_sessions: 9,
-          max_load_per_core: 1.5,
-          min_free_disk: 20_000_000_000,
-        },
-      },
-    });
+    change({ limits: { [OTHER]: { max_sessions: 9, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } });
     expect(bar()?.textContent).toContain("changed elsewhere");
     fireEvent.click(screen.getByRole("button", { name: "Look again" }));
     expect(calls).toEqual([]);
@@ -886,10 +500,7 @@ describe("SettingsMachine", () => {
     const out: { url: string; answer: (r: Response) => void }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        (url: string) =>
-          new Promise<Response>((answer) => out.push({ url, answer })),
-      ),
+      vi.fn((url: string) => new Promise<Response>((answer) => out.push({ url, answer }))),
     );
     await show(OTHER);
     type("Name", "desk");
@@ -907,10 +518,7 @@ describe("SettingsMachine", () => {
     const out: { url: string; answer: (r: Response) => void }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        (url: string) =>
-          new Promise<Response>((answer) => out.push({ url, answer })),
-      ),
+      vi.fn((url: string) => new Promise<Response>((answer) => out.push({ url, answer }))),
     );
     return out;
   }
@@ -935,9 +543,7 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Max load per core", "2");
     await act(async () => out[0].answer(new Response(null, { status: 204 })));
-    expect(row("Max load per core").textContent).not.toContain(
-      "changed elsewhere",
-    );
+    expect(row("Max load per core").textContent).not.toContain("changed elsewhere");
     expect(bar()?.textContent).not.toContain("changed elsewhere");
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
   });
@@ -985,9 +591,7 @@ describe("SettingsMachine", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "laptop");
-    await act(async () =>
-      out[0].answer(json(409, { error: "a machine is already named desk" })),
-    );
+    await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
     expect(field("Name").value).toBe("laptop");
     expect(bar()).toBeNull();
     change(renamed("den"));
@@ -995,8 +599,7 @@ describe("SettingsMachine", () => {
     expect(bar()).toBeNull();
   });
 
-  const listed = (label: string) =>
-    bar()?.querySelector(`li[aria-label="${label}"]`) ?? null;
+  const listed = (label: string) => bar()?.querySelector(`li[aria-label="${label}"]`) ?? null;
 
   it("drops a field typed back to its saved value when its save is refused, and keeps the other edit", async () => {
     const out = held();
@@ -1027,9 +630,7 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "den");
     change(renamed("den"));
-    await act(async () =>
-      out[0].answer(json(409, { error: "a machine is already named desk" })),
-    );
+    await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
 
     change({ ...renamed("loft"), seq: 3 });
     expect(field("Name").value).toBe("loft");
@@ -1044,75 +645,38 @@ describe("SettingsMachine", () => {
     await waitFor(() => expect(out).toHaveLength(1));
     type("Name", "laptop");
     change(renamed("den"));
-    await act(async () =>
-      out[0].answer(json(409, { error: "a machine is already named desk" })),
-    );
+    await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
 
     expect(field("Name").value).toBe("laptop");
     expect(bar()?.textContent).toContain("Name den → laptop");
   });
 
   describe("the update", () => {
-    const ready = (id: string) => [
-      at(ME, 1, id === ME ? { version: "0.9.0", update_ready: "v0.9.1" } : {}),
-      at(
-        OTHER,
-        1,
-        id === OTHER ? { version: "0.9.0", update_ready: "v0.9.1" } : {},
-      ),
-    ];
+    const ready = (id: string) => [at(ME, 1, id === ME ? { version: "0.9.0", update_ready: "v0.9.1" } : {}), at(OTHER, 1, id === OTHER ? { version: "0.9.0", update_ready: "v0.9.1" } : {})];
 
     function pending() {
-      const out: {
-        url: string;
-        answer: (r: Response) => void;
-        drop: (e: Error) => void;
-      }[] = [];
+      const out: { url: string; answer: (r: Response) => void; drop: (e: Error) => void }[] = [];
       vi.stubGlobal(
         "fetch",
-        vi.fn(
-          (url: string) =>
-            new Promise<Response>((answer, drop) =>
-              out.push({ url, answer, drop }),
-            ),
-        ),
+        vi.fn((url: string) => new Promise<Response>((answer, drop) => out.push({ url, answer, drop }))),
       );
       return out;
     }
 
     async function both(start: string) {
       let open: (id: string) => void = () => {};
-      const machines = fleet(
-        [
-          at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-          at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-        ],
-        limited,
-        {},
-        [ME, OTHER],
-      );
+      const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], limited, {}, [ME, OTHER]);
       function Live() {
         const [id, setId] = useState(start);
         open = setId;
-        return (
-          <SettingsMachine
-            {...pageProps({
-              state: { ...emptyState, synced: true, settings: limited },
-              machines,
-              here: ME,
-            })}
-            machineId={id}
-          />
-        );
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: ME })} machineId={id} />;
       }
       await renderApp(<Live />);
       return (id: string) => act(() => open(id));
     }
 
     it("is absent while no release is ready on the machine", async () => {
-      await show(OTHER, {
-        records: [at(ME, 1), at(OTHER, 1, { version: "0.9.1" })],
-      });
+      await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.1" })] });
       expect(screen.queryByRole("heading", { name: "Update" })).toBeNull();
     });
 
@@ -1124,13 +688,7 @@ describe("SettingsMachine", () => {
       fireEvent.click(screen.getByRole("button", { name: "Install" }));
 
       await screen.findByText(/^Restarting/);
-      expect(calls).toEqual([
-        {
-          url: `/api/machines/${OTHER}/update`,
-          method: "POST",
-          body: { tag: "v0.9.1" },
-        },
-      ]);
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/update`, method: "POST", body: { tag: "v0.9.1" } }]);
       expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
     });
 
@@ -1148,16 +706,7 @@ describe("SettingsMachine", () => {
         const [records, setRecords] = useState(first);
         change = setRecords;
         const machines = fleet(records, limited, {}, [ME, OTHER]);
-        return (
-          <SettingsMachine
-            {...pageProps({
-              state: { ...emptyState, synced: true, settings: limited },
-              machines,
-              here: ME,
-            })}
-            machineId={OTHER}
-          />
-        );
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: ME })} machineId={OTHER} />;
       }
       await renderApp(<Live />);
       return (next: AnyRecord[]) => act(() => change(next));
@@ -1168,10 +717,7 @@ describe("SettingsMachine", () => {
       const next = await sampled(ready(OTHER));
       fireEvent.click(screen.getByRole("button", { name: "Install" }));
       await screen.findByText(/^Restarting/);
-      next([
-        at(ME, 1),
-        at(OTHER, 2, { version: "0.9.1", update_ready: "v0.9.2" }),
-      ]);
+      next([at(ME, 1), at(OTHER, 2, { version: "0.9.1", update_ready: "v0.9.2" })]);
       expect(screen.getByText("v0.9.2 is ready")).toBeDefined();
       expect(screen.getByRole("button", { name: "Install" })).toBeDefined();
       expect(screen.queryByText(/^(Restarting|Running)/)).toBeNull();
@@ -1189,20 +735,9 @@ describe("SettingsMachine", () => {
     it("offers no Install while the page does not know which machine serves it", async () => {
       const calls = mockFetch(json(202, {}));
       const machines = fleet(ready(OTHER), limited, {}, [ME, OTHER]);
-      await renderApp(
-        <SettingsMachine
-          {...pageProps({
-            state: { ...emptyState, synced: true, settings: limited },
-            machines,
-            here: undefined,
-          })}
-          machineId={OTHER}
-        />,
-      );
+      await renderApp(<SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: undefined })} machineId={OTHER} />);
       expect(screen.getByText("v0.9.1 is ready")).toBeDefined();
-      const install = screen.queryByRole<HTMLButtonElement>("button", {
-        name: "Install",
-      });
+      const install = screen.queryByRole<HTMLButtonElement>("button", { name: "Install" });
       if (install) fireEvent.click(install);
       expect(install === null || install.disabled).toBe(true);
       expect(calls).toEqual([]);
@@ -1212,32 +747,18 @@ describe("SettingsMachine", () => {
       const calls = mockFetch();
       await show(ME, { records: ready(ME) });
       const update = screen.getByRole("region", { name: "Update" });
-      expect(
-        within(update).getByText(/this machine serves this page: it restarts/i),
-      ).toBeDefined();
+      expect(within(update).getByText(/this machine serves this page: it restarts/i)).toBeDefined();
       expect(calls).toEqual([]);
     });
 
     it("says nothing of a restart on another machine's page", async () => {
       await show(OTHER, { records: ready(OTHER) });
-      expect(
-        within(screen.getByRole("region", { name: "Update" })).queryByText(
-          /serves this page/i,
-        ),
-      ).toBeNull();
+      expect(within(screen.getByRole("region", { name: "Update" })).queryByText(/serves this page/i)).toBeNull();
     });
 
     for (const [how, end] of [
-      [
-        "drops",
-        (c: { answer: (r: Response) => void; drop: (e: Error) => void }) =>
-          c.drop(new TypeError("Failed to fetch")),
-      ],
-      [
-        "answers 504",
-        (c: { answer: (r: Response) => void; drop: (e: Error) => void }) =>
-          c.answer(json(504, { error: "the link went down" })),
-      ],
+      ["drops", (c: { answer: (r: Response) => void; drop: (e: Error) => void }) => c.drop(new TypeError("Failed to fetch"))],
+      ["answers 504", (c: { answer: (r: Response) => void; drop: (e: Error) => void }) => c.answer(json(504, { error: "the link went down" }))],
     ] as const) {
       it(`offers no Install again on the serving machine when its call ${how}, since it may be restarting`, async () => {
         const out = pending();
@@ -1247,9 +768,7 @@ describe("SettingsMachine", () => {
         await act(async () => end(out[0]));
         expect(await screen.findByText(/^Sent, outcome unknown/)).toBeDefined();
         expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
-        expect(
-          screen.getByText(/the machine serving this page may be restarting/i),
-        ).toBeDefined();
+        expect(screen.getByText(/the machine serving this page may be restarting/i)).toBeDefined();
       });
 
       it(`offers Install again on another machine when its call ${how}`, async () => {
@@ -1285,75 +804,39 @@ describe("SettingsMachine", () => {
       fireEvent.click(screen.getByRole("button", { name: "Install" }));
       await screen.findByText(/^Restarting/);
       open(OTHER);
-      expect(
-        screen.getByText(/the machine serving this page is restarting/i),
-      ).toBeDefined();
+      expect(screen.getByText(/the machine serving this page is restarting/i)).toBeDefined();
       expect(screen.queryByText(/^this machine is restarting/i)).toBeNull();
       expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
     });
 
     async function pageAndChecklist() {
-      const machines = fleet(
-        [
-          at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-          at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-        ],
-        limited,
-        {},
-        [ME, OTHER],
-      );
+      const machines = fleet([at(ME, 1, { version: "0.9.0", update_ready: "v0.9.1" }), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], limited, {}, [ME, OTHER]);
       await renderApp(
         <>
-          <SettingsMachine
-            {...pageProps({
-              state: { ...emptyState, synced: true, settings: limited },
-              machines,
-              here: ME,
-            })}
-            machineId={OTHER}
-          />
+          <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: ME })} machineId={OTHER} />
           <UpdateChecklist machines={machines} here={ME} />
         </>,
       );
-      return within(
-        screen.getByRole("region", { name: "Install the waiting release" }),
-      );
+      return within(screen.getByRole("region", { name: "Install the waiting release" }));
     }
 
     it("holds the checklist, and keeps its picks, while an Install from a machine's page is out", async () => {
       const out = pending();
       const checklist = await pageAndChecklist();
-      fireEvent.click(
-        within(screen.getByRole("region", { name: "Update" })).getByRole(
-          "button",
-          { name: "Install" },
-        ),
-      );
+      fireEvent.click(within(screen.getByRole("region", { name: "Update" })).getByRole("button", { name: "Install" }));
 
-      expect(
-        checklist.getByRole("list", {
-          name: "Machines with a release waiting",
-        }),
-      ).toBeDefined();
+      expect(checklist.getByRole("list", { name: "Machines with a release waiting" })).toBeDefined();
       expect(checklist.queryByRole("list", { name: "Installs" })).toBeNull();
       expect(checklist.getByText(/still out/i)).toBeDefined();
-      expect(
-        checklist.getByRole<HTMLButtonElement>("button", { name: "Install" })
-          .disabled,
-      ).toBe(true);
+      expect(checklist.getByRole<HTMLButtonElement>("button", { name: "Install" }).disabled).toBe(true);
       await act(async () => out[0].answer(json(202, {})));
-      expect(
-        checklist.getByRole<HTMLButtonElement>("button", { name: "Install" })
-          .disabled,
-      ).toBe(false);
+      expect(checklist.getByRole<HTMLButtonElement>("button", { name: "Install" }).disabled).toBe(false);
     });
 
     it("shows on a machine's page what became of the install the checklist sent it", async () => {
       mockFetch(json(202, {}));
       const checklist = await pageAndChecklist();
-      fireEvent.click(
-        checklist.getByRole("checkbox", { name: "studio v0.9.1" }),
-      );
+      fireEvent.click(checklist.getByRole("checkbox", { name: "studio v0.9.1" }));
       fireEvent.click(checklist.getByRole("button", { name: "Install" }));
 
       const page = within(screen.getByRole("region", { name: "Update" }));
@@ -1369,233 +852,116 @@ describe("SettingsMachine", () => {
       expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
       expect(screen.getByText(/still out/i)).toBeDefined();
       await act(async () => out[0].answer(json(202, {})));
-      expect(
-        await screen.findByRole("button", { name: "Install" }),
-      ).toBeDefined();
+      expect(await screen.findByRole("button", { name: "Install" })).toBeDefined();
     });
   });
 
   describe("removing", () => {
     it("is absent on the machine serving the page", async () => {
       await show(ME);
-      expect(
-        screen.queryByRole("button", { name: "Remove from fleet" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("heading", { name: "Remove from the fleet" }),
-      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Remove from fleet" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Remove from the fleet" })).toBeNull();
     });
 
     it("is absent while the page does not know which machine serves it", async () => {
-      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [
-        ME,
-        OTHER,
-      ]);
-      await renderApp(
-        <SettingsMachine
-          {...pageProps({
-            state: { ...emptyState, synced: true, settings: limited },
-            machines,
-            here: undefined,
-          })}
-          machineId={OTHER}
-        />,
-      );
-      expect(
-        screen.queryByRole("button", { name: "Remove from fleet" }),
-      ).toBeNull();
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      await renderApp(<SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited }, machines, here: undefined })} machineId={OTHER} />);
+      expect(screen.queryByRole("button", { name: "Remove from fleet" })).toBeNull();
     });
 
     it("asks once more, with the name, and posts nothing until confirmed", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show(OTHER);
 
-      fireEvent.click(
-        screen.getByRole("button", { name: "Remove from fleet" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove from fleet" }));
       const dialog = screen.getByRole("dialog", { name: "Remove laptop" });
       expect(calls).toEqual([]);
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Remove from fleet" }),
-      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove from fleet" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(calls).toEqual([
-        {
-          url: `/api/machines/${OTHER}/remove`,
-          method: "POST",
-          body: undefined,
-        },
-      ]);
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/remove`, method: "POST", body: undefined }]);
     });
 
     it("shows a refusal in the dialog and keeps it open", async () => {
       mockFetch(json(409, { error: "laptop is the acting coordinator" }));
       await show(OTHER);
-      fireEvent.click(
-        screen.getByRole("button", { name: "Remove from fleet" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove from fleet" }));
       const dialog = screen.getByRole("dialog", { name: "Remove laptop" });
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Remove from fleet" }),
-      );
-      expect((await within(dialog).findByRole("alert")).textContent).toBe(
-        "laptop is the acting coordinator",
-      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove from fleet" }));
+      expect((await within(dialog).findByRole("alert")).textContent).toBe("laptop is the acting coordinator");
     });
   });
 
   it("says an unknown id is not in the fleet, with a link to Settings → Machines", async () => {
     await show("nope");
     expect(screen.getByText("No machine nope in this fleet")).toBeDefined();
-    expect(
-      screen
-        .getByRole("link", { name: "Settings → Machines" })
-        .getAttribute("href"),
-    ).toBe("/settings/machines");
+    expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
   describe("a link that names a control", () => {
-    const octo: MachineHeld = {
-      logins: ["octo"],
-      skill: false,
-      default: "octo",
-      gateway: { key: true, management: false },
-      vims: false,
-    };
-    const online = {
-      capabilities: { [OTHER]: { machine_settings: true, hosts: true } },
-      held: { [OTHER]: octo },
-    };
+    const octo: MachineHeld = { logins: ["octo"], skill: false, default: "octo", gateway: { key: true, management: false }, vims: false };
+    const online = { capabilities: { [OTHER]: { machine_settings: true, hosts: true } }, held: { [OTHER]: octo } };
     const scrollIntoView = Element.prototype.scrollIntoView;
     afterEach(() => {
       Element.prototype.scrollIntoView = scrollIntoView;
     });
 
     it("lands on Add token with the login filled in and the token field focused", async () => {
-      await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#github:billing-bot`,
-      });
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:billing-bot` });
       await waitFor(() => expect(document.activeElement).toBe(field("Token")));
       expect(field("Login").value).toBe("billing-bot");
     });
 
     it("files the token under the login the link named", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
-      await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#github:billing-bot`,
-      });
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:billing-bot` });
       await waitFor(() => expect(field("Login").value).toBe("billing-bot"));
       type("Token", "ghp_secret");
       fireEvent.click(screen.getByRole("button", { name: "Add token" }));
       await screen.findByText("Token stored for billing-bot.");
-      expect(calls).toEqual([
-        {
-          url: `/api/machines/${OTHER}/secrets`,
-          method: "POST",
-          body: { name: "github:billing-bot", value: "ghp_secret" },
-        },
-      ]);
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:billing-bot", value: "ghp_secret" } }]);
     });
 
     it("refuses a link's login that breaks the login rule: the rule shows and Add token stays off", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
-      await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#github:bad%20login`,
-      });
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#github:bad%20login` });
       await waitFor(() => expect(field("Login").value).toBe("bad login"));
       type("Token", "ghp_secret");
-      expect(screen.getByRole("alert").textContent).toMatch(
-        /^A GitHub login is /,
-      );
-      expect(
-        (screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement)
-          .disabled,
-      ).toBe(true);
+      expect(screen.getByRole("alert").textContent).toMatch(/^A GitHub login is /);
+      expect((screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement).disabled).toBe(true);
       expect(calls).toEqual([]);
     });
 
     it("lands on a key's field and on a limit's field", async () => {
-      const first = await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#gateway-management`,
-      });
-      await waitFor(() =>
-        expect(document.activeElement).toBe(
-          screen.getByLabelText("New gateway management key"),
-        ),
-      );
+      const first = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#gateway-management` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway management key")));
       first.unmount();
-      await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#max_sessions`,
-      });
-      await waitFor(() =>
-        expect(document.activeElement).toBe(field("Max sessions")),
-      );
+      await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#max_sessions` });
+      await waitFor(() => expect(document.activeElement).toBe(field("Max sessions")));
     });
 
     it("lands on the Vims token's field, and on the Vims row itself when the machine is too old to take a token from here", async () => {
-      const first = await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#vims`,
-      });
-      await waitFor(() =>
-        expect(document.activeElement).toBe(
-          screen.getByLabelText("New Vims token"),
-        ),
-      );
+      const first = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#vims` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New Vims token")));
       first.unmount();
-      await show(OTHER, {
-        capabilities: { [OTHER]: { machine_settings: true, hosts: false } },
-        held: { [OTHER]: octo },
-        path: `/settings/machines/${OTHER}#vims`,
-      });
-      await waitFor(() =>
-        expect((document.activeElement as HTMLElement).dataset.land).toBe(
-          "vims",
-        ),
-      );
+      await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: octo }, path: `/settings/machines/${OTHER}#vims` });
+      await waitFor(() => expect((document.activeElement as HTMLElement).dataset.land).toBe("vims"));
       expect(screen.queryByLabelText("New Vims token")).toBeNull();
     });
 
     it("lands on Install when a release is waiting", async () => {
-      await show(OTHER, {
-        ...online,
-        records: [
-          at(ME, 1),
-          at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" }),
-        ],
-        path: `/settings/machines/${OTHER}#update`,
-      });
-      await waitFor(() =>
-        expect(document.activeElement).toBe(
-          screen.getByRole("button", { name: "Install" }),
-        ),
-      );
+      await show(OTHER, { ...online, records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })], path: `/settings/machines/${OTHER}#update` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Install" })));
     });
 
     it("lands on each limit the jump palette finds for this machine, under the label it shows there", async () => {
-      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [
-        ME,
-        OTHER,
-      ]);
-      const found = settingsToFind({
-        machines,
-        notify: { cards: true, desktop: false, away: true },
-        desktop: "ask",
-        theme: "dark",
-      }).filter((s) => s.href.startsWith(`/settings/machines/${OTHER}#`));
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.href.startsWith(`/settings/machines/${OTHER}#`));
       expect(found.length).toBe(3);
       for (const setting of found) {
         const view = await show(OTHER, { ...online, path: setting.href });
-        await waitFor(() =>
-          expect(document.activeElement).toBe(field(setting.label)),
-        );
+        await waitFor(() => expect(document.activeElement).toBe(field(setting.label)));
         view.unmount();
       }
     });
@@ -1603,15 +969,8 @@ describe("SettingsMachine", () => {
     it("scrolls the landed control into view once, not again on the next state", async () => {
       const scrolled = vi.fn();
       Element.prototype.scrollIntoView = scrolled;
-      const view = await show(OTHER, {
-        ...online,
-        path: `/settings/machines/${OTHER}#gateway`,
-      });
-      await waitFor(() =>
-        expect(document.activeElement).toBe(
-          screen.getByLabelText("New gateway key"),
-        ),
-      );
+      const view = await show(OTHER, { ...online, path: `/settings/machines/${OTHER}#gateway` });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New gateway key")));
       expect(scrolled).toHaveBeenCalledTimes(1);
       fireEvent.change(field("Name"), { target: { value: "desk" } });
       expect(field("Name").value).toBe("desk");
@@ -1622,50 +981,21 @@ describe("SettingsMachine", () => {
     it("lands again, on Add token with the login kept, when the section unlocks after the page opens", async () => {
       let unlock: () => void = () => {};
       function Live() {
-        const [capabilities, setCapabilities] = useState<
-          Record<string, Capabilities>
-        >({});
+        const [capabilities, setCapabilities] = useState<Record<string, Capabilities>>({});
         unlock = () => setCapabilities(online.capabilities);
-        const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [
-          ME,
-          OTHER,
-        ]);
-        return (
-          <SettingsMachine
-            {...pageProps({
-              state: {
-                ...emptyState,
-                synced: true,
-                settings: limited,
-                capabilities,
-                held: online.held,
-              },
-              machines,
-              here: ME,
-            })}
-            machineId={OTHER}
-          />
-        );
+        const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited, capabilities, held: online.held }, machines, here: ME })} machineId={OTHER} />;
       }
-      await renderApp(
-        <Live />,
-        `/settings/machines/${OTHER}#github:billing-bot`,
-      );
+      await renderApp(<Live />, `/settings/machines/${OTHER}#github:billing-bot`);
       expect(screen.queryByLabelText("Token")).toBeNull();
-      await waitFor(() =>
-        expect(document.activeElement).toBe(
-          screen.getByText(/laptop is offline/),
-        ),
-      );
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/laptop is offline/)));
       act(() => unlock());
       expect(field("Login").value).toBe("billing-bot");
       await waitFor(() => expect(document.activeElement).toBe(field("Token")));
     });
 
     it("lands on the banner that says why while what the machine keeps is locked", async () => {
-      await show(OTHER, {
-        path: `/settings/machines/${OTHER}#github:billing-bot`,
-      });
+      await show(OTHER, { path: `/settings/machines/${OTHER}#github:billing-bot` });
       const banner = screen.getByText(/laptop is offline/);
       await waitFor(() => expect(document.activeElement).toBe(banner));
       expect(screen.queryByLabelText("Token")).toBeNull();
@@ -1678,8 +1008,6 @@ describe("machine limits and defaults", () => {
     await show(OTHER);
     expect(screen.getByRole("button", { name: "Clear limits" })).toBeDefined();
     expect(screen.queryByText(/Default:/)).toBeNull();
-    expect(
-      screen.queryAllByRole("button", { name: /Use default/ }),
-    ).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
   });
 });
