@@ -1498,7 +1498,7 @@ describe("flow peek director", () => {
     fireEvent.click(send);
     fireEvent.click(leave);
     await new Promise((done) => setTimeout(done, 50));
-    expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
+    expect(daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url)).toEqual(["/api/attention/n1/send"]);
   });
 
   it("disables both foot buttons while a call runs and shows a refusal", async () => {
