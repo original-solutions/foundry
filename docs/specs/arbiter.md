@@ -20,7 +20,7 @@ A build session's dispute over review findings gets one ruling, by one session n
 
 In:
 
-- The `factory.arbiter` key.
+- The fleet's **Disputed finding** mode in Settings → Director, which turns rulings on (A1), and the `factory.arbiter` key, which still loads but does not turn them on (A2).
 - The disputed findings read from a build session's `FACTORY-STOP: stuck`.
 - The arbiter session, its workspace, its slot, its machine and its protocol constant.
 - The worker's arbiter steps: the body file, the patch file, reading the rulings, and posting the comment.
@@ -75,10 +75,9 @@ Out:
 ```yaml
 factory:
   review_gate: true
-  arbiter: true
 ```
 
-Read from the default branch (A2). The project's **Arbiter** field in Settings → Projects names the login, `foundry-arbiter` in this walk-through. `arbiter` without `review_gate` loads and does nothing: there are no review send-backs to dispute.
+Read from the default branch (A2). Rulings are turned on by the fleet's **Disputed finding** mode in Settings → Director, set to `Rule` with Pause off (A1), not by a key here. The `factory.arbiter` key is not needed: it still loads, and with `true` the pass checks the arbiter login (A23), but it does not turn rulings on. The project's **Arbiter** field in Settings → Projects names the login, `foundry-arbiter` in this walk-through. The mode without `review_gate` asks for nothing: there are no review send-backs to dispute.
 
 ### From the stop to the ruling
 
@@ -243,7 +242,7 @@ Steps that are not code, which a person does before setting the mode:
 
 Per decision row, the case a test must cover.
 
-- **A1** (`factory::arbiter`, `runs::building`): no `factory.arbiter` key leaves every existing stuck path unchanged, and the existing stuck tests pass as they are. A stuck message that names no open finding id is stuck as today. A stuck message that answers anything but `The factory review found` is stuck as today. A message that names an open id with `review_gate` off is stuck as today. A message naming `f1` where `f1` is open asks for a ruling on `f1` only.
+- **A1** (`factory::arbiter`, `runs::building`): the **Disputed finding** mode `off`, or `rule` with Pause on, leaves every existing stuck path unchanged and writes no `ruling-requested` step, whatever the `factory.arbiter` key says, and the existing stuck tests pass as they are. With the mode `rule`, Pause off and no `factory.arbiter` key, a message naming an open id still asks for a ruling. An arbiter login equal, in any case, to a project factory login is stuck as today. A stuck message that names no open finding id is stuck as today. A stuck message that answers anything but `The factory review found` is stuck as today. A message that names an open id with `review_gate` off is stuck as today. A message naming `f1` where `f1` is open asks for a ruling on `f1` only.
 - **A2** (`factory::config`, `factory::pass`, `api::factory`): the key absent, or `false`, loads as today and never reads the setting's login. `factory.arbiter: true` loads, and any other value, a login included, does not, with a message that says the login is set in Settings → Projects. The key is read from the default branch only. The login a pass checks, puts on its run settings and rules with is the one the project's service was started with, the same login whose token posts the ruling. A23's refusals: the save refuses a login that is not a GitHub login, so one ending `[bot]` never saves, and one equal, in any case, to a project factory login; with the key `true`, a blank setting or one equal to a project factory login leaves the project idle on a config error.
 - **A3** (`sessions::factory`): the arbiter session starts with `--model fable`, `--tools Read,Grep,Glob` and `--setting-sources ""`, and its environment has model access and no `GH_TOKEN` and no `GITHUB_TOKEN`.
 - **A4** (`api::arbiter`): the body file holds the issue's body, the pull request's title and body, each disputed finding's line, the stuck message inside the unverified fence and the patch path, and nothing else. A stuck message holding `~~~~` gets a longer fence. The patch is the diff from the base's commit to the head. The workspace is detached at the head, and never the build workspace.
