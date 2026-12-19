@@ -141,9 +141,15 @@ function UnendedRuns({ runs }: { runs: Unended[] }) {
   );
 }
 
-function CoverageLine({ login, state, machines }: { login: string; state: PageProps["state"]; machines: MachineView[] }) {
+function CoverageLine({ login, state, machines, readByActing = false }: { login: string; state: PageProps["state"]; machines: MachineView[]; readByActing?: boolean }) {
   const found = coverage(login, state.held, machines);
   if (!found) return null;
+  const acting = readByActing ? machines.find((m) => m.acting === true) : undefined;
+  const lacking = acting !== undefined && (found.missing.includes(acting.id) || found.unknown.includes(acting.id)) ? acting : undefined;
+  if (lacking) {
+    const others = (ids: string[]) => ids.filter((id) => id !== lacking.id);
+    return <CoverageParts login={login} machines={machines} holding={found.holding} missing={others(found.missing)} unknown={others(found.unknown)} acting={lacking} />;
+  }
   if (machines.length > 0 && found.holding.length === machines.length) {
     return (
       <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-amber-300" : "text-neutral-400"}`}>
@@ -158,13 +164,17 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
       </p>
     );
   }
+  return <CoverageParts login={login} machines={machines} holding={found.holding} missing={found.missing} unknown={found.unknown} />;
+}
+
+function CoverageParts({ login, machines, holding, missing, unknown, acting }: { login: string; machines: MachineView[]; holding: string[]; missing: string[]; unknown: string[]; acting?: MachineView }) {
   const parts: [string, string[]][] = [
-    ["held on", found.holding],
-    ["not on", found.missing],
-    ["unknown on", found.unknown],
+    ["held on", holding],
+    ["not on", missing],
+    ["unknown on", unknown],
   ];
   return (
-    <p data-testid="coverage" className="mt-1 text-xs text-neutral-400">
+    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-amber-300" : "text-neutral-400"}`}>
       {login.trim()}
       {parts
         .filter(([, ids]) => ids.length > 0)
@@ -174,6 +184,12 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
             {label} <Machines ids={ids} machines={machines} />
           </Fragment>
         ))}
+      {acting && (
+        <>
+          {" · "}
+          not on <Machines ids={[acting.id]} machines={machines} />, the acting coordinator
+        </>
+      )}
     </p>
   );
 }
@@ -525,6 +541,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
                             />,
+                            saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />,
                           )}
                         </>
                       ) : (
