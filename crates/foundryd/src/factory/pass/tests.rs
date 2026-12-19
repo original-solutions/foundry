@@ -12534,6 +12534,31 @@ mod director {
         }
 
         #[test]
+        fn a_send_in_flight_in_one_daemon_does_not_hold_back_the_same_machine_and_run_in_another() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let mut other = Rig::new();
+            let (_, other_hand) = sendable(&mut other);
+            let beside = Beside::of(&other, &other_hand);
+            let (told, heard) = std::sync::mpsc::channel();
+            let inner = run.clone();
+            hand.faults().during_post = Some(Box::new(move || {
+                let sent = beside.at(|desk, events| {
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held")
+                });
+                told.send(sent).unwrap();
+            }));
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(heard.recv().unwrap(), Ok(()));
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(director_comments(&other).len(), 1);
+            assert_eq!(record(&other, &run).unwrap().state, readied());
+        }
+
+        #[test]
         fn a_second_store_handle_on_the_same_database_holds_back_a_send_in_flight() {
             let mut rig = Rig::new();
             let (run, hand) = sendable(&mut rig);
