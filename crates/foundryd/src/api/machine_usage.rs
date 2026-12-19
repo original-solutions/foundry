@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::MachineId;
 use serde::Deserialize;
 
-use super::{Api, ApiError, error, on_store, parse_id};
+use super::{Api, ApiError, on_store, parse_id};
 use crate::usage;
 
 /// The body the route takes.
@@ -41,10 +41,14 @@ pub(super) async fn usage(
         )));
     }
     let refused = || {
-        Ok(error(
+        Ok((
             StatusCode::BAD_REQUEST,
-            "the body must be {\"days\": N}, N one of 1, 7, 30 or 90".to_owned(),
-        ))
+            Json(serde_json::json!({
+                "error": "the body must be {\"days\": N}, N one of 1, 7, 30 or 90",
+                "reason": "bad_days",
+            })),
+        )
+            .into_response())
     };
     let Ok(Asked { days }) = serde_json::from_slice(&body) else {
         return refused();
