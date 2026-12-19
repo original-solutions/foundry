@@ -107,18 +107,15 @@ function DefaultEffort({ sub, effort, onChoose, pending }: { sub: string; effort
   const id = useId();
   return (
     <DefaultShell id={id} label="Effort" sub={sub}>
-      <div className="relative flex w-40 items-center">
-        <EffortPicker
-          aria-labelledby={`${id}-label`}
-          aria-disabled={pending}
-          value={effort}
-          onChange={(next) => !pending && onChoose(next)}
-          onKeyDown={ignoreWhile(pending, menuKeys)}
-          onMouseDown={ignoreWhile(pending)}
-          className={`${defaultControl} appearance-none pr-8 text-[12px] text-(--set-text)`}
-        />
-        <ChevronIcon className="pointer-events-none absolute right-2.5 text-(--set-muted)" />
-      </div>
+      <EffortPicker
+        aria-labelledby={`${id}-label`}
+        aria-disabled={pending}
+        value={effort}
+        onChange={(next) => !pending && onChoose(next)}
+        onKeyDown={ignoreWhile(pending, menuKeys)}
+        onMouseDown={ignoreWhile(pending)}
+        className={`h-8 w-40 rounded-md bg-(--set-card) text-[12px] text-(--set-text) ${outlined}`}
+      />
     </DefaultShell>
   );
 }

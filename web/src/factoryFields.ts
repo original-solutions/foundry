@@ -39,7 +39,7 @@ export const factoryFields: FactoryField[] = [
     kind: "select",
     show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
   },
-  { key: "model", label: "Model", help: "Factory runs build, review and gate on this model and effort. The Director always uses `fable`, at this effort. Manual sessions and schedules start with Settings → AI accounts → Defaults.", kind: "model" },
+  { key: "model", label: "Model", help: "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.", kind: "model" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "effort" },
   { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true, step: 1, reads: "slots" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, reads: "slots" },

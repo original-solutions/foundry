@@ -9,7 +9,7 @@ import { EffortPicker } from "./EffortPicker";
 import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
-import { field } from "./Modal";
+import { field, fieldLook } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -133,12 +133,12 @@ function Form({ saved }: { saved: FactorySettings }) {
                   trigger={() => (
                     <button type="button" id={control} className={`${field} flex items-center gap-2 text-left font-mono`} {...name}>
                       <span className="min-w-0 flex-1 truncate">{values.model}</span>
-                      <ChevronIcon className="shrink-0 text-neutral-500" />
+                      <ChevronIcon className="shrink-0 text-(--set-muted)" />
                     </button>
                   )}
                 />
               ) : def.kind === "effort" ? (
-                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`${field} font-mono`} />
+                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} font-mono text-sm focus-within:border-neutral-400`} />
               ) : def.numeric ? (
                 <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (

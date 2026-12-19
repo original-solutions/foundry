@@ -1,4 +1,5 @@
 import type { KeyboardEventHandler, MouseEventHandler } from "react";
+import { ChevronIcon } from "./accountIcons";
 import { EFFORTS } from "./accounts";
 
 export function EffortPicker({
@@ -25,26 +26,30 @@ export function EffortPicker({
   "aria-disabled"?: boolean;
 }) {
   const unknown = value !== undefined && value !== "" && !EFFORTS.includes(value);
+  const dim = disabled || ariaDisabled ? "opacity-50" : "";
   return (
-    <select
-      id={id}
-      aria-label={label}
-      aria-labelledby={labelledBy}
-      aria-disabled={ariaDisabled || undefined}
-      disabled={disabled}
-      value={value ?? ""}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={onKeyDown}
-      onMouseDown={onMouseDown}
-      className={className}
-    >
-      {value === undefined && <option value="">auto</option>}
-      {EFFORTS.map((effort) => (
-        <option key={effort} value={effort}>
-          {effort}
-        </option>
-      ))}
-      {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
-    </select>
+    <div className={`relative flex items-center ${dim} ${className ?? ""}`}>
+      <select
+        id={id}
+        aria-label={label}
+        aria-labelledby={labelledBy}
+        aria-disabled={ariaDisabled || undefined}
+        disabled={disabled}
+        value={value ?? ""}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        onMouseDown={onMouseDown}
+        className="h-full w-full min-w-0 appearance-none bg-transparent py-1 pr-8 pl-2.5 disabled:cursor-not-allowed"
+      >
+        {value === undefined && <option value="">auto</option>}
+        {EFFORTS.map((effort) => (
+          <option key={effort} value={effort}>
+            {effort}
+          </option>
+        ))}
+        {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
+      </select>
+      <ChevronIcon className="pointer-events-none absolute right-2.5 text-(--set-muted)" />
+    </div>
   );
 }

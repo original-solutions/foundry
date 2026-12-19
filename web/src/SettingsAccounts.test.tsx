@@ -597,7 +597,8 @@ describe("SettingsAccounts one edit at a time", () => {
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
     await waitFor(() => expect(controls().filter((c) => c.getAttribute("aria-disabled") !== "true")).toEqual([]));
     expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
-    expect(controls().filter((c) => !c.classList.contains("aria-disabled:opacity-50"))).toEqual([]);
+    expect(controls().filter((c) => c !== effortControl() && !c.classList.contains("aria-disabled:opacity-50"))).toEqual([]);
+    expect(effortControl().parentElement!.classList.contains("opacity-50")).toBe(true);
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: /^Provider / }), { key: "Enter" });
