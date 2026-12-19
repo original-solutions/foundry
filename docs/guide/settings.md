@@ -19,10 +19,10 @@ Settings takes the place of the Flow board, under the top bar. **Flow** or the F
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Director**, **Projects**, **Schedules**, **Skills**, **Machines** and **Integrations**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Director**, **Projects**, **Schedules**, **Skills**, **Machines**, **AI accounts** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Keyboard** and **Integrations** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Keyboard** and **Integrations** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
@@ -43,6 +43,8 @@ This browser's settings save the moment you change them. So do the coordinator o
 ## Factory
 
 The settings every project's factory runs with: **Claim new issues**, **When the model pool is spent**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+
+**Model** and **Effort** are what the factory's build, review and gate sessions start with. Pick the model from `opus`, `sonnet`, `haiku` and `fable`, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The Director always uses `fable`, at this effort. Manual sessions and schedules do not use these: they start with the defaults in [AI accounts](#ai-accounts).
 
 **Claim new issues** is a switch that is on and reads **Claiming**, or off and reads **Paused**. Each number has **−** and **+** after it, so on a phone you can step it without typing. **Runs at once** and **Gates at once** draw a bar per slot: while you edit, slots you add show a paler green and slots you drop show hollow. The two intervals also read as time, such as `every 15 min` for 900 seconds.
 
@@ -269,6 +271,14 @@ On the machine's page, click **Remove from fleet**, then **Remove from fleet** a
 You cannot remove the machine serving the UI you have open, so its page has no such section. Open the UI of another machine in the fleet to do it. [Remove a machine](../install.md#remove-a-machine) says what happens to the removed machine.
 
 A removal cannot be undone, and for now a removed machine cannot rejoin.
+
+## AI accounts
+
+Which model new sessions start with, and which accounts they run on.
+
+Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session**, and each scheduled task, starts with. Pick the model from `opus`, `sonnet`, `haiku` and `fable`, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. With none set, they start on `opus` at `high`. A pick is saved the moment you make it. **New session** starts on these, and you can change them there for that one session. The factory does not use them: its build, review and gate sessions start with **Model** and **Effort** in [Factory](#factory).
+
+Under **Claude**, each account signed in on a machine has its row, preferred top to bottom where it is signed in. **Add Claude account** asks for a machine and opens a terminal there running `claude auth login`. You finish the sign-in in your browser, in Anthropic's own flow, and Foundry never sees the token.
 
 ## Integrations
 
