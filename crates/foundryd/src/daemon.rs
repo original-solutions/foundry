@@ -613,6 +613,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         fetcher.clone(),
+        leases.clone(),
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention, peers.clone());
@@ -834,11 +835,20 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     fetcher: Arc<crate::skills::fetch::Fetcher>,
+    leases: Arc<crate::factory::Leases>,
 ) -> Arc<Attention> {
+    let desk = FactoryDesk {
+        me,
+        store: store.clone(),
+        leases,
+        trackers: trackers.clone(),
+        secrets: secrets.clone(),
+    };
     Arc::new(
         Attention::new(me, store.clone(), peers.clone(), coordinator)
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
+            .with_desk(Arc::new(desk))
             .with_source(gateway)
             .with_source(login)
             .with_source(placements.clone())
@@ -895,6 +905,110 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             None => crate::factory::github::DirectorPosting::never(format!(
                 "no project whose factory is on works {repo}"
             )),
+        }
+    }
+}
+
+struct FactoryDesk {
+    me: foundry_proto::ids::MachineId,
+    store: Arc<Mutex<Store>>,
+    leases: Arc<crate::factory::Leases>,
+    trackers: crate::factory::Trackers,
+    secrets: Arc<dyn secrets::Secrets>,
+}
+
+impl crate::attention::Desking for FactoryDesk {
+    fn act(
+        &self,
+        run: &foundry_proto::factory::RunId,
+        act: crate::attention::Act,
+        machine: foundry_proto::ids::MachineId,
+        name: &str,
+    ) -> Result<(), crate::attention::Refusal> {
+        use crate::attention::{Act, Refusal};
+        use crate::factory::{config, github, ledger::Ledger};
+        let secrets = self.secrets.clone();
+        let hide: github::Hider = Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+        let repo = run.repo();
+        let settings = self
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings()
+            .map_err(|error| Refusal::Failed(hide(&error.to_string())))?;
+        let Some(watched) = crate::factory::watched(&settings)
+            .into_iter()
+            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
+        else {
+            return Err(Refusal::Conflict(format!(
+                "no project whose factory is on works {repo}, so nothing was changed"
+            )));
+        };
+        let Some((guard, generation)) = self
+            .leases
+            .of_repo(repo)
+            .and_then(|(_, leased)| leased.holding())
+        else {
+            return Err(Refusal::Conflict(format!(
+                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
+            )));
+        };
+        let Some((gh, _)) = self.trackers.tracker(&watched.repo, &watched.logins) else {
+            return Err(Refusal::Unavailable(format!(
+                "this machine holds no GitHub login of {repo}, so nothing was changed"
+            )));
+        };
+        let tracker = github::Hiding::new(Arc::new(gh), hide.clone())
+            .with_director_poster(self.trackers.director_posting(&watched.director));
+        let instructors = match config::instructors(&tracker, &watched.repo) {
+            Ok(Ok(instructors)) => instructors,
+            Ok(Err(reason)) => {
+                return Err(Refusal::Conflict(hide(&format!(
+                    "the factory config of {repo} could not be read, so nothing was changed: {reason}"
+                ))));
+            }
+            Err(error) => {
+                return Err(Refusal::Upstream(hide(&format!(
+                    "the factory config of {repo} could not be read, so nothing was changed: {error}"
+                ))));
+            }
+        };
+        let refusal = config::director_refusal(
+            &watched.director,
+            &watched.logins,
+            &watched.arbiter,
+            &instructors,
+        )
+        .map(|refusal| refusal.to_string());
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let bot = self.trackers.bot(owner);
+        let ledger = Ledger::new(self.store.clone(), self.me, generation, hide.clone());
+        let records = ledger.director_records();
+        let desk = crate::factory::runs::directing::Desk {
+            repo: &watched.repo,
+            guard: &*guard,
+            tracker: &tracker,
+            records: &records,
+            settings: &settings.director,
+            refusal,
+            instructors: &instructors,
+            bot: bot.as_deref(),
+        };
+        let decided = match act {
+            Act::Leave => desk.leave(run, machine),
+            Act::Send => {
+                let events = ledger
+                    .read(run)
+                    .map_err(|error| Refusal::Failed(hide(&error.to_string())))?;
+                desk.send(run, &events, machine, name)
+            }
+        };
+        match decided {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(Refusal::Conflict(hide(&reason))),
+            Err(_) => Err(Refusal::Conflict(format!(
+                "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
+            ))),
         }
     }
 }
@@ -1217,6 +1331,7 @@ mod tests {
                 store.clone(),
                 Arc::new(peers.clone()),
             )),
+            Arc::new(crate::factory::Leases::default()),
         );
         placements.wait(
             Want {
@@ -1295,6 +1410,7 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             fetcher.clone(),
+            Arc::new(crate::factory::Leases::default()),
         );
 
         fetcher.want(std::slice::from_ref(&skill.digest));
@@ -1361,7 +1477,10 @@ mod tests {
             }
         }
 
-        pub(super) fn settings(director: &str, on: bool) -> foundry_proto::settings::SharedSettings {
+        pub(super) fn settings(
+            director: &str,
+            on: bool,
+        ) -> foundry_proto::settings::SharedSettings {
             let mut settings = foundry_proto::settings::SharedSettings::default();
             let id = ProjectId(uuid::Uuid::from_u128(1));
             settings.projects.push(foundry_proto::settings::Project {
@@ -1423,9 +1542,9 @@ mod tests {
         fn desk(on: bool) -> (tempfile::TempDir, FactoryDesk) {
             let data = tempfile::tempdir().unwrap();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
-            store
-                .apply_settings(super::the_director_posting::settings("foundry-director", on))
-                .unwrap();
+            let mut settings = super::the_director_posting::settings("foundry-director", on);
+            settings.seq = 1;
+            assert!(store.apply_settings(settings).unwrap());
             let secrets: Arc<dyn crate::secrets::Secrets> =
                 Arc::new(crate::secrets::MemorySecrets::default());
             let desk = FactoryDesk {
