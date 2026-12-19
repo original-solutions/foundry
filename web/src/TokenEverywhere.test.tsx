@@ -82,7 +82,7 @@ describe("TokenEverywhere", () => {
   });
 
   it("says nothing of holding until the typed login is valid", async () => {
-    await show();
+    await show({ held: { ...heldBy, [ME]: holding(["octo."]) } });
     type("Login", "octo.");
     expect(ticked()).toEqual(["studio", "laptop"]);
     expect(screen.queryByText("already holds a token")).toBeNull();
