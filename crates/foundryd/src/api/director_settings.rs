@@ -1613,6 +1613,10 @@ mod tests {
 
         impl Served {
             fn project_of(&self, repo: &str) -> ProjectId {
+                self.project_at(&format!("https://github.com/{repo}.git"))
+            }
+
+            fn project_at(&self, repo: &str) -> ProjectId {
                 let mut store = self.store.lock().unwrap();
                 let mut held = store.settings().unwrap();
                 held.seq += 1;
@@ -1839,6 +1843,24 @@ mod tests {
             assert_eq!(
                 served.counted(other).await,
                 serde_json::json!({ "needs_info": count(1, 0), "stuck_retry": count(3, 2) })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_project_saved_with_its_github_url_counts_the_records_of_its_owner_and_name() {
+            let served = Served::new().await;
+            let https = served.project_at("https://github.com/acme/demo");
+            let ssh = served.project_at("git@github.com:acme/other.git");
+            served.stopped("acme/demo", 1, NEEDS_INFO, sent());
+            served.stopped("acme/demo", 2, NEEDS_INFO, left());
+            served.stopped("acme/other", 1, STUCK_RETRY, sent());
+            assert_eq!(
+                served.counted(https).await,
+                serde_json::json!({ "needs_info": count(2, 1), "stuck_retry": count(0, 0) })
+            );
+            assert_eq!(
+                served.counted(ssh).await,
+                serde_json::json!({ "needs_info": count(0, 0), "stuck_retry": count(1, 1) })
             );
         }
 
