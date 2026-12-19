@@ -1460,6 +1460,17 @@ describe("flow peek director", () => {
     expect(within(drawer).getAllByRole("button", { name: "Leave" })).toHaveLength(1);
   });
 
+  it("keeps Send answer and Leave on one line each in the foot beside the key hint", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card(drafted()));
+    const foot = footOf(drawer);
+    for (const name of ["Send answer", "Leave"]) {
+      const classes = within(foot).getByRole("button", { name }).className.split(/\s+/);
+      expect(classes).toContain("shrink-0");
+      expect(classes).toContain("whitespace-nowrap");
+    }
+  });
+
   it("Send answer in the foot posts the item's send", async () => {
     const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
     const drawer = await peekAs(card(drafted()));

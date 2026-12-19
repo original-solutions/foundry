@@ -259,9 +259,9 @@ function useDraftCalls(mutationKey: string[]) {
   return { call: (does: "send" | "leave", item: AttentionItem) => (does === "send" ? sending : leaving).mutate(item), doing };
 }
 
-function DraftButton({ does, item, primary, busy, doing, onPress }: { does: "send" | "leave"; item: AttentionItem; primary: boolean; busy: boolean; doing: boolean; onPress: (button: HTMLButtonElement, does: "send" | "leave", item: AttentionItem) => void }) {
+function DraftButton({ does, item, primary, busy, doing, onPress, fit = "" }: { does: "send" | "leave"; item: AttentionItem; primary: boolean; busy: boolean; doing: boolean; onPress: (button: HTMLButtonElement, does: "send" | "leave", item: AttentionItem) => void; fit?: string }) {
   return (
-    <button type="button" disabled={busy} aria-busy={doing || undefined} onClick={(event) => onPress(event.currentTarget, does, item)} className={look(primary)} data-primary={primary || undefined}>
+    <button type="button" disabled={busy} aria-busy={doing || undefined} onClick={(event) => onPress(event.currentTarget, does, item)} className={`${look(primary)} ${fit}`.trim()} data-primary={primary || undefined}>
       {does === "send" ? "Send answer" : "Leave"}
     </button>
   );
@@ -276,7 +276,7 @@ export function DraftFoot({ card }: { card: Placed }) {
   return (
     <>
       {draftActs(item).map(({ act, primary }) =>
-        act.does === "send" || act.does === "leave" ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} busy={busy} doing={doing(act.does)} onPress={(_, does, one) => call(does, one)} /> : null,
+        act.does === "send" || act.does === "leave" ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} busy={busy} doing={doing(act.does)} onPress={(_, does, one) => call(does, one)} fit="shrink-0 whitespace-nowrap" /> : null,
       )}
     </>
   );
