@@ -761,6 +761,7 @@ describe("SettingsFactory", () => {
       const arrow = control("Effort").nextElementSibling;
       expect(arrow?.tagName.toLowerCase()).toBe("svg");
       expect(muted(arrow)).toEqual(expect.arrayContaining(["absolute", "right-2.5", "text-(--set-muted)"]));
+      expect(muted(control("Effort").parentElement)).toContain("py-1");
     });
 
     it("opens a stored model outside the list as Custom with its name filled in", async () => {

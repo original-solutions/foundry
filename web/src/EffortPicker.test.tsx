@@ -69,6 +69,12 @@ describe("EffortPicker", () => {
       expect(classes(arrow)).toEqual(expect.arrayContaining(["pointer-events-none", "absolute", "right-2.5", "text-(--set-muted)"]));
     });
 
+    it("leaves the select's height and padding to its box, so the text sits where New session's reference puts it", () => {
+      render(<EffortPicker aria-label="Effort" value="high" onChange={vi.fn()} className="h-8 py-1" />);
+      expect(classes(select()).filter((name) => /^(p[ytb]|h)-/.test(name) && name !== "h-full")).toEqual([]);
+      expect(classes(select().parentElement)).toEqual(expect.arrayContaining(["h-8", "py-1"]));
+    });
+
     it("dims its box while disabled or while a change is unanswered, and not otherwise", () => {
       const { rerender } = render(<EffortPicker aria-label="Effort" value="high" onChange={vi.fn()} />);
       expect(classes(select().parentElement)).not.toContain("opacity-50");
