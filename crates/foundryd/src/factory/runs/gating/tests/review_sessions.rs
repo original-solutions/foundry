@@ -6543,31 +6543,96 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             assert!(ruling::holds_slot(&events));
                             still_building(&flow);
                         }
+
+                        mod refused_with_no_secret {
+                            use super::super::a_director_refused_before_the_resend::{
+                                INSTRUCTOR_WHY, instructor, not_sent_again, posts_nothing, said,
+                            };
+                            use super::*;
+
+                            fn never_asked(flow: &Flow, step: &GateStep) {
+                                let comment = stuck_as(flow, step, "session-stuck");
+                                assert!(
+                                    comment.contains(&said(&format!(
+                                        "no ruling was asked: {INSTRUCTOR_WHY}"
+                                    ))),
+                                    "{comment}"
+                                );
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                                assert_eq!(arbiter_calls(flow), 0);
+                                posts_nothing(flow);
+                            }
+
+                            #[test]
+                            fn a_first_ask_sticks_with_the_d10_reason_and_writes_no_wait() {
+                                let mut flow = arbitrated();
+                                let ruled = stopped(&mut flow);
+                                missing(&mut flow);
+                                instructor(&mut flow);
+                                let step = rule_on(&flow, &ruled);
+                                never_asked(&flow, &step);
+                                assert_eq!(waits(&flow), 0);
+                            }
+
+                            #[test]
+                            fn a_first_ask_already_waiting_sticks_with_the_d10_reason_and_writes_no_more_waits()
+                             {
+                                let mut flow = arbitrated();
+                                let ruled = first_ask_waiting(&mut flow);
+                                instructor(&mut flow);
+                                fleet(&mut flow, 2, &[], None);
+                                let step = rule_on(&flow, &ruled);
+                                never_asked(&flow, &step);
+                                assert_eq!(waits(&flow), 1);
+                            }
+
+                            #[test]
+                            fn a_resend_sticks_with_the_d10_reason_and_writes_no_wait() {
+                                let mut flow = arbitrated();
+                                started_unanswered(&mut flow);
+                                missing(&mut flow);
+                                instructor(&mut flow);
+                                fleet(&mut flow, 2, &[1], None);
+                                let step = pass(&flow);
+                                let comment = stuck_as(&flow, &step, "session-stuck");
+                                assert!(
+                                    comment.contains(&not_sent_again(INSTRUCTOR_WHY)),
+                                    "{comment}"
+                                );
+                                assert_eq!(waits(&flow), 0);
+                                assert_eq!(arbiter_calls(&flow), 1);
+                                assert_eq!(state_reads(&flow), 0);
+                                assert!(calls(&flow.rig).contains(&Call::EndSessions {
+                                    workspace: arb_ws(1)
+                                }));
+                                posts_nothing(&flow);
+                            }
+                        }
                     }
 
                     mod a_director_refused_before_the_resend {
                         use super::*;
 
-                        const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
+                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
 
-                        fn instructor(flow: &mut Flow) {
+                        pub(super) fn instructor(flow: &mut Flow) {
                             flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
                         }
 
-                        fn said(rest: &str) -> String {
+                        pub(super) fn said(rest: &str) -> String {
                             format!(
                                 "Reason: {}; {rest}",
                                 crate::factory::lifecycle::result_line::SAID_STUCK
                             )
                         }
 
-                        fn not_sent_again(why: &str) -> String {
+                        pub(super) fn not_sent_again(why: &str) -> String {
                             said(&format!(
                                 "the ruling asked earlier was not sent again: {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
                             ))
                         }
 
-                        fn posts_nothing(flow: &Flow) {
+                        pub(super) fn posts_nothing(flow: &Flow) {
                             assert!(
                                 flow.rig
                                     .sim
