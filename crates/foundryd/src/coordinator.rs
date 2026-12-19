@@ -14812,9 +14812,11 @@ mod lessons_edits {
     #[test]
     fn the_rollout_refusal_in_the_words_an_older_build_sends_is_waited_out() {
         let (acting, machine) = (MachineId::random(), MachineId::random());
+        let older = LESSONS_SINCE - 1;
         for reason in [
             format!(
-                "{acting} cannot add a lesson while machine {machine} speaks protocol 12, below 13"
+                "{acting} cannot add a lesson while machine {machine} speaks protocol {older}, \
+                 below {LESSONS_SINCE}"
             ),
             format!(
                 "{acting} cannot add a lesson while the protocol of machine {machine} is not known"

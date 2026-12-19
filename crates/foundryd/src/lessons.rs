@@ -1686,8 +1686,9 @@ mod tests {
                 .await;
             }
             a_final_refusal_drops_the_add(NotAdded::Refused(format!(
-                "{} speaks protocol 12",
-                MachineId::random()
+                "{} speaks protocol {}",
+                MachineId::random(),
+                foundry_proto::messages::LESSONS_SINCE - 1
             )))
             .await;
         }
