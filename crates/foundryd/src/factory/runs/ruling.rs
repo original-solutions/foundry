@@ -585,6 +585,9 @@ impl Arbiter<'_, '_> {
         let Some(pull) = tracker.pull_request(self.ctx.repo(), self.pr)? else {
             return Err(RunError::Invalid("the run's pull request is gone".into()));
         };
+        if let Some(why) = refusal(self.ctx) {
+            return self.refused(&why);
+        }
         if let Err(step) = self.poster()? {
             return Ok(step);
         }
@@ -745,6 +748,29 @@ impl Arbiter<'_, '_> {
         self.stuck(StuckCode::SessionStuck, stop)
     }
 
+    fn withheld(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
+        end_on_stop(self.ctx, self.run)?;
+        let (logins, found) = self.marked(ask)?;
+        if let Some((id, rulings)) = found {
+            let url = format!("{}#issuecomment-{id}", self.url);
+            return self.save(log, ask, Some(url), rulings);
+        }
+        let posted = arbiter::posted_text(&Posted {
+            logins,
+            pull_request: self.url.clone(),
+        });
+        let said = self.said()?;
+        let stop = Stop {
+            reason: format!(
+                "{}; the ruling asked earlier was not sent again: {why}. {posted}",
+                result_line::SAID_STUCK
+            ),
+            session_text: said.as_deref().and_then(prepared),
+            ..Stop::default()
+        };
+        self.stuck(StuckCode::SessionStuck, stop)
+    }
+
     fn not_on_record(&self) -> Result<GateStep, RunError> {
         let said = self.said()?;
         let stop = Stop {
@@ -765,6 +791,9 @@ impl Arbiter<'_, '_> {
             .parse()
             .map_err(|_| RunError::Invalid("the ruling's machine is not on record".into()))?;
         let Some(workspace) = self.workspace(ask.k) else {
+            if let Some(why) = refusal(self.ctx) {
+                return self.withheld(log, ask, &why);
+            }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
                 return self.not_on_record();
@@ -778,7 +807,7 @@ impl Arbiter<'_, '_> {
             .is_some_and(|since| since >= RULING_RESEND_SINCE);
         if resends && !log.started.contains(&ask.k) {
             if let Some(why) = refusal(self.ctx) {
-                return self.refused(&why);
+                return self.withheld(log, ask, &why);
             }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
@@ -874,7 +903,7 @@ impl Arbiter<'_, '_> {
         logins
     }
 
-    fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+    fn marked(&self, ask: &Ask) -> Result<(Vec<String>, Option<Marked>), RunError> {
         let logins = self.searched(ask);
         let comments = self
             .ctx
@@ -892,6 +921,11 @@ impl Arbiter<'_, '_> {
             arbiter::read_comment(&comment.body, self.run, ask.k, &ask.head, &ask.ids)
                 .map(|rulings| (comment.id, rulings))
         });
+        Ok((logins, found))
+    }
+
+    fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+        let (logins, found) = self.marked(ask)?;
         match found {
             Some((id, rulings)) => {
                 let url = format!("{}#issuecomment-{id}", self.url);
@@ -989,6 +1023,8 @@ impl Arbiter<'_, '_> {
         }
     }
 }
+
+type Marked = (u64, Vec<arbiter::Ruling>);
 
 fn failure(code: &str) -> Failure {
     match code {
