@@ -141,3 +141,15 @@ These clear themselves once the cause is gone. **Dismiss**, on the cards that ha
 With `limits.stuck_rounds` set above 0, an issue whose runs have ended stuck that many times within `stuck_window_hours` (default 24) is not claimed. It keeps `factory:ready` and waits in **Up next** with a `held:` reason that gives the count and either `eligible from` a UTC time or `does not age out under the present settings`. It becomes eligible for ordinary claiming once enough of them age out. Setting `factory:ready` does not release it.
 
 While an issue is held, the factory comments on it once for its newest stuck attempt. A later hold, after a new stuck ending, gets a comment of its own. The comment lists each ending it counts by attempt and time, and says when the issue can be claimed again or that it does not age out. It also names five ways to act sooner. You can close the issue, take the work over by hand, set `stuck_rounds` to 0, raise it past the count, or shorten `stuck_window_hours`.
+
+### The Director
+
+The Director answers for you when a run stopped with questions. A read-only session reads the issue, its instructors' comments and the repo, and drafts the answer the issue's owners would give. It is off until you set **Run needs info** to **Draft** in Settings → Director.
+
+- A **draft** is that answer, shown on the run's card in **Need you**. Nothing is posted on the issue until a person sends it.
+- **Left for you** means the Director chose not to answer, or may not take this stop, such as when it already answered the issue as many times as **Answers per issue** allows. The card gives the reason, and you answer on the issue as before.
+- A person sends every answer. Sending posts it on the issue as the project's director login and sets `factory:ready`, so the next run reads it.
+
+To set it up, once every fleet machine runs a Foundry that has the Director: create the director login, make it a dedicated account that is no person's, give it write access to the repo's issues, set its token with `foundryd secret set github:<login>`, name it in Settings → Projects, and set the modes in Settings → Director.
+
+[When something needs you](board.md#when-something-needs-you) shows the card and its buttons, and [Director](settings.md#director) the settings.
