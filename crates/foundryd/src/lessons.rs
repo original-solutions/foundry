@@ -1673,8 +1673,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_final_conflict_or_too_old_an_acting_machine_drops_the_add_and_the_next_is_sent()
-        {
+        async fn a_final_refusal_drops_the_add_and_the_next_is_sent() {
             for reason in [
                 "holds a lesson with that id, or held one that was removed",
                 "holds no skill with that name to add a lesson to",
@@ -1750,11 +1749,7 @@ mod tests {
             assert_eq!(edits.seen(), 10);
         }
 
-        fn refused() -> NotAdded {
-            NotAdded::Again("the edit was refused: the store could not be written".into())
-        }
-
-        fn behind() -> NotAdded {
+        fn to_wait_out() -> NotAdded {
             NotAdded::Again(format!(
                 "{} the edit waits for machine {} to speak the lessons protocol",
                 MachineId::random(),
@@ -1762,21 +1757,13 @@ mod tests {
             ))
         }
 
-        const REFUSALS: [fn() -> NotAdded; 2] = [refused, behind];
-
         #[tokio::test(start_paused = true)]
-        async fn a_refused_or_conflicting_add_is_sent_again_after_30_seconds_and_accepted() {
-            for refusal in REFUSALS {
-                a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal()).await;
-            }
-        }
-
-        async fn a_refusal_is_sent_again_after_30_seconds_and_accepted(refusal: NotAdded) {
+        async fn an_add_to_wait_out_is_sent_again_after_30_seconds_and_accepted() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refusal)]);
+            let edits = Recorded::new(vec![Err(to_wait_out())]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));
@@ -1796,20 +1783,12 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn an_add_refused_or_conflicting_10_times_is_given_up_and_warned_without_its_text() {
-            for refusal in REFUSALS {
-                an_add_refused_10_times_is_given_up_and_warned_without_its_text(refusal).await;
-            }
-        }
-
-        async fn an_add_refused_10_times_is_given_up_and_warned_without_its_text(
-            refusal: fn() -> NotAdded,
-        ) {
+        async fn an_add_waited_out_10_times_is_given_up_and_warned_without_its_text() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(refusal())).collect());
+            let edits = Recorded::new((0..TRIES + 5).map(|_| Err(to_wait_out())).collect());
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- secret-ish refused"));
@@ -1829,17 +1808,10 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_refused_or_conflicting_add_stays_pending_while_it_waits_so_it_is_not_queued_twice()
-         {
-            for refusal in REFUSALS {
-                a_refusal_stays_pending_while_it_waits(refusal()).await;
-            }
-        }
-
-        async fn a_refusal_stays_pending_while_it_waits(refusal: NotAdded) {
+        async fn an_add_to_wait_out_stays_pending_while_it_waits_so_it_is_not_queued_twice() {
             let queue = Queue::new();
             let sender = queue.sender();
-            let edits = Recorded::new(vec![Err(refusal)]);
+            let edits = Recorded::new(vec![Err(to_wait_out())]);
             tokio::spawn(queue.run(edits.clone()));
 
             sender.add(lesson("- one"));

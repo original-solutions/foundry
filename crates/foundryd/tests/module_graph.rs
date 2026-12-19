@@ -2059,7 +2059,7 @@ mod lesson_rollout_owner {
         assert_eq!(
             files_with_string("cannot add a lesson while"),
             set(&["coordinator/edit_rules.rs"]),
-            "the rollout refusal's words are LESSON_ROLLOUT, written once in the edit rules; older builds send the same words, so the coordinator sorts a refusal by that constant"
+            "the rollout refusal's words are LESSON_ROLLOUT, and no production file but the edit rules spells them; older builds send the same words, so the coordinator sorts a refusal by that constant"
         );
     }
 }

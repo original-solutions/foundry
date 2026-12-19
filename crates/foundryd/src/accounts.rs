@@ -508,7 +508,7 @@ impl Inner {
             Ok(Err(error @ NotOrdered::Older(_))) => {
                 tracing::warn!(sign_in = %id, %error, "the account cannot join the shared order until the acting coordinator is upgraded; the order keeper keeps trying");
             }
-            Ok(Err(error)) => {
+            Ok(Err(error @ (NotOrdered::Refused(_) | NotOrdered::Passing(_)))) => {
                 tracing::warn!(sign_in = %id, %error, "the shared settings refused to add the account to the order; it is not tried again");
                 sent(home).await;
             }
@@ -582,7 +582,7 @@ impl Inner {
                 tracing::warn!(sign_in = %id, %error, "the account was not re-added and cannot be put back in the removed accounts until the acting coordinator is upgraded; the order keeper keeps trying");
                 true
             }
-            Ok(Err(error)) => {
+            Ok(Err(error @ (NotOrdered::Refused(_) | NotOrdered::Passing(_)))) => {
                 tracing::warn!(sign_in = %id, %error, "the account was not re-added and may have left the removed accounts; remove it again or sign in again");
                 false
             }
