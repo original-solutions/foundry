@@ -7158,6 +7158,21 @@ mod tests {
             );
         }
 
+        #[test]
+        fn only_a_machine_below_schedule_changes_since_holds_a_change_back() {
+            let edit = change(1, "sonnet", "Triage.", at(15));
+            assert!(held_back_for_schedule_change(&edit, BEFORE_CHANGES));
+            assert!(!held_back_for_schedule_change(
+                &edit,
+                SCHEDULE_CHANGES_SINCE
+            ));
+            let pause = Edit::PauseSchedule {
+                id: sid(1),
+                paused: true,
+            };
+            assert!(!held_back_for_schedule_change(&pause, BEFORE_CHANGES));
+        }
+
         #[tokio::test]
         async fn a_numbered_change_reaches_a_second_machine_as_the_whole_schedule() {
             let (_dir, acting) = alone_with(&[project(1, "portal")]);
