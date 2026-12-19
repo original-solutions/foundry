@@ -72,6 +72,11 @@ async function page(accounts: AccountRecord[], extra: { shared?: Partial<SharedS
 
 const list = () => screen.getByRole("list", { name: "Claude accounts" });
 const rows = () => within(list()).getAllByRole("listitem");
+const effortControl = () => screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+const pickModel = (button: string, value: string) => {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: value }));
+};
 const order = (...emails: string[]) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`) } } } });
 const listed = (name: string) => {
   const found = screen.queryByRole("list", { name });
@@ -295,6 +300,8 @@ describe("SettingsAccounts edits", () => {
   }
 
   async function choose(button: string, value: string) {
+    if (button.startsWith("Effort")) return void fireEvent.change(effortControl(), { target: { value } });
+    if (button.startsWith("Model")) return pickModel(button, value);
     fireEvent.keyDown(screen.getByRole("button", { name: button }), { key: "Enter" });
     const menu = await screen.findByRole("menu");
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: value }));
@@ -426,34 +433,38 @@ describe("SettingsAccounts edits", () => {
     expect(calls[0]).toEqual({ url: "/api/accounts/defaults", method: "POST", body });
   });
 
-  it("offers every effort the daemon takes, and the catalogue models with a custom default among them", async () => {
+  it("offers every known effort, and the known models with a custom default opened as Custom", async () => {
     mockFetch();
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "claude-sonnet-5-5[1m]", effort: "low" } } } });
-    fireEvent.keyDown(screen.getByRole("button", { name: "Effort low" }), { key: "Enter" });
-    const efforts = await screen.findByRole("menu");
-    expect(within(efforts).getAllByRole("menuitemradio").map((i) => i.textContent)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(within(efforts).getByRole("menuitemradio", { name: "low" }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.keyDown(efforts, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    fireEvent.keyDown(screen.getByRole("button", { name: "Model claude-sonnet-5-5[1m]" }), { key: "Enter" });
-    const models = await screen.findByRole("menu");
-    expect(within(models).getAllByRole("menuitemradio").map((i) => i.textContent)).toEqual(["opus", "sonnet", "haiku", "claude-sonnet-5-5[1m]"]);
+    expect([...effortControl().options].map((o) => o.textContent)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(effortControl().value).toBe("low");
+    fireEvent.click(screen.getByRole("button", { name: "Model claude-sonnet-5-5[1m]" }));
+    const popover = within(await screen.findByTestId("model-picker-popover"));
+    expect(within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    expect((popover.getByRole("textbox", { name: "Custom model" }) as HTMLInputElement).value).toBe("claude-sonnet-5-5[1m]");
   });
 
-  it("marks the checked option with a check, not only bold", async () => {
+  it("shows a stored effort outside the list as its own option, marked", async () => {
+    mockFetch();
+    await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "hihg" } } } });
+    expect(effortControl().value).toBe("hihg");
+    expect(within(effortControl()).getByRole("option", { name: "hihg (not a known effort)" })).toBeDefined();
+  });
+
+  it("marks the picked model with a check, not only bold", async () => {
     mockFetch();
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
-    fireEvent.keyDown(screen.getByRole("button", { name: "Effort low" }), { key: "Enter" });
-    const efforts = await screen.findByRole("menu");
-    const marked = within(efforts).getAllByRole("menuitemradio").filter((i) => i.querySelector("svg"));
-    expect(marked.map((i) => i.textContent)).toEqual(["low"]);
+    fireEvent.click(screen.getByRole("button", { name: "Model opus" }));
+    const popover = within(await screen.findByTestId("model-picker-popover"));
+    const marked = within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").filter((b) => b.querySelector("svg"));
+    expect(marked.map((b) => b.textContent)).toEqual(["opus"]);
   });
 
   it("shows the defaults it sent until the settings move on", async () => {
     mockFetch(done());
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } } });
     await choose("Effort medium", "max");
-    expect(await screen.findByRole("button", { name: "Effort max" })).toBeDefined();
+    await waitFor(() => expect(effortControl().value).toBe("max"));
   });
 
   it("shows a refused order's error and goes on showing the order the settings hold", async () => {
@@ -477,7 +488,7 @@ describe("SettingsAccounts edits", () => {
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } } });
     await choose("Effort medium", "max");
     expect((await screen.findByRole("alert")).textContent).toBe("the effort is none of low, medium, high, xhigh, max");
-    expect(screen.getByRole("button", { name: "Effort medium" })).toBeDefined();
+    expect(effortControl().value).toBe("medium");
   });
 
   it("clears a refusal when the next edit is accepted", async () => {
@@ -527,16 +538,15 @@ describe("SettingsAccounts one edit at a time", () => {
     const first = later();
     const daemon = fakeDaemon({}, first.response);
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } } });
-    fireEvent.keyDown(screen.getByRole("button", { name: "Model sonnet" }), { key: "Enter" });
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "opus" }));
+    pickModel("Model sonnet", "opus");
     await waitFor(() => expect(daemon.calls).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    fireEvent.keyDown(screen.getByRole("button", { name: "Effort medium" }), { key: "Enter" });
-    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    fireEvent.change(effortControl(), { target: { value: "max" } });
+    expect(effortControl().value).toBe("medium");
     first.answer(done());
     await waitFor(() => expect(screen.getByRole("button", { name: "Model opus" })).toBeDefined());
     expect(daemon.calls).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Effort medium" })).toBeDefined();
+    expect(effortControl().value).toBe("medium");
   });
 
   it("sends a second edit once the first is accepted, and keeps the accepted one when the second is refused", async () => {
@@ -562,7 +572,8 @@ describe("SettingsAccounts one edit at a time", () => {
     const controls = () => [
       ...screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ }),
       ...screen.getAllByLabelText("Drag to reorder"),
-      ...screen.getAllByRole("button", { name: /^(Provider|Model|Effort) / }),
+      ...screen.getAllByRole("button", { name: /^(Provider|Model) / }),
+      effortControl(),
     ];
     expect(controls()).toHaveLength(14);
     expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]);
@@ -572,9 +583,10 @@ describe("SettingsAccounts one edit at a time", () => {
     expect(controls().filter((c) => !c.classList.contains("aria-disabled:opacity-50"))).toEqual([]);
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    fireEvent.keyDown(screen.getByRole("button", { name: /^Effort / }), { key: "Enter" });
-    fireEvent.pointerDown(screen.getByRole("button", { name: /^Model / }), { button: 0, ctrlKey: false });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Provider / }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: /^Model / }));
     expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByTestId("model-picker-popover")).toBeNull();
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
     fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[0]);
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
@@ -683,18 +695,16 @@ describe("SettingsAccounts one edit at a time", () => {
   });
 
 
-  it("lets Tab and Shift+Tab leave a defaults menu button while an edit is unanswered, and opens no menu from it", async () => {
+  it("lets Tab and Shift+Tab leave the effort select while an edit is unanswered, and opens no list from it", async () => {
     const first = later();
     fakeDaemon({}, first.response);
     await page([]);
-    fireEvent.keyDown(screen.getByRole("button", { name: /^Model / }), { key: "Enter" });
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "sonnet" }));
-    const effort = screen.getByRole("button", { name: /^Effort / });
+    pickModel("Model opus", "sonnet");
+    const effort = effortControl();
     await waitFor(() => expect(effort.getAttribute("aria-disabled")).toBe("true"));
     for (const key of ["Tab", "Escape"]) expect(fireEvent.keyDown(effort, { key })).toBe(true);
     expect(fireEvent.keyDown(effort, { key: "Tab", shiftKey: true })).toBe(true);
     for (const key of ["Enter", " ", "ArrowDown", "ArrowUp"]) expect(fireEvent.keyDown(effort, { key })).toBe(false);
-    expect(screen.queryByRole("menu")).toBeNull();
     first.answer(done());
     await waitFor(() => expect(effort.getAttribute("aria-disabled")).toBeNull());
   });
@@ -716,11 +726,10 @@ describe("SettingsAccounts settings moving on", () => {
   it("drops the defaults it sent and shows the pushed ones when the settings move on", async () => {
     mockFetch(new Response(null, { status: 200 }));
     const push = await live([], { accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } });
-    fireEvent.keyDown(screen.getByRole("button", { name: "Effort medium" }), { key: "Enter" });
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: "max" }));
-    expect(await screen.findByRole("button", { name: "Effort max" })).toBeDefined();
+    fireEvent.change(effortControl(), { target: { value: "max" } });
+    await waitFor(() => expect(effortControl().value).toBe("max"));
     push({ seq: 2, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
-    expect(await screen.findByRole("button", { name: "Effort high" })).toBeDefined();
+    await waitFor(() => expect(effortControl().value).toBe("high"));
   });
 
   it("drops the order it sent and shows the pushed one when the settings move on", async () => {
@@ -785,7 +794,7 @@ describe("SettingsAccounts defaults and notes", () => {
     expect(screen.getByRole("heading", { name: "AI accounts" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Provider Claude" }).textContent).toBe("Claude");
     expect(screen.getByRole("button", { name: "Model sonnet" }).textContent).toBe("sonnet");
-    expect(screen.getByRole("button", { name: "Effort medium" }).textContent).toBe("medium");
+    expect(effortControl().value).toBe("medium");
     expect(screen.getByText("The factory keeps its own model and effort.")).toBeDefined();
   });
 
@@ -793,14 +802,14 @@ describe("SettingsAccounts defaults and notes", () => {
     await page([]);
     expect(screen.getByRole("button", { name: "Provider Claude" }).textContent).toBe("Claude");
     expect(screen.getByRole("button", { name: "Model opus" }).textContent).toBe("opus");
-    expect(screen.getByRole("button", { name: "Effort high" }).textContent).toBe("high");
+    expect(effortControl().value).toBe("high");
   });
 
   it("puts the separate home note beside Add Claude account, and shows only the Claude section", async () => {
     await page([account("w4", "a@x.dev")]);
     expect(screen.getByRole("button", { name: "Add Claude account" })).toBeDefined();
     expect(screen.getByText("Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.")).toBeDefined();
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Defaults for new sessions", "Claude"]);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude"]);
   });
 });
 

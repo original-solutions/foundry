@@ -422,6 +422,12 @@ async function accountMenu(dialog: HTMLElement) {
 
 const models = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button");
 
+const effortOf = (popover: ReturnType<typeof within>) => popover.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+
+const pickEffort = (popover: ReturnType<typeof within>, effort: string) => fireEvent.change(effortOf(popover), { target: { value: effort } });
+
+const efforts = (popover: ReturnType<typeof within>) => [...effortOf(popover).options].map((o) => o.textContent);
+
 const start = (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
 
 describe("the header", () => {
@@ -469,16 +475,15 @@ describe("the model picker", () => {
     const search = popover.getByLabelText("Search models").parentElement!;
     fillsItsColumn(search);
     fillsItsColumn(search.parentElement!);
-    const efforts = popover.getByRole("radiogroup", { name: "Effort" });
-    fillsItsColumn(efforts.parentElement!);
-    expect(classes(efforts)).toContain("max-md:flex-wrap");
+    fillsItsColumn(effortOf(popover).parentElement!);
   });
 
   it("reads Provider · model · effort, on the shared default model, with auto for an effort not picked on a machine not known to take one", async () => {
     const dialog = await openWith(fleet({ defaults: { provider: "claude", model: "sonnet", effort: "max" } }));
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
     const popover = await picker(dialog);
-    expect(popover.queryAllByRole("radio", { checked: true })).toEqual([]);
+    expect(effortOf(popover).value).toBe("");
+    expect(effortOf(popover).selectedOptions[0].textContent).toBe("auto");
   });
 
   it("reads Claude · opus · auto with no settings at all", async () => {
@@ -490,9 +495,9 @@ describe("the model picker", () => {
   it("shows the effort picked on the trigger and checks it, on a machine that takes one", async () => {
     const dialog = await openWith(fleet({ defaults }), "m1");
     const popover = await picker(dialog);
-    fireEvent.click(popover.getByRole("radio", { name: "low" }));
+    pickEffort(popover, "low");
     expect(triggerOf(dialog).textContent).toBe("Claude · opus · low");
-    expect(popover.getByRole("radio", { name: "low" }).getAttribute("aria-checked")).toBe("true");
+    expect(effortOf(popover).value).toBe("low");
   });
 
   it("opens with only the Claude rail item, the catalogue, search, a custom row and the efforts", async () => {
@@ -502,10 +507,10 @@ describe("the model picker", () => {
     expect(popover.getByRole("textbox", { name: "Search models" }).getAttribute("placeholder")).toBe("Search models");
     expect(popover.queryAllByRole("option")).toEqual([]);
     expect(popover.queryByRole("listbox")).toBeNull();
-    expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku"]);
-    expect(models(popover).map((o) => o.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
+    expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    expect(models(popover).map((o) => o.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false"]);
     expect(popover.getByRole("button", { name: "Custom model…" })).toBeDefined();
-    expect(popover.getAllByRole("radio").map((r) => r.textContent)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(efforts(popover)).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
   });
 
   it("filters the catalogue by the search text", async () => {
@@ -536,7 +541,7 @@ describe("the model picker", () => {
     const dialog = await openWith(fleet({ defaults }), "m1");
     const popover = await picker(dialog);
     fireEvent.click(popover.getByRole("button", { name: "haiku" }));
-    fireEvent.click(popover.getByRole("radio", { name: "xhigh" }));
+    pickEffort(popover, "xhigh");
     expect(triggerOf(dialog).textContent).toBe("Claude · haiku · xhigh");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
@@ -568,12 +573,12 @@ describe("the stored effort", () => {
   const stored = { provider: "claude", model: "sonnet", effort: "max" };
   const taking = (start_choices: boolean) => ({ ...fleet({ defaults: stored }), capabilities: { m1: { machine_settings: true, hosts: true, ...(start_choices ? { start_choices } : {}) } } });
 
-  it("starts on the stored effort when the machine is the one serving the page: the trigger reads it, its radio is checked and the start sends it", async () => {
+  it("starts on the stored effort when the machine is the one serving the page: the trigger reads it, the effort picker holds it and the start sends it", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: stored }), "m1");
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · max");
     const popover = await picker(dialog);
-    expect(popover.getByRole("radio", { name: "max" }).getAttribute("aria-checked")).toBe("true");
+    expect(effortOf(popover).value).toBe("max");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
     start(dialog);
@@ -599,13 +604,12 @@ describe("the stored effort", () => {
     expect(calls[0].body).toEqual({ model: "sonnet" });
   });
 
-  it("offers no effort to pick on a machine whose daemon does not take one, so a click on an Effort radio still starts without one", async () => {
+  it("offers no effort to pick on a machine whose daemon does not take one, so a change on the Effort picker still starts without one", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(taking(false), "m0");
     const popover = await picker(dialog);
-    const radios = popover.getAllByRole("radio");
-    expect(radios.map((r) => (r as HTMLButtonElement).disabled)).toEqual([true, true, true, true, true]);
-    fireEvent.click(popover.getByRole("radio", { name: "max" }));
+    expect(effortOf(popover).disabled).toBe(true);
+    pickEffort(popover, "max");
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · auto");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
@@ -614,17 +618,18 @@ describe("the stored effort", () => {
     expect(calls[0].body).toEqual({ model: "sonnet" });
   });
 
-  it("keeps every Effort radio live on a machine whose daemon takes one", async () => {
+  it("keeps the Effort picker live on a machine whose daemon takes one", async () => {
     const dialog = await openWith(taking(true), "m0");
     const popover = await picker(dialog);
-    expect(popover.getAllByRole("radio").map((r) => (r as HTMLButtonElement).disabled)).toEqual([false, false, false, false, false]);
+    expect(effortOf(popover).disabled).toBe(false);
+    expect(efforts(popover)).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
   it("sends the effort picked over the stored one", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: stored }), "m1");
     const popover = await picker(dialog);
-    fireEvent.click(popover.getByRole("radio", { name: "low" }));
+    pickEffort(popover, "low");
     expect(triggerOf(dialog).textContent).toBe("Claude · sonnet · low");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
