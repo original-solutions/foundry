@@ -4056,31 +4056,26 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn a_ruling_asked_while_the_login_is_no_login_records_none() {
-                        for login in ["a.b"] {
-                            let mut flow = arbitrated();
-                            sent_back(&mut flow);
-                            let step = stops(&mut flow, STOP);
-                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
-                                panic!("the stop did not ask for a ruling: {step:?}");
-                            };
-                            flow.rig.settings.project.director = login.into();
-                            flow.rig.worker.on_create(Ok(arb_ws(1)));
-                            rule(&flow, &asked);
-                            let requested = flow
-                                .rig
-                                .steps(&flow.run)
-                                .into_iter()
-                                .find(|step| step.starts_with("ruling-requested "))
-                                .expect("a ruling-requested step");
-                            assert!(
-                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
-                                "{requested:?}"
-                            );
-                            assert!(
-                                !has_step(&flow.rig, &flow.run, "ruling-login "),
-                                "{login:?}"
-                            );
-                        }
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.settings.project.director = "a.b".into();
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        rule(&flow, &asked);
+                        let requested = flow
+                            .rig
+                            .steps(&flow.run)
+                            .into_iter()
+                            .find(|step| step.starts_with("ruling-requested "))
+                            .expect("a ruling-requested step");
+                        assert!(
+                            matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                            "{requested:?}"
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
                     }
 
                     fn asked_with_no_login_then_new() -> Flow {
