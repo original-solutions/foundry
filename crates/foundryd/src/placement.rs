@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record};
@@ -722,9 +722,7 @@ impl Queue {
 
     fn push(&self, want: Want, reasons: Vec<String>, vims: bool) -> Uuid {
         let id = Uuid::new_v4();
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let since = crate::wall::system_ms();
         lock(&self.requests).push(Request {
             id,
             want,

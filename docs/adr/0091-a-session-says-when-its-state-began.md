@@ -20,7 +20,7 @@ A board card shows how long each session has held its state, such as `Working 14
 ## Code
 
 - `crates/foundry-proto/src/record.rs`: `Session::since`
-- `crates/foundryd/src/sessions/mod.rs`: `wall_ms`
+- `crates/foundryd/src/wall.rs`: `system_ms`
 - `crates/foundryd/src/sync/mod.rs`: `as_seen`
 - `crates/foundryd/src/factory/vims/worker/turns.rs`: `since`
 - `web/src/trail.ts`: `inState`

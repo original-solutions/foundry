@@ -35,7 +35,7 @@ crates/foundryd/src/api/trail.rs 4
 crates/foundryd/src/attention.rs 286
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
-crates/foundryd/src/coordinator.rs 497
+crates/foundryd/src/coordinator.rs 496
 crates/foundryd/src/daemon.rs 58
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
@@ -52,7 +52,7 @@ crates/foundryd/src/factory/held.rs 50
 crates/foundryd/src/factory/ledger/events.rs 96
 crates/foundryd/src/factory/ledger/export.rs 43
 crates/foundryd/src/factory/ledger/list.rs 110
-crates/foundryd/src/factory/ledger/mod.rs 200
+crates/foundryd/src/factory/ledger/mod.rs 199
 crates/foundryd/src/factory/ledger/read.rs 41
 crates/foundryd/src/factory/lifecycle/approval.rs 26
 crates/foundryd/src/factory/lifecycle/base.rs 6

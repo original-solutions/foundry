@@ -58,7 +58,7 @@ use super::{
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
-use crate::factory::ledger::{Hide, WallClock, system_ms};
+use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::vims::gate as vims_gate;
@@ -71,6 +71,7 @@ use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::skills::fetch::Fetcher;
 use crate::store::{Applied, Store, StoreError};
+use crate::wall::system_ms;
 use crate::workspaces::{Checkout, Setup};
 
 /// The error code Vims gives a command that ran past its limit, which is P2's timed-out command.

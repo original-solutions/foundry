@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
-use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
 };
@@ -78,7 +78,6 @@ use foundry_proto::settings::{
     Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
     SharedSettings, Stamp, StampKey,
 };
-#[cfg(test)]
 use foundry_proto::units::EpochMs;
 use tokio::time::Instant;
 
@@ -90,9 +89,10 @@ use crate::factory::vims::relay::manual::{refusal_state, taken};
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{ActingCoordinator, Answering};
 use crate::lock::lock;
+use crate::schedule::{Fires, NotFired};
 use crate::store::{Store, StoreError};
 use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
-use crate::wall::WallClock;
+use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
 use futures::future::BoxFuture;
 
@@ -226,15 +226,6 @@ fn listed(items: &[String], last: &str) -> String {
             format!("{} {last} {final_item}", rest.join(", "))
         }
         _ => items.join(", "),
-    }
-}
-
-/// The system's wall clock, which [`Coordinator::new`] reads.
-pub struct SystemWall;
-
-impl WallClock for SystemWall {
-    fn now(&self) -> u64 {
-        crate::factory::ledger::system_ms()
     }
 }
 
@@ -1699,6 +1690,29 @@ impl ActingCoordinator for Coordinator {
 
     fn drop_room(&self) {
         Coordinator::drop_room(self);
+    }
+}
+
+impl Fires for Coordinator {
+    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>> {
+        Box::pin(Coordinator::acting(self))
+    }
+
+    fn fired(&self, id: ScheduleId, slot: EpochMs) -> BoxFuture<'_, Result<Stamp, NotFired>> {
+        Box::pin(async move {
+            Coordinator::edit(self, Edit::ScheduleFired { id, slot })
+                .await
+                .map_err(NotFired::from)
+        })
+    }
+}
+
+impl From<CoordinatorError> for NotFired {
+    fn from(error: CoordinatorError) -> Self {
+        match error {
+            CoordinatorError::NoAnswer { .. } => Self::Unanswered(error.to_string()),
+            _ => Self::Refused(error.to_string()),
+        }
     }
 }
 
@@ -14546,5 +14560,44 @@ mod manual_workspaces_count {
                 .flatten()
                 .all(|a| *a >= first)
         );
+    }
+}
+
+#[cfg(test)]
+mod schedule_fires {
+    use foundry_proto::ids::MachineId;
+
+    use super::*;
+
+    #[test]
+    fn an_unanswered_edit_is_unanswered_and_keeps_its_text() {
+        let error = CoordinatorError::NoAnswer {
+            acting: MachineId::random(),
+        };
+        let text = error.to_string();
+        let not_fired = NotFired::from(error);
+        assert!(
+            matches!(&not_fired, NotFired::Unanswered(_)),
+            "{not_fired:?}"
+        );
+        assert_eq!(not_fired.to_string(), text);
+    }
+
+    #[test]
+    fn every_other_error_is_refused_and_keeps_its_text() {
+        let errors = [
+            CoordinatorError::Conflict {
+                reason: "no".into(),
+                field: None,
+                runs: Vec::new(),
+            },
+            CoordinatorError::NotLinked(MachineId::random()),
+        ];
+        for error in errors {
+            let text = error.to_string();
+            let not_fired = NotFired::from(error);
+            assert!(matches!(&not_fired, NotFired::Refused(_)), "{not_fired:?}");
+            assert_eq!(not_fired.to_string(), text);
+        }
     }
 }

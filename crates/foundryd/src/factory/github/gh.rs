@@ -40,8 +40,9 @@ use std::time::Duration;
 
 use super::{Gh, OtherKind, TrackerError};
 use crate::clock::Clock;
-use crate::factory::ledger::{WallClock, format_ts, parse_ts, system_ms};
+use crate::factory::ledger::{WallClock, format_ts, parse_ts};
 use crate::process;
+use crate::wall::system_ms;
 
 /// How long one `gh` call may run before it is killed.
 pub const LIMIT: Duration = Duration::from_secs(30);

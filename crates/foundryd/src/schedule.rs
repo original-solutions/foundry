@@ -63,15 +63,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ScheduleId};
-use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
+use foundry_proto::settings::{Day, Schedule, SharedSettings, Stamp, When};
 use foundry_proto::units::EpochMs;
+use futures::future::BoxFuture;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
-use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::placement::{Queue, Want};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -159,7 +159,7 @@ pub const GAP: Duration = Duration::from_secs(30);
 /// Fires each due schedule while this machine acts, for as long as the daemon runs ([`self`]).
 /// `wall` is the wall clock the coordinator judges schedule edits by.
 pub async fn run(
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn Fires>,
     me: MachineId,
     store: Arc<Mutex<Store>>,
     placements: Arc<Queue>,
@@ -188,14 +188,27 @@ pub(crate) trait Here: Send + Sync + 'static {
         &self,
         id: ScheduleId,
         slot: u64,
-    ) -> impl Future<Output = Result<Stamp, CoordinatorError>> + Send;
+    ) -> impl Future<Output = Result<Stamp, NotFired>> + Send;
     /// Puts a run in this machine's placement queue.
     fn place(&self, want: Want);
 }
 
+pub trait Fires: Send + Sync {
+    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>>;
+    fn fired(&self, id: ScheduleId, slot: EpochMs) -> BoxFuture<'_, Result<Stamp, NotFired>>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotFired {
+    #[error("{0}")]
+    Unanswered(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
 /// This machine's coordinator and its placement queue.
 pub(crate) struct Live {
-    pub(crate) coordinator: Arc<Coordinator>,
+    pub(crate) coordinator: Arc<dyn Fires>,
     pub(crate) me: MachineId,
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) placements: Arc<Queue>,
@@ -214,13 +227,8 @@ impl Here for Live {
         on_store(&self.store, |store| store.settings()).await
     }
 
-    async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
-        self.coordinator
-            .edit(Edit::ScheduleFired {
-                id,
-                slot: EpochMs(slot),
-            })
-            .await
+    async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
+        self.coordinator.fired(id, EpochMs(slot)).await
     }
 
     fn place(&self, want: Want) {
@@ -337,7 +345,7 @@ async fn fire_due(
             Ok(_) => {}
             // The edit may have been numbered all the same: the next tick then finds the slot
             // spent, and the run is lost, the at-most-once side of the trade.
-            Err(error @ CoordinatorError::NoAnswer { .. }) => {
+            Err(error @ NotFired::Unanswered(_)) => {
                 tracing::warn!(
                     "schedule {}: no run is placed, and its slot may have been recorded all the \
                      same, so its run may be lost: {error}",
@@ -864,7 +872,7 @@ mod firing {
             settings
         }
 
-        async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+        async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
             self.sent.lock().unwrap().push(id);
             if self.slow_edit.swap(false, Ordering::SeqCst) {
                 let slow = Duration::from_secs(40);
@@ -873,11 +881,11 @@ mod firing {
             let fired = if self.refuse.load(Ordering::SeqCst)
                 || self.refused.lock().unwrap().contains(&id)
             {
-                Err(CoordinatorError::Conflict {
+                Err(NotFired::from(CoordinatorError::Conflict {
                     reason: "refused by the test".into(),
                     field: None,
                     runs: Vec::new(),
-                })
+                }))
             } else {
                 self.live.fired(id, slot).await
             };
@@ -885,9 +893,9 @@ mod firing {
                 self.sleep.advance(Duration::from_secs(600));
             }
             if self.unanswered.swap(false, Ordering::SeqCst) {
-                return Err(CoordinatorError::NoAnswer {
+                return Err(NotFired::from(CoordinatorError::NoAnswer {
                     acting: self.live.me(),
-                });
+                }));
             }
             fired
         }
@@ -1070,7 +1078,7 @@ mod firing {
             async fn settings(&self) -> Result<SharedSettings, StoreError> {
                 self.inner.settings().await
             }
-            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
                 self.inner.fired(id, slot).await
             }
             fn place(&self, want: Want) {

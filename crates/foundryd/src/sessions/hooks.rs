@@ -212,7 +212,7 @@ fn asked(payload: &serde_json::Value) -> String {
 fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     let memory = inner.live_secrets();
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    lock(&live.brief).note(payload, &secrets, super::wall_ms());
+    lock(&live.brief).note(payload, &secrets, crate::wall::system_ms());
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is

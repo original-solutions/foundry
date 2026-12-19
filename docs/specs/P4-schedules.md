@@ -170,7 +170,7 @@ A civil date gives at most one slot, and equal resolved instants count once:
 
 ### Firing
 
-`schedule::run(coordinator: Arc<Coordinator>, me: MachineId, store: Arc<Mutex<Store>>, placements: Arc<Queue>, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. It is handed the placement queue, not the `Api`, so `schedule` does not import `api`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
+`schedule::run(coordinator: Arc<dyn Fires>, me: MachineId, store: Arc<Mutex<Store>>, placements: Arc<Queue>, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. It is handed the placement queue, not the `Api`, so `schedule` does not import `api`. `Fires` is schedule's port for who acts and the fired edit, and `coordinator.rs` implements it, so `schedule` does not import `coordinator`; a fired edit that gets no answer comes back as `NotFired::Unanswered`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
 
 **The hold.** A machine fires only after two things:
 
