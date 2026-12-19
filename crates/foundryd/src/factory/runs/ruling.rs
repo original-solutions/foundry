@@ -363,8 +363,7 @@ pub fn dispute(
         None
     };
     if let Some(why) = ended {
-        let waited = log.waiting.is_some() && log.owned().is_none();
-        return Ok(if waited {
+        return Ok(if log.waiting.is_some() {
             Dispute::Ended(why)
         } else {
             Dispute::None
