@@ -760,7 +760,7 @@ describe("SettingsFactory", () => {
       expect(muted(control("Model").querySelector("svg"))).not.toContain("text-neutral-500");
       const arrow = control("Effort").nextElementSibling;
       expect(arrow?.tagName.toLowerCase()).toBe("svg");
-      expect(muted(arrow)).toEqual(expect.arrayContaining(["absolute", "right-2.5", "text-(--set-muted)"]));
+      expect(muted(arrow)).toEqual(expect.arrayContaining(["-ml-6", "mr-2.5", "text-(--set-muted)"]));
       expect(muted(control("Effort").parentElement)).toContain("py-1");
     });
 

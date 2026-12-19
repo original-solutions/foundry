@@ -58,15 +58,17 @@ describe("EffortPicker", () => {
   describe("its own box and arrow", () => {
     const classes = (el: Element | null | undefined) => (el?.getAttribute("class") ?? "").split(" ");
 
-    it("draws the select bare inside its box, with the muted chevron at the box's right edge", () => {
+    it("draws the select bare inside its box, with the muted chevron in flow at the box's right edge, as the reference lays it out", () => {
       render(<EffortPicker aria-label="Effort" value="high" onChange={vi.fn()} />);
       const box = select().parentElement!;
-      expect(classes(box)).toEqual(expect.arrayContaining(["relative", "flex", "items-center"]));
+      expect(classes(box)).toEqual(expect.arrayContaining(["flex", "items-center"]));
+      expect(classes(box)).not.toContain("relative");
       expect(classes(select())).toEqual(expect.arrayContaining(["appearance-none", "bg-transparent", "w-full", "pr-8"]));
       const arrow = box.querySelector("svg");
       expect(arrow).not.toBeNull();
       expect(arrow!.previousElementSibling).toBe(select());
-      expect(classes(arrow)).toEqual(expect.arrayContaining(["pointer-events-none", "absolute", "right-2.5", "text-(--set-muted)"]));
+      expect(classes(arrow)).toEqual(expect.arrayContaining(["pointer-events-none", "-ml-6", "mr-2.5", "text-(--set-muted)"]));
+      expect(classes(arrow)).not.toContain("absolute");
     });
 
     it("leaves the select's height and padding to its box, so the text sits where New session's reference puts it", () => {

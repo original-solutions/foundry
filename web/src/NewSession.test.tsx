@@ -630,7 +630,9 @@ describe("the stored effort", () => {
     const popover = await picker(dialog);
     const arrow = effortOf(popover).nextElementSibling;
     expect(arrow?.tagName.toLowerCase()).toBe("svg");
-    expect((arrow?.getAttribute("class") ?? "").split(" ")).toEqual(expect.arrayContaining(["absolute", "right-2.5", "text-(--set-muted)"]));
+    expect((arrow?.getAttribute("class") ?? "").split(" ")).toEqual(expect.arrayContaining(["-ml-6", "mr-2.5", "text-(--set-muted)"]));
+    expect((arrow?.getAttribute("class") ?? "").split(" ")).not.toContain("absolute");
+    expect((effortOf(popover).parentElement?.getAttribute("class") ?? "").split(" ")).not.toContain("relative");
   });
 
   it("sends the effort picked over the stored one", async () => {
