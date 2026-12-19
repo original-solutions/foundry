@@ -4541,10 +4541,11 @@ pub(crate) mod tests {
                 login: None,
                 findings: Vec::new(),
                 comment: None,
+                could_not_rule: false,
             };
             let json = serde_json::to_value(&ruling).unwrap();
             let fields = json.as_object().unwrap();
-            for key in ["login", "findings", "comment"] {
+            for key in ["login", "findings", "comment", "could_not_rule"] {
                 assert!(!fields.contains_key(key), "{key} in {json}");
             }
             let read: RunRuling = serde_json::from_value(json).unwrap();
@@ -4565,6 +4566,7 @@ pub(crate) mod tests {
                     reason: "because".into(),
                 }],
                 comment: Some("https://example.test/c".into()),
+                could_not_rule: false,
             };
             let run = LiveRun {
                 ruling: Some(ruling),
@@ -4573,6 +4575,24 @@ pub(crate) mod tests {
             assert_round_trip(&run);
             let json = serde_json::to_value(&run).unwrap();
             assert_eq!(json["ruling"]["findings"][0]["ruling"], "wrong", "{json}");
+        }
+
+        #[test]
+        fn a_ruling_that_could_not_rule_is_written_so_and_round_trips() {
+            let ruling = RunRuling {
+                k: 1,
+                ids: vec!["f1".into()],
+                machine: "forge".into(),
+                workspace: "fac/7-1-a1".into(),
+                login: None,
+                findings: Vec::new(),
+                comment: None,
+                could_not_rule: true,
+            };
+            let json = serde_json::to_value(&ruling).unwrap();
+            assert_eq!(json["could_not_rule"], true, "{json}");
+            let read: RunRuling = serde_json::from_value(json).unwrap();
+            assert_eq!(read, ruling);
         }
     }
 

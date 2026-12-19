@@ -1421,6 +1421,14 @@ describe("flow peek arbiter ruling", () => {
     const link = within(part).getByRole("link", { name: "Comment on the pull request" });
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7#issuecomment-9");
     expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.querySelector('[data-icon="external-link"]')).not.toBeNull();
+  });
+
+  it("says the arbiter could not rule, and not that it is ruling, when it could not", async () => {
+    const { drawer } = await arbiterPeek(ruling({ could_not_rule: true }));
+    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    expect(within(part).getByText("Arbiter could not rule")).toBeDefined();
+    expect(within(part).queryByText("Ruling in progress")).toBeNull();
   });
 
   it("shows no link when the ruling has no comment", async () => {

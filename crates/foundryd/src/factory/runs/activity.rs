@@ -689,6 +689,7 @@ mod arbiter_ruling {
             login: None,
             findings: Vec::new(),
             comment: None,
+            could_not_rule: false,
         }
     }
 
@@ -811,5 +812,62 @@ mod arbiter_ruling {
         ];
         assert_eq!(ruling_now(&events), None);
         assert_eq!(ruling_now(&[]), None);
+    }
+
+    fn stuck() -> Step {
+        Step::StuckStop {
+            decision: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn a_saved_comment_that_is_not_a_github_page_is_dropped() {
+        let events = [
+            step(10, &requested(1, &["f1", "f2"])),
+            step(20, &saved(1, Some("https://evil.example/login"))),
+        ];
+        let want = RunRuling {
+            findings: findings(),
+            ..base(1, &["f1", "f2"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
+    }
+
+    #[test]
+    fn a_ruling_a_stuck_step_follows_with_nothing_saved_could_not_rule() {
+        let events = [
+            step(10, &requested(1, &["f1"])),
+            step(20, &Step::RulingStarted { k: 1 }),
+            step(30, &stuck()),
+        ];
+        let want = RunRuling {
+            could_not_rule: true,
+            ..base(1, &["f1"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
+    }
+
+    #[test]
+    fn a_stuck_step_before_a_newer_request_leaves_that_ruling_in_progress() {
+        let events = [
+            step(10, &requested(1, &["f1"])),
+            step(20, &stuck()),
+            step(30, &requested(2, &["f1"])),
+        ];
+        assert_eq!(ruling_now(&events), Some(base(2, &["f1"])));
+    }
+
+    #[test]
+    fn a_saved_ruling_a_stuck_step_follows_keeps_its_findings_and_could_rule() {
+        let events = [
+            step(10, &requested(1, &["f1", "f2"])),
+            step(20, &saved(1, None)),
+            step(30, &stuck()),
+        ];
+        let want = RunRuling {
+            findings: findings(),
+            ..base(1, &["f1", "f2"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
     }
 }
