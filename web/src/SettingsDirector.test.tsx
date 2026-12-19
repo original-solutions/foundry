@@ -417,6 +417,12 @@ describe("director setting access", () => {
     expect(bar()).toBeNull();
   });
 
+  it("keeps no draft when Answers per issue is typed into while the acting coordinator is too old", async () => {
+    await behind(DIRECTOR_SETTINGS_SINCE - 1);
+    fireEvent.change(answers(), { target: { value: "4" } });
+    expect(bar()).toBeNull();
+  });
+
   it("leaves Pause Director editable when the acting coordinator speaks the Director's protocol", async () => {
     await behind(DIRECTOR_SETTINGS_SINCE);
     expect(pause().disabled).toBe(false);
