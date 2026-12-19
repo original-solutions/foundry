@@ -370,7 +370,7 @@ describe("ProjectFactoryControls", () => {
 describe("ProjectFactoryControls and the arbiter login", () => {
   const project = { id: "p1", name: "demo", repo: "https://github.com/acme/demo.git" };
 
-  it("keeps the arbiter login the project holds, and leaves it out of the request, through a chain of unreadable answers", async () => {
+  it("leaves the arbiter login the project holds out of every request, through a chain of unreadable answers", async () => {
     const start: ProjectFactory = { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal", arbiter: "foundry-arbiter" };
     const a1: ProjectFactory = { ...start, on: true };
     const a2: ProjectFactory = { ...a1, paused: true };

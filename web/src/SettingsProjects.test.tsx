@@ -102,7 +102,11 @@ describe("SettingsProjects", () => {
     expect(within(block("demo")).queryByRole("switch")).toBeNull();
     expect(screen.queryByLabelText("Pause claims for demo")).toBeNull();
     expect(screen.queryByLabelText("GitHub logins for demo")).toBeNull();
-    expect(within(block("demo")).getByText("The factory setting shows once the daemon's settings arrive.")).toBeDefined();
+    const placeholder = within(block("demo")).getByText("The factory setting shows once the daemon's settings arrive.");
+    const row = placeholder.closest("tr")!;
+    const spans = Array.from(row.querySelectorAll(":scope > td, :scope > th")).reduce((n, cell) => n + ((cell as HTMLTableCellElement).colSpan || 1), 0);
+    expect(spans).toBe(screen.getByRole("table").querySelectorAll("colgroup > col").length);
+    expect((placeholder as HTMLTableCellElement).colSpan).toBe(4);
     expect(calls).toHaveLength(0);
   });
 
@@ -551,100 +555,48 @@ describe("SettingsProjects", () => {
     });
   });
 
-  describe("arbiter", () => {
+  describe("the retired arbiter login", () => {
     const ARB = "foundry-arbiter";
-    const arbiter = (name: string) => input(`Arbiter login for ${name}`);
-    const help = "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. Settings → Director turns rulings on.";
 
-    it("shows an Arbiter column after GitHub logins with what it does, and each project's login, blank for none", async () => {
+    it("has no Arbiter column or field, and shows a project's stored arbiter nowhere", async () => {
       await show({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } });
       const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-      expect(headers.indexOf("Arbiter")).toBe(headers.indexOf("GitHub logins") + 1);
-      expect(screen.getByRole("columnheader", { name: "Arbiter" }).getAttribute("title")).toBe(help);
-      expect(within(block("demo")).getByRole("textbox", { name: "Arbiter login for demo" })).toBe(arbiter("demo"));
-      expect(arbiter("demo").value).toBe(ARB);
-      expect(arbiter("foundry").value).toBe("");
+      expect(headers).not.toContain("Arbiter");
+      expect(screen.queryByRole("textbox", { name: /arbiter/i })).toBeNull();
+      expect(document.body.textContent).not.toContain(ARB);
       expect(bar()).toBeNull();
     });
 
-    it("shows none in an empty Arbiter field, and a GitHub logins placeholder short enough for its column", async () => {
-      await show();
-      expect(arbiter("foundry").placeholder).toBe("none");
-      expect(input("GitHub logins for foundry").placeholder).toBe("default login");
-    });
-
-    it("waits in the bar as the project's arbiter, and leaves it when put back to what is saved", async () => {
-      await show();
-      type("Arbiter login for demo", ` ${ARB} `);
-      expect(bar()!.textContent).toContain("1 change");
-      expect(within(bar()!).getByLabelText("demo arbiter").textContent).toContain(`(none) → ${ARB}`);
-      expect(arbiter("demo").closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
-      type("Arbiter login for demo", " ");
-      expect(bar()).toBeNull();
-    });
-
-    it("sends the arbiter only when it changed, and a blank as none", async () => {
-      const calls = mockFetch(
-        json(200, { factory: { ...both.p1, arbiter: ARB } }),
-        json(200, { factory: { ...both.p1, arbiter: ARB, paused: true } }),
-        json(200, { factory: { ...both.p1, paused: true } }),
-      );
-      await show();
-      type("Arbiter login for demo", ARB);
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-      await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["bot"], arbiter: ARB });
-      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } }));
-      await waitFor(() => expect(bar()).toBeNull());
-
+    it("sends no arbiter login for a project that holds one", async () => {
+      const calls = mockFetch(json(200, { factory: { ...both.p1, arbiter: ARB, paused: true } }));
+      await show({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } });
       flip("demo");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-      await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      expect("arbiter" in (posts(calls)[1] as unknown as { body: object }).body).toBe(false);
-      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB, paused: true } } }));
-      await waitFor(() => expect(bar()).toBeNull());
-
-      type("Arbiter login for demo", "");
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-      await waitFor(() => expect(posts(calls)).toHaveLength(3));
-      expect(posts(calls)[2]).toMatchObject({ body: { on: true, paused: true, logins: ["bot"], arbiter: "" } });
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: true, logins: ["bot"] });
     });
 
-    it("keeps the new login shown after an accepted save while the context still holds the old one", async () => {
-      mockFetch(json(200, { factory: { ...both.p1, arbiter: ARB } }));
-      await show();
-      type("Arbiter login for demo", ARB);
-      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-      await waitFor(() => expect(bar()).toBeNull());
-      expect(arbiter("demo").value).toBe(ARB);
-      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, arbiter: ARB } } }));
-      expect(arbiter("demo").value).toBe(ARB);
-    });
-
-    it("shows a refusal that names the arbiter beside it, not the logins, and keeps the edit in the bar", async () => {
+    it("shows a refusal an older daemon names the arbiter in beside the field that was edited", async () => {
       mockFetch(json(422, { error: "the arbiter must not be one of the project's GitHub logins", field: "arbiter" }));
       await show();
-      type("Arbiter login for demo", "BOT");
       type("GitHub logins for demo", "bot, ops");
-      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
       const message = await within(block("demo")).findByText("the arbiter must not be one of the project's GitHub logins");
-      expect(arbiter("demo").closest("[data-row]")!.contains(message)).toBe(true);
-      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
-      expect(arbiter("demo").value).toBe("BOT");
-      expect(bar()?.textContent).toContain("demo arbiter");
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(bar()?.textContent).toContain("demo logins");
     });
   });
 
   describe("director", () => {
     const DIR = "foundry-director";
     const director = (name: string) => input(`Director login for ${name}`);
-    const help = "The GitHub login the Director posts answers and retries under. It must not be one of the project's GitHub logins, its arbiter or an instructor. Settings → Director turns the Director on.";
+    const help = "The GitHub login the Director posts answers, retries and rulings under. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.";
 
-    it("shows a Director column after Arbiter with what it does, and each project's login, blank for none", async () => {
+    it("shows a Director column after GitHub logins with what it does, and each project's login, blank for none", async () => {
       await show({ factory: { ...both, p1: { ...both.p1, director: DIR } } });
       const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-      expect(headers.indexOf("Director")).toBe(headers.indexOf("Arbiter") + 1);
+      expect(headers.indexOf("Director")).toBe(headers.indexOf("GitHub logins") + 1);
       expect(screen.getByRole("columnheader", { name: "Director" }).getAttribute("title")).toBe(help);
       expect(within(block("demo")).getByRole("textbox", { name: "Director login for demo" })).toBe(director("demo"));
       expect(director("demo").value).toBe(DIR);
@@ -700,17 +652,17 @@ describe("SettingsProjects", () => {
       expect(director("demo").value).toBe(DIR);
     });
 
-    it("shows a refusal that names the director beside it, not the arbiter, and keeps the edit in the bar", async () => {
+    it("shows a refusal that names the director beside it, not the logins, and keeps the edit in the bar", async () => {
       const refusal = "The instructors in .dw/config.yml could not be read, so the Director login was not saved.";
       mockFetch(json(422, { error: refusal, field: "director" }));
       await show();
       type("Director login for demo", DIR);
-      type("Arbiter login for demo", "foundry-arbiter");
+      type("GitHub logins for demo", "bot, ops");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
 
       const message = await within(block("demo")).findByText(refusal);
       expect(director("demo").closest("[data-row]")!.contains(message)).toBe(true);
-      expect(input("Arbiter login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
       expect(director("demo").value).toBe(DIR);
       expect(bar()?.textContent).toContain("demo director");
     });
@@ -1788,10 +1740,10 @@ describe("SettingsProjects: the projects table", () => {
       "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   };
 
-  it("heads the table with the six columns, each titled with its setting's help, and explains priority under it", async () => {
+  it("heads the table with the five columns, each titled with its setting's help, and explains priority under it", async () => {
     await show();
     const headers = screen.getAllByRole("columnheader");
-    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Priority", "GitHub logins", "Arbiter", "Director"]);
+    expect(headers.map((h) => h.textContent)).toEqual(["Project", "Factory", "Priority", "GitHub logins", "Director"]);
     for (const [name, text] of Object.entries(help)) expect(headers.find((h) => h.textContent === name)!.getAttribute("title")).toBe(text);
     expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
     expect(screen.getByRole("table").parentElement!.className).toContain("overflow-x-auto");
