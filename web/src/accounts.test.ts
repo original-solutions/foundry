@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { dots, EFFORTS, KNOWN_MODELS, tones, words } from "./accounts";
+import { dots, EFFORTS, KNOWN_MODELS, startEffort, tones, words } from "./accounts";
 
 const generatedLimits = join(import.meta.dirname, "generated", "limits.ts");
 
@@ -26,6 +26,14 @@ describe("accounts efforts and models", () => {
   it("reads the generated list however many entries it has", () => {
     expect(generatedList('export const EFFORTS = ["min","low","medium","high","xhigh","max"];', "EFFORTS")).toEqual(["min", "low", "medium", "high", "xhigh", "max"]);
     expect(generatedList('export const OTHER = ["low"];', "EFFORTS")).toBeUndefined();
+  });
+});
+
+describe("the effort a new session starts with", () => {
+  it("is the stored effort when it is one of the list, and high when it is not", () => {
+    for (const effort of EFFORTS) expect(startEffort(effort)).toBe(effort);
+    expect(startEffort("hihg")).toBe("high");
+    expect(startEffort("")).toBe("high");
   });
 });
 

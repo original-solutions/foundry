@@ -452,6 +452,22 @@ describe("SettingsAccounts edits", () => {
     expect(within(effortControl()).getByRole("option", { name: "hihg (not a known effort)" })).toBeDefined();
   });
 
+  describe("the effort a new session starts with, for a stored effort outside the list", () => {
+    it("says under Effort that a new session starts at high", async () => {
+      mockFetch();
+      await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "hihg" } } } });
+      expect(screen.getByText("Not a known effort, so a new session starts at high.")).toBeDefined();
+      expect(screen.queryByText("The effort a new session starts with.")).toBeNull();
+    });
+
+    it("keeps the plain line for a known effort", async () => {
+      mockFetch();
+      await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
+      expect(screen.getByText("The effort a new session starts with.")).toBeDefined();
+      expect(screen.queryByText("Not a known effort, so a new session starts at high.")).toBeNull();
+    });
+  });
+
   it("marks the picked model with a check, not only bold", async () => {
     mockFetch();
     await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
