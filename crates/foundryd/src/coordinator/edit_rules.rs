@@ -250,21 +250,17 @@ fn kept_director_refusal(factory: &ProjectFactory, speaks: u16) -> Option<Refusa
     if factory.director.is_empty() {
         return None;
     }
-    let refusal = director_refusal(&factory.director, &factory.logins, &factory.arbiter, &[])?;
-    let field = match refusal {
-        DirectorRefusal::FactoryLogin(_) => field::DIRECTOR,
-        DirectorRefusal::Arbiter => field::ARBITER,
-        DirectorRefusal::NoneNamed | DirectorRefusal::Bot | DirectorRefusal::Instructor(_) => {
-            return None;
-        }
-    };
+    let refusal = director_refusal(&factory.director, &factory.logins, &[])?;
+    if !matches!(refusal, DirectorRefusal::FactoryLogin(_)) {
+        return None;
+    }
     Some(Refusal::of(
         format!(
             "keeps the project's Director login, as the machine that sent the edit speaks \
              protocol {speaks} and a Director login needs protocol {DIRECTOR_SETTINGS_SINCE}, so the edit \
              was not made: {refusal}"
         ),
-        Some(field),
+        Some(field::DIRECTOR),
     ))
 }
 

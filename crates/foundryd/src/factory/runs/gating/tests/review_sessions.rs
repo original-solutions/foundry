@@ -3558,7 +3558,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                 fn arbitrated_on(mut flow: Flow) -> Flow {
                     flow.rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
-                    flow.rig.settings.project.arbiter = ARB.into();
+                    flow.rig.settings.project.director = ARB.into();
                     flow.rig.tracker =
                         Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
                             .with_poster(Arc::new(|| {
@@ -3826,17 +3826,6 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use super::*;
 
                     #[test]
-                    fn the_arbiter_turned_on_with_no_login_in_settings_sticks_the_stop_as_today() {
-                        let mut flow = arbitrated();
-                        flow.rig.settings.project.arbiter = String::new();
-                        sent_back(&mut flow);
-                        let step = stops(&mut flow, STOP);
-                        assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
-                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
-                        assert_eq!(arbiter_calls(&flow), 0);
-                    }
-
-                    #[test]
                     fn a_login_in_settings_with_the_arbiter_off_sticks_the_stop_as_today() {
                         let mut flow = arbitrated();
                         flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
@@ -3852,7 +3841,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use super::*;
                     use crate::factory::runs::testing::LOGIN;
 
-                    fn stuck_as_before_the_arbiter(mut flow: Flow) {
+                    fn refused_saying(flow: Flow, why: &str) {
+                        let shown = format!(
+                            "{}; no ruling was asked: {why}",
+                            crate::factory::lifecycle::result_line::SAID_STUCK
+                        );
+                        let flow = stuck_as_before_the_arbiter(flow);
+                        says_reason(&flow.rig, &shown);
+                    }
+
+                    fn stuck_as_before_the_arbiter(mut flow: Flow) -> Flow {
                         sent_back(&mut flow);
                         let step = stops(&mut flow, STOP);
                         assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
@@ -3866,6 +3864,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             "{:?}",
                             flow.rig.steps(&flow.run)
                         );
+                        flow
                     }
 
                     #[test]
@@ -3900,12 +3899,60 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn rule_with_an_arbiter_login_that_is_a_factory_login_sticks_the_stop() {
+                    fn rule_with_no_director_login_sticks_the_stop_saying_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.director = String::new();
+                        flow.rig.settings.project.arbiter = ARB.into();
+                        refused_saying(flow, "the project names no Director login");
+                    }
+
+                    #[test]
+                    fn rule_with_a_director_login_that_is_a_factory_login_says_why_no_ruling_was_asked()
+                     {
                         for login in [LOGIN.to_owned(), LOGIN.to_uppercase()] {
                             let mut flow = arbitrated();
-                            flow.rig.settings.project.arbiter = login;
-                            stuck_as_before_the_arbiter(flow);
+                            flow.rig.settings.project.director = login;
+                            refused_saying(
+                                flow,
+                                &format!(
+                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+                                ),
+                            );
                         }
+                    }
+
+                    #[test]
+                    fn rule_with_a_bot_director_login_says_why_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.director = "softfac-arbiter[bot]".into();
+                        refused_saying(
+                            flow,
+                            "the Director login ends in [bot], and a GitHub App acts under its own installation, not a login",
+                        );
+                    }
+
+                    #[test]
+                    fn rule_with_an_instructor_as_the_director_says_why_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
+                        refused_saying(
+                            flow,
+                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions",
+                        );
+                    }
+
+                    #[test]
+                    fn rule_with_the_director_login_equal_to_the_stored_arbiter_asks_for_a_ruling()
+                    {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.arbiter = ARB.into();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        assert!(has_step(
+                            &flow.rig,
+                            &flow.run,
+                            &format!("ruling-login 1 {ARB}")
+                        ));
+                        assert_eq!(flow.arbiter.arbiter_starts().len(), 1);
                     }
                 }
 
@@ -3917,7 +3964,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     fn asked_under_then(after: &str) -> Flow {
                         let mut flow = arbitrated();
-                        flow.rig.settings.project.arbiter = ASKED.into();
+                        flow.rig.settings.project.director = ASKED.into();
                         placed(&mut flow);
                         let requested = flow
                             .rig
@@ -3931,7 +3978,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             &flow.run,
                             &format!("ruling-login 1 {ASKED}")
                         ));
-                        flow.rig.settings.project.arbiter = after.into();
+                        flow.rig.settings.project.director = after.into();
                         flow
                     }
 
@@ -4009,31 +4056,26 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn a_ruling_asked_while_the_login_is_no_login_records_none() {
-                        for login in ["", "a.b"] {
-                            let mut flow = arbitrated();
-                            sent_back(&mut flow);
-                            let step = stops(&mut flow, STOP);
-                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
-                                panic!("the stop did not ask for a ruling: {step:?}");
-                            };
-                            flow.rig.settings.project.arbiter = login.into();
-                            flow.rig.worker.on_create(Ok(arb_ws(1)));
-                            rule(&flow, &asked);
-                            let requested = flow
-                                .rig
-                                .steps(&flow.run)
-                                .into_iter()
-                                .find(|step| step.starts_with("ruling-requested "))
-                                .expect("a ruling-requested step");
-                            assert!(
-                                matches!(Step::parse(&requested), Step::RulingRequested { .. }),
-                                "{requested:?}"
-                            );
-                            assert!(
-                                !has_step(&flow.rig, &flow.run, "ruling-login "),
-                                "{login:?}"
-                            );
-                        }
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.settings.project.director = "a.b".into();
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        rule(&flow, &asked);
+                        let requested = flow
+                            .rig
+                            .steps(&flow.run)
+                            .into_iter()
+                            .find(|step| step.starts_with("ruling-requested "))
+                            .expect("a ruling-requested step");
+                        assert!(
+                            matches!(Step::parse(&requested), Step::RulingRequested { .. }),
+                            "{requested:?}"
+                        );
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
                     }
 
                     fn asked_with_no_login_then_new() -> Flow {
@@ -4043,13 +4085,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
                             panic!("the stop did not ask for a ruling: {step:?}");
                         };
-                        flow.rig.settings.project.arbiter = String::new();
+                        flow.rig.settings.project.director = "a.b".into();
                         flow.rig.worker.on_create(Ok(arb_ws(1)));
                         assert_eq!(rule(&flow, &asked), GateStep::Running);
                         assert!(has_step(&flow.rig, &flow.run, "ruling-requested 1 "));
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
                         fleet(&mut flow, 2, &[1], None);
-                        flow.rig.settings.project.arbiter = NEW.into();
+                        flow.rig.settings.project.director = NEW.into();
                         flow
                     }
 
@@ -6269,6 +6311,184 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(made, 1);
                         assert_eq!(arbiter_calls(&flow), 2);
                         never_leaks(&flow);
+                    }
+
+                    mod a_director_refused_before_the_resend {
+                        use super::*;
+
+                        const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
+
+                        fn instructor(flow: &mut Flow) {
+                            flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
+                        }
+
+                        fn said(rest: &str) -> String {
+                            format!(
+                                "Reason: {}; {rest}",
+                                crate::factory::lifecycle::result_line::SAID_STUCK
+                            )
+                        }
+
+                        fn not_sent_again(why: &str) -> String {
+                            said(&format!(
+                                "the ruling asked earlier was not sent again: {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
+                            ))
+                        }
+
+                        fn posts_nothing(flow: &Flow) {
+                            assert!(
+                                flow.rig
+                                    .sim
+                                    .comments()
+                                    .iter()
+                                    .all(|comment| !comment.contains("foundry-arbiter")),
+                                "{:?}",
+                                flow.rig.sim.comments()
+                            );
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                            never_leaks(flow);
+                        }
+
+                        fn commented_as(flow: &Flow, author: &str) -> u64 {
+                            let rulings = [crate::factory::arbiter::Ruling {
+                                id: "F1".into(),
+                                verdict: crate::factory::arbiter::Verdict::Stands,
+                                reason: "the case is not covered".into(),
+                            }];
+                            let body =
+                                crate::factory::arbiter::comment(&flow.run, 1, HEAD, &rulings);
+                            flow.rig.sim.comment_as(author, &body)
+                        }
+
+                        fn refused_resend(refuse: impl FnOnce(&mut Flow), why: &str) {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            refuse(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            let step = pass(&flow);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            assert!(comment.contains(&not_sent_again(why)), "{comment}");
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(state_reads(&flow), 0);
+                            assert!(calls(&flow.rig).contains(&Call::EndSessions {
+                                workspace: arb_ws(1)
+                            }));
+                            posts_nothing(&flow);
+                        }
+
+                        #[test]
+                        fn a_director_made_an_instructor_is_not_sent_the_start_again_and_sticks_with_the_d10_reason()
+                         {
+                            refused_resend(instructor, INSTRUCTOR_WHY);
+                        }
+
+                        #[test]
+                        fn a_director_login_cleared_is_not_sent_the_start_again_and_sticks_saying_none_is_named()
+                         {
+                            refused_resend(
+                                |flow| flow.rig.settings.project.director = String::new(),
+                                "the project names no Director login",
+                            );
+                        }
+
+                        #[test]
+                        fn a_ruling_the_lost_start_already_posted_is_found_and_saved_rather_than_sent_again()
+                         {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            let id = commented_as(&flow, ARB);
+                            instructor(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), sent_back_at(1));
+                            assert!(has_step(
+                                &flow.rig,
+                                &flow.run,
+                                &format!("ruling-saved 1 {URL12}#issuecomment-{id} ")
+                            ));
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(state_reads(&flow), 0);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            never_leaks(&flow);
+                        }
+
+                        #[test]
+                        fn an_ask_that_waited_for_room_is_not_placed_once_the_director_is_an_instructor()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let waiting = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut crate::factory::placing::Slots {
+                                    runs_free: 1,
+                                    gates_free: 0,
+                                },
+                                &Alone,
+                                &ruled,
+                            )
+                            .unwrap();
+                            assert_eq!(waiting, GateStep::Queued);
+                            instructor(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            assert!(
+                                comment.contains(&said(&format!(
+                                    "no ruling was asked: {INSTRUCTOR_WHY}"
+                                ))),
+                                "{comment}"
+                            );
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                            assert!(creates_of(&flow.rig)
+                                .iter()
+                                .all(|request| request.name != gate::arbiter_name(&flow.run, 1)));
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            posts_nothing(&flow);
+                        }
+
+                        #[test]
+                        fn a_relaunch_with_the_workspace_gone_is_not_made_once_the_director_is_an_instructor()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let name = gate::arbiter_name(&flow.run, 1);
+                            let made = |flow: &Flow| {
+                                creates_of(&flow.rig)
+                                    .into_iter()
+                                    .filter(|request| request.name == name)
+                                    .count()
+                            };
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(made(&flow), 1);
+                            instructor(&mut flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            let step = pass(&flow);
+                            let comment = stuck_as(&flow, &step, "session-stuck");
+                            assert!(
+                                comment.contains(&not_sent_again(INSTRUCTOR_WHY)),
+                                "{comment}"
+                            );
+                            assert_eq!(made(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            posts_nothing(&flow);
+                        }
+
+                        #[test]
+                        fn a_director_login_that_still_passes_is_sent_the_start_again() {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            flow.rig.config.instructors = vec!["someone-else".into()];
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                        }
                     }
                 }
             }

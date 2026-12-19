@@ -245,6 +245,10 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(third, a3)).toBe(false);
   });
 
+  it("drops an answer once the settings hold it, whatever arbiter login they still carry", () => {
+    expect(stillKept(keepAnswer(undefined, a1, s0), { ...a1, arbiter: "foundry-arbiter" })).toBe(false);
+  });
+
   it("starts afresh when no answer was kept when the save was sent", () => {
     expect(stillKept(keepAnswer(undefined, a2, a1), s0)).toBe(false);
   });

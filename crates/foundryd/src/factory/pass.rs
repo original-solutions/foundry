@@ -318,7 +318,6 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
     pub pool: &'a dyn PoolView,
     pub zone: &'a jiff::tz::TimeZone,
-    pub arbiter: &'a str,
     pub director: &'a str,
 }
 
@@ -981,11 +980,11 @@ fn run_settings(world: &World<'_>) -> RunSettings {
                     .project_host
                     .get(&project)
                     .is_some_and(|host| host.paused),
-                arbiter: world.arbiter.to_owned(),
+                director: world.director.to_owned(),
                 ..Default::default()
             },
             None => foundry_proto::factory::ProjectFactory {
-                arbiter: world.arbiter.to_owned(),
+                director: world.director.to_owned(),
                 ..world
                     .shared
                     .project_factory
@@ -2668,7 +2667,6 @@ impl<'a, 'w> Pass<'a, 'w> {
         let refusal = directing::refusal(
             world.director,
             &world.project.identity().logins,
-            world.arbiter,
             &self.config.instructors,
         );
         let asking = world.shared.director.needs_info != NeedsInfoMode::Off;
