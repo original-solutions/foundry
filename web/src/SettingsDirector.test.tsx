@@ -344,9 +344,37 @@ describe("director", () => {
       fireEvent.change(field(), { target: { value: "Ask before adding a dependency" } });
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
       await screen.findByText("Ask before adding a dependency");
-      expect(daemon.reads.find((c) => c.method === "POST")?.body).toEqual({ project: "p1", text: "Ask before adding a dependency" });
+      expect(daemon.reads.find((c) => c.method === "POST")?.body).toEqual({ project: "p1", text: "Ask before adding a dependency", id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) });
       expect(screen.queryByRole("textbox", { name: "Learning" })).toBeNull();
       expect(bar()).toBeNull();
+    });
+
+    it("sends a Save pressed again after a failed add under the same id, reloads the list after the failure, and sends changed text under a new id", async () => {
+      const answers = [json(504, { error: "the acting machine did not answer" }), json(504, { error: "the acting machine did not answer" }), json(200, { number: 1 })];
+      const lists: Record<string, Held[]> = { p1: [] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings": (init) => {
+          const answer = answers.shift() ?? json(500, {});
+          if (answer.status === 200) lists.p1 = [{ number: 1, text: JSON.parse(init.body as string).text }];
+          return answer;
+        },
+      });
+      const loads = () => daemon.reads.filter((c) => c.method === "GET" && c.url.startsWith("/api/director/learnings")).length;
+      fireEvent.click(await screen.findByRole("button", { name: "Add a learning" }));
+      fireEvent.change(field(), { target: { value: "Read the whole thread" } });
+      const before = loads();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("the acting machine did not answer");
+      await waitFor(() => expect(loads()).toBeGreaterThan(before));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await waitFor(() => expect(posted(daemon.reads)).toHaveLength(2));
+      fireEvent.change(field(), { target: { value: "Read the whole issue" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("Read the whole issue");
+      const ids = posted(daemon.reads).map((c) => (c.body as { id: string }).id);
+      expect(ids).toHaveLength(3);
+      expect(ids[1]).toBe(ids[0]);
+      expect(ids[2]).not.toBe(ids[0]);
     });
 
     it("cancels an add without calling a route", async () => {
