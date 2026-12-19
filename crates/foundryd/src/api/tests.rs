@@ -6125,6 +6125,7 @@ async fn a_machine_answers_its_own_usage_by_bucket_and_refuses_a_range_it_has_no
         assert_eq!(reply.status, 400, "{wrong:?}: {}", reply.body);
         let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
         assert!(body["error"].is_string(), "{}", reply.body);
+        assert_eq!(body["reason"], "bad_days", "{wrong:?}: {}", reply.body);
     }
 
     let stranger = MachineId::random();

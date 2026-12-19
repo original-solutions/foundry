@@ -7,8 +7,6 @@ export type Days = 1 | 7 | 30 | 90;
 
 export type { UsageAnswer, UsagePoint } from "./generated/rest";
 
-export const NOT_CARRIED = "a carried call names a route that is not carried";
-
 export const USAGE_WAIT_MS = 30_000;
 
 export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
@@ -47,7 +45,7 @@ function isPoint(value: unknown): value is UsagePoint {
 
 export function isOlder(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
-  return error.status === 404 || (error.status === 400 && (error.reason === "not_carried" || (error.reason === undefined && error.message === NOT_CARRIED)));
+  return error.status === 404 || (error.status === 400 && (error.reason === "not_carried" || error.reason === undefined));
 }
 
 export function percent(n: number): string {
