@@ -13,7 +13,7 @@ The daemon works out what each machine takes from the protocol its link speaks a
 Where an answer carries the new field, the web reads only that field. Only when it is absent does the web fall back to what older daemons sent:
 
 - an unreadable secret store: the text such a daemon put in place of each string (`HIDDEN_BEFORE_FLAG`);
-- a call carried to an owner that does not know the route: a `400` with no reason, the only `400` such a daemon gives for a body the web sends (`isOlder`);
+- a call carried to an owner that does not know the route: a `400` with no reason (`isOlder`). A daemon that sends reasons names one on every `400` of the usage route: `not_carried` for a route it does not carry, `bad_days` for a body it does not take;
 - a refused factory setting that names no field (an older coordinator, or a 503): the logins row when logins were edited, else the first field edited. A refused host setting that names no field is shown at the top of its project.
 
 ## Code
