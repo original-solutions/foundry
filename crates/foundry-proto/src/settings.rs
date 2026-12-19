@@ -478,6 +478,14 @@ impl FromStr for ReAddId {
     }
 }
 
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+pub const KNOWN_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+pub fn is_effort(effort: &str) -> bool {
+    EFFORTS.contains(&effort)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct SessionDefaults {

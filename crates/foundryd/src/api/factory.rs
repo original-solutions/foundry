@@ -145,7 +145,9 @@ use foundry_proto::factory::{
     VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
+use foundry_proto::settings::{
+    EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1826,7 +1828,7 @@ fn fleet_field_takes(key: &str) -> Option<String> {
             u32::MAX
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
-        "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        "effort" => Some(known_efforts()),
         "pool" => Some(format!(
             "the pool setting is {}",
             PoolMode::ALL
@@ -1835,6 +1837,11 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+pub(super) fn known_efforts() -> String {
+    let (last, rest) = EFFORTS.split_last().unwrap_or((&"", &[]));
+    format!("an effort is one of {} or {last}", rest.join(", "))
 }
 
 fn fleet_field_refused(key: &str) -> ApiError {
@@ -1858,10 +1865,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     {
         return Err(fleet_field_refused("pool"));
     }
-    let held_pool = on_store(&view.store, |store| {
-        Ok(store.settings()?.factory.unwrap_or_default().pool)
+    let held = on_store(&view.store, |store| {
+        Ok(store.settings()?.factory.unwrap_or_default())
     })
     .await?;
+    let held_pool = held.pool;
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
     if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
@@ -1888,10 +1896,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
-    for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
-        if one_word(key, text).is_err() {
-            return Err(fleet_field_refused(key));
-        }
+    if one_word("model", &settings.model).is_err() {
+        return Err(fleet_field_refused("model"));
+    }
+    if settings.effort != held.effort && !is_effort(&settings.effort) {
+        return Err(fleet_field_refused("effort"));
     }
     view.readable().await?;
     view.edit(Edit::SetFactory {
