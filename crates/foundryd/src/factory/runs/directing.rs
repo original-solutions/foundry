@@ -1257,12 +1257,14 @@ type Flight = (MachineId, RunId);
 /// ```compile_fail
 /// let _ = foundryd::factory::runs::directing::Sending::default();
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct Sending(Arc<Mutex<BTreeSet<Flight>>>);
 
 impl Sending {
     pub fn process() -> &'static Sending {
-        static PROCESS: std::sync::LazyLock<Sending> = std::sync::LazyLock::new(Sending::default);
+        static PROCESS: std::sync::LazyLock<Sending> =
+            std::sync::LazyLock::new(|| Sending(Arc::default()));
         &PROCESS
     }
 
