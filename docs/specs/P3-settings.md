@@ -106,7 +106,7 @@ The Composer's draft (the task, base, model, machine and workspace name) and its
 
 Factory: pause claims, model, effort, runs at once, gates at once, the poll interval (10 to 60 seconds) and the feedback interval, with today's checks.
 
-Pause claims is a switch that reads Claiming or Paused. Each number has Lower and Raise buttons after its field, one step each (1 for runs and gates, 5 seconds for the poll interval, 60 for the feedback interval). Runs at once and gates at once draw one bar per slot, with the slots an edit adds or drops marked until it is saved or discarded. The two intervals read as time beside their fields, such as "every 15 min".
+Claim new issues is a switch that is on and reads Claiming, or off and reads Paused. Each number has Lower and Raise buttons after its field, one step each (1 for runs and gates, 5 seconds for the poll interval, 60 for the feedback interval). Runs at once and gates at once draw one bar per slot, with the slots an edit adds or drops marked until it is saved or discarded. The two intervals read as time beside their fields, such as "every 15 min".
 
 Projects: a table with one row per project, under the headers Project, Factory, Claims, Priority and GitHub logins, each with its help text as a title. A row shows the project's name with its repo under it, the factory switch (On/Off), the claims switch (Claiming, or an amber Paused), the priority select, the GitHub logins field and a `…` menu holding Remove, with today's behaviour. Under the table: "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half." An Add project button at the top right opens the Add project form in a dialog.
 
@@ -145,7 +145,7 @@ A value saves in one of three ways, depending on where it lives.
 
 Shared settings (the factory settings, a machine's name and limits including Clear limits, a project's factory switch, login and pause) collect in a review bar at the foot of the page. The bar lists each change as old → new:
 
-> 2 changes · Pause claims off → on · Runs at once 3 → 4 · Discard · Save 2 changes
+> 2 changes · Claim new issues on → off · Runs at once 3 → 4 · Discard · Save 2 changes
 
 Save sends today's requests, one per changed item: `POST /api/factory/settings` for the factory settings, `POST /api/projects/{id}/factory` for each changed project, `POST /api/machines/{id}/rename`, and `POST /api/machines/{id}/limits` or `/limits/clear`. Each is built from the newest values the page holds plus the edits, since these routes take whole objects. A change whose request succeeds leaves the bar. A refused one stays, with the daemon's reason beside its field, or beside Save when it names no field. Discard puts back the newest saved values.
 

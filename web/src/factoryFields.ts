@@ -30,7 +30,7 @@ export interface FactoryField extends Field<FactoryTexts> {
 }
 
 export const factoryFields: FactoryField[] = [
-  { key: "paused", label: "Pause claims", help: "Stop every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "on" : "off") },
+  { key: "paused", label: "Claim new issues", help: "Off stops every project from claiming new issues. Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on") },
   {
     key: "pool",
     label: "When the model pool is spent",

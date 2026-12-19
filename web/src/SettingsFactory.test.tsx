@@ -75,7 +75,7 @@ describe("SettingsFactory", () => {
     expect(control("Runs at once").value).toBe("3");
     expect((screen.getByLabelText("Max gates") as HTMLInputElement).value).toBe("2");
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
-    expect((screen.getByLabelText("Pause claims") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Claim new issues") as HTMLInputElement).checked).toBe(true);
     expect(bar()).toBeNull();
 
     type("Runs at once", "4");
@@ -137,16 +137,16 @@ describe("SettingsFactory", () => {
     expect(row("Poll seconds").textContent).toContain("seconds");
   });
 
-  it("shows Pause claims as a switch reading Claiming or Paused, and a click waits in the bar", async () => {
+  it("shows Claim new issues as a switch that is on and reads Claiming, and off reading Paused, and a click waits in the bar", async () => {
     await show();
-    const pause = screen.getByRole("switch", { name: "Pause claims" });
-    expect(pause.getAttribute("aria-checked") ?? String((pause as HTMLInputElement).checked)).toBe("false");
-    expect(row("Pause claims").textContent).toContain("Claiming");
-    fireEvent.click(pause);
-    expect((pause as HTMLInputElement).checked).toBe(true);
-    expect(row("Pause claims").textContent).toContain("Paused");
-    expect(row("Pause claims").textContent).not.toContain("Claiming");
-    expect(bar()?.textContent).toContain("Pause claims off → on");
+    const claim = screen.getByRole("switch", { name: "Claim new issues" });
+    expect((claim as HTMLInputElement).checked).toBe(true);
+    expect(row("Claim new issues").textContent).toContain("Claiming");
+    fireEvent.click(claim);
+    expect((claim as HTMLInputElement).checked).toBe(false);
+    expect(row("Claim new issues").textContent).toContain("Paused");
+    expect(row("Claim new issues").textContent).not.toContain("Claiming");
+    expect(bar()?.textContent).toContain("Claim new issues on → off");
   });
 
   it("steps each number with its Lower and Raise buttons, and the step waits in the bar", async () => {
@@ -219,10 +219,10 @@ describe("SettingsFactory", () => {
 
   it("sends one whole object, built from the overview plus the edits, and the bar leaves", async () => {
     const { calls } = await show(json(200, { settings: { ...saved, max_runs: 4, paused: true } }), json(200, overview({ max_runs: 4, paused: true })));
-    fireEvent.click(screen.getByLabelText("Pause claims"));
+    fireEvent.click(screen.getByLabelText("Claim new issues"));
     type("Runs at once", "4");
     expect(bar()?.textContent).toContain("2 changes");
-    expect(bar()?.textContent).toContain("Pause claims off → on");
+    expect(bar()?.textContent).toContain("Claim new issues on → off");
     fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
     await waitFor(() => expect(bar()).toBeNull());
     const posts = calls.filter((c) => c.method === "POST");
@@ -287,16 +287,16 @@ describe("SettingsFactory", () => {
     await waitFor(() => expect(bar()!.querySelector("[data-beside='save']")?.textContent).toContain("sent whole"));
   });
 
-  describe("Pause claims, on the shared switch", () => {
-    it("draws its track with the shared switch, in the warn tone while paused, Claiming or Paused beside it", async () => {
+  describe("Claim new issues, on the shared switch", () => {
+    it("draws its track on in the accent tone while claiming, as Projects' Factory switch does, and off while paused", async () => {
       await show();
-      const pause = screen.getByRole("switch", { name: "Pause claims" });
-      const track = () => pause.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
-      expect(track().hasAttribute("data-checked")).toBe(false);
-      fireEvent.click(pause);
+      const claim = screen.getByRole("switch", { name: "Claim new issues" });
+      const track = () => claim.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
       expect(track().hasAttribute("data-checked")).toBe(true);
-      expect(track().className).toContain("bg-(--set-warn)/20");
-      expect(row("Pause claims").textContent).toContain("Paused");
+      expect(track().className).toContain("bg-(--set-accent)/20");
+      fireEvent.click(claim);
+      expect(track().hasAttribute("data-checked")).toBe(false);
+      expect(row("Claim new issues").textContent).toContain("Paused");
     });
   });
 
