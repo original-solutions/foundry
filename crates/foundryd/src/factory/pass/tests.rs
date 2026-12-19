@@ -13214,6 +13214,38 @@ mod director {
         }
 
         #[test]
+        fn a_draft_back_at_drafted_with_the_same_reason_shows_a_newer_version_each_time() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Fail);
+            hand.faults().posts.push_back(Fault::Fail);
+
+            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            let first = draft_of(&rig, &run).expect("the draft is shown");
+            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            let second = draft_of(&rig, &run).expect("the draft is shown");
+
+            assert_eq!(
+                (first.state.as_str(), first.reason.as_deref()),
+                ("drafted", Some(NOT_REACHED))
+            );
+            let (Some(was), Some(now)) = (first.version, second.version) else {
+                panic!("the draft carries its record's version: {first:?} {second:?}");
+            };
+            assert!(now > was, "{was} then {now}");
+            assert_eq!(
+                HeldDraft {
+                    version: None,
+                    ..second
+                },
+                HeldDraft {
+                    version: None,
+                    ..first
+                }
+            );
+        }
+
+        #[test]
         fn readied_without_the_stop_label_needs_nothing_from_a_pass() {
             let mut rig = Rig::new();
             let (run, hand) = sendable(&mut rig);

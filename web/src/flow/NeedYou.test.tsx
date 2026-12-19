@@ -1215,6 +1215,23 @@ describe("director on the need you card", () => {
     await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
   });
 
+  it("offers Send answer again, with no sent line, when a send that could not post brings the draft straight back with the same reason at a newer version", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = (version: number) => drafted({ reason: "The post did not reach GitHub. Send again.", version });
+    const live = await showLive(asked(notReached(4)));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked(notReached(4)));
+    expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true);
+    live.swap(asked(notReached(6)));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
   it("offers Send answer again when the draft moved on before the send's answer arrived and came back with the same reason", async () => {
     let answer: (r: Response) => void = () => {};
     fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });

@@ -1557,6 +1557,24 @@ describe("flow peek director", () => {
     await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
   });
 
+  it("offers Send answer again in the foot, with no sent line, when a send that could not post brings the draft straight back with the same reason at a newer version", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = (version: number) => drafted({ reason: "The post did not reach GitHub. Send again.", version });
+    const live = await peekLive(card(notReached(4)));
+    const foot = () => footOf(live.drawer());
+    fireEvent.click(within(foot()).getByRole("button", { name: "Send answer" }));
+    await within(live.drawer()).findByRole("status");
+    live.swap(card(notReached(4)));
+    expect((within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true);
+    live.swap(card(notReached(6)));
+    const send = within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(foot()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(live.drawer()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
   it("says Answer sent in the peek once Send answer in the foot succeeds", async () => {
     fakeDaemon({ "POST /api/attention/:id/send": ok });
     const drawer = await peekAs(card(drafted()));
