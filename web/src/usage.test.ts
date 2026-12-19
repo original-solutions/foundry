@@ -165,14 +165,18 @@ describe("isOlder", () => {
     expect(isOlder(new ApiError("some other sentence", 400, "not_carried"))).toBe(true);
   });
 
-  it("reads the reason, never the sentence", () => {
-    expect(isOlder(new ApiError("the other machine does not take this request", 400))).toBe(false);
+  it("is true for a 400 that names no reason, as an owner too old to send one answers, whatever sentence it gives", () => {
+    expect(isOlder(new ApiError("some other sentence", 400))).toBe(true);
+    expect(isOlder(new ApiError("the other machine does not take this request", 400))).toBe(true);
+  });
+
+  it("is false for a 400 that names another reason", () => {
     expect(isOlder(new ApiError("the other machine does not take this request", 400, "bad_days"))).toBe(false);
+    expect(isOlder(new ApiError("some other sentence", 400, "bad_days"))).toBe(false);
   });
 
   it("is false for any other refusal and for what is not a refusal", () => {
     expect(isOlder(new ApiError("machine is offline", 503))).toBe(false);
-    expect(isOlder(new ApiError("some other sentence", 400))).toBe(false);
     expect(isOlder(new Error("the other machine does not take this request"))).toBe(false);
     expect(isOlder(null)).toBe(false);
   });

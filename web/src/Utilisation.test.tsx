@@ -155,6 +155,13 @@ describe("Utilisation", () => {
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
   });
 
+  it("says the same for an owner too old to name a reason, which answers a 400 with its own sentence", async () => {
+    stub((id) => (id === "m2" ? json(400, { error: "a carried call names a route that is not carried" }) : json(200, body([0]))));
+    await renderApp(<Utilisation machines={machines} />);
+    const row = await screen.findByRole("row", { name: "laptop" });
+    expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
+  });
+
   it("reads the not_carried reason, not the sentence", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "another sentence", reason: "not_carried" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
