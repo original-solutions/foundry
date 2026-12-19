@@ -7090,6 +7090,59 @@ mod tests {
                 assert_eq!(seen.working_since, Some(55 * MINUTE));
                 assert_eq!(seen.worked_periods, [(0, 10 * MINUTE)]);
             }
+
+            #[test]
+            fn the_clock_runs_again_once_the_token_is_found_until_the_ruling_is_asked() {
+                let seen = seen_of(&plus(
+                    &building(),
+                    vec![
+                        step(10 * MINUTE, "ruling-secret-waiting 1"),
+                        step(30 * MINUTE, "ruling-secret-held 1"),
+                    ],
+                ));
+                assert_eq!(seen.worked_ms, 10 * MINUTE);
+                assert_eq!(seen.working_since, Some(30 * MINUTE));
+                let seen = seen_of(&plus(
+                    &building(),
+                    vec![
+                        step(10 * MINUTE, "ruling-secret-waiting 1"),
+                        step(30 * MINUTE, "ruling-secret-held 1"),
+                        requested(60 * MINUTE, 1),
+                        saved(75 * MINUTE, 1),
+                    ],
+                ));
+                assert_eq!(seen.worked_ms, 40 * MINUTE);
+                assert_eq!(seen.working_since, Some(75 * MINUTE));
+                assert_eq!(
+                    seen.worked_periods,
+                    [(0, 10 * MINUTE), (30 * MINUTE, 60 * MINUTE)]
+                );
+            }
+
+            #[test]
+            fn a_token_found_for_a_ruling_already_asked_keeps_the_clock_held() {
+                let seen = seen_of(&plus(
+                    &building(),
+                    vec![
+                        requested(10 * MINUTE, 1),
+                        step(20 * MINUTE, "ruling-secret-waiting 1"),
+                        step(30 * MINUTE, "ruling-secret-held 1"),
+                    ],
+                ));
+                assert_eq!(seen.worked_ms, 10 * MINUTE);
+                assert_eq!(seen.working_since, None);
+                let seen = seen_of(&plus(
+                    &building(),
+                    vec![
+                        requested(10 * MINUTE, 1),
+                        step(20 * MINUTE, "ruling-secret-waiting 1"),
+                        step(30 * MINUTE, "ruling-secret-held 1"),
+                        saved(50 * MINUTE, 1),
+                    ],
+                ));
+                assert_eq!(seen.worked_ms, 10 * MINUTE);
+                assert_eq!(seen.working_since, Some(50 * MINUTE));
+            }
         }
 
         #[test]

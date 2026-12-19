@@ -264,6 +264,9 @@ pub enum Step {
     RulingSecretWaiting {
         k: u32,
     },
+    RulingSecretHeld {
+        k: u32,
+    },
     RulingGateRequested {
         attempt: u32,
         k: u32,
@@ -1059,6 +1062,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-secret-waiting", Some(rest)) => Some(Step::RulingSecretWaiting {
             k: canonical(rest)?,
         }),
+        ("ruling-secret-held", Some(rest)) => Some(Step::RulingSecretHeld {
+            k: canonical(rest)?,
+        }),
         ("ruling-login", Some(rest)) => {
             let (k, login) = rest.split_once(' ')?;
             if !is_login(login) {
@@ -1400,6 +1406,7 @@ impl fmt::Display for Step {
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
+            Step::RulingSecretHeld { k } => write!(f, "ruling-secret-held {k}"),
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1693,6 +1700,7 @@ mod tests {
                 Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
+                Step::RulingSecretHeld { .. } => "RulingSecretHeld",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
@@ -2441,6 +2449,10 @@ mod tests {
                     Step::RulingSecretWaiting { k: 1 },
                 ),
                 (
+                    "ruling-secret-held 2".to_owned(),
+                    Step::RulingSecretHeld { k: 2 },
+                ),
+                (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
                         attempt: 2,
@@ -2523,6 +2535,10 @@ mod tests {
                 "ruling-secret-waiting 01".to_owned(),
                 "ruling-secret-waiting x".to_owned(),
                 "ruling-secret-waiting 1 2".to_owned(),
+                "ruling-secret-held".to_owned(),
+                "ruling-secret-held 01".to_owned(),
+                "ruling-secret-held x".to_owned(),
+                "ruling-secret-held 1 2".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2616,6 +2632,7 @@ mod tests {
                     | Step::RulingStarted { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingSecretWaiting { k: _ }
+                    | Step::RulingSecretHeld { k: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2662,6 +2679,7 @@ mod tests {
                             | Step::RulingStarted { .. }
                             | Step::RulingLogin { .. }
                             | Step::RulingSecretWaiting { .. }
+                            | Step::RulingSecretHeld { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

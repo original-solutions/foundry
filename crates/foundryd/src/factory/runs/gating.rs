@@ -1729,7 +1729,8 @@ impl Log {
             Step::RulingUnseen { .. }
             | Step::RulingStarted { .. }
             | Step::RulingLogin { .. }
-            | Step::RulingSecretWaiting { .. } => {}
+            | Step::RulingSecretWaiting { .. }
+            | Step::RulingSecretHeld { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

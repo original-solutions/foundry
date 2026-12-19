@@ -178,6 +178,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingStarted { .. }
         | Step::RulingUnseen { .. } => Some(RunActivity::Ruling),
         Step::RulingSecretWaiting { .. } => Some(RunActivity::WaitingForDirectorToken),
+        Step::RulingSecretHeld { .. } => None,
         Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
             Some(RunActivity::SendingBack)
         }
@@ -753,6 +754,7 @@ mod arbiter_ruling {
 
     mod secret_wait {
         use super::*;
+        use crate::factory::runs::activity::activity_now;
 
         #[test]
         fn a_ruling_waiting_for_the_directors_secret_gives_its_own_activity() {
@@ -760,6 +762,19 @@ mod arbiter_ruling {
                 activity_of(&Step::RulingSecretWaiting { k: 1 }),
                 Some(RunActivity::WaitingForDirectorToken)
             );
+        }
+
+        #[test]
+        fn a_token_found_after_a_wait_reads_as_ruling_not_as_the_wait() {
+            assert_eq!(
+                activity_of(&Step::RulingSecretHeld { k: 1 }),
+                Some(RunActivity::Ruling)
+            );
+            let events = [
+                step(10, &Step::RulingSecretWaiting { k: 1 }),
+                step(20, &Step::RulingSecretHeld { k: 1 }),
+            ];
+            assert_eq!(activity_now(&events), (Some(RunActivity::Ruling), Some(20)));
         }
     }
 
