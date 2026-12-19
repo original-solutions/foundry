@@ -155,7 +155,6 @@ mod tests {
             review_rounds,
             stuck_rounds: 0,
             stuck_window_hours: 24,
-            present: Default::default(),
         }
     }
 

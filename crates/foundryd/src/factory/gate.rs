@@ -430,7 +430,6 @@ mod tests {
                 review_rounds: 5,
                 stuck_rounds: 0,
                 stuck_window_hours: 24,
-                present: Default::default(),
             },
             owner_set: false,
         }

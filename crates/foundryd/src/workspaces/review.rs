@@ -5878,7 +5878,6 @@ exit 0
                 review_rounds: 10,
                 stuck_rounds: 0,
                 stuck_window_hours: 24,
-                present: Default::default(),
             }
         }
 

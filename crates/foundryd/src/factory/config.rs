@@ -68,8 +68,9 @@ pub struct Limits {
     pub review_rounds: u64,
     pub stuck_rounds: u64,
     pub stuck_window_hours: u64,
-    pub present: BTreeSet<&'static str>,
 }
+
+pub type SetLimits = BTreeSet<&'static str>;
 
 impl Limits {
     pub fn each(&self) -> [(&'static str, u64); 7] {
@@ -81,7 +82,6 @@ impl Limits {
             review_rounds,
             stuck_rounds,
             stuck_window_hours,
-            present: _,
         } = *self;
         [
             ("minutes", minutes),
@@ -132,6 +132,7 @@ fn get<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Value> {
 #[derive(Default)]
 struct Checker {
     errors: Vec<ConfigError>,
+    set_limits: SetLimits,
 }
 
 impl Checker {
@@ -277,10 +278,9 @@ impl Checker {
         key: &'static str,
         fallback: Option<u64>,
         min: u64,
-        present: &mut BTreeSet<&'static str>,
     ) -> Option<u64> {
         if limits.is_some_and(|map| get(map, key).is_some()) {
-            present.insert(key);
+            self.set_limits.insert(key);
         }
         match fallback {
             Some(fallback) => self.optional_uint(limits, path, key, fallback, min),
@@ -292,9 +292,8 @@ impl Checker {
     }
 
     fn limits(&mut self, limits: Option<&Mapping>, path: &str) -> Option<Limits> {
-        let mut present = BTreeSet::new();
         let mut read = |checker: &mut Self, key, fallback, min| {
-            checker.limit(limits, path, key, fallback, min, &mut present)
+            checker.limit(limits, path, key, fallback, min)
         };
         let minutes = read(self, "minutes", Some(DEFAULT_MINUTES), 1);
         let gate_retries = read(self, "gate_retries", None, 0);
@@ -321,7 +320,6 @@ impl Checker {
             review_rounds: review_rounds?,
             stuck_rounds: stuck_rounds?,
             stuck_window_hours: stuck_window_hours?,
-            present,
         })
     }
 
@@ -477,6 +475,10 @@ pub fn instructors<G: Tracker + ?Sized>(
 /// Keys the factory does not read are ignored. `factory.owner`, when present, must be a non-empty
 /// string; its value is dropped and it only sets `owner_set`.
 pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
+    parse_with_set_limits(yaml).map(|(config, _)| config)
+}
+
+pub fn parse_with_set_limits(yaml: &str) -> Result<(ProjectConfig, SetLimits), ConfigErrors> {
     let mut c = Checker::default();
     let value = match serde_yaml_ng::from_str::<Value>(yaml) {
         Ok(value) => value,
@@ -490,7 +492,7 @@ pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
         return Err(fail(c.errors));
     };
     match c.project(root) {
-        Some(config) if c.errors.is_empty() => Ok(config),
+        Some(config) if c.errors.is_empty() => Ok((config, c.set_limits)),
         _ => Err(fail(c.errors)),
     }
 }

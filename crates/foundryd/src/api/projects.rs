@@ -219,14 +219,14 @@ pub(crate) struct ConfigLimit {
     default: bool,
 }
 
-fn limits_in_effect(limits: &config::Limits) -> Vec<ConfigLimit> {
+fn limits_in_effect(limits: &config::Limits, set: &config::SetLimits) -> Vec<ConfigLimit> {
     limits
         .each()
         .into_iter()
         .map(|(key, value)| ConfigLimit {
             key: key.to_owned(),
             value,
-            default: !limits.present.contains(key),
+            default: !set.contains(key),
         })
         .collect()
 }
@@ -438,11 +438,11 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set, limits) = match config::parse(&text) {
-        Ok(config) => (
+    let (errors, arbiter_set, limits) = match config::parse_with_set_limits(&text) {
+        Ok((config, set)) => (
             Vec::new(),
             config.arbiter_set,
-            limits_in_effect(&config.limits),
+            limits_in_effect(&config.limits, &set),
         ),
         Err(refused) => (problems(&refused), false, Vec::new()),
     };
