@@ -24,6 +24,7 @@ import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
 import { glyphText } from "./StateGlyph";
 import { useTerminalActions } from "./TerminalMenu";
+import { untilText } from "./trail";
 
 const NOT_HERE_AFTER = 10_000;
 const STEADY_AFTER = 10_000;
@@ -59,8 +60,6 @@ export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
   return <LivePane {...props} />;
 });
-
-const resumeDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function workspaceOf(records: AnyRecord[], session: string): string | undefined {
   for (const r of records) if (r.kind === "session" && r.body.id === session) return r.body.workspace;
@@ -161,7 +160,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
       <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
-        {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${resumeDate.format(until)}.`}</p>}
+        {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${untilText(until)}.`}</p>}
         <button
           ref={resumeButton}
           type="button"

@@ -153,6 +153,7 @@ export interface SessionView {
   state: SessionState;
   terminal: string;
   title?: string;
+  named?: string;
   now?: Step;
   said?: string;
   since?: number;
@@ -181,6 +182,8 @@ export interface SettledSession {
   model: string;
   name: string;
   workspace: string;
+  workspaceId: string;
+  archived?: true;
   state: SessionState;
   since?: number;
 }
@@ -196,21 +199,24 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
   const cached = settledCache.get(records);
   if (cached) return cached;
   const closed = new Set<string>();
-  const workspaceNames = new Map<string, string>();
+  const workspaces = new Map<string, { name: string; deleted: boolean }>();
   for (const r of records) {
     if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
-    if (r.kind === "workspace") workspaceNames.set(r.body.id, r.body.name);
+    if (r.kind === "workspace") workspaces.set(r.body.id, { name: r.body.name, deleted: r.deleted });
   }
   const found: SettledRecord[] = [];
   for (const r of records) {
     if (r.kind !== "session" || r.deleted || !r.body.conversation || !closed.has(r.body.terminal)) continue;
-    const workspace = workspaceNames.get(r.body.workspace) ?? r.body.workspace;
+    const place = workspaces.get(r.body.workspace);
+    const workspace = place?.name ?? r.body.workspace;
     found.push({
       id: r.body.id,
       terminal: r.body.terminal,
       model: r.body.model,
       name: r.body.name || workspace,
       workspace,
+      workspaceId: r.body.workspace,
+      ...(place?.deleted ? { archived: true as const } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
       owner: r.owner,
@@ -228,7 +234,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, name, workspace, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, state, ...(since === undefined ? {} : { since }) });
+const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }) });
 
 export interface WorkspaceView {
   id: string;
@@ -459,6 +465,7 @@ export function fleet(
           state: s.state,
           terminal: s.terminal,
           title: s.name || (briefs[s.id]?.title ?? undefined),
+          ...(s.name && { named: s.name }),
           now: briefs[s.id]?.now ?? undefined,
           said: briefs[s.id]?.said,
           since: s.since ?? undefined,
@@ -474,6 +481,7 @@ export interface FactoryRun {
   run: string;
   issue?: number;
   url?: string;
+  title?: string;
   held?: HeldUp["kind"];
   reason?: string;
   step?: string;
@@ -495,8 +503,8 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
   const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; parts?: RunParts; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, parts: runParts(r), stands: { run: r.run, ...(r.title && { title: r.title }), step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, ...(h.title && { title: h.title }), held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
     for (const { workspaces, parts, stands } of runs) {
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
@@ -621,6 +629,7 @@ export interface Row {
   label: string;
   since?: number;
   fullLabel: string;
+  stated?: string;
   glyph: Glyph;
 }
 
@@ -636,11 +645,10 @@ export function rows(workspace: WorkspaceView): Row[] {
   const run = workspace.factory;
   const stage = run && runStage(run);
   const staged = (glyph: Glyph): boolean => !!run && !!stage && atRest(glyph);
-  const told = (label: string, glyph: Glyph, owned: string): Pick<Row, "label" | "fullLabel"> => {
+  const told = (label: string, glyph: Glyph, owned: string): Pick<Row, "label" | "fullLabel" | "stated"> => {
     if (!run || !stage || !staged(glyph)) return { label, fullLabel: label };
-    const live = glyph === "ready" && run.held === undefined;
-    const fullLabel = live ? `${label} — ${stage.full}. ${owned}` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
-    return { label: stage.label, fullLabel };
+    if (glyph === "ready" && run.held === undefined) return { label: stage.label, fullLabel: `${label} — ${stage.full}. ${owned}`, stated: `${label} — ${stage.full}` };
+    return { label: stage.label, fullLabel: glyph === "failed" ? `${label} — ${stage.full}` : stage.full };
   };
   const built: Row[] = [
     ...workspace.sessions.map((s) => {

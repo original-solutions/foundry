@@ -3,27 +3,34 @@ import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { searchIssues, startShell, type FoundState, type Project } from "./api";
-import { couldNot, plural } from "./labels";
+import { couldNot } from "./labels";
 import { locate, type MachineView } from "./fleet";
-import { useReturnFocus, viewLook } from "./Modal";
+import { useReturnFocus } from "./Modal";
 import { type Column, COLUMNS, type FlowBoard } from "./flow/place";
-import { destinations, foundRows, newWorkspace, numberQuery, search, settingRows, type Command, type Destination } from "./jump";
-import { Peek, useWide } from "./Peek";
+import { destinations, foundRows, leadOf, nest, numberQuery, search, settingRows, under, type Command, type Destination } from "./jump";
+import { typed } from "./jumpMatch";
+import { actsName, hasActs, rowActs } from "./jumpActs";
+import { HashIcon, RowBody, RowIcon } from "./JumpRow";
+import { fold, kinOf } from "./jumpFamily";
+import { newTask } from "./jumpTask";
+import { useFlowFilter } from "./flow/filter";
+import { brief, OTHER_MATCHES, section, tally } from "./jumpBrief";
+import { busyOf, underWay } from "./jumpBusy";
+import { inScope, SCOPES, scopeCounts, type Scope } from "./jumpScope";
+import { ClockIcon, Peek, useWide } from "./Peek";
+import { ScopeRow, scopeAt, scopeKey } from "./ScopeRow";
 import { pickSetting, type Setting } from "./settingSpots";
-import { StateGlyph, StateLabel } from "./StateGlyph";
-import { ARCHIVE_ICON, actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
-import { SettingsIcon } from "./ThemeButton";
+import { onMac } from "./shortcut";
+import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
+import { Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
 const SEARCH_AT_MOST = 200;
 
-const STATES: [FoundState | "any", string][] = [
-  ["any", "Any"],
-  ["open", "Open"],
-  ["closed", "Closed"],
-  ["merged", "Merged"],
-];
+const NONE: ReadonlyMap<string, string> = new Map();
 
-export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
+export const jumpKey = onMac() ? "⌘K" : "Ctrl K";
+
+const taskKey = onMac() ? "⌘↵" : "Ctrl ↵";
 
 interface Highlight {
   index: number;
@@ -34,7 +41,7 @@ interface Props {
   machines: MachineView[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (name: string) => void;
+  onCreate: (task: string, project?: string) => void;
   current?: { terminal: string; title: string };
   besideOnly?: boolean;
   onBeside?: (terminal: string) => void;
@@ -63,7 +70,7 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => (picked.current ? event.preventDefault() : focus.onCloseAutoFocus(event))}
           onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
-          className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
+          className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[calc(100dvh-1rem)] sm:max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
         >
           <Dialog.Title className="sr-only">{heading}</Dialog.Title>
           <Panel
@@ -111,7 +118,7 @@ function Panel({
 }: {
   machines: MachineView[];
   close: () => void;
-  onCreate: (name: string) => void;
+  onCreate: (task: string, project?: string) => void;
   current?: string;
   placeholder: string;
   heading: string;
@@ -128,12 +135,18 @@ function Panel({
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<Highlight>({ index: 0 });
-  const [acting, setActing] = useState<{ terminal: string; query: string; active: Highlight }>();
+  const [acting, setActing] = useState<{ d: Destination; query: string; active: Highlight }>();
   const [project, setProject] = useState("");
   const [state, setState] = useState<FoundState | "any">("any");
+  const [scope, setScope] = useState<Scope>("all");
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const issues = scope === "issues";
+  const narrow = useMemo(() => ({ project: (issues && project) || undefined, state: issues && state !== "any" ? state : undefined }), [issues, project, state]);
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
-  const target = acting && terminals ? locate(machines, acting.terminal) : undefined;
+  const filter = useFlowFilter();
+  const here = current ? locate(machines, current)?.workspace.projectId : undefined;
+  const task = useMemo(() => newTask(query, projects, { here, filter: filter.project }), [query, projects, here, filter.project]);
   const all = useMemo(
     () => [
       ...destinations(machines, commands, board && headings && { cards: COLUMNS.flatMap((id) => board.columns[id]), projects, headings }).filter(
@@ -144,9 +157,10 @@ function Panel({
     [machines, commands, board, headings, projects, besideOnly, current, settings, actable],
   );
   const q = query.trim();
+  const words = useMemo(() => typed(query), [query]);
   const said = q.length > 60 ? `${q.slice(0, 60)}…` : q;
   const wanted = !besideOnly && !acting && (numberQuery(q) !== undefined || q.length >= 2) && [...q].length <= SEARCH_AT_MOST;
-  const key = wanted ? JSON.stringify([q, project, state]) : "";
+  const key = wanted ? JSON.stringify([q, narrow.project, narrow.state]) : "";
   const [settled, setSettled] = useState("");
   useEffect(() => {
     const wait = setTimeout(() => setSettled(key), 300);
@@ -154,8 +168,8 @@ function Panel({
   }, [key]);
   const ready = wanted && settled === key;
   const github = useQuery({
-    queryKey: ["issue-search", q, project, state],
-    queryFn: () => searchIssues({ q, ...(project && { project }), ...(state !== "any" && { state }) }),
+    queryKey: ["issue-search", q, narrow.project, narrow.state],
+    queryFn: () => searchIssues({ q, ...(narrow.project && { project: narrow.project }), ...(narrow.state && { state: narrow.state }) }),
     enabled: ready,
     retry: false,
     staleTime: 60_000,
@@ -163,29 +177,43 @@ function Panel({
   const answer = ready ? github.data : undefined;
   const searching = wanted && (!ready || github.isLoading);
   const failed = ready && github.isError;
-  const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects), [answer, projects]);
-  const found = useMemo(
-    () => search(all, query, { found: onGithub, project: project || undefined, state: state === "any" ? undefined : state }),
-    [all, query, onGithub, project, state],
-  );
+  const onGithub = useMemo(() => foundRows(answer?.items ?? [], projects, !!board), [answer, projects, board]);
+  const found = useMemo(() => search(all, query, { found: onGithub, ...narrow }), [all, query, onGithub, narrow]);
+  const scoped = useMemo(() => nest(inScope(found, all, scope, query, narrow)), [found, all, scope, query, narrow]);
+  const counts = useMemo(() => scopeCounts(found, all, query, narrow), [found, all, query, narrow]);
+  const named = SCOPES.find((s) => s.id === scope)?.name ?? "";
+  const scopes = !besideOnly && !acting;
+  const githubShown = scope === "all" || issues;
   const skipped = projects.flatMap((p) => {
     const reason = answer?.skipped.find((s) => s.project === p.id)?.reason;
     return reason === undefined ? [] : [{ name: p.name, reason }];
   });
   const skippedIds = new Set(answer?.skipped.map((s) => s.project) ?? []);
-  const searchedNone = answer !== undefined && (project ? skippedIds.has(project) : projects.every((p) => skippedIds.has(p.id)));
+  const searchedNone = answer !== undefined && (narrow.project ? skippedIds.has(narrow.project) : projects.every((p) => skippedIds.has(p.id)));
+  const subject = acting && (all.find((d) => d.key === acting.d.key) ?? acting.d);
+  const folder = subject?.kind === "family" ? subject : undefined;
   const views = commands.filter((c) => c.group === "Go to");
-  const strip = views.length > 0 && q === "" && !acting;
-  const missing = found.length === 0 && !besideOnly ? numberQuery(query) : undefined;
-  const shown = useMemo(
-    () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...(missing === undefined ? newWorkspace(query) : [])]),
-    [found, query, besideOnly, strip, missing],
-  );
-  const sorted = shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found");
-  const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
-  const filters = q !== "" && !besideOnly && !acts;
-  const filtered = projects.find((p) => p.id === project)?.name;
-  const rowKeys = acts ? acts.map((a) => a.key) : shown.map((d) => d.key);
+  const strip = views.length > 0 && q === "" && !acting && scope === "all";
+  const missing = scoped.length === 0 && !besideOnly && !acting && githubShown ? numberQuery(query) : undefined;
+  const family = folder?.family;
+  const whole = useMemo(() => {
+    if (family !== undefined) return search(kinOf(all, family), query);
+    if (besideOnly) return found;
+    const listed = [...(strip ? scoped.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : scoped), ...(missing === undefined && task.name ? [task] : [])];
+    return q === "" && !acting ? fold(listed) : listed;
+  }, [family, all, found, scoped, query, q, acting, besideOnly, strip, missing, task]);
+  const heads = useMemo(() => tally(whole), [whole]);
+  const short = q === "" && !acting && !besideOnly && scope === "all";
+  const shown = useMemo(() => (short ? brief(whole, opened) : whole), [whole, short, opened]);
+  const sorted = !folder && shown.some((d) => d.kind === "command" || d.kind === "setting" || d.kind === "card" || d.kind === "found") || new Set(shown.map(section).filter(Boolean)).size > 1;
+  const target = subject?.kind === "terminal" ? locate(machines, subject.terminal) : undefined;
+  const acts = terminals && subject ? rowActs(subject, terminals, machines, projects) : undefined;
+  const listedActs = useMemo(() => new Map(shown.map((d) => [d.key, actable && !!terminals && hasActs(d, terminals, machines, projects)])), [shown, actable, terminals, machines, projects]);
+  const actsOn = (d: Destination | undefined) => d !== undefined && (listedActs.get(d.key) ?? (actable && !!terminals && hasActs(d, terminals, machines, projects)));
+  const tabs = (d: Destination | undefined): d is Destination => d?.kind === "family" || actsOn(d);
+  const filtered = projects.find((p) => p.id === narrow.project)?.name;
+  const doing = acts && actsMatching(acts, query);
+  const rowKeys = doing ? doing.map((a) => a.key) : shown.map((d) => d.key);
   const count = rowKeys.length;
   const held = active.key === undefined ? -1 : rowKeys.indexOf(active.key);
   const at = held >= 0 ? held : Math.min(active.index, Math.max(count - 1, 0));
@@ -193,13 +221,30 @@ function Panel({
   const list = useRef<HTMLUListElement>(null);
   const shell = useMutation({ mutationFn: startShell });
   const many = machines.length > 1;
+  const [waiting, setWaiting] = useState(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const resuming = terminals?.resuming ?? NONE;
+  const seenResuming = useRef(resuming);
+  useEffect(() => {
+    const landed = [...seenResuming.current.keys()].some((id) => !resuming.has(id));
+    seenResuming.current = resuming;
+    if (landed) close();
+  }, [resuming, close]);
+  const starting = shell.isPending ? shell.variables : undefined;
+  const busy = underWay(resuming, starting === undefined ? undefined : machines.flatMap((m) => m.workspaces).find((w) => w.id === starting)?.name);
 
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [at, shown, acting]);
 
-  const act = (terminal: string, from: number) => {
-    setActing({ terminal, query, active: { index: from, key: shown[from]?.key } });
+  const act = (d: Destination, from: number) => {
+    setActing({ d, query, active: { index: from, key: shown[from]?.key } });
     setQuery("");
     setActive({ index: 0 });
   };
@@ -215,7 +260,9 @@ function Panel({
   });
 
   const go = (d: Destination | undefined, shift = false) => {
-    if (!d || shell.isPending) return;
+    if (!d || shell.isPending || waiting) return;
+    if (d.kind === "more") return setOpened(new Set([...opened, d.section]));
+    if (d.kind === "family") return act(d, shown.indexOf(d));
     const show = (terminalId: string) => {
       close();
       if (onBeside && (besideOnly || shift) && terminalId !== current) onBeside(terminalId);
@@ -229,7 +276,8 @@ function Panel({
     }
     if (d.kind === "workspace") {
       close();
-      onCreate(d.name);
+      if (d.project) onCreate(d.name, d.project.id);
+      else onCreate(d.name);
       return;
     }
     if (d.kind === "command") {
@@ -261,43 +309,61 @@ function Panel({
     shell.mutate(d.workspace, { onSuccess: show });
   };
   const run = (a: Act | undefined) => {
-    if (!a) return;
-    close();
-    a.run();
+    if (!a || waiting) return;
+    if (!a.waits) {
+      close();
+      void a.run();
+      return;
+    }
+    leave();
+    setWaiting(true);
+    void Promise.resolve(a.run()).finally(() => live.current && close());
   };
 
+  const pick = (next: Scope) => {
+    setScope(next);
+    setActive({ index: 0 });
+  };
   const keys = (event: React.KeyboardEvent<HTMLInputElement>) => {
     const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (move) {
+    const toScope = scopes ? scopeAt(event) : undefined;
+    if (toScope) {
+      event.preventDefault();
+      pick(toScope);
+    } else if (move) {
       event.preventDefault();
       if (count) {
         const next = (at + move + count) % count;
         setActive({ index: next, key: rowKeys[next] });
       }
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !besideOnly) {
+      event.preventDefault();
+      if (!acting && missing === undefined) go(task);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (acts) run(acts[at]);
+      if (doing) run(doing[at]);
       else go(shown[at], event.shiftKey);
-    } else if (event.key === "Tab" && acts) {
+    } else if (event.key === "Tab" && acting) {
       event.preventDefault();
       if (event.shiftKey) leave();
-    } else if (event.key === "Tab" && !event.shiftKey && actable && shown[at]?.kind === "terminal") {
+    } else if (event.key === "Tab" && !event.shiftKey) {
       event.preventDefault();
-      act(shown[at].terminal, at);
-    } else if (event.key === "Backspace" && acts && event.currentTarget.value === "") {
+      if (tabs(shown[at])) act(shown[at], at);
+    } else if (event.key === "Backspace" && acting && event.currentTarget.value === "") {
       event.preventDefault();
       leave();
     }
   };
 
-  const title = target && `${target.workspace.name} / ${target.name}`;
-  const label = title ? `Actions for ${title}` : heading;
+  const title = folder ? folder.title : doing && (target ? `${target.workspace.name} / ${target.name}` : subject && actsName(subject));
+  const label = folder ? folder.title : title ? `Actions for ${title}` : heading;
   const optionId = (key: string) => `jump-${key}`;
-  const picked = acts ? acts[at]?.key : shown[at]?.key;
+  const picked = doing ? doing[at]?.key : shown[at]?.key;
+  const peeked = (!folder && subject) || (shown[at]?.kind === "more" ? undefined : shown[at]);
   return (
     <>
-      <div className={`flex items-center gap-3 border-b border-neutral-800 ${target ? "pl-2.5 pr-4" : "px-4"}`}>
-        {target ? (
+      <div className={`flex items-center gap-3 border-b border-neutral-800 ${title ? "pl-2.5 pr-4" : "px-4"}`}>
+        {title ? (
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
@@ -309,8 +375,8 @@ function Panel({
             <svg viewBox="0 0 16 16" className="size-3 shrink-0 text-neutral-400" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
               <path d="M10 3.5L5.5 8l4.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <StateGlyph glyph={target.glyph} />
-            <span className="truncate">{target.title ? `${title} ${target.title}` : title}</span>
+            {target ? <StateGlyph glyph={target.glyph} /> : folder ? <RowIcon d={folder.members[0]} /> : subject?.kind === "settled" ? <ClockIcon className="size-3.5 shrink-0 text-neutral-400" /> : subject?.kind === "workspace" || subject?.kind === "shell" ? <RowIcon d={subject} /> : <HashIcon className="size-3.5 shrink-0 text-neutral-400" />}
+            <span className="truncate">{target?.title ? `${title} ${target.title}` : title}</span>
           </button>
         ) : (
           <SearchIcon className="size-4 shrink-0 text-neutral-500" />
@@ -329,78 +395,42 @@ function Panel({
             setActive({ index: 0 });
           }}
           onKeyDown={keys}
-          placeholder={target ? "Do what…" : placeholder}
+          placeholder={folder ? "Which one…" : title ? "Do what…" : placeholder}
           className="h-12 min-w-0 flex-1 bg-transparent text-base text-neutral-100 outline-none placeholder:text-neutral-500"
         />
-        <kbd className="hidden rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 sm:block">Esc</kbd>
+        <Dialog.Close aria-label="Close" title="Close (Esc)" className="-mr-1.5 shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100">
+          <CloseIcon />
+        </Dialog.Close>
       </div>
-      {filters && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2 text-xs">
-          <select
-            aria-label="Project"
-            value={project}
-            onChange={(event) => {
-              setProject(event.target.value);
-              setActive({ index: 0 });
-            }}
-            className="min-w-0 max-w-48 truncate rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-neutral-200 outline-none focus-visible:border-neutral-500"
-          >
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <div role="group" aria-label="State" className="flex gap-1">
-            {STATES.map(([value, name]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={state === value}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  setState(value);
-                  setActive({ index: 0 });
-                }}
-                className={`rounded-md px-2 py-1 ${state === value ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-100"}`}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        </div>
+      {scopes && (
+        <ScopeRow
+          scope={scope}
+          counts={counts}
+          onScope={pick}
+          projects={projects}
+          project={project}
+          onProject={(next) => {
+            setProject(next);
+            setActive({ index: 0 });
+          }}
+          state={state}
+          onState={(next) => {
+            setState(next);
+            setActive({ index: 0 });
+          }}
+          views={strip ? views : undefined}
+          onView={(c) => {
+            close();
+            c.run();
+          }}
+        />
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {strip && (
-            <nav aria-label="Views" className="flex shrink-0 gap-1.5 border-b border-neutral-800 px-2 py-2 sm:px-3">
-              {views.map((c) => {
-                const here = c.hint === "Here";
-                return (
-                  <button
-                    key={c.key}
-                    type="button"
-                    aria-current={here ? "page" : undefined}
-                    title={c.about}
-                    onClick={() => {
-                      close();
-                      c.run();
-                    }}
-                    className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg border px-1 py-2 text-[11px] font-medium transition-colors sm:flex-none sm:flex-row sm:gap-1.5 sm:rounded-full sm:px-3 sm:py-1 sm:text-xs [&_svg]:size-4 sm:[&_svg]:size-3.5 ${
-                      here ? `border-transparent ${viewLook.on}` : `border-neutral-700 ${viewLook.off} hover:border-neutral-500 hover:bg-neutral-800`
-                    }`}
-                  >
-                    {c.icon}
-                    {c.title}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
-          {acts ? (
+          {doing && !wide && <Peek at={subject} machines={machines} below />}
+          {doing ? (
             <ul id="jump-list" ref={list} role="listbox" aria-label={label} className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {acts.map((a, i) => (
+              {doing.map((a, i) => (
                 <li
                   key={a.key}
                   id={optionId(a.key)}
@@ -408,7 +438,7 @@ function Panel({
                   aria-selected={i === at}
                   onMouseMove={() => i !== at && setActive({ index: i, key: a.key })}
                   onClick={() => run(a)}
-                  className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== acts[i - 1].group ? "mt-1.5" : ""} ${
+                  className={`flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i > 0 && a.group !== doing[i - 1].group ? "mt-1.5" : ""} ${
                     a.danger ? (i === at ? "bg-red-400/10 text-red-300" : "text-red-400") : i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"
                   }`}
                 >
@@ -420,87 +450,53 @@ function Panel({
               ))}
             </ul>
           ) : (
-            <ul id="jump-list" ref={list} role="listbox" aria-label="Sessions, shells, views and actions" className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {shown.map((d, i) => (
-                <Fragment key={d.key}>
-                  {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
-                    <li role="presentation" aria-hidden="true" className="px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider text-neutral-500 uppercase first:pt-1.5">
-                      {section(d)}
+            <ul id="jump-list" ref={list} role="listbox" aria-label={folder ? folder.title : "Sessions, shells, views and actions"} className="min-h-0 flex-1 overflow-y-auto p-1.5">
+              {shown.map((d, i) => {
+                const child = under(shown, i);
+                return (
+                  <Fragment key={d.key}>
+                    {sorted && section(d) !== undefined && section(d) !== section(shown[i - 1]) && (
+                      <li role="presentation" aria-hidden="true" className={`flex items-baseline gap-1.5 px-3 pt-3 pb-1 text-[10px] font-medium tracking-wider uppercase first:pt-1.5 ${headTone(d)}`}>
+                        {section(d)}
+                        {(d.kind === "terminal" || d.kind === "settled" || section(d) === OTHER_MATCHES) && <span className="font-flow-mono tabular-nums text-neutral-500">{heads.get(section(d) ?? "")}</span>}
+                      </li>
+                    )}
+                    <li
+                      id={optionId(d.key)}
+                      role="option"
+                      aria-selected={i === at}
+                      aria-label={d.kind === "more" ? `${d.title} under ${d.section}` : d.kind === "family" ? `${d.title}, pick one of ${d.members.length}` : undefined}
+                      onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
+                      onMouseDown={(event) => d.kind === "family" && event.preventDefault()}
+                      onClick={(event) => go(d, event.shiftKey)}
+                      className={`group flex cursor-pointer ${wide || child ? "items-center" : "items-start"} gap-3 rounded-lg px-3 ${d.kind === "more" && i !== at ? "!text-neutral-400" : ""} ${child ? "relative py-1.5 pl-10 text-[13px] before:absolute before:inset-y-0 before:left-5 before:w-px before:bg-neutral-700/70 sm:py-1" : "py-2.5 sm:py-2"} ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
+                    >
+                      <RowBody d={d} child={child} lead={child ? shown[leadOf(shown, i)] : undefined} words={words} wide={wide} many={many} family={family} busy={busyOf(d, resuming, starting)} />
+                      {actsOn(d) && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Actions for ${actsName(d)}`}
+                          title="What can be done with it (Tab)"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            act(d, i);
+                          }}
+                          className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
+                        >
+                          <DotsIcon />
+                        </button>
+                      )}
                     </li>
-                  )}
-                  <li
-                    id={optionId(d.key)}
-                    role="option"
-                    aria-selected={i === at}
-                    onMouseMove={() => i !== at && setActive({ index: i, key: d.key })}
-                    onClick={(event) => go(d, event.shiftKey)}
-                    className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 sm:py-2 ${i === at ? "bg-neutral-800 text-neutral-50" : "text-neutral-200"}`}
-                  >
-                    {d.kind === "terminal" ? (
-                      <span className="flex w-4 justify-center">
-                        <StateGlyph glyph={d.glyph} />
-                      </span>
-                    ) : d.kind === "command" ? (
-                      <span className="flex w-4 justify-center text-neutral-400">{d.command.icon}</span>
-                    ) : d.kind === "setting" ? (
-                      <SettingsIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "card" || d.kind === "found" ? (
-                      <HashIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "settled" ? (
-                      <ClockIcon className="size-4 shrink-0 text-neutral-500" />
-                    ) : d.kind === "archive" ? (
-                      <span className="flex w-4 justify-center text-neutral-500">
-                        <Icon d={ARCHIVE_ICON} />
-                      </span>
-                    ) : (
-                      <PlusIcon className="size-4 shrink-0 text-neutral-500" />
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{d.title}</span>
-                      {d.kind === "terminal" && d.subtitle && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                      {d.kind === "command" && !wide && <span className="block truncate text-xs text-neutral-500">{d.command.about}</span>}
-                      {(d.kind === "card" || d.kind === "found") && <span className="block truncate text-xs text-neutral-500">{d.subtitle}</span>}
-                      {d.kind === "setting" && <span className="block truncate text-xs text-neutral-500">{d.setting.where}</span>}
-                    </span>
-                    {d.kind === "terminal" && (
-                      <StateLabel of={d} className="shrink-0 text-xs text-neutral-400" />
-                    )}
-                    {d.kind === "setting" && d.setting.value !== undefined && (
-                      <span title={d.setting.value} className="max-w-40 shrink-0 truncate rounded border border-neutral-700 px-1.5 py-0.5 font-mono text-[11px] text-neutral-300">
-                        {d.setting.value}
-                      </span>
-                    )}
-                    {d.kind === "settled" && d.unreachable && <span className="shrink-0 text-xs text-neutral-400">Unreachable</span>}
-                    {d.kind === "command" && d.command.hint && (
-                      <span className={`shrink-0 text-xs ${d.command.hint === "Here" ? "text-neutral-200" : "text-neutral-400"}`}>{d.command.hint}</span>
-                    )}
-                    {d.kind === "command" && d.command.keys && (
-                      <kbd className="hidden shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 font-sans text-[10px] text-neutral-400 sm:block">{d.command.keys}</kbd>
-                    )}
-                    {many && <span className="hidden max-w-32 shrink-0 truncate text-xs text-neutral-500 sm:inline">{d.machine}</span>}
-                    {actable && d.kind === "terminal" && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={`Actions for ${d.title}`}
-                        title="What can be done with it (Tab)"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          act(d.terminal, i);
-                        }}
-                        className={`-my-1 -mr-1.5 shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-100 ${i === at ? "" : "pointer-fine:invisible pointer-fine:group-hover:visible"}`}
-                      >
-                        <DotsIcon />
-                      </button>
-                    )}
-                  </li>
-                </Fragment>
-              ))}
+                  </Fragment>
+                );
+              })}
             </ul>
           )}
-          {acts && acts.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
-          {!acts &&
+          {doing && doing.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">No action matches “{said}”. ⌫ goes back.</p>}
+          {folder && shown.length === 0 && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">{`Nothing in ${folder.title} matches “${said}”. ⌫ goes back.`}</p>}
+          {!acting &&
             missing !== undefined &&
             (searching ? (
               <p role="status" className="px-4 pb-4 pt-1 text-neutral-500">{`Searching GitHub for #${missing}…`}</p>
@@ -509,26 +505,36 @@ function Panel({
             ) : (
               <p className="px-4 pb-4 pt-1 text-neutral-500">{`No issue or pull request #${missing} in ${filtered ?? "any project"}.`}</p>
             ))}
-          {!acts && found.length === 0 && missing === undefined && !searching && <p className="break-words px-4 pb-4 pt-1 text-neutral-500">Nothing matches “{said}”. ↵ makes it a task for Claude.</p>}
-          {!acts && searching && missing === undefined && (
+          {!acting && scoped.length === 0 && missing === undefined && !(searching && githubShown) && (
+            <p className="break-words px-4 pb-4 pt-1 text-neutral-500">
+              {scope === "all" ? `Nothing matches “${said}”.` : q === "" ? `Nothing under ${named}.` : `Nothing under ${named} matches “${said}”.`}
+              {q !== "" && ` ↵ makes it a task for Claude${task.project ? ` in ${task.project.name}` : ""}.`}
+            </p>
+          )}
+          {!acting && githubShown && searching && missing === undefined && (
             <p role="status" className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               Searching GitHub…
             </p>
           )}
-          {!acts && failed && (
+          {!acting && githubShown && failed && (
             <p role="alert" className="px-4 pb-3 pt-1 text-xs text-red-400">
               {couldNot("search GitHub", github.error)}
             </p>
           )}
-          {!acts && skipped.length > 0 && (
+          {!acting && githubShown && skipped.length > 0 && (
             <p title={skipped.map((s) => `${s.name}: ${s.reason}`).join("\n")} className="px-4 pb-3 pt-1 text-xs text-neutral-500">
               {`Not searched: ${skipped.map((s) => s.name).join(", ")}.`}
             </p>
           )}
         </div>
-        {wide && <Peek at={acting ? all.find((d) => d.kind === "terminal" && d.terminal === acting.terminal) : shown[at]?.kind === "settled" || shown[at]?.kind === "found" ? undefined : shown[at]} machines={machines} />}
+        {wide && <Peek at={peeked} machines={machines} acts={peeked?.kind !== "terminal" && terminals && actsOn(peeked) ? rowActs(peeked, terminals, machines, projects) : undefined} />}
       </div>
-      {shell.isPending && <p className="border-t border-neutral-800 px-4 py-2 text-xs text-neutral-400">Starting a shell…</p>}
+      {busy && (
+        <p role="status" className="flex items-center gap-2 border-t border-neutral-800 px-4 py-2 text-xs text-neutral-200">
+          <StateGlyph glyph="starting" />
+          {busy}
+        </p>
+      )}
       {shell.isError && (
         <p role="alert" className="border-t border-neutral-800 px-4 py-2 text-xs text-red-400">
           {couldNot("start a shell", shell.error)}
@@ -536,18 +542,25 @@ function Panel({
       )}
       <div className="hidden gap-4 border-t border-neutral-800 px-4 py-2 text-[11px] text-neutral-500 sm:flex">
         <span>↑↓ move</span>
-        {acts ? (
+        {doing ? (
           <>
             <span>↵ do it</span>
             <span>esc back</span>
             {target && <StateLabel of={target} className="ml-auto" />}
           </>
+        ) : folder ? (
+          <>
+            <span>↵ open</span>
+            <span>esc back</span>
+          </>
         ) : (
           <>
             <span>↵ {besideOnly ? "open beside" : "open"}</span>
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
-            {actable && <span>⇥ actions</span>}
-            <span className="ml-auto">{plural(all.filter((d) => d.kind === "terminal").length, "terminal")}</span>
+            {tabs(shown[at]) && <span>⇥ actions</span>}
+            {!besideOnly && <span>{`${taskKey} new task`}</span>}
+            {!besideOnly && <span>{`${scopeKey}1–${SCOPES.length} show`}</span>}
+            <span>esc close</span>
           </>
         )}
       </div>
@@ -555,22 +568,24 @@ function Panel({
   );
 }
 
-function section(d: Destination | undefined): string | undefined {
-  if (!d) return undefined;
-  if (d.kind === "command") return d.command.group;
-  if (d.kind === "terminal") return "Sessions and shells";
-  if (d.kind === "settled") return "Ended sessions";
-  if (d.kind === "shell") return "New shell";
-  if (d.kind === "archive") return "Archive";
-  if (d.kind === "card") return "Issues and pull requests";
-  if (d.kind === "found") return "On GitHub";
-  if (d.kind === "setting") return d.loose ? "More settings" : "Settings";
-  return undefined;
+function headTone(d: Destination): string {
+  if (d.kind !== "terminal" || d.loose) return "text-neutral-500";
+  if (d.standing === "need") return glyphText.waiting;
+  if (d.standing === "busy") return glyphText.working;
+  return "text-neutral-500";
 }
 
 function actsMatching(acts: Act[], query: string): Act[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return acts.filter((a) => words.every((word) => a.label.toLowerCase().includes(word)));
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 function DotsIcon() {
@@ -588,31 +603,6 @@ export function SearchIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function HashIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M6.5 2.5l-1.5 11M11 2.5l-1.5 11M3 6h10.5M2.5 10H13" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ClockIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.5" />
-      <path d="M8 5v3l2 1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function PlusIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <path d="M8 3v10M3 8h10" strokeLinecap="round" />
     </svg>
   );
 }

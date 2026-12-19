@@ -1,7 +1,7 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
+import { machineQuery, type AnyRecord, type Briefs, type Changes, type FoundIssue, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import type { FlowBoard, FlowCard } from "./flow/place";
 import { useState } from "react";
@@ -28,11 +28,8 @@ const briefs: Briefs = {
   s1: { title: "Fix the login redirect", now: null, said: "Fixed it.\nThe redirect now keeps the query string." },
   s3: { title: "Tidy the docs", now: { kind: "tool", tool: "Read", text: "README.md" } },
 };
-const machines = fleet(
-  records,
-  settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] }),
-  briefs,
-);
+const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
+const machines = fleet(records, twoMachines, briefs);
 const now = Date.now();
 const trail: Mark[] = [
   { kind: "prompt", text: "Fix the login redirect", at: now - 60_000 },
@@ -49,10 +46,12 @@ const changes: Changes = {
 
 let urls: string[];
 let wide: boolean;
+let onGithub: FoundIssue[];
 
 beforeEach(() => {
   urls = [];
   wide = true;
+  onGithub = [];
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(min-width: 768px)" && wide,
     addEventListener: () => {},
@@ -64,7 +63,9 @@ beforeEach(() => {
       urls.push(url);
       if (url === "/api/sessions/s1/trail") return json(200, { steps: trail });
       if (url === "/api/sessions/s3/trail") return json(200, { steps: [] });
+      if (url === "/api/sessions/s9/trail") return json(200, { steps: trail });
       if (url.endsWith("/changes")) return json(200, changes);
+      if (url === "/api/issues/search") return json(200, { items: onGithub, skipped: [] });
       throw new Error(`unexpected ${url}`);
     }),
   );
@@ -73,6 +74,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+const toLogin = (input: HTMLElement) => {
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+};
 
 async function open(fleetNow: MachineView[] = machines) {
   const view = await renderApp(<JumpPalette machines={fleetNow} open onOpenChange={() => {}} onCreate={() => {}} />);
@@ -112,14 +117,16 @@ describe("the jump palette's preview", () => {
     expect(peek.textContent).not.toContain("task box");
   });
 
-  it("counts the terminals in its footer in the singular for one", async () => {
+  it("counts one terminal once, under Sessions in the Show row, and not again in its footer", async () => {
     const one = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
     const { dialog } = await open(one);
-    expect(within(dialog).getByText("1 terminal")).toBeDefined();
+    expect(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: /^Sessions/ }).textContent).toBe("Sessions 1");
+    expect(within(dialog).queryByText(/^1 terminal$/)).toBeNull();
   });
 
   it("shows the highlighted session's state, what it was asked, what Claude said, its last turn and its workspace's changes", async () => {
-    const { dialog } = await open();
+    const { dialog, input } = await open();
+    toLogin(input);
     const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
     expect(within(peek).getByText("Ready")).toBeDefined();
     expect(within(peek).getByText("“Fix the login redirect”")).toBeDefined();
@@ -135,9 +142,9 @@ describe("the jump palette's preview", () => {
 
   it("follows the highlight, and reads only the row it rests on", async () => {
     const { dialog, input } = await open();
-    await within(dialog).findByText("+3");
+    toLogin(input);
+    await within(dialog).findByText("1 command · 1 edit");
     urls.length = 0;
-    fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "ArrowDown" });
     const peek = within(dialog).getByRole("region", { name: "Preview of tidy docs / opus" });
     expect(within(peek).getByText("Working")).toBeDefined();
@@ -167,6 +174,7 @@ describe("the jump palette's preview", () => {
       const view = await renderApp(<Moving />);
       view.client.setQueryData(machineQuery.queryKey, ME);
       const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      toLogin(within(dialog).getByRole("combobox"));
       await within(dialog).findByText("1 command · 1 edit");
       return { input: within(dialog).getByRole("combobox"), change: () => fireEvent.click(screen.getByRole("button", { name: "change state", hidden: true })) };
     }
@@ -184,7 +192,6 @@ describe("the jump palette's preview", () => {
     it("reads a session's trail once when the highlight comes back to it after its state changed", async () => {
       const { input, change } = await shown();
       const before = trailReads();
-      fireEvent.keyDown(input, { key: "ArrowDown" });
       fireEvent.keyDown(input, { key: "ArrowDown" });
       await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
       change();
@@ -236,11 +243,10 @@ describe("the jump palette's preview", () => {
       view.client.setQueryData(machineQuery.queryKey, ME);
       const dialog = await screen.findByRole("dialog", { name: "Jump to" });
       const input = within(dialog).getByRole("combobox");
+      toLogin(input);
       await waitFor(() => expect(trailReads()).toBe(1));
       fireEvent.keyDown(input, { key: "ArrowDown" });
-      fireEvent.keyDown(input, { key: "ArrowDown" });
       await waitFor(() => expect(urls).toContain("/api/sessions/s3/trail"));
-      fireEvent.keyDown(input, { key: "ArrowUp" });
       fireEvent.keyDown(input, { key: "ArrowUp" });
       await rest();
       act(() => {
@@ -258,22 +264,72 @@ describe("the jump palette's preview", () => {
   });
 
   it("says a shell has no steps, and shows how it ended", async () => {
-    const { dialog, input } = await open();
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const { dialog } = await open();
     const peek = within(dialog).getByRole("region", { name: "Preview of fix login / shell" });
     expect(within(peek).getByText("Failed · exit 1")).toBeDefined();
     expect(within(peek).getByText(/A shell has no steps/)).toBeDefined();
   });
 
-  it("asks another machine for nothing, and says where it runs", async () => {
-    const { dialog, input } = await open();
+  it("reads another machine's session through that machine: its last turn and its workspace's changes", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME, OTHER]));
+    fireEvent.change(input, { target: { value: "far away" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
+    expect(await within(peek).findByText("1 command · 1 edit")).toBeDefined();
+    expect(await within(peek).findByText("+3")).toBeDefined();
+    expect(urls).toEqual(expect.arrayContaining(["/api/sessions/s9/trail", "/api/workspaces/w9/changes"]));
+    expect(peek.textContent).not.toMatch(/runs on laptop|unreachable/);
+  });
+
+  it("says an unreachable machine's session cannot be read until it is back, and asks it nothing", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME]));
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.change(input, { target: { value: "far away" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of far away / opus" });
-      expect(within(peek).getByText(/runs on laptop/)).toBeDefined();
+      expect(within(peek).getByText("Its machine, laptop, is unreachable, so its steps and changes can't be read until it is back.")).toBeDefined();
       await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
       expect(urls.filter((u) => u.includes("w9") || u.includes("s9"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says how long a session has been in its state, and gives no time to one whose machine is unreachable", async () => {
+    const waiting = (state: "waiting_for_you" | "unreachable", online: string[]) =>
+      fleet(
+        [workspace(OTHER, "w9", "far away"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", state, { since: Date.now() - (2 * 60 + 17) * 60_000 })],
+        twoMachines,
+        {},
+        online,
+      );
+    const first = await open(waiting("waiting_for_you", [ME, OTHER]));
+    fireEvent.change(first.input, { target: { value: "far away" } });
+    const head = within(within(first.dialog).getByRole("region", { name: "Preview of far away / opus" })).getByText("Needs you").closest("p")!;
+    expect(head.textContent).toBe("Needs you for 2h 17m");
+    cleanup();
+    const second = await open(waiting("unreachable", [ME]));
+    fireEvent.change(second.input, { target: { value: "far away" } });
+    const away = within(within(second.dialog).getByRole("region", { name: "Preview of far away / opus" })).getByText("Unreachable").closest("p")!;
+    expect(away.textContent).toBe("Unreachable");
+  });
+
+  it("previews a new shell on another machine with its workspace's changes, read through that machine", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME, OTHER]));
+    fireEvent.change(input, { target: { value: "new shell far" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of far away" });
+    expect(await within(peek).findByText("+3")).toBeDefined();
+    expect(urls).toContain("/api/workspaces/w9/changes");
+  });
+
+  it("says a new shell on an unreachable machine has its changes unread, and asks that machine nothing", async () => {
+    const { dialog, input } = await open(fleet(records, twoMachines, briefs, [ME]));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(input, { target: { value: "new shell far" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of far away" });
+      expect(within(peek).getByText("Its machine, laptop, is unreachable, so its steps and changes can't be read until it is back.")).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+      expect(urls.filter((u) => u.includes("w9"))).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -307,7 +363,6 @@ describe("the jump palette's preview", () => {
 
   it("says a live factory run's stuck session is quiet, and a workspace on a commit by its commit", async () => {
     const at = [onCommit(OTHER, "w9", "far away"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "stuck")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w9"] }));
     const { dialog, input } = await open(run);
     fireEvent.change(input, { target: { value: "far away" } });
@@ -318,10 +373,20 @@ describe("the jump palette's preview", () => {
     expect(within(within(dialog).getByRole("region", { name: "Preview of far away" })).getByText(/in its worktree on fedcba9\./)).toBeDefined();
   });
 
+  it("heads a factory run's session with its issue and title, and its workspace and name under them", async () => {
+    const at = [workspace(OTHER, "w9", "fac/1759-1"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "working")];
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w9"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
+    const { dialog, input } = await open(withFactory(fleet(at, twoMachines), statuses));
+    fireEvent.change(input, { target: { value: "cart" } });
+    const peek = within(dialog).getByRole("region", { name: "Preview of fac/1759-1 / opus" });
+    expect(within(peek).getByRole("heading", { level: 3 }).textContent).toBe("#1759 fix: the cart total drops the discount");
+    expect(within(peek).getByText("fac/1759-1 / opus")).toBeDefined();
+  });
+
   it("says a held-up run's stage on its ended session, with the whole reason on hover", async () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const at = [workspace(OTHER, "w9", "fac/1027-2"), terminal(OTHER, "t9", "w9"), session(OTHER, "s9", "w9", "t9", "finished")];
-    const twoMachines = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
     const run = withFactory(fleet(at, twoMachines), factoryStatus("p1", {}, { "o__r__1027__2": { kind: "stuck", workspaces: ["w9"], reason } }));
     const { dialog, input } = await open(run);
     const option = within(dialog).getByRole("option", { name: /^fac\/1027-2 \/ opus/ });
@@ -356,11 +421,186 @@ describe("the jump palette's preview", () => {
       expect(within(peek).getByText("Opens the Flow board with this card selected.")).toBeDefined();
     });
 
+    async function showActable() {
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()} onNewTask={vi.fn()}>
+            <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} board={board} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />
+          </TerminalActions>,
+          { machines },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      return { dialog, input: within(dialog).getByRole("combobox") };
+    }
+
+    it("previews what GitHub found: its project, kind and state, its title and address, and what Enter and Tab do", async () => {
+      onGithub = [{ project: "p1", number: 1760, title: "Cart badge shows 0 after a page reload", url: "https://github.com/o/r/issues/1760", kind: "issue", state: "open" }];
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "cart badge" } });
+      await within(dialog).findByRole("option", { name: /^#1760/ }, { timeout: 2000 });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1760 Cart badge shows 0 after a page reload" });
+      expect(within(peek).getByText("demo · Issue · Open")).toBeDefined();
+      expect(within(peek).getByRole("heading", { name: "#1760 Cart badge shows 0 after a page reload" })).toBeDefined();
+      expect(within(peek).getByText("github.com/o/r/issues/1760")).toBeDefined();
+      expect(within(peek).getByText("Opens it on GitHub in a new tab.")).toBeDefined();
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+        "New Claude session for #1760",
+        "New shell for #1760",
+        "Open #1760 on GitHub",
+        "Copy link to #1760",
+      ]);
+    });
+
+    it("lists the terminals under way on a card, by workspace, and says when no terminal works on one", async () => {
+      const at = machines.find((m) => m.name === "studio")!;
+      const working = card({ key: "w1", kind: "manual", prUrl: "https://github.com/o/r/pull/77", title: "fix login", workspaces: [{ workspace: at.workspaces[0], machine: at }], lead: { kind: "session", terminal: "t1", session: "s1", state: "idle", workspace: "w1" } });
+      const view = await renderApp(
+        <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={() => {}} board={{ ...board, columns: { ...board.columns, merge: [working] } }} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />,
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      const input = within(dialog).getByRole("combobox");
+      fireEvent.change(input, { target: { value: "#77" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #77 fix login" });
+      const under = within(peek).getByRole("list", { name: "Under way" });
+      expect(within(under).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["opus Fix the login redirectReady", "shellFailed · exit 1"]);
+      expect(within(peek).getByText("fix login · studio")).toBeDefined();
+
+      fireEvent.change(input, { target: { value: "#1285" } });
+      const idle = within(dialog).getByRole("region", { name: "Preview of #1285 jump to an issue" });
+      expect(within(idle).queryByRole("list", { name: "Under way" })).toBeNull();
+      expect(within(idle).getByText("No terminal works on it now.")).toBeDefined();
+    });
+
+    it("says nothing on the Flow board works on an open GitHub result, and says nothing of the kind for a closed one", async () => {
+      onGithub = [
+        { project: "p1", number: 1760, title: "Cart badge shows 0 after a page reload", url: "https://github.com/o/r/issues/1760", kind: "issue", state: "open" },
+        { project: "p1", number: 1717, title: "Cart total rounds wrong", url: "https://github.com/o/r/issues/1717", kind: "issue", state: "closed" },
+      ];
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "cart" } });
+      await within(dialog).findByRole("option", { name: /^#1760/ }, { timeout: 2000 });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const open = within(dialog).getByRole("region", { name: "Preview of #1760 Cart badge shows 0 after a page reload" });
+      expect(within(open).getByText("Nothing on the Flow board works on it yet.")).toBeDefined();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const closed = within(dialog).getByRole("region", { name: "Preview of #1717 Cart total rounds wrong" });
+      expect(within(closed).queryByText(/Nothing on the Flow board/)).toBeNull();
+    });
+
+    it("names what Tab lists for a card", async () => {
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "#1290" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of #1290 a ready issue" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["New Claude session for #1290", "New shell for #1290"]);
+    });
+
+    it("names what Tab lists for a New shell row: its workspace's menu", async () => {
+      const { dialog, input } = await showActable();
+      fireEvent.change(input, { target: { value: "new shell tidy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of tidy docs" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Changes in tidy docs", "New session in tidy docs", "New shell in tidy docs", "Archive tidy docs…"]);
+    });
+
     it("says a ready issue opens on GitHub in a new tab", async () => {
       const { dialog, input } = await showCards();
       fireEvent.change(input, { target: { value: "#1290" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of #1290 a ready issue" });
       expect(within(peek).getByText("Opens the issue on GitHub in a new tab.")).toBeDefined();
+    });
+  });
+
+  describe("on an ended session", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const talked = (owner: string, id: string, w: string, t: string, extra: { name?: string; version?: number } = {}): AnyRecord => {
+      const r = session(owner, id, w, t, "failed", { since: Date.now() - 2 * DAY, ...extra });
+      return { ...r, body: { ...r.body, conversation: `c-${id}` } } as AnyRecord;
+    };
+    const ended: AnyRecord[] = [
+      sample(ME, 1),
+      ...records,
+      terminal(ME, "t5", "w1", "exited", { deleted: true }),
+      talked(ME, "s5", "w1", "t5", { name: "auth spike", version: 4 }),
+      workspace(ME, "w6", "old copy", { deleted: true }),
+      terminal(ME, "t6", "w6", "exited", { deleted: true }),
+      talked(ME, "s6", "w6", "t6", { version: 3 }),
+      terminal(OTHER, "t8", "w9", "exited", { deleted: true }),
+      talked(OTHER, "s8", "w9", "t8", { name: "far spike" }),
+    ];
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "laptop", address: "b", key: "" }] });
+
+    it("says when it ended, until when it can be resumed, its workspace's terminals and changes, and what opening it does", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs));
+      fireEvent.change(input, { target: { value: "auth spike" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+      expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+      expect(within(peek).getByRole("heading", { name: "fix login / auth spike" })).toBeDefined();
+      expect(within(peek).getByText("demo · fix-login · studio")).toBeDefined();
+      expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
+      expect(within(peek).getByText("Its workspace now")).toBeDefined();
+      expect(within(peek).getByText("Ready")).toBeDefined();
+      expect(await within(peek).findByText("+3")).toBeDefined();
+      expect(within(peek).getByText("Opens its page. Resume picks up its last conversation in a new terminal.")).toBeDefined();
+      expect(urls).toContain("/api/workspaces/w1/changes");
+      expect(urls.filter((u) => u.includes("s5"))).toEqual([]);
+    });
+
+    it("names what Tab lists for it, Resume first", async () => {
+      const shown = fleet(ended, two, briefs);
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <JumpPalette machines={shown} open onOpenChange={() => {}} onCreate={() => {}} />
+          </TerminalActions>,
+          { machines: shown },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "old copy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of old copy" });
+      expect(within(within(peek).getByRole("list", { name: "Tab lists" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Resume", "Open its page"]);
+    });
+
+    it("says its workspace was archived, and reads nothing for it", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs));
+      fireEvent.change(input, { target: { value: "old copy" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of old copy" });
+      expect(within(peek).getByText("Its workspace was archived. Its branch stays.")).toBeDefined();
+      expect(within(peek).queryByText("Its workspace now")).toBeNull();
+      await act(() => new Promise((done) => setTimeout(done, 2 * PEEK_REST)));
+      expect(urls.filter((u) => u.includes("/changes") || u.includes("/trail"))).toEqual([]);
+    });
+
+    it("says its machine is unreachable in place of when it can be resumed", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME]));
+      fireEvent.change(input, { target: { value: "far spike" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of far spike" });
+      expect(within(peek).getByText("An opus session. Its machine, laptop, is unreachable.")).toBeDefined();
+      expect(within(peek).queryByText(/resume it until/)).toBeNull();
+    });
+
+    it("asks its unreachable machine nothing about its workspace", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME]));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        fireEvent.change(input, { target: { value: "far spike" } });
+        expect(within(dialog).getByRole("region", { name: "Preview of far spike" })).toBeDefined();
+        await act(() => vi.advanceTimersByTimeAsync(2 * PEEK_REST));
+        expect(urls.filter((u) => u.includes("w9"))).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads its workspace's changes through its machine when that machine is reachable", async () => {
+      const { dialog, input } = await open(fleet(ended, two, briefs, [ME, OTHER]));
+      fireEvent.change(input, { target: { value: "far spike" } });
+      expect(await within(within(dialog).getByRole("region", { name: "Preview of far spike" })).findByText("+3")).toBeDefined();
+      expect(urls).toContain("/api/workspaces/w9/changes");
     });
   });
 
@@ -375,5 +615,72 @@ describe("the jump palette's preview", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("heads a renamed session by its name, with its workspace and model under it, and does not quote the name as what it was asked", async () => {
+    const renamed = fleet(
+      records.map((r) => (r.kind === "session" && r.body.id === "s1" ? { ...r, body: { ...r.body, name: "login fix" } } : r)),
+      twoMachines,
+      briefs,
+    );
+    const { dialog, input } = await open(renamed);
+    toLogin(input);
+    const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
+    expect(within(peek).getByRole("heading", { level: 3 }).textContent).toBe("login fix");
+    expect(within(peek).getByText("fix login / opus")).toBeDefined();
+    expect(within(peek).queryByText("Asked")).toBeNull();
+    expect(within(peek).queryByText("“login fix”")).toBeNull();
+    expect(await within(peek).findByText("“Fix the login redirect”")).toBeDefined();
+  });
+
+  describe("on a phone, beside a row's actions", () => {
+    beforeEach(() => {
+      wide = false;
+    });
+
+    async function actable(shown: MachineView[]) {
+      const view = await renderApp(
+        withFleet(
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <JumpPalette machines={shown} open onOpenChange={() => {}} onCreate={() => {}} />
+          </TerminalActions>,
+          { machines: shown },
+        ),
+      );
+      view.client.setQueryData(machineQuery.queryKey, ME);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      return { dialog, input: within(dialog).getByRole("combobox") };
+    }
+
+    it("shows a session's preview above its actions, with what Claude said, its last turn and its workspace's changes, and drops it on going back", async () => {
+      const { dialog, input } = await actable(machines);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / opus" }));
+      const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });
+      const list = within(dialog).getByRole("listbox", { name: "Actions for fix login / opus" });
+      expect(peek.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(peek).getByText("Ready")).toBeDefined();
+      expect(within(peek).getByText(/The redirect now keeps the query string/)).toBeDefined();
+      expect(await within(peek).findByText("1 command · 1 edit")).toBeDefined();
+      expect(await within(peek).findByText("+3")).toBeDefined();
+      expect(within(list).getAllByRole("option")[0].textContent).toBe("Open");
+
+      fireEvent.keyDown(input, { key: "Backspace" });
+      expect(within(dialog).queryByRole("region", { name: /Preview/ })).toBeNull();
+    });
+
+    it("shows an ended session's preview above Resume, with when it ended and until when it can be resumed, and not what Enter on its row does", async () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      const r = session(ME, "s5", "w1", "t5", "failed", { since: Date.now() - 2 * DAY, name: "auth spike" });
+      const shown = fleet([sample(ME, 1), ...records, terminal(ME, "t5", "w1", "exited", { deleted: true }), { ...r, body: { ...r.body, conversation: "c-s5" } } as AnyRecord], twoMachines, briefs);
+      const { dialog, input } = await actable(shown);
+      fireEvent.change(input, { target: { value: "auth spike" } });
+      fireEvent.keyDown(input, { key: "Tab" });
+      const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+      expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+      expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
+      expect(within(peek).queryByText(/Opens its page/)).toBeNull();
+      expect(within(peek).queryByRole("list", { name: "Tab lists" })).toBeNull();
+      expect(within(within(dialog).getByRole("listbox", { name: "Actions for fix login / auth spike" })).getAllByRole("option")[0].textContent).toBe("Resume");
+    });
   });
 });

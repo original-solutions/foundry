@@ -72,6 +72,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     about,
     also: "filter flow show only",
     hint: filter[half] === id ? "On" : undefined,
+    family: "Filter Flow:",
     icon: <BoardIcon />,
     run: () => {
       if (half === "project") toggleProject(id);
@@ -161,6 +162,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
     group: "Do",
     about: `Open the ${label} page of Settings.`,
     also: "preferences options configure",
+    family: "Settings:",
     icon: <SettingsIcon className="size-3.5" />,
     run: () => void navigate({ to: "/settings/$category", params: { category } }),
   }));

@@ -19,7 +19,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **New session**: another Claude session in an existing workspace.
 - **Stored defaults**: New task and New session start on the model set under Settings → AI accounts, and New session on its effort.
 - **New shell**: a plain shell in an existing workspace.
-- **Jump palette task**: the palette's last row starts a task from what you typed. A number that matches nothing, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty.
+- **Jump palette task**: the palette's last row starts a task from what you typed, and `⌘ Enter` / `Ctrl Enter` in the palette does the same from any option. A number that matches nothing, such as `4242` or `#4242`, gets no such row. With nothing typed, option `New task` opens the dialog empty. With two or more projects the row names the project the dialog opens set to and `Tab` lists the others.
 - **Repeat**: combobox `Repeat` turns `Start` into `Schedule`.
 - **Share**: a phone or browser share opens the dialog filled in.
 
@@ -27,7 +27,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 
 - First-run screen: open `/` on a fleet with no workspaces and no live factory runs.
 - Button `New task` in the top bar (role `banner`), on every page.
-- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`. A number that matches nothing offers no `New task` row; add a word (`4242 things`).
+- Button `Jump to` in the top bar, or `⌘K` / `Ctrl K`. With nothing typed, click option `New task` (below the session rows, not first) to open the dialog empty. Type words and pick option `New task “<words>”`, or press `⌘ Enter` / `Ctrl Enter` with any option picked (with nothing typed it opens the dialog empty). A number that matches nothing offers no `New task` row and `⌘ Enter` does nothing; add a word (`4242 things`). With two or more projects the option is `New task “<words>” in <project>`: a project name typed as the first word, with or without a colon, picks it and leaves the task (`storefront add a dark mode toggle` → `New task “add a dark mode toggle” in storefront`), else the open terminal's project, else the project `Filter Flow` shows, else the first project. `Tab` on it lists listbox `Actions for New task “<words>” in <project>` with options `New task in <project>`, its own project first; each opens dialog `New task` with that project's radio checked. The wide preview (region `Preview of New task “<words>” in <project>`) reads `In <project>.` and why (`You typed it first.`, `The project of the terminal you have open.`, `Flow shows only its cards.` or `The first project, since nothing typed or open names one.`) and list `Tab lists` (driven on the seed stack, four projects: `storefront add a dark mode toggle`, Enter, radio `storefront` checked; `cart coupon`, `⌘ Enter` on the first option opens the dialog with `cart coupon`).
 - `⌘ Enter` / `Ctrl Enter` in the task box presses `Start`.
 - New session or shell: button `New in <workspace>` (the `+` at the end of a terminal's tab strip), then menuitem `New session…` or `New shell`. A Flow card's right-click menu has menuitems `New session in <workspace>` and `New shell in <workspace>`.
 - Machines page: button `New task here on <machine>` opens the dialog.

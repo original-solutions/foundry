@@ -257,7 +257,7 @@ function Layout() {
                 machines={machines}
                 open={jump !== undefined}
                 onOpenChange={(open) => setJump(open ? "jump" : undefined)}
-                onCreate={openCreate}
+                onCreate={(task, project) => (project ? openTask({ project, task, name: "" }) : openCreate(task))}
                 current={terminalId && located ? { terminal: terminalId, title: `${located.workspace.name} / ${located.name}` } : undefined}
                 besideOnly={jump === "beside"}
                 onBeside={openBeside}

@@ -3,12 +3,12 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, searchIssues, type AnyRecord, type FoundIssue, type IssueSearch } from "./api";
 import type { FlowBoard, FlowCard } from "./flow/place";
-import { fleet, type MachineView } from "./fleet";
+import { fleet, withFactory, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
 import { JumpPalette } from "./JumpPalette";
 import { settingsToFind } from "./settingSpots";
 import { TerminalActions } from "./TerminalMenu";
-import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
 const machines = fleet(
@@ -63,6 +63,25 @@ async function show(current?: string, shown: MachineView[] = machines) {
 }
 
 describe("JumpPalette", () => {
+  it.each([
+    ["with a terminal open behind it", "t1", 1],
+    ["on the board, with no terminal behind it", undefined, 0],
+  ])("names ⇧↵ open beside at its foot only while a terminal is open behind it: %s", async (_, current, hints) => {
+    daemon();
+    await renderApp(
+      withFleet(
+        <TerminalActions current={current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={vi.fn()} onBeside={vi.fn()} current={current ? { terminal: current, title: "fix login / sonnet" } : undefined} />
+        </TerminalActions>,
+        { machines },
+      ),
+      current ? `/terminals/${current}` : "/",
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    expect(within(dialog).queryAllByText("⇧↵ open beside")).toHaveLength(hints);
+    expect(within(dialog).getByText(/^(⌘↵|Ctrl ↵) new task$/)).toBeDefined();
+  });
+
   it("acts on a pick from the palette: Tab lists what can be done with it, typing narrows the list and Enter does it", async () => {
     daemon();
     const { dialog, input, onChanges } = await show("t1");
@@ -159,6 +178,221 @@ describe("JumpPalette", () => {
     expect(ask.textContent).toMatch(/middle of a turn/);
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
     expect(calls).toEqual([]);
+  });
+});
+
+describe("live terminals by what they need", () => {
+  const mixed = fleet(
+    [
+      sample(ME, 1),
+      workspace(ME, "w1", "quiet one"),
+      terminal(ME, "t1", "w1", "running"),
+      session(ME, "s1", "w1", "t1", "idle"),
+      workspace(ME, "w2", "busy one"),
+      terminal(ME, "t2", "w2", "running"),
+      session(ME, "s2", "w2", "t2", "working"),
+      workspace(ME, "w3", "asking one"),
+      terminal(ME, "t3", "w3", "running"),
+      session(ME, "s3", "w3", "t3", "waiting_for_you"),
+      terminal(ME, "t4", "w3", "running"),
+    ],
+    settings(),
+    {},
+    [ME],
+  );
+
+  const heads = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent);
+
+  it("heads them Needs you, Working and Idle with how many pieces of work each holds, and picks the first that needs you", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle1", "New shell"]);
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t3");
+  });
+
+  it("lists a workspace's other terminals under its first, each by its own name and still an option named by its whole path", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    const options = listed(dialog).getAllByRole("option");
+    expect(options.slice(0, 2).map((o) => o.id)).toEqual(["jump-t3", "jump-t4"]);
+    const shell = listed(dialog).getByRole("option", { name: /^asking one \/ shell/ });
+    expect(shell.querySelector("[data-under]")?.textContent).toBe("shell");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t4");
+  });
+
+  it("keeps the heads once something is typed and counts only what matches", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, mixed);
+    fireEvent.change(input, { target: { value: "one opus" } });
+    expect(heads(dialog)).toEqual(["Needs you1", "Working1", "Idle1"]);
+  });
+
+  it("lists what shows the typed words first, and what only its project holds under Other matches with its count, in a quiet head", async () => {
+    daemon();
+    const named = fleet(
+      [sample(ME, 1), workspace(ME, "w1", "asking one"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "waiting_for_you"), workspace(ME, "w2", "demo copy"), terminal(ME, "t2", "w2", "running"), session(ME, "s2", "w2", "t2", "idle")],
+      settings(),
+      {},
+      [ME],
+    );
+    const { dialog, input } = await show(undefined, named);
+    fireEvent.change(input, { target: { value: "demo" } });
+    expect(heads(dialog)).toEqual(["Idle1", "New shell", "Other matches2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.id)).toEqual(["jump-t2", "jump-new-shell:w2", "jump-t1", "jump-new-shell:w1", "jump-new-workspace"]);
+    const other = Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).at(-1)!;
+    expect(other.className).toContain("text-neutral-500");
+  });
+});
+
+describe("why a row is listed", () => {
+  const marked = (option: HTMLElement) => Array.from(option.querySelectorAll("mark")).map((m) => m.textContent);
+
+  it("marks the typed words where the row shows them, and names no tag", async () => {
+    daemon();
+    const { dialog, input } = await show();
+    fireEvent.change(input, { target: { value: "login sonnet" } });
+    const option = listed(dialog).getByRole("option", { name: /^fix login \/ sonnet/ });
+    expect(marked(option)).toEqual(["login", "sonnet"]);
+    expect(within(option).queryByText("project")).toBeNull();
+  });
+
+  it("names the project, branch or machine a row was found by when the row does not show the word, once per piece of work", async () => {
+    daemon();
+    const { dialog, input } = await show();
+    fireEvent.change(input, { target: { value: "demo" } });
+    const session = listed(dialog).getByRole("option", { name: /^fix login \/ sonnet/ });
+    expect(session.textContent).toContain("project demo");
+    expect(marked(session)).toEqual(["demo"]);
+    const shell = listed(dialog).getByRole("option", { name: /^fix login \/ shell/ });
+    expect(shell.querySelector("[data-under]")?.textContent).toBe("shell");
+    expect(within(shell).queryByText("project")).toBeNull();
+    expect(listed(dialog).getByRole("option", { name: /^New shell in fix login/ }).textContent).toContain("project demo");
+  });
+
+  it("shows rows as before while nothing is typed", async () => {
+    daemon();
+    const { dialog } = await show();
+    expect(dialog.querySelectorAll("mark")).toHaveLength(0);
+  });
+});
+
+describe("the palette's short list before anything is typed", () => {
+  const many = fleet(
+    [
+      sample(ME, 1),
+      workspace(ME, "w0", "asking one"),
+      terminal(ME, "t0", "w0", "running"),
+      session(ME, "s0", "w0", "t0", "waiting_for_you"),
+      ...[1, 2, 3, 4, 5, 6].flatMap((n) => [workspace(ME, `w${n}`, `quiet ${n}`), terminal(ME, `t${n}`, `w${n}`, "running"), session(ME, `s${n}`, `w${n}`, `t${n}`, "idle")]),
+    ],
+    settings(),
+    {},
+    [ME],
+  );
+  const titles = (dialog: HTMLElement) => listed(dialog).getAllByRole("option").map((o) => o.textContent);
+
+  it("lists three pieces of work under Idle and a row that shows the other three, counting all six in the head", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    expect(Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent)).toEqual(["Needs you1", "Idle6", "New shell"]);
+    expect(listed(dialog).getByRole("option", { name: "Show 3 more under Idle" })).toBeDefined();
+    expect(listed(dialog).getByRole("option", { name: "New shell in …, pick one of 7" })).toBeDefined();
+    expect(titles(dialog)).not.toContainEqual(expect.stringMatching(/^quiet 4/));
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t0");
+
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-more:Idle");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(listed(dialog).queryByRole("option", { name: /^Show 3 more/ })).toBeNull();
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t4");
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+  });
+
+  it("shows a part whole on a click on its row, and lists everything that matches once something is typed", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.click(listed(dialog).getByRole("option", { name: "Show 3 more under Idle" }));
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+
+    fireEvent.change(input, { target: { value: "quiet" } });
+    expect(listed(dialog).queryByRole("option", { name: /^Show / })).toBeNull();
+    expect(listed(dialog).queryByRole("option", { name: /pick one of/ })).toBeNull();
+    expect(titles(dialog).filter((t) => t?.startsWith("quiet"))).toHaveLength(6);
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(6);
+  });
+});
+
+describe("alike actions folded into one row before anything is typed", () => {
+  const many = fleet(
+    [sample(ME, 1), ...[1, 2, 3, 4].flatMap((n) => [workspace(ME, `w${n}`, `quiet ${n}`), terminal(ME, `t${n}`, `w${n}`, "running"), session(ME, `s${n}`, `w${n}`, `t${n}`, "idle")])],
+    settings(),
+    {},
+    [ME],
+  );
+  const titles = (dialog: HTMLElement) => listed(dialog).getAllByRole("option").map((o) => o.textContent);
+
+  it("lists every New shell row as one that names them, Enter lists them in place to narrow by typing, Enter opens one and Escape goes back", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.keyDown(input, { key: "5", altKey: true, code: "Digit5" });
+    const folded = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    expect(folded.textContent).toContain("quiet 1, quiet 2, quiet 3, quiet 4");
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(0);
+
+    while (input.getAttribute("aria-activedescendant") !== folded.id) fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(within(dialog).getByRole("listbox", { name: "New shell in …" })).toBeDefined();
+    expect(input.getAttribute("aria-label")).toBe("New shell in …");
+    expect(within(dialog).getByRole("button", { name: "Back to the list (Esc)" })).toBeDefined();
+    expect(within(dialog).queryByRole("group", { name: "Show" })).toBeNull();
+    expect(titles(dialog)).toEqual(["New shell in quiet 1", "New shell in quiet 2", "New shell in quiet 3", "New shell in quiet 4"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.querySelector("[data-family]")?.textContent)).toEqual(["New shell in", "New shell in", "New shell in", "New shell in"]);
+
+    fireEvent.change(input, { target: { value: "3" } });
+    expect(titles(dialog)).toEqual(["New shell in quiet 3"]);
+    fireEvent.change(input, { target: { value: "zzz" } });
+    expect(within(dialog).getByText("Nothing in New shell in … matches “zzz”. ⌫ goes back.")).toBeDefined();
+    fireEvent.change(input, { target: { value: "" } });
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Jump to" })).toBe(dialog);
+    expect(input.getAttribute("aria-activedescendant")).toBe(folded.id);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+
+    const again = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    expect(fireEvent.mouseDown(again)).toBe(false);
+    fireEvent.click(again);
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+  });
+
+  it("starts a shell in the workspace picked from the folded row", async () => {
+    const { calls } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }) }, json(201, { id: "t9" }));
+    const { dialog, input } = await show(undefined, many);
+    fireEvent.click(listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" }));
+    fireEvent.change(input, { target: { value: "quiet 2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/workspaces/w2/shells"]]));
+  });
+
+  it("lists every New shell row as before while the palette opens beside", async () => {
+    daemon();
+    function Beside() {
+      return (
+        <TerminalActions current="t1" onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={many} open onOpenChange={() => {}} onCreate={vi.fn()} current={{ terminal: "t1", title: "quiet 1 / opus" }} besideOnly onBeside={vi.fn()} />
+        </TerminalActions>
+      );
+    }
+    await renderApp(withFleet(<Beside />, { machines: many }), "/terminals/t1");
+    const dialog = await screen.findByRole("dialog", { name: "Open beside quiet 1 / opus" });
+    expect(titles(dialog).filter((t) => t?.startsWith("New shell in quiet"))).toHaveLength(4);
+    expect(listed(dialog).queryByRole("option", { name: /pick one of/ })).toBeNull();
   });
 });
 
@@ -267,6 +501,44 @@ describe("issues and pull requests in the palette", () => {
     expect(option.textContent).toContain("demo · Building · PR #1300");
   });
 
+  it("reads a factory run's session by its issue and title, with its workspace and name under them, and acts on it by that name", async () => {
+    daemon();
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac/1759-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const statuses = factoryStatus("p1", { o__r__1759__1: ["w1"] });
+    statuses.p1.runs[0] = { ...statuses.p1.runs[0], title: "fix: the cart total drops the discount" };
+    const { dialog } = await show(undefined, withFactory(fleet(records, settings(), {}, [ME]), statuses));
+    const option = listed(dialog).getByRole("option", { name: /^#1759 fix: the cart total drops the discount/ });
+    expect(within(option).getByText("#1759")).toBeDefined();
+    expect(within(option).getByText("fac/1759-1 / opus")).toBeDefined();
+    expect(within(option).getByRole("button", { name: "Actions for fac/1759-1 / opus" })).toBeDefined();
+  });
+
+  it("lists a card once, as an indented Flow card option under its work's terminals, with no Issues heading or state of its own", async () => {
+    daemon();
+    const at = machines[0];
+    const worked = card({ key: "w1", kind: "manual", column: "merge", prUrl: "https://github.com/o/r/pull/77", title: "fix login", workspaces: [{ workspace: at.workspaces[0], machine: at }], lead: { kind: "session", terminal: "t1", session: "s1", state: "working", workspace: "w1" } });
+    const onBoard: FlowBoard = { columns: { need: [], next: [], building: [], gate: [], merge: [worked] }, offBoard: [] };
+    const { router } = await renderApp(<JumpPalette machines={machines} open onOpenChange={() => {}} onCreate={vi.fn()} board={onBoard} headings={headings} projects={[{ id: "p1", name: "demo", repo: "https://github.com/o/r" }]} />, "/machines");
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "login" } });
+
+    const options = listed(dialog).getAllByRole("option");
+    expect(options.map((o) => o.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      expect.stringMatching(/^fix login \/ sonnet/),
+      expect.stringMatching(/^fix login \/ shell/),
+      "#77 fix login, Flow card · demo · Ready for merge",
+      "New shell in fix login",
+      expect.stringMatching(/^New task/),
+    ]);
+    expect(within(dialog).queryByText("Issues and pull requests")).toBeNull();
+    expect(within(options[2]).queryByText("Working")).toBeNull();
+    expect(listed(dialog).getByRole("option", { name: /^#77 fix login, Flow card/ })).toBe(options[2]);
+
+    fireEvent.click(options[2]);
+    await waitFor(() => expect(router.state.location.search).toEqual({ card: "w1" }));
+  });
+
   it("opens a run card on the Flow board with its key in the search", async () => {
     daemon();
     const { input, router } = await showCards();
@@ -309,6 +581,65 @@ describe("issues and pull requests in the palette", () => {
     expect(line.textContent).toBe(`Nothing matches “${"z".repeat(60)}…”. ↵ makes it a task for Claude.`);
     expect(line.className.split(" ")).toContain("break-words");
   });
+  const shows = (dialog: HTMLElement) => within(within(dialog).getByRole("group", { name: "Show" })).getAllByRole("button");
+  const pressed = (dialog: HTMLElement) => shows(dialog).filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+
+  it("narrows the list to one part from the Show row, by a click or Alt and its number, with how many each part holds", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    expect(shows(dialog).map((b) => b.textContent)).toEqual(["All", "Sessions 2", "Ended 0", "Issues 2", "Actions 1"]);
+    expect(pressed(dialog)).toEqual(["All"]);
+    expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sessions 2" }));
+    expect(pressed(dialog)).toEqual(["Sessions 2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent?.split(" / ")[0])).toEqual(["fix login", "fix login"]);
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-t1");
+
+    fireEvent.keyDown(input, { key: "¢", code: "Digit4", altKey: true });
+    expect(pressed(dialog)).toEqual(["Issues 2"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent?.split(" ")[0])).toEqual(["#1290", "#1285"]);
+    expect(within(dialog).getByRole("combobox", { name: "Project" })).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "login" } });
+    expect(shows(dialog).map((b) => b.textContent)).toEqual(["All", "Sessions 2", "Ended 0", "Issues 0", "Actions 1"]);
+    fireEvent.keyDown(input, { key: "¡", code: "Digit1", altKey: true });
+    expect(pressed(dialog)).toEqual(["All"]);
+    expect((input as HTMLInputElement).value).toBe("login");
+  });
+
+  it("leaves AltGr and a digit to type its character, such as # on a French keyboard, and picks no part", async () => {
+    daemon();
+    const { dialog, input } = await showCards();
+    expect(fireEvent.keyDown(input, { key: "#", code: "Digit3", altKey: true, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "{", code: "Digit4", altKey: true, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "@", code: "Digit2", modifierAltGraph: true, altKey: true } as KeyboardEventInit)).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "3", code: "Digit3", altKey: true, metaKey: true })).toBe(true);
+    expect(pressed(dialog)).toEqual(["All"]);
+  });
+
+  it("says nothing is under a part that holds no match, and Enter still makes a task of the words", async () => {
+    daemon();
+    const { dialog, input, onCreate } = await showCards();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ended 0" }));
+    expect(within(dialog).getByText("Nothing under Ended.")).toBeDefined();
+
+    fireEvent.change(input, { target: { value: "login" } });
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New task “login”"]);
+    expect(within(dialog).getByText("Nothing under Ended matches “login”. ↵ makes it a task for Claude.")).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCreate).toHaveBeenCalledWith("login");
+  });
+
+  it("keeps no Show row while it lists a terminal's actions", async () => {
+    daemon();
+    const { dialog, input } = await show("t1");
+    fireEvent.change(input, { target: { value: "login shell" } });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(within(dialog).queryByRole("group", { name: "Show" })).toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(within(dialog).getByRole("group", { name: "Show" })).toBeDefined();
+  });
 });
 
 describe("GitHub search in the palette", () => {
@@ -316,7 +647,7 @@ describe("GitHub search in the palette", () => {
     { id: "p1", name: "demo", repo: "https://github.com/o/r" },
     { id: "p2", name: "other", repo: "https://github.com/o/s" },
   ];
-  const card: FlowCard = { key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, issue: 1285 };
+  const card: FlowCard = { key: "o__r__1285__1", kind: "run", column: "building", project: "p1", title: "jump to an issue", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, issue: 1285, issueUrl: "https://github.com/o/r/issues/1285" };
   const board: FlowBoard = { columns: { need: [], next: [], building: [card], gate: [], merge: [] }, offBoard: [] };
   const headings = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
   const merged: FoundIssue = { project: "p1", number: 1485, title: "the palette finds merged work", url: "https://github.com/o/r/pull/1485", kind: "pull_request", state: "merged" };
@@ -331,12 +662,13 @@ describe("GitHub search in the palette", () => {
 
   async function palette(extra: { besideOnly?: boolean; current?: string } = {}) {
     const onCreate = vi.fn();
+    const onNewTask = vi.fn();
     const setOpen: { to?: (open: boolean) => void } = {};
     function Shown() {
       const [open, set] = useState(true);
       setOpen.to = set;
       return (
-        <TerminalActions current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+        <TerminalActions current={extra.current} onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()} onNewTask={onNewTask}>
           <JumpPalette
             machines={machines}
             open={open}
@@ -367,7 +699,7 @@ describe("GitHub search in the palette", () => {
       act(() => setOpen.to?.(true));
       await wait(0);
     };
-    return { dialog, input: within(dialog).getByRole("combobox"), onCreate, router, type, wait, reopen };
+    return { dialog, input: within(dialog).getByRole("combobox"), onCreate, onNewTask, router, type, wait, reopen };
   }
 
   const options = (dialog: HTMLElement) => listed(dialog).queryAllByRole("option").map((o) => o.textContent ?? "");
@@ -426,13 +758,16 @@ describe("GitHub search in the palette", () => {
     expect(searched.mock.calls.map((c) => c[0])).toEqual([{ q: "7" }]);
   });
 
-  it("shows a Project and a State filter only once something is typed, sends what is set, and starts over on reopen", async () => {
+  const showOnly = (dialog: HTMLElement, name: string) => fireEvent.click(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: new RegExp(`^${name}`) }));
+
+  it("shows a Project and a State filter only under Issues, sends what is set there, and starts over on reopen", async () => {
     daemon();
     const { dialog, type, wait, reopen } = await palette();
+    type("palette");
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull();
     expect(within(dialog).queryByRole("group", { name: "State" })).toBeNull();
 
-    type("palette");
+    showOnly(dialog, "Issues");
     const project = within(dialog).getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
     expect(within(project).getAllByRole("option").map((o) => o.textContent)).toEqual(["All projects", "demo", "other"]);
     expect(project.value).toBe("");
@@ -454,14 +789,17 @@ describe("GitHub search in the palette", () => {
     await reopen();
     type("palette");
     const again = screen.getByRole("dialog");
+    expect(within(within(again).getByRole("group", { name: "Show" })).getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    showOnly(again, "Issues");
     expect((within(again).getByRole("combobox", { name: "Project" }) as HTMLSelectElement).value).toBe("");
     expect(within(within(again).getByRole("group", { name: "State" })).getByRole("button", { name: "Any" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("narrows card rows by the filters and leaves sessions alone", async () => {
+  it("narrows card rows by the filters under Issues, and leaves them and the search alone under All", async () => {
     daemon();
     const { dialog, type, wait } = await palette();
     type("1285");
+    showOnly(dialog, "Issues");
     expect(options(dialog)[0]).toContain("#1285 jump to an issue");
     fireEvent.click(within(within(dialog).getByRole("group", { name: "State" })).getByRole("button", { name: "Merged" }));
     expect(options(dialog).some((o) => o.includes("#1285 jump to an issue"))).toBe(false);
@@ -471,12 +809,19 @@ describe("GitHub search in the palette", () => {
     expect(options(dialog).some((o) => o.includes("#1285 jump to an issue"))).toBe(false);
 
     type("login");
-    expect(options(dialog).some((o) => o.startsWith("fix login / sonnet"))).toBe(true);
     await wait(300);
     expect(searched.mock.calls.at(-1)?.[0]).toEqual({ q: "login", project: "p2", state: "open" });
+
+    showOnly(dialog, "All");
+    type("1285");
+    expect(options(dialog)[0]).toContain("#1285 jump to an issue");
+    type("login");
+    expect(options(dialog).some((o) => o.startsWith("fix login / sonnet"))).toBe(true);
+    await wait(300);
+    expect(searched.mock.calls.at(-1)?.[0]).toEqual({ q: "login" });
   });
 
-  it("lists what GitHub found under On GitHub, without what a shown card has, and opens a pick in a new tab", async () => {
+  it("lists what GitHub found under On GitHub, an item the Flow board works on as its card, and opens a pick in a new tab", async () => {
     daemon();
     const opened = vi.fn();
     vi.stubGlobal("open", opened);
@@ -487,19 +832,54 @@ describe("GitHub search in the palette", () => {
 
     expect(within(dialog).getByText("On GitHub")).toBeDefined();
     expect(options(dialog)).toEqual([
-      "#1285 the palette finds merged workdemo · Issue · Open",
+      "#1285 jump to an issuedemo · Building",
       "#1485 the palette finds merged workdemo · Pull request · Merged",
       expect.stringContaining("New task “palette”"),
     ]);
     fireEvent.keyDown(input, { key: "ArrowUp" });
-    fireEvent.keyDown(input, { key: "Tab" });
-    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
 
     expect(opened).toHaveBeenCalledWith("https://github.com/o/r/pull/1485", "_blank", "noopener,noreferrer");
     expect(router.state.location.pathname).toBe("/machines");
     await wait(0);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists what can be done with a GitHub row on Tab, a Claude session or a shell for it and its link, and goes back on Escape", async () => {
+    daemon();
+    const issue: FoundIssue = { project: "p1", number: 1286, title: "the palette finds an issue", url: "https://github.com/o/r/issues/1286", kind: "issue", state: "open" };
+    searched.mockResolvedValue({ items: [issue, merged], skipped: [] });
+    const { dialog, input, onNewTask, type, wait } = await palette();
+    type("palette");
+    await wait(300);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Tab" });
+
+    expect(within(dialog).getByRole("listbox", { name: "Actions for #1286 the palette finds an issue" })).toBeDefined();
+    expect(within(dialog).getByRole("button", { name: "Back to the list (Esc)" }).textContent).toBe("#1286 the palette finds an issue");
+    expect(options(dialog)).toEqual(["New Claude session for #1286", "New shell for #1286", "Open #1286 on GitHub", "Copy link to #1286"]);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect((input as HTMLInputElement).value).toBe("palette");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Actions for #1485 the palette finds merged work" }));
+    expect(options(dialog)).toEqual(["Open PR #1485 on GitHub", "Copy link to PR #1485"]);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNewTask).toHaveBeenCalledWith({ project: "p1", task: "Issue #1286: https://github.com/o/r/issues/1286\n\n", name: "issue-1286" });
+    await wait(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists what the card menu offers for a Flow card on Tab, without Stop", async () => {
+    daemon();
+    const { dialog, input, type } = await palette();
+    type("1285");
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(within(dialog).getByRole("listbox", { name: "Actions for #1285 jump to an issue" })).toBeDefined();
+    expect(options(dialog)).toEqual(["New Claude session for #1285", "New shell for #1285", "Open #1285 on GitHub", "Copy link to #1285"]);
   });
 
   it("leaves out an item a shown card has", async () => {
@@ -526,7 +906,7 @@ describe("GitHub search in the palette", () => {
     await wait(0);
     expect(within(dialog).queryByRole("status")).toBeNull();
     expect(within(dialog).getByRole("alert").textContent).toBe("Could not search GitHub: GitHub is down.");
-    expect(within(dialog).getByText("Nothing matches “palette”. ↵ makes it a task for Claude.")).toBeDefined();
+    expect(within(dialog).getByText("Nothing matches “palette”. ↵ makes it a task for Claude in demo.")).toBeDefined();
   });
 
   it("names the projects it did not search, in Settings order, with each reason in its title", async () => {
@@ -567,6 +947,7 @@ describe("GitHub search in the palette", () => {
     await wait(300);
     expect(options(dialog)).toEqual([]);
     expect(within(dialog).getByText("No issue or pull request #4242 in any project.")).toBeDefined();
+    showOnly(dialog, "Issues");
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Project" }), { target: { value: "p2" } });
     await wait(300);
     expect(within(dialog).getByText("No issue or pull request #4242 in other.")).toBeDefined();
@@ -641,7 +1022,7 @@ describe("GitHub search in the palette", () => {
       expect(highlighted(dialog)).toContain("New task “palette”");
       fireEvent.keyDown(input, { key: "Enter" });
 
-      expect(onCreate).toHaveBeenCalledWith("palette");
+      expect(onCreate).toHaveBeenCalledWith("palette", "p1");
       expect(opened).not.toHaveBeenCalled();
     });
 
@@ -660,7 +1041,7 @@ describe("GitHub search in the palette", () => {
       expect(options(dialog)[1]).toContain("other · Issue · Open");
       expect(highlighted(dialog)).toContain("New task “1285”");
       fireEvent.keyDown(input, { key: "Enter" });
-      expect(onCreate).toHaveBeenCalledWith("1285");
+      expect(onCreate).toHaveBeenCalledWith("1285", "p1");
     });
 
     it("starts again at the first row when the query changes", async () => {
@@ -732,17 +1113,24 @@ describe("settled sessions in the palette", () => {
     return { ...shown, dialog, input: within(dialog).getByRole("combobox"), onBeside };
   }
 
-  it("lists an ended session after the live ones with an empty query and on a search, by its name, model and age, never as Failed", async () => {
+  it("lists an ended session after the live ones with an empty query and on a search, by its name with its workspace and model below and its age apart, never as Failed", async () => {
     daemon();
     const { dialog, input } = await palette(view(records()));
-    const options = listed(dialog).getAllByRole("option").map((o) => o.textContent ?? "");
-    expect(options[0]).toMatch(/^fix login \/ sonnet/);
-    expect(options[1]).toBe("auth spike · opus · ended 2d ago");
-    expect(options[2]).toBe("New shell in fix login");
+    const options = listed(dialog).getAllByRole("option");
+    expect(options[0].textContent).toMatch(/^fix login \/ sonnet/);
+    expect(options[1].textContent).toBe("auth spikefix login · opus2d ago");
+    expect(within(options[1]).getByText("2d ago").className).toMatch(/tabular-nums/);
+    expect(options[2].textContent).toBe("New shell in fix login");
     expect(within(dialog).queryByText(/Failed/)).toBeNull();
 
     fireEvent.change(input, { target: { value: "auth" } });
-    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spike · opus · ended 2d ago", "New task “auth”"]);
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["auth spikefix login · opus2d ago", "New task “auth”"]);
+  });
+
+  it("heads the ended sessions with how many there are", async () => {
+    daemon();
+    const { dialog } = await palette(view(records()));
+    expect(Array.from(dialog.querySelectorAll("#jump-list > [role=presentation]")).map((h) => h.textContent)).toContain("Ended sessions1");
   });
 
   it("opens an ended session's page on Enter, and on Shift Enter too, without resuming it or opening it beside", async () => {
@@ -765,7 +1153,7 @@ describe("settled sessions in the palette", () => {
   it("says an ended session's owner is unreachable", async () => {
     daemon();
     const { dialog } = await palette(view(records(), []));
-    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spike · opus · ended 2d agoUnreachable");
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toBe("auth spikeUnreachable · fix login · opus2d ago");
   });
 
   it("drops an ended session from a palette left open across its 7-day deadline, with no other event", async () => {
@@ -779,6 +1167,73 @@ describe("settled sessions in the palette", () => {
     const dialog = await screen.findByRole("dialog");
     expect(listed(dialog).getByRole("option", { name: /auth spike/ })).toBeDefined();
     await waitFor(() => expect(listed(dialog).queryByRole("option", { name: /auth spike/ })).toBeNull(), { timeout: 2000 });
+  });
+});
+
+describe("an ended session's actions in the palette", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const records = (): AnyRecord[] => {
+    const r = session(ME, "s5", "w1", "t5", "failed", { since: Date.now() - 2 * DAY, name: "auth spike" });
+    return [
+      sample(ME, 1),
+      workspace(ME, "w1", "fix login"),
+      terminal(ME, "t1", "w1", "running"),
+      session(ME, "s1", "w1", "t1", "working", { model: "sonnet" }),
+      terminal(ME, "t5", "w1", "exited", { deleted: true }),
+      { ...r, body: { ...r.body, conversation: "c-s5" } } as AnyRecord,
+    ];
+  };
+  const ended = fleet(records(), settings(), {}, [ME], undefined, { now: Date.now() });
+
+  async function palette() {
+    const onOpen = vi.fn();
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return (
+        <TerminalActions onOpen={onOpen} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <JumpPalette machines={ended} open={open} onOpenChange={setOpen} onCreate={vi.fn()} />
+        </TerminalActions>
+      );
+    }
+    await renderApp(withFleet(<Shown />, { machines: ended }));
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "auth" } });
+    return { dialog, input, onOpen };
+  }
+
+  it("lists Resume first on Tab, and Enter on it resumes the session and opens its new terminal", async () => {
+    const { reads } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t9" }) });
+    const { dialog, input, onOpen } = await palette();
+    fireEvent.keyDown(input, { key: "Tab" });
+
+    expect(within(dialog).getByRole("listbox", { name: "Actions for fix login / auth spike" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Resume", "Open its page", "Changes in fix login", "New session in fix login", "New shell in fix login", "Archive fix login…"]);
+    const peek = within(dialog).getByRole("region", { name: "Preview of auth spike" });
+    expect(within(peek).getByText("Ended 2d ago")).toBeDefined();
+    expect(within(peek).getByText(/^An opus session\. You can resume it until .+\.$/)).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t9"));
+    expect(reads.filter((r) => r.method === "POST")).toEqual([{ url: "/api/sessions/s5/unsettle", method: "POST", body: undefined }]);
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+  });
+
+  it("says why when the owner refuses to resume it", async () => {
+    fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => json(409, { error: "its branch is gone" }) });
+    const { input, onOpen } = await palette();
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not resume auth spike: its branch is gone.");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("names the row's actions button by the ended session's workspace and name", async () => {
+    daemon();
+    const { dialog } = await palette();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Actions for fix login / auth spike" }));
+    expect(listed(dialog).getAllByRole("option")[0].textContent).toBe("Resume");
   });
 });
 
@@ -844,5 +1299,108 @@ describe("settings in the palette", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/notifications"));
     expect(router.state.location.hash).toBe("away");
     await waitFor(() => expect(dialog.isConnected).toBe(false));
+  });
+});
+
+describe("one bar above the list", () => {
+  const view = (key: string, title: string, hint?: string) => ({ key, title, group: "Go to" as const, about: `${title} view`, ...(hint && { hint }), run: vi.fn() });
+  const views = [view("board", "Flow", "Here"), view("machines", "Machines"), view("settings", "Settings")];
+
+  async function showViews() {
+    function Shown() {
+      const [open, setOpen] = useState(true);
+      return <JumpPalette machines={machines} open={open} onOpenChange={setOpen} onCreate={vi.fn()} commands={views} />;
+    }
+    await renderApp(withFleet(<Shown />, { machines }), "/");
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    return { dialog, input: within(dialog).getByRole("combobox") };
+  }
+
+  it("puts the views in the Show row, not a strip of their own, and keeps them only until something is typed", async () => {
+    daemon();
+    const { dialog, input } = await showViews();
+    const show = within(dialog).getByRole("group", { name: "Show" });
+    const nav = within(dialog).getByRole("navigation", { name: "Views" });
+    expect(show.parentElement?.contains(nav)).toBe(true);
+    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual(["Flow", "Machines", "Settings"]);
+    expect(within(nav).getByRole("button", { name: "Flow" }).getAttribute("aria-current")).toBe("page");
+
+    fireEvent.change(input, { target: { value: "mach" } });
+    expect(within(dialog).queryByRole("navigation", { name: "Views" })).toBeNull();
+    expect(listed(dialog).getAllByRole("option")[0].textContent).toMatch(/^Machines/);
+  });
+
+  it("closes from a Close button that every width shows", async () => {
+    daemon();
+    const { dialog } = await showViews();
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    expect(close.className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+  });
+
+  it("names Esc among the keys at the foot and leaves the count of terminals to the Show row", async () => {
+    daemon();
+    const { dialog } = await showViews();
+    expect(within(dialog).getByText("esc close")).toBeDefined();
+    expect(within(dialog).queryByText(/^\d+ terminals?$/)).toBeNull();
+    expect(within(within(dialog).getByRole("group", { name: "Show" })).getByRole("button", { name: /^Sessions/ }).textContent).toBe("Sessions 2");
+  });
+});
+
+describe("Tab on every kind of row", () => {
+  const quiet = fleet(
+    [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), workspace(ME, "w2", "quiet one"), ...[3, 4].flatMap((n) => [workspace(ME, `w${n}`, `idle ${n}`), terminal(ME, `t${n}`, `w${n}`, "running")])],
+    settings(),
+    {},
+    [ME],
+  );
+  const foot = (dialog: HTMLElement) => within(dialog).queryByText("⇥ actions");
+
+  it("lists a workspace's menu on a New shell row, and the foot offers it", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "quiet" } });
+    expect(input.getAttribute("aria-activedescendant")).toBe("jump-new-shell:w2");
+    expect(foot(dialog)).not.toBeNull();
+    expect(listed(dialog).getByRole("button", { name: "Actions for New shell in quiet one" })).toBeDefined();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Actions for New shell in quiet one" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["Changes in quiet one", "New session in quiet one", "New shell in quiet one", "Archive quiet one"]);
+  });
+
+  it("lists nothing on an Archive row, whose Enter asks first, and keeps the cursor in the box", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "arch quiet" } });
+    expect(foot(dialog)).toBeNull();
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+  });
+
+  it("lists a folded row's members, as Enter does", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.keyDown(input, { key: "5", altKey: true, code: "Digit5" });
+    const folded = listed(dialog).getByRole("option", { name: "New shell in …, pick one of 4" });
+    while (input.getAttribute("aria-activedescendant") !== folded.id) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(foot(dialog)).not.toBeNull();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "New shell in …" })).toBeDefined();
+    expect(listed(dialog).getAllByRole("option")).toHaveLength(4);
+  });
+
+  it("keeps the cursor in the box on a row with nothing under it, and the foot does not offer Tab there", async () => {
+    daemon();
+    const { dialog, input } = await show(undefined, quiet);
+    fireEvent.change(input, { target: { value: "zzz" } });
+    expect(listed(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["New task “zzz”"]);
+    expect(foot(dialog)).toBeNull();
+
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(within(dialog).getByRole("listbox", { name: "Sessions, shells, views and actions" })).toBeDefined();
+    expect((input as HTMLInputElement).value).toBe("zzz");
   });
 });
