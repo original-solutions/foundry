@@ -125,6 +125,22 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub director_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "numbered_learnings"
+    )]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, BTreeMap<u64, Learning>>>")
+    )]
+    pub learnings: BTreeMap<ProjectId, BTreeMap<u64, Learning>>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub learning_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,6 +442,24 @@ impl AccountSettings {
     }
 }
 
+fn numbered_learnings<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<ProjectId, BTreeMap<u64, Learning>>, D::Error> {
+    let read = BTreeMap::<ProjectId, BTreeMap<String, Learning>>::deserialize(input)?;
+    let mut numbered = BTreeMap::new();
+    for (project, learnings) in read {
+        let mut held = BTreeMap::new();
+        for (number, learning) in learnings {
+            let number = number.parse::<u64>().map_err(|_| {
+                serde::de::Error::custom(format!("{number:?} is not a learning number"))
+            })?;
+            held.insert(number, learning);
+        }
+        numbered.insert(project, held);
+    }
+    Ok(numbered)
+}
+
 fn known_providers<'de, D: Deserializer<'de>>(
     input: D,
 ) -> Result<BTreeMap<Provider, ProviderAccounts>, D::Error> {
@@ -658,6 +692,7 @@ impl SharedSettings {
             Family::Lesson => &self.lesson_seen,
             Family::Account => &self.account_seen,
             Family::Director => &self.director_seen,
+            Family::Learning => &self.learning_seen,
         }
     }
 
@@ -670,6 +705,7 @@ impl SharedSettings {
             Family::Lesson => &mut self.lesson_seen,
             Family::Account => &mut self.account_seen,
             Family::Director => &mut self.director_seen,
+            Family::Learning => &mut self.learning_seen,
         }
     }
 
@@ -689,6 +725,7 @@ impl SharedSettings {
             Family::Lesson => self.lessons.clear(),
             Family::Account => self.accounts = AccountSettings::default(),
             Family::Director => self.director = DirectorSettings::default(),
+            Family::Learning => self.learnings.clear(),
         }
         self.seen_mut(family).clear();
     }
@@ -802,6 +839,7 @@ pub enum SettingKey {
     AccountRemoved(Provider),
     AccountDefaults,
     Director,
+    Learning(ProjectId, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -813,10 +851,11 @@ pub enum Family {
     Lesson,
     Account,
     Director,
+    Learning,
 }
 
 impl Family {
-    pub const ALL: [Family; 7] = [
+    pub const ALL: [Family; 8] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -824,6 +863,7 @@ impl Family {
         Family::Lesson,
         Family::Account,
         Family::Director,
+        Family::Learning,
     ];
 
     pub fn since(self) -> u16 {
@@ -835,6 +875,7 @@ impl Family {
             Family::Lesson => crate::messages::LESSONS_SINCE,
             Family::Account => crate::messages::ACCOUNTS_SINCE,
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
+            Family::Learning => crate::messages::LEARNINGS_SINCE,
         }
     }
 
@@ -847,6 +888,7 @@ impl Family {
             Family::Lesson => "lesson",
             Family::Account => "account",
             Family::Director => "director",
+            Family::Learning => "learning",
         }
     }
 }
@@ -865,6 +907,7 @@ impl SettingKey {
             | Self::AccountRemoved(_)
             | Self::AccountDefaults => Some(Family::Account),
             Self::Director => Some(Family::Director),
+            Self::Learning(..) => Some(Family::Learning),
         }
     }
 
@@ -894,6 +937,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_learning(&self) -> bool {
+        self.family() == Some(Family::Learning)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -942,6 +989,7 @@ impl fmt::Display for SettingKey {
             Self::AccountRemoved(provider) => write!(f, "account_removed:{}", provider.as_str()),
             Self::AccountDefaults => f.write_str("account_defaults"),
             Self::Director => f.write_str("director"),
+            Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
         }
     }
 }
@@ -971,6 +1019,14 @@ impl FromStr for SettingKey {
                 .parse::<LessonId>()
                 .map(Self::Lesson)
                 .map_err(|_| refused()),
+            "learning" => {
+                let (project, number) = rest.split_once(':').ok_or_else(refused)?;
+                let parsed = number.parse::<u64>().map_err(|_| refused())?;
+                if parsed.to_string() != number {
+                    return Err(refused());
+                }
+                Ok(Self::Learning(ProjectId(id(project)?), parsed))
+            }
             "account_order" => known_provider(rest)
                 .map(Self::AccountOrder)
                 .ok_or_else(refused),
@@ -1096,6 +1152,7 @@ pub enum SettingValue {
     AccountRemoved(BTreeSet<IdentityKey>),
     AccountDefaults(SessionDefaults),
     Director(DirectorSettings),
+    Learning(Learning),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1221,6 +1278,19 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fields: Vec<String>,
     },
+    AddLearning {
+        project: ProjectId,
+        text: String,
+    },
+    SetLearning {
+        project: ProjectId,
+        number: u64,
+        text: String,
+    },
+    RemoveLearning {
+        project: ProjectId,
+        number: u64,
+    },
 }
 
 impl Edit {
@@ -1238,40 +1308,46 @@ impl Edit {
     }
 
     pub fn key(&self) -> StampKey {
-        let setting =
-            match self {
-                Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
-                Self::RemoveMachine { id } => SettingKey::Machine(*id),
-                Self::Priority { .. } => SettingKey::Priority,
-                Self::SetProject { project } => SettingKey::Project(project.id),
-                Self::RemoveProject { id } => SettingKey::Project(*id),
-                Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
-                    SettingKey::Limits(*machine)
-                }
-                Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
-                Self::SetFactory { .. } => SettingKey::Factory,
-                Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
-                Self::SetHost { settings } => SettingKey::Host(settings.kind()),
-                Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
-                Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
-                Self::PauseSchedule { id, .. }
-                | Self::ScheduleFired { id, .. }
-                | Self::RemoveSchedule { id }
-                | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
-                Self::PutSkill { skill } => SettingKey::Skill(skill.id),
-                Self::RemoveSkill { id } => SettingKey::Skill(*id),
-                Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
-                Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
-                Self::SetAccountOrder { provider, .. } | Self::AppendAccount { provider, .. } => {
-                    SettingKey::AccountOrder(*provider)
-                }
-                Self::SetDisabledAccounts { provider, .. }
-                | Self::DisableAccount { provider, .. } => SettingKey::AccountDisabled(*provider),
-                Self::SetRemovedAccounts { provider, .. }
-                | Self::RemoveAccount { provider, .. } => SettingKey::AccountRemoved(*provider),
-                Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
-                Self::SetDirector { .. } => SettingKey::Director,
-            };
+        let setting = match self {
+            Self::SetMachine { machine, .. } => SettingKey::Machine(machine.id),
+            Self::RemoveMachine { id } => SettingKey::Machine(*id),
+            Self::Priority { .. } => SettingKey::Priority,
+            Self::SetProject { project } => SettingKey::Project(project.id),
+            Self::RemoveProject { id } => SettingKey::Project(*id),
+            Self::SetLimits { machine, .. } | Self::RemoveLimits { machine } => {
+                SettingKey::Limits(*machine)
+            }
+            Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
+            Self::SetFactory { .. } => SettingKey::Factory,
+            Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
+            Self::SetHost { settings } => SettingKey::Host(settings.kind()),
+            Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
+            Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
+            Self::PauseSchedule { id, .. }
+            | Self::ScheduleFired { id, .. }
+            | Self::RemoveSchedule { id }
+            | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
+            Self::PutSkill { skill } => SettingKey::Skill(skill.id),
+            Self::RemoveSkill { id } => SettingKey::Skill(*id),
+            Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
+            Self::ExportLesson { id } | Self::RemoveLesson { id } => SettingKey::Lesson(*id),
+            Self::SetAccountOrder { provider, .. } | Self::AppendAccount { provider, .. } => {
+                SettingKey::AccountOrder(*provider)
+            }
+            Self::SetDisabledAccounts { provider, .. } | Self::DisableAccount { provider, .. } => {
+                SettingKey::AccountDisabled(*provider)
+            }
+            Self::SetRemovedAccounts { provider, .. } | Self::RemoveAccount { provider, .. } => {
+                SettingKey::AccountRemoved(*provider)
+            }
+            Self::SetAccountDefaults { .. } => SettingKey::AccountDefaults,
+            Self::SetDirector { .. } => SettingKey::Director,
+            Self::AddLearning { project, .. } => SettingKey::Learning(*project, 0),
+            Self::SetLearning {
+                project, number, ..
+            }
+            | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
+        };
         StampKey::Setting(setting)
     }
 
@@ -1313,14 +1389,19 @@ impl Edit {
             Self::SetDirector { settings, .. } => {
                 EditValue::Sets(SettingValue::Director(settings.clone()))
             }
+            Self::SetLearning { text, .. } => {
+                EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
+            | Self::AddLearning { .. }
             | Self::ExportLesson { .. }
             | Self::AppendAccount { .. }
             | Self::DisableAccount { .. }
             | Self::RemoveAccount { .. } => EditValue::AdjustsHeld,
             Self::RemoveLesson { .. }
+            | Self::RemoveLearning { .. }
             | Self::RemoveSkill { .. }
             | Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
@@ -1508,6 +1589,25 @@ impl Skill {
         }
         None
     }
+}
+
+pub const LEARNING_MAX_CHARS: usize = 500;
+
+pub const LEARNING_TEXT_RULE: &str = "a learning is 1 to 500 characters";
+
+pub fn learning_text(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    let chars = text.chars().count();
+    if chars == 0 || chars > LEARNING_MAX_CHARS {
+        return Err(LEARNING_TEXT_RULE);
+    }
+    Ok(text)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Learning {
+    pub text: String,
 }
 
 pub const LESSON_MAX_BYTES: usize = 4096;
@@ -1738,6 +1838,7 @@ pub(crate) mod tests {
             SettingKey::AccountRemoved(Provider::Claude),
             SettingKey::AccountDefaults,
             SettingKey::Director,
+            SettingKey::Learning(ProjectId::random(), 1),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -1748,8 +1849,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL,
-            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+            MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1770,10 +1871,11 @@ pub(crate) mod tests {
                 SettingKey::AccountRemoved(_) => ("account_removed", Some(Family::Account)),
                 SettingKey::AccountDefaults => ("account_defaults", Some(Family::Account)),
                 SettingKey::Director => ("director", Some(Family::Director)),
+                SettingKey::Learning(..) => ("learning", Some(Family::Learning)),
             }
         }
 
-        const VARIANTS: usize = 16;
+        const VARIANTS: usize = 17;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -1806,12 +1908,16 @@ pub(crate) mod tests {
                     usize::from(!settings.director.is_default()),
                     &settings.director_seen,
                 ),
+                Family::Learning => (
+                    settings.learnings.values().map(BTreeMap::len).sum(),
+                    &settings.learning_seen,
+                ),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = settings_with_director();
+            let mut settings = super::director_learnings::settings_with_learnings();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -1887,6 +1993,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_lesson(), family == Some(Family::Lesson), "{key}");
                 assert_eq!(key.is_account(), family == Some(Family::Account), "{key}");
                 assert_eq!(key.is_director(), family == Some(Family::Director), "{key}");
+                assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -1907,6 +2014,7 @@ pub(crate) mod tests {
                     Family::Lesson,
                     Family::Account,
                     Family::Director,
+                    Family::Learning,
                 ]
             );
             assert_eq!(
@@ -1919,12 +2027,14 @@ pub(crate) mod tests {
                     LESSONS_SINCE,
                     ACCOUNTS_SINCE,
                     DIRECTOR_SETTINGS_SINCE,
+                    LEARNINGS_SINCE,
                 ]
             );
             assert_eq!(
                 Family::ALL.map(Family::name),
                 [
-                    "factory", "host", "schedule", "skill", "lesson", "account", "director"
+                    "factory", "host", "schedule", "skill", "lesson", "account", "director",
+                    "learning"
                 ]
             );
             for family in Family::ALL {
@@ -2011,6 +2121,7 @@ pub(crate) mod tests {
             assert_eq!(settings.lesson_seen.get(&mac), Some(&104));
             assert_eq!(settings.account_seen.get(&mac), Some(&105));
             assert_eq!(settings.director_seen.get(&mac), Some(&106));
+            assert_eq!(settings.learning_seen.get(&mac), Some(&107));
         }
     }
 
@@ -2168,6 +2279,8 @@ pub(crate) mod tests {
             account_seen: Box::default(),
             director: DirectorSettings::default(),
             director_seen: Box::default(),
+            learnings: BTreeMap::new(),
+            learning_seen: Box::default(),
         }
     }
 
@@ -6552,6 +6665,220 @@ pub(crate) mod tests {
                 assert_eq!(landed.disputed_finding, DisputedFindingMode::Rule);
                 assert!(landed.paused);
             }
+        }
+    }
+
+    pub(crate) mod director_learnings {
+        use super::*;
+        use crate::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
+
+        pub(crate) fn learning(n: u64) -> Learning {
+            Learning {
+                text: format!("Check the changelog before you answer {n}."),
+            }
+        }
+
+        pub(crate) fn settings_with_learnings() -> SharedSettings {
+            let mut settings = settings_with_director();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            let project = settings.projects[0].id;
+            let key = SettingKey::Learning(project, 1);
+            settings
+                .learnings
+                .entry(project)
+                .or_default()
+                .insert(1, learning(1));
+            settings
+                .stamps
+                .insert(StampKey::Setting(key.clone()), Stamp { seq: 68, by: mac });
+            settings.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp { seq: 69, by: mac },
+            );
+            settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::Learning(learning(1))),
+                    lost: Some(SettingValue::Learning(Learning {
+                        text: "the other side".into(),
+                    })),
+                    lost_stamp: Stamp { seq: 67, by: vps },
+                },
+            );
+            *settings.learning_seen = [(mac, 69), (vps, 67)].into();
+            settings.seq = 69;
+            settings
+        }
+
+        #[test]
+        fn a_learning_key_is_written_as_text_and_read_back() {
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let key = SettingKey::Learning(project, 12);
+            let text = format!("learning:{project}:12");
+            assert_eq!(key.to_string(), text);
+            assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Learning));
+            assert_eq!(key.since(), LEARNINGS_SINCE);
+            assert!(!key.is_plain());
+            let stamp_key = StampKey::Setting(key.clone());
+            assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+            assert_round_trip(&stamp_key);
+            let item = StampKey::Overwritten(key);
+            assert_eq!(
+                format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+                item
+            );
+            for bad in [
+                "learning".to_owned(),
+                "learning:".to_owned(),
+                format!("learning:{project}"),
+                format!("learning:{project}:"),
+                format!("learning:{project}:x"),
+                format!("learning:{project}:-1"),
+                format!("learning:{project}:1:2"),
+                "learning:nope:1".to_owned(),
+                format!("learnings:{project}:1"),
+            ] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn learnings_are_a_family_of_their_own_named_learning_and_last() {
+            assert_eq!(Family::ALL.last(), Some(&Family::Learning));
+            assert_eq!(Family::ALL.len(), 8);
+            assert_eq!(Family::Learning.name(), "learning");
+            assert_eq!(Family::Learning.since(), LEARNINGS_SINCE);
+            assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
+            assert!(Family::Director.since() < Family::Learning.since());
+        }
+
+        #[test]
+        fn a_learning_is_text_alone_and_the_limit_is_500_characters() {
+            assert_eq!(LEARNING_MAX_CHARS, 500);
+            assert_eq!(
+                serde_json::to_value(learning(1)).unwrap(),
+                serde_json::json!({ "text": "Check the changelog before you answer 1." })
+            );
+            assert_round_trip(&learning(2));
+        }
+
+        #[test]
+        fn a_learning_text_is_trimmed_and_1_to_500_characters_with_one_rule_to_say_so() {
+            assert_eq!(
+                learning_text("  Read the thread.\n"),
+                Ok("Read the thread.")
+            );
+            let longest = "é".repeat(LEARNING_MAX_CHARS);
+            assert_eq!(learning_text(&format!(" {longest} ")), Ok(longest.as_str()));
+            let too_long = "x".repeat(LEARNING_MAX_CHARS + 1);
+            for bad in ["", "   ", "\n\t ", too_long.as_str()] {
+                assert_eq!(learning_text(bad), Err(LEARNING_TEXT_RULE), "{bad:?}");
+            }
+            assert_eq!(LEARNING_TEXT_RULE, "a learning is 1 to 500 characters");
+        }
+
+        #[test]
+        fn each_learning_edit_names_its_setting_and_the_value_it_leaves() {
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let text = "Ask for the log.".to_owned();
+            let edits = [
+                (
+                    Edit::AddLearning {
+                        project,
+                        text: text.clone(),
+                    },
+                    StampKey::Setting(SettingKey::Learning(project, 0)),
+                    EditValue::AdjustsHeld,
+                ),
+                (
+                    Edit::SetLearning {
+                        project,
+                        number: 3,
+                        text: text.clone(),
+                    },
+                    StampKey::Setting(SettingKey::Learning(project, 3)),
+                    EditValue::Sets(SettingValue::Learning(Learning { text })),
+                ),
+                (
+                    Edit::RemoveLearning { project, number: 3 },
+                    StampKey::Setting(SettingKey::Learning(project, 3)),
+                    EditValue::Removes,
+                ),
+            ];
+            for (edit, key, value) in edits {
+                assert_eq!(edit.key(), key, "{edit:?}");
+                assert_eq!(edit.value(), value, "{edit:?}");
+                assert_round_trip(&edit);
+            }
+            let add = serde_json::to_value(Edit::AddLearning {
+                project,
+                text: "x".into(),
+            })
+            .unwrap();
+            assert_eq!(add["kind"], "add_learning");
+            assert_eq!(
+                Edit::Dismiss {
+                    setting: SettingKey::Learning(project, 2)
+                }
+                .key(),
+                StampKey::Overwritten(SettingKey::Learning(project, 2))
+            );
+        }
+
+        #[test]
+        fn shared_settings_hold_the_learnings_by_project_and_number_and_read_them_back() {
+            let settings = settings_with_learnings();
+            let project = settings.projects[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["learnings"][project.to_string()]["1"]["text"],
+                "Check the changelog before you answer 1."
+            );
+            assert_eq!(json["stamps"][format!("learning:{project}:1")]["seq"], 68);
+            assert_eq!(
+                json["overwritten"][format!("learning:{project}:1")]["kept"]["setting"],
+                "learning"
+            );
+            let mac = settings.machines[0].id;
+            assert_eq!(json["learning_seen"][mac.to_string()], 69, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn settings_without_learnings_are_written_as_they_were_before_them() {
+            let settings = settings_with_director();
+            assert!(settings.learnings.is_empty() && settings.learning_seen.is_empty());
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["learnings", "learning_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn a_copy_for_a_peer_below_learnings_since_carries_no_learning_key_value_or_stamp() {
+            let settings = settings_with_learnings();
+            let copy = settings.for_protocol(SCHEDULE_CHANGES_SINCE);
+            assert!(copy.learnings.is_empty());
+            assert!(copy.learning_seen.is_empty());
+            assert!(
+                copy.stamps
+                    .keys()
+                    .all(|key| key.setting().family() != Some(Family::Learning))
+            );
+            assert!(
+                copy.overwritten
+                    .keys()
+                    .all(|key| key.family() != Some(Family::Learning))
+            );
+            let json = serde_json::to_string(&copy).unwrap();
+            assert!(!json.contains("learning"), "{json}");
+            assert_eq!(copy.director, settings.director);
+            assert_eq!(settings.for_protocol(LEARNINGS_SINCE), settings);
         }
     }
 

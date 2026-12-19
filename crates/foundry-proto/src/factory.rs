@@ -684,6 +684,7 @@ pub enum DirectorCitation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct DirectorLearning {
     pub number: u64,
     pub text: String,

@@ -189,6 +189,7 @@ fn result(outcome: Outcome) -> DirectorResult {
         Outcome::Answer { text, citations } => DirectorResult::Answer {
             text,
             citations: citations.into_iter().map(citation).collect(),
+            learnings: Vec::new(),
         },
         Outcome::Person { reason } => DirectorResult::Person { reason },
     }
@@ -434,7 +435,37 @@ impl Job {
         })
         .await;
         match checked {
-            Ok(outcome) => result(outcome),
+            Ok(outcome) => {
+                let mut result = result(outcome);
+                if let DirectorResult::Answer {
+                    citations,
+                    learnings,
+                    ..
+                } = &mut result
+                {
+                    for cited in citations.iter() {
+                        let DirectorCitation::Learning(number) = cited else {
+                            continue;
+                        };
+                        if learnings.iter().any(|l| l.number == *number) {
+                            continue;
+                        }
+                        if let Some(given) = self
+                            .start
+                            .request
+                            .learnings
+                            .iter()
+                            .find(|l| l.number == *number)
+                        {
+                            learnings.push(foundry_proto::factory::DirectorLearning {
+                                number: given.number,
+                                text: redact(&given.text),
+                            });
+                        }
+                    }
+                }
+                result
+            }
             Err(_) => failed("no-last-message"),
         }
     }
@@ -463,9 +494,8 @@ mod tests {
 
     use super::*;
     use crate::factory::director::{BODY_PATH, TIME_LIMIT};
-    use crate::factory::worker::{
-        DirectorComment, DirectorLearning, DirectorPullRequest, DirectorRequest,
-    };
+    use crate::factory::worker::{DirectorComment, DirectorPullRequest, DirectorRequest};
+    use foundry_proto::factory::DirectorLearning;
 
     const SECRET: &str = "https://bot:pw0123secret@github.com/a/b";
 
@@ -769,6 +799,10 @@ mod tests {
                     DirectorCitation::Read("src/a.rs".into()),
                     DirectorCitation::Issue,
                 ],
+                learnings: vec![foundry_proto::factory::DirectorLearning {
+                    number: 3,
+                    text: redact(&format!("Widgets turn left. {SECRET}")),
+                }],
             };
             assert_eq!(
                 text,
@@ -795,6 +829,7 @@ mod tests {
                 Some(DirectorResult::Answer {
                     text: "Turn it left.\nperson x\nfailed timed-out".into(),
                     citations: vec![DirectorCitation::Issue],
+                    learnings: Vec::new(),
                 })
             );
         }
@@ -871,6 +906,46 @@ mod tests {
                 rig.result(start()).await,
                 DirectorResult::Answer { .. }
             ));
+        }
+
+        #[tokio::test]
+        async fn an_answer_returns_each_learning_it_cited_once_in_citation_order_with_the_starts_text()
+         {
+            let rig = rig(Script::EndsWith(
+                "Turn it.\n\nlearning 4\nlearning 3\nlearning 4\nissue\nFACTORY-DIRECTOR: answer\n"
+                    .into(),
+            ));
+
+            let DirectorResult::Answer { learnings, .. } = rig.result(start()).await else {
+                panic!("not an answer");
+            };
+
+            assert_eq!(
+                learnings,
+                vec![
+                    foundry_proto::factory::DirectorLearning {
+                        number: 4,
+                        text: "Ask before turning.".into(),
+                    },
+                    foundry_proto::factory::DirectorLearning {
+                        number: 3,
+                        text: redact(&format!("Widgets turn left. {SECRET}")),
+                    },
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_answer_that_cites_no_learning_returns_none_of_the_ones_its_start_gave() {
+            let rig = rig(Script::EndsWith(
+                "Turn it.\n\nissue\nFACTORY-DIRECTOR: answer\n".into(),
+            ));
+
+            let DirectorResult::Answer { learnings, .. } = rig.result(start()).await else {
+                panic!("not an answer");
+            };
+
+            assert!(learnings.is_empty());
         }
 
         #[tokio::test]

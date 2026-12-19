@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
-use crate::api::director_settings::DirectorSaved;
+use crate::api::director_settings::{
+    DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
+};
 use crate::api::factory::{
     FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, Written,
 };
@@ -92,6 +94,9 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<SkillUploaded>();
     collect.visit::<LessonList>();
     collect.visit::<DirectorSaved>();
+    collect.visit::<DirectorLearnings>();
+    collect.visit::<DirectorLearningAdded>();
+    collect.visit::<DirectorLearningSaved>();
     collect.visit::<Link>();
     collect.visit::<Usage>();
     collect.visit::<Share>();
@@ -254,4 +259,18 @@ fn a_machine_link_and_a_shared_file_declare_the_fields_the_web_reads() {
         text.contains("export type SharedFile = { name: string, type: string, size: number, };"),
         "{text}"
     );
+}
+
+#[test]
+fn a_learning_list_declares_its_learnings_as_the_wire_director_learning() {
+    let text = build();
+    assert!(
+        text.contains("export type DirectorLearnings = { learnings: Array<DirectorLearning>, };"),
+        "{text}"
+    );
+    assert!(
+        text.lines().next().unwrap().contains(" DirectorLearning,"),
+        "{text}"
+    );
+    assert!(!text.contains("ProjectLearning"), "{text}");
 }

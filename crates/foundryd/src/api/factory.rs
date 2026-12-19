@@ -4189,6 +4189,7 @@ mod director {
                         DirectorCitation::Read("a.rs".into()),
                         DirectorCitation::Issue,
                     ],
+                    learnings: Vec::new(),
                 },
             }
         );

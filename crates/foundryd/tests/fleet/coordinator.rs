@@ -709,6 +709,111 @@ async fn a_skill_removed_on_one_side_stays_removed_after_a_put_on_the_other() {
     ));
 }
 
+mod director_learnings {
+    use super::*;
+
+    fn add(n: u128, text: &str) -> Edit {
+        Edit::AddLearning {
+            project: project(n, "").id,
+            text: text.into(),
+        }
+    }
+
+    fn learning_key(n: u128, number: u64) -> StampKey {
+        StampKey::Setting(SettingKey::Learning(project(n, "").id, number))
+    }
+
+    fn texts(settings: &SharedSettings, n: u128) -> Vec<(u64, String)> {
+        settings
+            .learnings
+            .get(&project(n, "").id)
+            .into_iter()
+            .flatten()
+            .map(|(number, learning)| (*number, learning.text.clone()))
+            .collect()
+    }
+
+    async fn post(url: String, body: serde_json::Value) -> (u16, String) {
+        tokio::task::spawn_blocking(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(WAIT))
+                .build()
+                .into();
+            let mut response = agent.post(&url).send_json(body).unwrap();
+            let status = response.status().as_u16();
+            (status, response.body_mut().read_to_string().unwrap())
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_learning_added_through_a_machine_that_is_not_acting_answers_the_number_the_acting_machine_gave()
+     {
+        let fleet = Fleet::start_coordinated(2);
+        let first = fleet.daemons[0].id;
+        settled(&fleet, first).await;
+        fleet.daemons[0]
+            .coordinator()
+            .edit(set_project(7, "portal"))
+            .await
+            .unwrap();
+        agreed(&fleet, &[0, 1], "both machines hold the project").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/director/learnings",
+            listener.local_addr().unwrap()
+        );
+        let app = foundryd::api::director_settings::router(
+            fleet.daemons[1].coordinator(),
+            fleet.daemons[1].store.clone(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let body = serde_json::json!({
+            "project": project(7, "").id.to_string(),
+            "text": "Read the whole thread.",
+            "id": EditId::random(),
+        });
+
+        let (status, answer) = post(url.clone(), body.clone()).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&answer).unwrap(),
+            serde_json::json!({ "number": 1 })
+        );
+        let held = fleet.daemons[1].settings();
+        assert_eq!(held.stamps[&learning_key(7, 1)].by, first);
+        assert_eq!(
+            texts(&held, 7),
+            vec![(1, "Read the whole thread.".to_owned())]
+        );
+
+        let (status, again) = post(url, body).await;
+        assert_eq!(status, 200, "{again}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&again).unwrap(),
+            serde_json::json!({ "number": 1 })
+        );
+
+        let stamp = fleet.daemons[0]
+            .coordinator()
+            .edit(add(7, "Name the file."))
+            .await
+            .unwrap();
+        let settings = agreed(&fleet, &[0, 1], "both machines hold both learnings").await;
+        assert_eq!(settings.stamps[&learning_key(7, 2)], stamp);
+        assert_eq!(
+            texts(&settings, 7),
+            vec![
+                (1, "Read the whole thread.".to_owned()),
+                (2, "Name the file.".to_owned())
+            ]
+        );
+        server.abort();
+    }
+}
+
 mod lesson_setting {
     use super::*;
 

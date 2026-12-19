@@ -231,7 +231,27 @@ pub struct DirectorRequest {
     pub other_comments: Vec<DirectorComment>,
     pub pull_request: Option<DirectorPullRequest>,
     pub question: String,
-    pub learnings: Vec<DirectorLearning>,
+    #[serde(deserialize_with = "exact_learnings")]
+    pub learnings: Vec<foundry_proto::factory::DirectorLearning>,
+}
+
+fn exact_learnings<'de, D: serde::Deserializer<'de>>(
+    given: D,
+) -> Result<Vec<foundry_proto::factory::DirectorLearning>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(given)?
+        .into_iter()
+        .map(|value| {
+            let learning: foundry_proto::factory::DirectorLearning =
+                serde_json::from_value(value.clone()).map_err(D::Error::custom)?;
+            if serde_json::to_value(&learning).map_err(D::Error::custom)? != value {
+                return Err(D::Error::custom(
+                    "a learning carries a field a learning does not have",
+                ));
+            }
+            Ok(learning)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,13 +270,6 @@ pub struct DirectorPullRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DirectorLearning {
-    pub number: u64,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectorCitation {
     Learning(u64),
@@ -272,6 +285,8 @@ pub enum DirectorResult {
     Answer {
         text: String,
         citations: Vec<DirectorCitation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        learnings: Vec<foundry_proto::factory::DirectorLearning>,
     },
     Person {
         reason: String,
@@ -4453,13 +4468,55 @@ mod tests {
         fn a_director_start_reads_with_its_learnings_as_numbers_and_texts() {
             let read: DirectorStart = serde_json::from_value(start()).unwrap();
             assert_eq!(read.run, "9-1-d1");
+            let learnings: Vec<foundry_proto::factory::DirectorLearning> = read.request.learnings;
             assert_eq!(
-                read.request.learnings,
-                vec![DirectorLearning {
+                learnings,
+                vec![foundry_proto::factory::DirectorLearning {
                     number: 3,
                     text: "Clockwise.".into(),
                 }]
             );
+        }
+
+        #[test]
+        fn an_answers_learnings_are_the_drafts_learnings_and_read_with_a_later_field() {
+            let read: DirectorResult = serde_json::from_value(serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [{"learning": 3}],
+                "learnings": [{"number": 3, "text": "Clockwise.", "later": true}],
+            }))
+            .unwrap();
+            let DirectorResult::Answer { learnings, .. } = read else {
+                panic!("not an answer: {read:?}");
+            };
+            let kept: Vec<foundry_proto::factory::DirectorLearning> = learnings;
+            assert_eq!(
+                kept,
+                vec![foundry_proto::factory::DirectorLearning {
+                    number: 3,
+                    text: "Clockwise.".into(),
+                }]
+            );
+        }
+
+        #[test]
+        fn an_answer_without_learnings_still_reads_and_an_empty_list_is_not_written() {
+            let read: DirectorResult = serde_json::from_value(serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [{"learning": 3}],
+            }))
+            .unwrap();
+            assert_eq!(
+                read,
+                DirectorResult::Answer {
+                    text: "Turn it.".into(),
+                    citations: vec![DirectorCitation::Learning(3)],
+                    learnings: Vec::new(),
+                }
+            );
+            assert!(!serde_json::to_string(&read).unwrap().contains("learnings"));
         }
 
         #[test]
@@ -4486,6 +4543,10 @@ mod tests {
                         DirectorCitation::Read("src/a.rs".into()),
                         DirectorCitation::Issue,
                     ],
+                    learnings: vec![foundry_proto::factory::DirectorLearning {
+                        number: 3,
+                        text: "Clockwise.".into(),
+                    }],
                 },
                 DirectorResult::Person {
                     reason: "a product call".into(),

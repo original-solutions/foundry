@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SCHEDULE_CHANGES_SINCE;
+pub const PROTOCOL: u16 = LEARNINGS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -79,6 +79,7 @@ pub const DIRECTOR_SINCE: u16 = 31;
 pub const FORGET_SINCE: u16 = 32;
 
 pub const SCHEDULE_CHANGES_SINCE: u16 = 33;
+pub const LEARNINGS_SINCE: u16 = 34;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -741,7 +742,43 @@ mod tests {
         #[test]
         fn changing_a_schedule_needs_the_protocol_after_forget_and_this_build_speaks_it() {
             assert_eq!(SCHEDULE_CHANGES_SINCE, FORGET_SINCE + 1);
-            assert_eq!(PROTOCOL, SCHEDULE_CHANGES_SINCE);
+        }
+    }
+
+    mod director_learnings {
+        use super::super::*;
+
+        #[test]
+        fn learnings_need_the_protocol_after_schedule_changes_and_this_build_speaks_it() {
+            assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
+            assert_eq!(PROTOCOL, LEARNINGS_SINCE);
+        }
+
+        #[test]
+        fn a_settings_message_holding_learnings_reads_back_with_its_numbers() {
+            use crate::settings::{Learning, SharedSettings};
+            let project = crate::ids::ProjectId::random();
+            let mut settings = SharedSettings::default();
+            let learnings = settings.learnings.entry(project).or_default();
+            for (number, text) in [(1, "Read the whole thread."), (12, "Name the file.")] {
+                learnings.insert(number, Learning { text: text.into() });
+            }
+            let message = PeerMessage::Settings {
+                protocol: PROTOCOL,
+                settings: Box::new(settings.clone()),
+            };
+            let json = serde_json::to_string(&message).unwrap();
+            let read = serde_json::from_str::<PeerMessage>(&json).unwrap();
+            let PeerMessage::Settings { settings: read, .. } = read else {
+                panic!("not a settings message: {read:?}");
+            };
+            assert_eq!(read.learnings, settings.learnings);
+            let written = serde_json::to_value(&message).unwrap();
+            assert_eq!(
+                written["settings"]["learnings"][project.to_string()]["12"]["text"],
+                "Name the file.",
+                "{written}"
+            );
         }
     }
 
