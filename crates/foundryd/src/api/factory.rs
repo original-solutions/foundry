@@ -6024,131 +6024,90 @@ mod view_tests {
 
         const ARB: &str = "foundry-arbiter";
 
-        async fn refused(machine: &Served, body: Value) {
+        fn held_arbiter(machine: &Served, arbiter: &str) -> ProjectFactory {
+            let stored = ProjectFactory {
+                arbiter: arbiter.into(),
+                ..ProjectFactory::default()
+            };
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.project_factory.insert(project_id(), stored.clone());
+            assert!(store.apply_settings(settings).unwrap());
+            stored
+        }
+
+        async fn saved(machine: &Served, body: Value) -> Value {
             let (status, answer) = machine.post(&project_path(), Some(body.clone())).await;
-            assert_eq!(status, 422, "{body}: {answer}");
-            assert_eq!(answer["field"], json!("arbiter"), "{body}: {answer}");
-            assert!(answer["error"].is_string(), "{answer}");
+            assert_eq!(status, 200, "{body}: {answer}");
+            answer
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_edit_naming_an_arbiter_stores_it_one_leaving_it_out_keeps_it_and_a_blank_clears_it()
-         {
+        async fn an_edit_naming_an_arbiter_saves_and_keeps_the_held_arbiter_unchanged() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
+            held_arbiter(alone, ARB);
+            for arbiter in ["someone-else", "", ARB] {
+                let answer = saved(
+                    alone,
+                    json!({ "on": false, "paused": arbiter.is_empty(), "arbiter": arbiter }),
                 )
                 .await;
-            assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer["factory"]["arbiter"], ARB);
-            until(|| factory_of(alone).is_some_and(|f| f.arbiter == ARB)).await;
-
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": true })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer["factory"]["arbiter"], ARB);
-            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
-            assert_eq!(factory_of(alone).unwrap().arbiter, ARB);
-
+                assert_eq!(answer["factory"]["arbiter"], ARB, "{arbiter}: {answer}");
+            }
+            let answer = saved(alone, json!({ "on": false, "paused": false })).await;
+            assert_eq!(answer["factory"]["arbiter"], ARB, "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| !f.paused && f.arbiter == ARB)).await;
             let (_, view) = alone.get("/api/factory").await;
             assert_eq!(view["projects"][0]["factory"]["arbiter"], ARB);
-
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": true, "arbiter": "" })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
-            until(|| factory_of(alone).is_some_and(|f| f.arbiter.is_empty())).await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_that_is_no_login_is_refused_naming_arbiter_and_changes_nothing() {
+        async fn an_edit_naming_an_arbiter_with_none_held_stores_none() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            for arbiter in [
-                json!("foundry-app[bot]"),
-                json!("bad/name"),
-                json!("x".repeat(40)),
-                json!(7),
-            ] {
-                let body = json!({ "on": false, "paused": false, "arbiter": arbiter });
-                let (status, answer) = alone.post(&project_path(), Some(body.clone())).await;
-                assert_eq!(status, 422, "{body}: {answer}");
-            }
-            refused(
+            let answer = saved(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+                json!({ "on": false, "paused": true, "arbiter": ARB }),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), None);
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
+            until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
+            assert_eq!(factory_of(alone).unwrap().arbiter, "");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_equal_to_a_login_the_save_stores_in_any_case_is_refused() {
+        async fn an_arbiter_that_is_no_login_or_equals_a_login_is_not_checked() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             for body in [
+                json!({ "on": false, "paused": false, "arbiter": "foundry-app[bot]" }),
+                json!({ "on": false, "paused": false, "arbiter": "bad/name" }),
                 json!({ "on": true, "paused": false, "logins": ["Builder-Bot"], "arbiter": "builder-bot" }),
-                json!({ "on": true, "paused": false, "logins": ["first", "second"], "arbiter": "SECOND" }),
                 json!({ "on": true, "paused": false, "login": "solo-bot", "arbiter": "Solo-Bot" }),
             ] {
-                refused(alone, body).await;
+                let answer = saved(alone, body.clone()).await;
+                assert!(answer["factory"].get("arbiter").is_none(), "{body}: {answer}");
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), None);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn an_arbiter_equal_to_the_coordinators_default_login_it_takes_is_refused() {
-            let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
-            let (coordinator, other) = (&fleet[0], &fleet[1]);
-            coordinator
-                .secrets
-                .set(GITHUB_DEFAULT, "coord-bot")
-                .unwrap();
-            refused(
-                other,
-                json!({ "on": true, "paused": false, "arbiter": "COORD-BOT" }),
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(coordinator), None);
-        }
-
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_that_clash_with_the_held_arbiter_are_refused_and_the_setting_is_kept() {
+        async fn logins_equal_to_the_held_arbiter_are_saved_and_the_arbiter_is_kept() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
-            let (status, answer) = alone
-                .post(
-                    &project_path(),
-                    Some(json!({ "on": false, "paused": false, "arbiter": ARB })),
-                )
-                .await;
-            assert_eq!(status, 200, "{answer}");
-            let stored = ProjectFactory {
-                arbiter: ARB.into(),
-                ..Default::default()
-            };
-            until(|| factory_of(alone).as_ref() == Some(&stored)).await;
-            refused(
+            held_arbiter(alone, ARB);
+            let answer = saved(
                 alone,
                 json!({ "on": true, "paused": false, "logins": ["Foundry-Arbiter"] }),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(factory_of(alone), Some(stored));
+            assert_eq!(answer["factory"]["arbiter"], ARB, "{answer}");
+            until(|| {
+                factory_of(alone)
+                    .is_some_and(|f| f.logins == ["Foundry-Arbiter"] && f.arbiter == ARB)
+            })
+            .await;
         }
     }
 
@@ -6341,33 +6300,38 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_director_equal_to_the_arbiter_the_save_leaves_is_refused() {
+        async fn a_director_equal_to_the_stored_arbiter_in_any_case_is_saved() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             instructors(alone, &["tomkaczocha"]);
-            refused(
+            {
+                let mut store = alone.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.project_factory.insert(
+                    project_id(),
+                    ProjectFactory {
+                        arbiter: "foundry-arbiter".into(),
+                        ..Default::default()
+                    },
+                );
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let answer = saved(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter", "director": "Foundry-Arbiter" }),
-                "arbiter",
+                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter", "director": "FOUNDRY-ARBITER" }),
             )
             .await;
-            saved(
+            assert_eq!(answer["factory"]["director"], "FOUNDRY-ARBITER", "{answer}");
+            holding(
                 alone,
-                json!({ "on": false, "paused": false, "arbiter": "foundry-arbiter" }),
+                ProjectFactory {
+                    arbiter: "foundry-arbiter".into(),
+                    director: "FOUNDRY-ARBITER".into(),
+                    ..Default::default()
+                },
             )
             .await;
-            let stored = ProjectFactory {
-                arbiter: "foundry-arbiter".into(),
-                ..Default::default()
-            };
-            holding(alone, stored.clone()).await;
-            refused(
-                alone,
-                json!({ "on": false, "paused": false, "director": "FOUNDRY-ARBITER" }),
-                "director",
-            )
-            .await;
-            unchanged(alone, Some(stored)).await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6409,7 +6373,7 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_or_an_arbiter_that_clash_with_the_held_director_are_refused_and_the_setting_is_kept()
+        async fn logins_that_clash_with_the_held_director_are_refused_and_a_sent_arbiter_is_not_stored()
          {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
@@ -6427,10 +6391,9 @@ mod view_tests {
                 "director",
             )
             .await;
-            refused(
+            saved(
                 alone,
                 json!({ "on": false, "paused": false, "arbiter": "FOUNDRY-director" }),
-                "arbiter",
             )
             .await;
             unchanged(alone, Some(stored)).await;
@@ -8193,7 +8156,7 @@ mod view_tests {
         use super::*;
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn logins_and_an_arbiter_with_an_underscore_are_stored() {
+        async fn logins_with_an_underscore_are_stored_and_a_sent_arbiter_is_not() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             let (status, answer) = alone
@@ -8207,10 +8170,10 @@ mod view_tests {
                 .await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["factory"]["logins"], json!(["octo_acme"]));
-            assert_eq!(answer["factory"]["arbiter"], "rev_bot");
+            assert!(answer["factory"].get("arbiter").is_none(), "{answer}");
             until(|| {
                 factory_of(alone)
-                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter == "rev_bot")
+                    .is_some_and(|f| f.logins == ["octo_acme"] && f.arbiter.is_empty())
             })
             .await;
         }

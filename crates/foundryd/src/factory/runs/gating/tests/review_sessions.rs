@@ -3558,7 +3558,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                 fn arbitrated_on(mut flow: Flow) -> Flow {
                     flow.rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
-                    flow.rig.settings.project.arbiter = ARB.into();
+                    flow.rig.settings.project.director = ARB.into();
                     flow.rig.tracker =
                         Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
                             .with_poster(Arc::new(|| {
@@ -3826,17 +3826,6 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use super::*;
 
                     #[test]
-                    fn the_arbiter_turned_on_with_no_login_in_settings_sticks_the_stop_as_today() {
-                        let mut flow = arbitrated();
-                        flow.rig.settings.project.arbiter = String::new();
-                        sent_back(&mut flow);
-                        let step = stops(&mut flow, STOP);
-                        assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
-                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
-                        assert_eq!(arbiter_calls(&flow), 0);
-                    }
-
-                    #[test]
                     fn a_login_in_settings_with_the_arbiter_off_sticks_the_stop_as_today() {
                         let mut flow = arbitrated();
                         flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
@@ -3852,7 +3841,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use super::*;
                     use crate::factory::runs::testing::LOGIN;
 
-                    fn stuck_as_before_the_arbiter(mut flow: Flow) {
+                    fn refused_saying(flow: Flow, why: &str) {
+                        let shown = format!(
+                            "{}; no ruling was asked: {why}",
+                            crate::factory::lifecycle::result_line::SAID_STUCK
+                        );
+                        let flow = stuck_as_before_the_arbiter(flow);
+                        says_reason(&flow.rig, &shown);
+                    }
+
+                    fn stuck_as_before_the_arbiter(mut flow: Flow) -> Flow {
                         sent_back(&mut flow);
                         let step = stops(&mut flow, STOP);
                         assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
@@ -3866,6 +3864,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             "{:?}",
                             flow.rig.steps(&flow.run)
                         );
+                        flow
                     }
 
                     #[test]
@@ -3900,12 +3899,55 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
-                    fn rule_with_an_arbiter_login_that_is_a_factory_login_sticks_the_stop() {
+                    fn rule_with_no_director_login_sticks_the_stop_saying_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.director = String::new();
+                        flow.rig.settings.project.arbiter = ARB.into();
+                        refused_saying(flow, "the project names no Director login");
+                    }
+
+                    #[test]
+                    fn rule_with_a_director_login_that_is_a_factory_login_says_why_no_ruling_was_asked()
+                    {
                         for login in [LOGIN.to_owned(), LOGIN.to_uppercase()] {
                             let mut flow = arbitrated();
-                            flow.rig.settings.project.arbiter = login;
-                            stuck_as_before_the_arbiter(flow);
+                            flow.rig.settings.project.director = login;
+                            refused_saying(
+                                flow,
+                                &format!(
+                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+                                ),
+                            );
                         }
+                    }
+
+                    #[test]
+                    fn rule_with_a_bot_director_login_says_why_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.director = "softfac-arbiter[bot]".into();
+                        refused_saying(
+                            flow,
+                            "the Director login ends in [bot], and a GitHub App acts under its own installation, not a login",
+                        );
+                    }
+
+                    #[test]
+                    fn rule_with_an_instructor_as_the_director_says_why_no_ruling_was_asked() {
+                        let mut flow = arbitrated();
+                        flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
+                        refused_saying(
+                            flow,
+                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions",
+                        );
+                    }
+
+                    #[test]
+                    fn rule_with_the_director_login_equal_to_the_stored_arbiter_asks_for_a_ruling() {
+                        let mut flow = arbitrated();
+                        flow.rig.settings.project.arbiter = ARB.into();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, &format!("ruling-login 1 {ARB}")));
+                        assert_eq!(flow.arbiter.arbiter_starts().len(), 1);
                     }
                 }
 
@@ -3917,7 +3959,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     fn asked_under_then(after: &str) -> Flow {
                         let mut flow = arbitrated();
-                        flow.rig.settings.project.arbiter = ASKED.into();
+                        flow.rig.settings.project.director = ASKED.into();
                         placed(&mut flow);
                         let requested = flow
                             .rig
@@ -3931,7 +3973,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             &flow.run,
                             &format!("ruling-login 1 {ASKED}")
                         ));
-                        flow.rig.settings.project.arbiter = after.into();
+                        flow.rig.settings.project.director = after.into();
                         flow
                     }
 
@@ -4016,7 +4058,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
                                 panic!("the stop did not ask for a ruling: {step:?}");
                             };
-                            flow.rig.settings.project.arbiter = login.into();
+                            flow.rig.settings.project.director = login.into();
                             flow.rig.worker.on_create(Ok(arb_ws(1)));
                             rule(&flow, &asked);
                             let requested = flow
@@ -4043,13 +4085,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
                             panic!("the stop did not ask for a ruling: {step:?}");
                         };
-                        flow.rig.settings.project.arbiter = String::new();
+                        flow.rig.settings.project.director = String::new();
                         flow.rig.worker.on_create(Ok(arb_ws(1)));
                         assert_eq!(rule(&flow, &asked), GateStep::Running);
                         assert!(has_step(&flow.rig, &flow.run, "ruling-requested 1 "));
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-login "));
                         fleet(&mut flow, 2, &[1], None);
-                        flow.rig.settings.project.arbiter = NEW.into();
+                        flow.rig.settings.project.director = NEW.into();
                         flow
                     }
 

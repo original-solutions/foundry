@@ -1986,7 +1986,6 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
-                arbiter: String::new(),
                 director: String::new(),
             }]
         );
@@ -2041,7 +2040,6 @@ mod tests {
                     logins: vec!["tom".into()],
                     host: Some(vims_host("tom")),
                     host_login: Some("tom".into()),
-                    arbiter: String::new(),
                     director: String::new(),
                 }]
             );
@@ -2069,7 +2067,6 @@ mod tests {
                 logins: vec!["fleet".into()],
                 host: None,
                 host_login: Some("tom".into()),
-                arbiter: String::new(),
                 director: String::new(),
             }]
         );
@@ -2101,7 +2098,6 @@ mod tests {
             logins: vec!["tom".into()],
             host: Some(vims_host("tom")),
             host_login: Some("tom".into()),
-            arbiter: String::new(),
             director: String::new(),
         };
         let host = fake_host();
@@ -2317,6 +2313,7 @@ mod tests {
                     on: true,
                     logins: vec!["bot".into()],
                     arbiter: arbiter.into(),
+                    director: "foundry-director".into(),
                     ..Default::default()
                 },
             );
@@ -2324,17 +2321,10 @@ mod tests {
         }
 
         #[test]
-        fn a_watched_project_carries_the_arbiter_login_its_setting_names() {
-            assert_eq!(
-                watched(&one("foundry-arbiter"))[0].arbiter,
-                "foundry-arbiter"
-            );
-            assert_eq!(watched(&one(""))[0].arbiter, "");
-        }
-
-        #[test]
-        fn a_changed_arbiter_login_is_a_changed_project_the_service_restarts() {
-            assert_ne!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
+        fn a_stored_arbiter_login_is_not_read_into_the_watched_project() {
+            assert_eq!(watched(&one("foundry-arbiter")), watched(&one("")));
+            assert_eq!(watched(&one("foundry-arbiter")), watched(&one("other-bot")));
+            assert_eq!(watched(&one("foundry-arbiter"))[0].director, "foundry-director");
         }
     }
 
@@ -2353,7 +2343,6 @@ mod tests {
                 ProjectFactory {
                     on: true,
                     logins: vec!["bot".into()],
-                    arbiter: "foundry-arbiter".into(),
                     director: director.into(),
                     ..Default::default()
                 },
@@ -3427,7 +3416,6 @@ mod tests {
             logins: vec!["tomkaczocha".into()],
             host: None,
             host_login: None,
-            arbiter: String::new(),
             director: String::new(),
         };
         let host = fake_host();
@@ -3550,7 +3538,6 @@ mod tests {
                 logins: vec!["bot".into()],
                 host: None,
                 host_login: None,
-                arbiter: String::new(),
                 director: String::new(),
             }]
         );
@@ -7792,7 +7779,6 @@ mod tests {
                 logins: vec!["softfac-bot".into()],
                 host: None,
                 host_login: None,
-                arbiter: String::new(),
                 director: String::new(),
             };
             tokio::task::spawn_blocking(move || {
@@ -7807,7 +7793,7 @@ mod tests {
             .unwrap();
         }
 
-        fn arbiter_watched(arbiter: &str) -> Watched {
+        fn director_watched(director: &str) -> Watched {
             Watched {
                 project: project(1),
                 repo: "rawphp/softfac".into(),
@@ -7815,8 +7801,7 @@ mod tests {
                 logins: vec!["softfac-bot".into()],
                 host: None,
                 host_login: None,
-                arbiter: arbiter.into(),
-                director: String::new(),
+                director: director.into(),
             }
         }
 
@@ -7832,48 +7817,67 @@ mod tests {
             host
         }
 
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn the_daemons_tracker_posts_a_ruling_as_the_watched_arbiter_login_with_its_token() {
-            let dir = tempfile::tempdir().unwrap();
-            let host = holding_three_logins(dir.path());
-            tokio::task::spawn_blocking(move || {
+        mod a_ruling_under_the_director_login {
+            use super::*;
+
+            fn posts_as_the_director(watched: Watched) {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                host.secrets
+                    .set("github:foundry-director", "ghp_directorTokenValue01234567")
+                    .unwrap();
                 let (tracker, _) = host
-                    .tracker(&arbiter_watched("foundry-arbiter"))
+                    .tracker(&watched)
                     .expect("a tracker for the held login");
                 let poster = tracker.arbiter_poster().unwrap();
-                assert_eq!(poster.login, "foundry-arbiter");
-                assert_eq!(poster.token, "ghp_arbiterTokenValue012345678");
-            })
-            .await
-            .unwrap();
-        }
+                assert_eq!(poster.login, "foundry-director");
+                assert_eq!(poster.token, "ghp_directorTokenValue01234567");
+            }
 
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn the_daemons_tracker_for_a_project_naming_no_arbiter_never_posts_a_ruling() {
-            let dir = tempfile::tempdir().unwrap();
-            let host = holding_three_logins(dir.path());
-            tokio::task::spawn_blocking(move || {
-                let (tracker, _) = host
-                    .tracker(&arbiter_watched(""))
-                    .expect("a tracker for the held login");
-                assert!(matches!(
-                    tracker.arbiter_poster(),
-                    Err(github::NoPoster::Never(_))
-                ));
-            })
-            .await
-            .unwrap();
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_fleet_projects_tracker_posts_a_ruling_as_the_director_with_its_token() {
+                tokio::task::spawn_blocking(|| {
+                    posts_as_the_director(director_watched("foundry-director"));
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_host_projects_tracker_posts_a_ruling_as_the_director_with_its_token() {
+                tokio::task::spawn_blocking(|| {
+                    posts_as_the_director(Watched {
+                        login: "tom".into(),
+                        logins: vec!["tom".into()],
+                        host: Some(vims_host("tom")),
+                        host_login: Some("tom".into()),
+                        ..director_watched("foundry-director")
+                    });
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_project_naming_no_director_never_posts_a_ruling() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched(""))
+                        .expect("a tracker for the held login");
+                    let Err(github::NoPoster::Never(why)) = tracker.arbiter_poster() else {
+                        panic!("a ruling poster with no Director login");
+                    };
+                    assert!(why.contains("Director"), "{why}");
+                })
+                .await
+                .unwrap();
+            }
         }
 
         mod the_director_poster {
             use super::*;
-
-            fn director_watched(director: &str) -> Watched {
-                Watched {
-                    director: director.into(),
-                    ..arbiter_watched("foundry-arbiter")
-                }
-            }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
             async fn the_daemons_tracker_posts_as_the_watched_director_login_and_shows_no_token() {

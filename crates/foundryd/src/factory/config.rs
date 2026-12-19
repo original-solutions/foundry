@@ -491,7 +491,6 @@ mod tests {
             director_refusal(
                 director,
                 &list(&["Softfac-Bot", "tomkaczocha-factory"]),
-                "Foundry-Arbiter",
                 &list(&["TomKaczocha", "rawphp"]),
             )
         }
@@ -529,8 +528,8 @@ mod tests {
         }
 
         #[test]
-        fn the_arbiter_login_is_refused_in_any_case() {
-            assert_eq!(refusal("foundry-ARBITER"), Some(DirectorRefusal::Arbiter));
+        fn a_login_once_stored_as_the_arbiter_may_act_as_the_director() {
+            assert_eq!(refusal("Foundry-Arbiter"), None);
         }
 
         #[test]
@@ -546,22 +545,13 @@ mod tests {
         }
 
         #[test]
-        fn a_project_naming_no_arbiter_does_not_refuse_a_director_for_it() {
-            assert_eq!(director_refusal(DIRECTOR, &[], "", &[]), None);
-        }
-
-        #[test]
         fn each_reason_says_why_in_a_sentence_naming_the_login_it_matched() {
             let factory = DirectorRefusal::FactoryLogin("Softfac-Bot".to_owned()).to_string();
             assert!(factory.contains("Softfac-Bot"), "{factory}");
             let instructor = DirectorRefusal::Instructor("rawphp".to_owned()).to_string();
             assert!(instructor.contains("rawphp"), "{instructor}");
             assert!(instructor.contains(PATH), "{instructor}");
-            for reason in [
-                DirectorRefusal::NoneNamed,
-                DirectorRefusal::Bot,
-                DirectorRefusal::Arbiter,
-            ] {
+            for reason in [DirectorRefusal::NoneNamed, DirectorRefusal::Bot] {
                 assert!(!reason.to_string().is_empty(), "{reason:?}");
             }
         }
@@ -571,7 +561,7 @@ mod tests {
             let yaml = "factory:\n  instructors: [foundry-director]\n  base: main\n  provision: []\n  gate: [cargo test]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
             let config = parse(yaml).expect("the config loads");
             assert_eq!(
-                director_refusal("foundry-director", &[], "", &config.instructors),
+                director_refusal("foundry-director", &[], &config.instructors),
                 Some(DirectorRefusal::Instructor("foundry-director".to_owned()))
             );
         }

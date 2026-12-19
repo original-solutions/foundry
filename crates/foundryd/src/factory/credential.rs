@@ -621,21 +621,27 @@ mod arbiter {
     }
 
     #[test]
-    fn a_project_naming_no_arbiter_login_never_posts_and_reads_no_secret() {
+    fn a_project_naming_no_director_login_never_posts_a_ruling_and_reads_no_secret() {
         let (secrets, read) = both_held();
         match trackers(secrets).arbiter_posting("")() {
-            Err(NoPoster::Never(why)) => assert!(why.contains("arbiter"), "{why}"),
+            Err(NoPoster::Never(why)) => assert_eq!(
+                why,
+                "the project names no Director login in Settings → Projects"
+            ),
             other => panic!("{other:?}"),
         }
         assert_eq!(*read.lock().unwrap(), Vec::<String>::new());
     }
 
     #[test]
-    fn an_arbiter_login_with_no_secret_never_posts_and_names_the_secret() {
+    fn a_director_login_with_no_secret_never_posts_a_ruling_and_names_the_secret() {
         let secrets = MemorySecrets::default();
         secrets.set("github:tomkaczocha", "ghp_other").unwrap();
         match trackers(secrets).arbiter_posting("foundry-arbiter")() {
-            Err(NoPoster::Never(why)) => assert!(why.contains("github:foundry-arbiter"), "{why}"),
+            Err(NoPoster::Never(why)) => assert_eq!(
+                why,
+                "the fleet holds no secret github:foundry-arbiter for the Director"
+            ),
             other => panic!("{other:?}"),
         }
     }

@@ -286,7 +286,7 @@ struct Rig {
     pool: Pool,
     pool_view: Option<Arc<dyn PoolView>>,
     zone: jiff::tz::TimeZone,
-    watched_arbiter: Option<String>,
+    watched_director: Option<String>,
     sending: Sending,
 }
 
@@ -451,7 +451,7 @@ impl Rig {
             pool: Pool::NoGateway,
             pool_view: None,
             zone: jiff::tz::TimeZone::UTC,
-            watched_arbiter: None,
+            watched_director: None,
             sending: Sending::default(),
         }
     }
@@ -482,16 +482,15 @@ impl Rig {
             Some(_) => &hosted,
             None => &self.view,
         };
-        let arbiter = self.watched_arbiter.clone().unwrap_or_else(|| {
+        let director = self.watched_director.clone().unwrap_or_else(|| {
             self.shared
                 .project_factory
                 .get(&self.project.id)
-                .map(|factory| factory.arbiter.clone())
+                .map(|factory| factory.director.clone())
                 .unwrap_or_default()
         });
         let world = World {
-            arbiter: &arbiter,
-            director: "",
+            director: &director,
             credential: self.credential.clone(),
             project: &self.project,
             lease: &self.lease,
@@ -1161,32 +1160,24 @@ mod the_arbiter {
     }
 }
 
-mod the_watched_arbiter_login {
+mod the_watched_director_login {
     use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
     use super::*;
     use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
 
     fn turned_on(rig: &mut Rig, shared: &str, watched: &str) {
         rig.hub.lock().config = format!("{CONFIG}  arbiter: true\n");
-        rig.project_settings(|p| p.arbiter = shared.into());
-        rig.watched_arbiter = Some(watched.into());
+        rig.project_settings(|p| {
+            p.director = shared.into();
+            p.arbiter = "old-arbiter".into();
+        });
+        rig.watched_director = Some(watched.into());
     }
 
     #[test]
     fn a_watched_login_the_shared_copy_lacks_loads_the_config_and_claims() {
         let mut rig = Rig::new();
-        turned_on(&mut rig, "", "foundry-arbiter");
-        rig.hub.ready(5);
-        let report = rig.pass();
-        assert_eq!(report.failed, None);
-        assert_eq!(rig.status().idle, None);
-        assert_eq!(rig.claimed_issues(), vec![5]);
-    }
-
-    #[test]
-    fn a_watched_login_that_clashes_with_the_key_true_claims() {
-        let mut rig = Rig::new();
-        turned_on(&mut rig, "foundry-arbiter", LOGIN);
+        turned_on(&mut rig, "", "foundry-director");
         rig.hub.ready(5);
         let report = rig.pass();
         assert_eq!(report.failed, None);
@@ -1197,9 +1188,9 @@ mod the_watched_arbiter_login {
     #[test]
     fn a_fleet_projects_run_settings_name_the_watched_login() {
         let mut rig = Rig::new();
-        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        turned_on(&mut rig, "old-director", "foundry-director");
         let settings = rig.with_world(|world, _| run_settings(world));
-        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert_eq!(settings.project.director, "foundry-director");
         assert!(settings.project.on);
         assert_eq!(settings.project.logins, vec![LOGIN.to_owned()]);
     }
@@ -1217,9 +1208,9 @@ mod the_watched_arbiter_login {
                 options: HostOptions::Vims(VimsOptions::default()),
             },
         );
-        turned_on(&mut rig, "old-arbiter", "foundry-arbiter");
+        turned_on(&mut rig, "old-director", "foundry-director");
         let settings = rig.with_world(|world, _| run_settings(world));
-        assert_eq!(settings.project.arbiter, "foundry-arbiter");
+        assert_eq!(settings.project.director, "foundry-director");
         assert!(settings.project.paused);
     }
 
@@ -1227,11 +1218,25 @@ mod the_watched_arbiter_login {
     fn a_dispute_starts_the_arbiter_for_the_watched_login_after_the_shared_copy_cleared() {
         let mut rig = Rig::new();
         disputing(&mut rig);
-        rig.project_settings(|p| p.arbiter = String::new());
-        rig.watched_arbiter = Some(ARB.into());
+        rig.project_settings(|p| p.director = String::new());
+        rig.watched_director = Some(ARB.into());
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_dispute_with_no_watched_director_starts_no_arbiter_though_an_arbiter_is_stored() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.project_settings(|p| {
+            p.director = String::new();
+            p.arbiter = ARB.into();
+        });
+        rig.watched_director = Some(String::new());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
     }
 }
 
@@ -3963,7 +3968,6 @@ mod a_comment_made_while_the_gate_waits {
 
     fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -6731,7 +6735,6 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
         let tracker = Reviewed(rig.hub.clone());
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -7325,7 +7328,6 @@ mod the_book_and_the_lease {
             forgot: AtomicBool::new(false),
         };
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -9697,9 +9699,7 @@ mod director {
     }
 
     fn directed(rig: &mut Rig, director: &str) -> PassReport {
-        let arbiter = rig.watched_arbiter.clone().unwrap_or_default();
         let world = World {
-            arbiter: &arbiter,
             director,
             credential: rig.credential.clone(),
             project: &rig.project,
@@ -11357,28 +11357,6 @@ mod director {
     fn a_stop_after_a_review_send_back_is_left_for_a_person_with_the_arbiter_off() {
         let mut rig = Rig::new();
         drafting(&mut rig);
-        rig.hub.issue(5, &["factory:needs-info"]);
-        let run = stopped(
-            &rig,
-            5,
-            1,
-            Stop {
-                sent_back: Some("review"),
-                ..Stop::default()
-            },
-        );
-        directed(&mut rig, DIRECTOR);
-        assert_eq!(
-            state_of(&rig, &run),
-            Some(("left_for_person", Some(REVIEWED.into())))
-        );
-    }
-
-    #[test]
-    fn a_stop_after_an_arbiter_send_back_is_left_for_a_person_with_the_arbiter_on() {
-        let mut rig = Rig::new();
-        drafting(&mut rig);
-        rig.watched_arbiter = Some("judge".into());
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(
             &rig,
@@ -15260,7 +15238,6 @@ mod feedback_and_the_fleets_slots {
             found: Vec::new(),
         });
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -15314,7 +15291,6 @@ mod feedback_and_the_fleets_slots {
             found,
         });
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -15691,7 +15667,6 @@ mod the_book_follows_the_ledger {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             credential: None,
             project: &rig.project,
@@ -16345,7 +16320,6 @@ mod one_machine_s_session_limit_across_projects {
 
     fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         let world = World {
-            arbiter: "",
             director: "",
             project: &rig.project,
             lease: &rig.lease,
@@ -21156,7 +21130,7 @@ mod a_dispute_the_arbiter_rules_on {
 
     pub(super) fn disputing(rig: &mut Rig) -> RunId {
         rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
-        rig.project_settings(|p| p.arbiter = ARB.into());
+        rig.project_settings(|p| p.director = ARB.into());
         rig.shared.director.disputed_finding = foundry_proto::settings::DisputedFindingMode::Rule;
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_arbiter_poster(Arc::new(|| {

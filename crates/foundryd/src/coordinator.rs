@@ -8982,19 +8982,16 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_refused_naming_arbiter()
-        {
+        async fn a_kept_director_equal_to_the_edits_arbiter_in_any_case_is_kept() {
             let held = factory(&["builder"], "judge", "boss");
             let (made, stored) = taken_from(
                 Some(BEFORE_DIRECTOR),
-                held.clone(),
+                held,
                 factory(&["builder"], "Boss", ""),
             )
             .await;
-            let (reason, field) = refused(made);
-            assert_eq!(field.as_deref(), Some(field::ARBITER), "{reason}");
-            assert!(reason.contains("the project's arbiter"), "{reason}");
-            assert_eq!(stored, held);
+            made.unwrap();
+            assert_eq!(stored.director, "boss");
         }
 
         #[tokio::test]
