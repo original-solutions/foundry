@@ -19,7 +19,7 @@ use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Mov
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
-    Commenting, DirectorPoster, IssueComment, IssueSnapshot, NoPoster, TrackerError,
+    Commenting, DirectorPoster, Hider, Hiding, IssueComment, IssueSnapshot, NoPoster, TrackerError,
 };
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::Step;
@@ -1799,6 +1799,146 @@ impl Desk<'_> {
                 );
                 Ok(None)
             }
+        }
+    }
+}
+
+pub fn refusal(
+    director: &str,
+    logins: &[String],
+    arbiter: &str,
+    instructors: &[String],
+) -> Option<String> {
+    crate::factory::config::director_refusal(director, logins, arbiter, instructors)
+        .map(|refusal| refusal.to_string())
+}
+
+pub trait Reach: Send + Sync {
+    fn tracker(&self, watched: &crate::factory::Watched, hide: Hider) -> Option<Hiding>;
+    fn bot(&self, owner: &str) -> Option<String>;
+}
+
+impl Reach for crate::factory::Trackers {
+    fn tracker(&self, watched: &crate::factory::Watched, hide: Hider) -> Option<Hiding> {
+        let (gh, _) = crate::factory::Trackers::tracker(self, &watched.repo, &watched.logins)?;
+        Some(
+            Hiding::new(Arc::new(gh), hide)
+                .with_director_poster(self.director_posting(&watched.director)),
+        )
+    }
+
+    fn bot(&self, owner: &str) -> Option<String> {
+        crate::factory::Trackers::bot(self, owner)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked<'n> {
+    Send { name: &'n str },
+    Leave,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    Conflict(String),
+    Unavailable(String),
+    Upstream(String),
+    Failed(String),
+}
+
+pub struct Counter<'a> {
+    pub me: MachineId,
+    pub store: &'a Arc<Mutex<Store>>,
+    pub leases: &'a crate::factory::Leases,
+    pub reach: &'a dyn Reach,
+    pub hide: Hider,
+}
+
+impl Counter<'_> {
+    pub fn act(&self, run: &RunId, asked: Asked<'_>, machine: MachineId) -> Result<(), Refused> {
+        let hide = &self.hide;
+        let repo = run.repo();
+        let settings = self
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settings()
+            .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
+        let Some(watched) = crate::factory::watched(&settings)
+            .into_iter()
+            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
+        else {
+            return Err(Refused::Conflict(format!(
+                "no project whose factory is on works {repo}, so nothing was changed"
+            )));
+        };
+        let Some((guard, generation)) = self
+            .leases
+            .of_repo(repo)
+            .and_then(|(_, leased)| leased.holding())
+        else {
+            return Err(Refused::Conflict(format!(
+                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
+            )));
+        };
+        let Some(tracker) = self.reach.tracker(&watched, hide.clone()) else {
+            return Err(Refused::Unavailable(format!(
+                "this machine holds no GitHub login of {repo}, so nothing was changed"
+            )));
+        };
+        let instructors = match crate::factory::config::instructors(&tracker, &watched.repo) {
+            Ok(Ok(instructors)) => instructors,
+            Ok(Err(reason)) => {
+                return Err(Refused::Conflict(hide(&format!(
+                    "the factory config of {repo} could not be read, so nothing was changed: {reason}"
+                ))));
+            }
+            Err(error) => {
+                return Err(Refused::Upstream(hide(&format!(
+                    "the factory config of {repo} could not be read, so nothing was changed: {error}"
+                ))));
+            }
+        };
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        let bot = self.reach.bot(owner);
+        let ledger = crate::factory::ledger::Ledger::new(
+            self.store.clone(),
+            self.me,
+            generation,
+            hide.clone(),
+        );
+        let records = ledger.director_records();
+        let desk = Desk {
+            repo: &watched.repo,
+            store: self.store,
+            guard: &*guard,
+            tracker: &tracker,
+            records: &records,
+            settings: &settings.director,
+            refusal: refusal(
+                &watched.director,
+                &watched.logins,
+                &watched.arbiter,
+                &instructors,
+            ),
+            instructors: &instructors,
+            bot: bot.as_deref(),
+        };
+        let decided = match asked {
+            Asked::Leave => desk.leave(run, machine),
+            Asked::Send { name } => {
+                let events = ledger
+                    .read(run)
+                    .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
+                desk.send(run, &events, machine, name)
+            }
+        };
+        match decided {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(Refused::Conflict(hide(&reason))),
+            Err(_) => Err(Refused::Conflict(format!(
+                "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
+            ))),
         }
     }
 }

@@ -926,91 +926,27 @@ impl crate::attention::Desking for FactoryDesk {
         name: &str,
     ) -> Result<(), crate::attention::Refusal> {
         use crate::attention::{Act, Refusal};
-        use crate::factory::{config, github, ledger::Ledger};
+        use crate::factory::runs::directing::{Asked, Counter, Refused};
         let secrets = self.secrets.clone();
-        let hide: github::Hider = Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
-        let repo = run.repo();
-        let settings = self
-            .store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .settings()
-            .map_err(|error| Refusal::Failed(hide(&error.to_string())))?;
-        let Some(watched) = crate::factory::watched(&settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
-        else {
-            return Err(Refusal::Conflict(format!(
-                "no project whose factory is on works {repo}, so nothing was changed"
-            )));
-        };
-        let Some((guard, generation)) = self
-            .leases
-            .of_repo(repo)
-            .and_then(|(_, leased)| leased.holding())
-        else {
-            return Err(Refusal::Conflict(format!(
-                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
-            )));
-        };
-        let Some((gh, _)) = self.trackers.tracker(&watched.repo, &watched.logins) else {
-            return Err(Refusal::Unavailable(format!(
-                "this machine holds no GitHub login of {repo}, so nothing was changed"
-            )));
-        };
-        let tracker = github::Hiding::new(Arc::new(gh), hide.clone())
-            .with_director_poster(self.trackers.director_posting(&watched.director));
-        let instructors = match config::instructors(&tracker, &watched.repo) {
-            Ok(Ok(instructors)) => instructors,
-            Ok(Err(reason)) => {
-                return Err(Refusal::Conflict(hide(&format!(
-                    "the factory config of {repo} could not be read, so nothing was changed: {reason}"
-                ))));
-            }
-            Err(error) => {
-                return Err(Refusal::Upstream(hide(&format!(
-                    "the factory config of {repo} could not be read, so nothing was changed: {error}"
-                ))));
-            }
-        };
-        let refusal = config::director_refusal(
-            &watched.director,
-            &watched.logins,
-            &watched.arbiter,
-            &instructors,
-        )
-        .map(|refusal| refusal.to_string());
-        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
-        let bot = self.trackers.bot(owner);
-        let ledger = Ledger::new(self.store.clone(), self.me, generation, hide.clone());
-        let records = ledger.director_records();
-        let desk = crate::factory::runs::directing::Desk {
-            repo: &watched.repo,
+        let counter = Counter {
+            me: self.me,
             store: &self.store,
-            guard: &*guard,
-            tracker: &tracker,
-            records: &records,
-            settings: &settings.director,
-            refusal,
-            instructors: &instructors,
-            bot: bot.as_deref(),
+            leases: &self.leases,
+            reach: &self.trackers,
+            hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
         };
-        let decided = match act {
-            Act::Leave => desk.leave(run, machine),
-            Act::Send => {
-                let events = ledger
-                    .read(run)
-                    .map_err(|error| Refusal::Failed(hide(&error.to_string())))?;
-                desk.send(run, &events, machine, name)
-            }
+        let asked = match act {
+            Act::Send => Asked::Send { name },
+            Act::Leave => Asked::Leave,
         };
-        match decided {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(reason)) => Err(Refusal::Conflict(hide(&reason))),
-            Err(_) => Err(Refusal::Conflict(format!(
-                "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
-            ))),
-        }
+        counter
+            .act(run, asked, machine)
+            .map_err(|refused| match refused {
+                Refused::Conflict(reason) => Refusal::Conflict(reason),
+                Refused::Unavailable(reason) => Refusal::Unavailable(reason),
+                Refused::Upstream(reason) => Refusal::Upstream(reason),
+                Refused::Failed(reason) => Refusal::Failed(reason),
+            })
     }
 }
 

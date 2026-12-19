@@ -2665,6 +2665,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
+        let refusal = directing::refusal(
+            world.director,
+            &world.project.identity().logins,
+            world.arbiter,
+            &self.config.instructors,
+        );
         let director = (world.shared.director.needs_info != NeedsInfoMode::Off).then(|| Director {
             project: world.project,
             guard: world.guard,
@@ -2672,13 +2678,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             me: world.me,
             tracker: world.tracker,
             settings: &world.shared.director,
-            refusal: config::director_refusal(
-                world.director,
-                &world.project.identity().logins,
-                world.arbiter,
-                &self.config.instructors,
-            )
-            .map(|refusal| refusal.to_string()),
+            refusal: refusal.clone(),
             snapshot: self.memo.snapshot.as_deref(),
             endings: self
                 .memo
@@ -2730,13 +2730,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             tracker: world.tracker,
             records: &sent,
             settings: &world.shared.director,
-            refusal: config::director_refusal(
-                world.director,
-                &world.project.identity().logins,
-                world.arbiter,
-                &self.config.instructors,
-            )
-            .map(|refusal| refusal.to_string()),
+            refusal,
             instructors: &self.config.instructors,
             bot: world.project.bot.as_deref(),
         };
