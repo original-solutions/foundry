@@ -12115,6 +12115,8 @@ mod director {
         const SENT: &str = "The answer has already been sent.";
         const ANSWER: &str = "Use the softfac-bot login, on rawphp/softfac.";
         const TIMED_OUT: &str = "`gh api` timed out after 30 s";
+        const POST_UNKNOWN: &str =
+            "The post's result is not known yet; a pass will look for it on the issue.";
 
         #[derive(Clone, Copy, PartialEq)]
         enum Fault {
@@ -12809,7 +12811,7 @@ mod director {
             let (run, hand) = sendable(&mut rig);
             hand.faults().posts.push_back(Fault::Lose);
             hand.faults().reads = 1;
-            assert_eq!(send(&rig, &run), Ok(()));
+            assert_eq!(send(&rig, &run), Err(format!("{POST_UNKNOWN} {TIMED_OUT}")));
             assert_eq!(
                 state_of(&rig, &run),
                 Some(("sending", Some(TIMED_OUT.into())))
@@ -12820,6 +12822,29 @@ mod director {
             let sent = record(&rig, &run).unwrap();
             assert_eq!((sent.state, sent.comment), (readied(), Some(sent_url())));
             assert_eq!((hand.posts(), hand.moves()), (1, 1));
+        }
+
+        #[test]
+        fn a_failed_post_whose_check_also_failed_is_refused_as_not_known_and_a_pass_settles_it() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Fail);
+            hand.faults().reads = 1;
+
+            assert_eq!(send(&rig, &run), Err(format!("{POST_UNKNOWN} {TIMED_OUT}")));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("sending", Some(TIMED_OUT.into())))
+            );
+
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("drafted", Some(NOT_REACHED.into())))
+            );
+            assert_eq!(hand.posts(), 1);
+            assert!(director_comments(&rig).is_empty());
         }
 
         #[test]
