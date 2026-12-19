@@ -9296,6 +9296,17 @@ mod tests {
         }
 
         #[test]
+        fn a_later_save_that_clears_the_director_login_records_nothing() {
+            let held = directed();
+            let cleared = numbered(&held, &edit_of(factory(&["builder"], "", "")), id(A));
+            for (a, b) in [(&held, &cleared), (&cleared, &held)] {
+                let out = merge(a, b);
+                assert_eq!(director_of(&out), "");
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
         fn a_refused_older_save_is_not_claimed_as_seen_so_a_later_save_here_that_overwrites_it_is_reported()
          {
             const C: u128 = 3;

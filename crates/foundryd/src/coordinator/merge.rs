@@ -251,6 +251,22 @@ fn keep_directors(
             })
             .map(|(key, _)| key.setting().clone()),
     );
+    let mut lowest: BTreeMap<MachineId, u64> = BTreeMap::new();
+    for (key, stamp) in &stamps {
+        if *stamp != Stamp::NONE && refused.contains(key.setting()) {
+            let low = lowest.entry(stamp.by).or_insert(stamp.seq);
+            *low = (*low).min(stamp.seq);
+        }
+    }
+    refused.extend(
+        stamps
+            .iter()
+            .filter(|(key, stamp)| {
+                key.setting().family() == Some(Family::Factory)
+                    && lowest.get(&stamp.by).is_some_and(|low| stamp.seq >= *low)
+            })
+            .map(|(key, _)| key.setting().clone()),
+    );
     for key in &refused {
         keep_key(held, copy, key);
     }
@@ -258,6 +274,11 @@ fn keep_directors(
         .into_iter()
         .filter(|(by, seq)| director_known(by, *seq))
         .collect();
+    for (by, low) in &lowest {
+        if let Some(seq) = seen.get_mut(by) {
+            *seq = (*seq).min(low.saturating_sub(1));
+        }
+    }
     for (key, stamp) in &copy.stamps {
         if key.setting().family() == Some(Family::Factory) {
             let held = seen.entry(stamp.by).or_default();
@@ -454,8 +475,8 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
             && !alike
-            && !covers(seen_a, sb)
-            && !covers(seen_b, sa)
+            && ((!covers(seen_a, sb) && !covers(seen_b, sa))
+                || (sa == sb && login_cleared(&held, &lost)))
         {
             let item = Overwritten {
                 kept: self::setting(&held),
@@ -704,6 +725,16 @@ fn schedule_removed(settings: &SharedSettings, id: ScheduleId) -> bool {
         && settings
             .stamps
             .contains_key(&StampKey::Setting(SettingKey::Schedule(id)))
+}
+
+fn login_cleared(held: &Option<Value>, lost: &Option<Value>) -> bool {
+    matches!(
+        (held, lost),
+        (
+            Some(Value::Setting(SettingValue::ProjectFactory(held))),
+            Some(Value::Setting(SettingValue::ProjectFactory(lost))),
+        ) if held.director.is_empty() && !lost.director.is_empty()
+    )
 }
 
 fn covers(seen: &BTreeMap<MachineId, u64>, stamp: Stamp) -> bool {
