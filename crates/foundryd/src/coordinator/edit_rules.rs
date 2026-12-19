@@ -7,7 +7,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
@@ -218,6 +218,14 @@ pub(super) fn held_back_for_director(edit: &Edit, speaks: u16, held: Held) -> bo
     changes_director(edit, held) && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn changes_schedule(edit: &Edit) -> bool {
+    matches!(edit, Edit::ChangeSchedule { .. })
+}
+
+pub(super) fn held_back_for_schedule_change(edit: &Edit, speaks: u16) -> bool {
+    changes_schedule(edit) && speaks < SCHEDULE_CHANGES_SINCE
+}
+
 pub(super) fn keep_director(
     held: &SharedSettings,
     edit: &mut Edit,
@@ -274,6 +282,12 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
+        );
+    }
+    if held_back_for_schedule_change(edit, speaks) {
+        return format!(
+            "cannot pass a schedule change on to {acting}, the acting coordinator, which speaks \
+             protocol {speaks}: a schedule change needs protocol {SCHEDULE_CHANGES_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {
@@ -370,6 +384,28 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
         } else {
             Verdict::Breaks(Refusal::of("holds no schedule with that id", None))
         }),
+        Edit::ChangeSchedule {
+            id,
+            model,
+            prompt,
+            when,
+        } => {
+            let Some(held) = held.schedules.get(id) else {
+                return breaks("holds no schedule with that id");
+            };
+            let armed = if *when == held.when {
+                held.armed
+            } else {
+                EpochMs(facts.now)
+            };
+            holds(Schedule {
+                model: model.clone(),
+                prompt: prompt.clone(),
+                when: *when,
+                armed,
+                ..held.clone()
+            })
+        }
         _ => None,
     }
 }
