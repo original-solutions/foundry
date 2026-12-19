@@ -5,7 +5,7 @@ import { DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE } from "./generated/limits";
 import type { DirectorSettings, SharedSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -18,13 +18,14 @@ const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
 const kind = (name: string) => screen.getByRole("radiogroup", { name });
 
 async function show(director: DirectorSettings | undefined, ...answers: Response[]) {
-  const calls = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }) }, ...answers).calls;
+  const calls = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts }, ...answers).calls;
   const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
   await renderApp(<SettingsDirector {...pageProps({ state })} />);
   await screen.findByRole("heading", { name: "Director" });
   return calls;
 }
 
+const noCounts = () => json(200, { needs_info: { decided: 0, unchanged: 0 }, stuck_retry: { decided: 0, unchanged: 0 } });
 const posted = (calls: { url: string; method: string; body: unknown }[]) => calls.filter((c) => c.method === "POST");
 
 describe("director", () => {
@@ -255,7 +256,7 @@ describe("director", () => {
     };
 
     async function showWith(director: DirectorSettings | undefined, ...answers: (Response | Promise<Response>)[]) {
-      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }) }, ...answers);
+      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts }, ...answers);
       const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
       await renderApp(<SettingsDirector {...pageProps({ state })} />);
       await screen.findByRole("heading", { name: "Director" });
@@ -340,6 +341,7 @@ describe("director", () => {
     async function open(projects: { id: string; name: string; repo: string }[], lists: Record<string, Held[]>, over: Parameters<typeof fakeDaemon>[0] = {}, learnings: SharedSettings["learnings"] = {}) {
       const daemon = fakeDaemon({
         "GET /api/director/learnings": (_init, url) => json(200, { learnings: lists[new URL(url, "http://x").searchParams.get("project") ?? ""] ?? [] }),
+        "GET /api/director/counts": noCounts,
         ...over,
       });
       const state = { ...emptyState, synced: true, settings: settings({ projects, learnings }) };
@@ -648,7 +650,7 @@ describe("director setting access", () => {
   const reason = `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`;
 
   async function behind(coordinator: number) {
-    const calls = mockFetch(json(200, defaults));
+    const calls = fakeDaemon({ "GET /api/director/counts": noCounts }, json(200, defaults)).calls;
     const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
     await renderApp(<SettingsDirector {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />);
     await screen.findByRole("heading", { name: "Director" });
@@ -696,7 +698,7 @@ describe("learning access", () => {
   const named = (region: HTMLElement, name: string) => within(region).getByRole("button", { name }) as HTMLButtonElement;
 
   async function behind(coordinator: number) {
-    const daemon = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [{ number: 1, text: "Prefer small steps" }] }) });
+    const daemon = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [{ number: 1, text: "Prefer small steps" }] }), "GET /api/director/counts": noCounts });
     const state = { ...emptyState, synced: true, settings: settings({ projects: [demo] }), protocol: LEARNINGS_SINCE, protocols: { [PEER]: coordinator } };
     await renderApp(<SettingsDirector {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />);
     await screen.findByText("Prefer small steps");
@@ -725,5 +727,94 @@ describe("learning access", () => {
     const learnings = await section();
     for (const name of ["Add a learning", "Edit", "Discard"]) expect(named(learnings, name).disabled).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
+  });
+});
+
+describe("director counts", () => {
+  type Count = { decided: number; unchanged: number };
+  const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
+  const other = { id: "p2", name: "other", repo: "/tmp/other.git" };
+  const stuckLabel = "Stuck on a fault that is not the run's";
+  const of = (decided: number, unchanged: number): Count => ({ decided, unchanged });
+  const kindRow = (label: string) => row(within(screen.getByRole("region", { name: "What it may answer" })).getByText(label));
+  const barOf = (label: string) => kindRow(label).querySelector("[data-count-bar]") as HTMLElement | null;
+
+  async function open(counts: Record<string, { needs_info: Count; stuck_retry: Count }>, projects = [demo], learnings: SharedSettings["learnings"] = {}, director?: DirectorSettings, ...answers: Response[]) {
+    const daemon = fakeDaemon(
+      {
+        "GET /api/director/learnings": (_init, url) => json(200, { learnings: new URL(url, "http://x").searchParams.get("project") === "gone" ? [{ number: 2, text: "old rule" }] : [] }),
+        "GET /api/director/counts": (_init, url) => {
+          const held = counts[new URL(url, "http://x").searchParams.get("project") ?? ""];
+          return held ? json(200, held) : json(404, { error: "no project here" });
+        },
+      },
+      ...answers,
+    );
+    const state = { ...emptyState, synced: true, settings: settings({ projects, learnings, ...(director ? { director } : {}) }) };
+    await renderApp(<SettingsDirector {...pageProps({ state })} />);
+    await screen.findByRole("heading", { name: "Director" });
+    return daemon;
+  }
+
+  it("reads N of last M sent unchanged beside each kind, from the project's counts", async () => {
+    const daemon = await open({ p1: { needs_info: of(3, 2), stuck_retry: of(20, 7) } });
+    expect(await within(kindRow("Run needs info")).findByText("2 of last 3 sent unchanged")).toBeDefined();
+    expect(within(kindRow(stuckLabel)).getByText("7 of last 20 sent unchanged")).toBeDefined();
+    expect(daemon.reads.some((c) => c.url === "/api/director/counts?project=p1")).toBe(true);
+  });
+
+  it("fills a thin bar to N of M, hidden from a screen reader, which reads the same words as the line", async () => {
+    await open({ p1: { needs_info: of(3, 2), stuck_retry: of(4, 0) } });
+    const line = await within(kindRow("Run needs info")).findByText("2 of last 3 sent unchanged");
+    expect(line.closest("[aria-hidden=true]")).toBeNull();
+    const bar = barOf("Run needs info")!;
+    expect(bar.getAttribute("aria-hidden")).toBe("true");
+    expect(parseFloat((bar.firstElementChild as HTMLElement).style.width)).toBeCloseTo((2 / 3) * 100, 3);
+    expect((barOf(stuckLabel)!.firstElementChild as HTMLElement).style.width).toBe("0%");
+  });
+
+  it("reads no drafts decided yet, with no bar, for a kind with no decided draft", async () => {
+    await open({ p1: { needs_info: of(0, 0), stuck_retry: of(1, 1) } });
+    expect(await within(kindRow("Run needs info")).findByText("no drafts decided yet")).toBeDefined();
+    expect(barOf("Run needs info")).toBeNull();
+    expect(within(kindRow(stuckLabel)).getByText("1 of last 1 sent unchanged")).toBeDefined();
+    expect((barOf(stuckLabel)!.firstElementChild as HTMLElement).style.width).toBe("100%");
+  });
+
+  it("puts no count beside Disputed finding", async () => {
+    await open({ p1: { needs_info: of(3, 2), stuck_retry: of(3, 2) } });
+    await within(kindRow("Run needs info")).findByText("2 of last 3 sent unchanged");
+    expect(within(row(kind("Disputed finding"))).queryByText(/sent unchanged|no drafts decided yet/)).toBeNull();
+  });
+
+  it("follows the project chosen in the Project select", async () => {
+    const daemon = await open({ p1: { needs_info: of(3, 2), stuck_retry: of(0, 0) }, p2: { needs_info: of(5, 1), stuck_retry: of(2, 2) } }, [demo, other]);
+    await within(kindRow("Run needs info")).findByText("2 of last 3 sent unchanged");
+    fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "p2" } });
+    expect(await within(kindRow("Run needs info")).findByText("1 of last 5 sent unchanged")).toBeDefined();
+    expect(within(kindRow(stuckLabel)).getByText("2 of last 2 sent unchanged")).toBeDefined();
+    expect(screen.queryByText("2 of last 3 sent unchanged")).toBeNull();
+    expect(daemon.reads.some((c) => c.url === "/api/director/counts?project=p2")).toBe(true);
+  });
+
+  it("asks no counts for a removed project and shows none for it", async () => {
+    const daemon = await open({ p1: { needs_info: of(3, 2), stuck_retry: of(3, 2) } }, [demo], { gone: { 2: { text: "old rule" } } });
+    await within(kindRow("Run needs info")).findByText("2 of last 3 sent unchanged");
+    fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "gone" } });
+    await screen.findByText("old rule");
+    expect(screen.queryByText(/sent unchanged|no drafts decided yet/)).toBeNull();
+    expect(daemon.reads.some((c) => c.url.startsWith("/api/director/counts?project=gone"))).toBe(false);
+  });
+
+  it("disables no mode and hides none when nothing of 20 was sent unchanged, and Draft still saves", async () => {
+    const calls = (await open({ p1: { needs_info: of(20, 0), stuck_retry: of(20, 0) } }, [demo], {}, defaults, json(200, { settings: { ...defaults, needs_info: "draft" } }))).calls;
+    await within(kindRow("Run needs info")).findByText("0 of last 20 sent unchanged");
+    const modes = within(kind("Run needs info")).getAllByRole("radio") as HTMLButtonElement[];
+    expect(modes.map((m) => m.textContent)).toEqual(["Off", "Draft"]);
+    expect(modes.every((m) => !m.disabled && !m.closest("fieldset")?.disabled)).toBe(true);
+    fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
+    await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    expect(posted(calls)[0].body).toEqual({ ...defaults, needs_info: "draft", loaded: defaults });
   });
 });

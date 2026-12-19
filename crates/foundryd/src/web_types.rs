@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::director_settings::{
-    DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
+    DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
 };
 use crate::api::factory::{
     FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, Written,
@@ -97,6 +97,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<DirectorLearnings>();
     collect.visit::<DirectorLearningAdded>();
     collect.visit::<DirectorLearningSaved>();
+    collect.visit::<DirectorCounts>();
     collect.visit::<Link>();
     collect.visit::<Usage>();
     collect.visit::<Share>();
@@ -273,4 +274,19 @@ fn a_learning_list_declares_its_learnings_as_the_wire_director_learning() {
         "{text}"
     );
     assert!(!text.contains("ProjectLearning"), "{text}");
+}
+
+#[test]
+fn the_director_counts_declare_each_kinds_decided_and_unchanged() {
+    let text = build();
+    assert!(
+        text.contains("export type DirectorCount = { decided: number, unchanged: number, };"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };"
+        ),
+        "{text}"
+    );
 }
