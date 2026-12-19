@@ -24,6 +24,7 @@ export const SKILLS_SINCE = 12;
 export const LESSONS_SINCE = 13;
 export const ACCOUNTS_SINCE = 24;
 export const DIRECTOR_SETTINGS_SINCE = 30;
+export const LEARNINGS_SINCE = 34;
 export const EFFORTS = ["low","medium","high","xhigh","max"];
 export const KNOWN_MODELS = ["opus","sonnet","haiku","fable"];
 export const FACTORY_DEFAULTS: FactorySettings = {"effort":"high","feedback_seconds":600,"max_gates":2,"max_runs":3,"model":"opus","paused":false,"poll_seconds":30};
