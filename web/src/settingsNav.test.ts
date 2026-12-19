@@ -69,16 +69,21 @@ describe("navEntries and the AI accounts", () => {
 
 describe("director", () => {
   it("summarises Director as the saved values, and a fleet that never saved them as the defaults", () => {
-    expect(entry("director").summary).toBe("needs info: off · retry: off · 1 answer per issue");
-    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false } }).summary).toBe("needs info: off · retry: off · 3 answers per issue");
+    expect(entry("director").summary).toBe("needs info: off · retry: off · disputed: off · 1 answer per issue");
+    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false } }).summary).toBe("needs info: off · retry: off · disputed: off · 3 answers per issue");
   });
 
   it("puts paused first when Pause is on", () => {
-    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true } }).summary).toBe("paused · needs info: off · retry: off · 1 answer per issue");
+    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true } }).summary).toBe("paused · needs info: off · retry: off · disputed: off · 1 answer per issue");
+  });
+
+  it("lists the disputed finding mode after the other two, and reads a fleet that never saved it as off", () => {
+    expect(entry("director", { director: { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "rule" } }).summary).toBe("needs info: off · retry: off · disputed: rule · 1 answer per issue");
+    expect(entry("director", { director: { needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false } }).summary).toBe("needs info: draft · retry: off · disputed: off · 1 answer per issue");
   });
 
   it("reads each mode as saved, a later build's included", () => {
-    expect(entry("director", { director: { needs_info: "draft", stuck_retry: "send", answers_per_issue: 2, paused: false } }).summary).toBe("needs info: draft · retry: send · 2 answers per issue");
+    expect(entry("director", { director: { needs_info: "draft", stuck_retry: "send", answers_per_issue: 2, paused: false, disputed_finding: "rule" } }).summary).toBe("needs info: draft · retry: send · disputed: rule · 2 answers per issue");
   });
 });
 

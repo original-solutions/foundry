@@ -12984,6 +12984,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(answers).unwrap(),
                 paused,
+                foundry_proto::settings::DisputedFindingMode::Off,
             )
         }
 
@@ -13172,6 +13173,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                foundry_proto::settings::DisputedFindingMode::Off,
             );
             coordinator
                 .edit(Edit::SetDirector {

@@ -1264,6 +1264,70 @@ mod the_watched_arbiter_login {
     }
 }
 
+mod disputed_finding {
+    use super::a_dispute_the_arbiter_rules_on::{arbiter_starts, disputing};
+    use super::*;
+    use foundry_proto::factory::{HostKind, HostOptions, ProjectHost, VimsOptions};
+    use foundry_proto::settings::{
+        AnswersPerIssue, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode,
+    };
+
+    fn ruling() -> DirectorSettings {
+        DirectorSettings::new(
+            NeedsInfoMode::Draft,
+            StuckRetryMode::Off,
+            AnswersPerIssue::new(2).unwrap(),
+            false,
+            DisputedFindingMode::Rule,
+        )
+    }
+
+    #[test]
+    fn a_fleet_projects_run_settings_carry_the_shared_director() {
+        let mut rig = Rig::new();
+        rig.shared.director = ruling();
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.director, ruling());
+    }
+
+    #[test]
+    fn a_host_projects_run_settings_carry_the_shared_director() {
+        let mut rig = Rig::new();
+        rig.project.host = Some(HostKind::Vims);
+        rig.shared.project_host.insert(
+            project_id(),
+            ProjectHost {
+                on: true,
+                paused: false,
+                login: LOGIN.into(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            },
+        );
+        rig.shared.director = ruling();
+        let settings = rig.with_world(|world, _| run_settings(world));
+        assert_eq!(settings.director, ruling());
+    }
+
+    #[test]
+    fn a_dispute_with_the_mode_off_starts_no_arbiter_though_the_config_key_is_on() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.shared.director.disputed_finding = DisputedFindingMode::Off;
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_dispute_with_the_mode_rule_starts_the_arbiter() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+    }
+}
+
 mod each_run_as_its_own_hosts_login {
     use super::*;
 
@@ -21123,6 +21187,7 @@ mod a_dispute_the_arbiter_rules_on {
     pub(super) fn disputing(rig: &mut Rig) -> RunId {
         rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n  arbiter: true\n");
         rig.project_settings(|p| p.arbiter = ARB.into());
+        rig.shared.director.disputed_finding = foundry_proto::settings::DisputedFindingMode::Rule;
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
             .with_arbiter_poster(Arc::new(|| {
                 Ok(Poster {

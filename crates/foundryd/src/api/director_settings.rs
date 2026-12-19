@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, NeedsInfoMode, StuckRetryMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -96,18 +96,31 @@ fn values(
         .find(|(name, value)| !fields.contains(&name.as_str()) && base.get(*name) != Some(value))
         .map(|(name, _)| name)
     {
-        let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+        let [
+            needs_info,
+            stuck_retry,
+            answers_per_issue,
+            paused,
+            disputed_finding,
+        ] = fields;
         return Err(unprocessable(format!(
             "{other} is not a Director setting; send {needs_info}, {stuck_retry}, \
-             {answers_per_issue} and {paused}"
+             {answers_per_issue}, {paused} and {disputed_finding}"
         )));
     }
-    let [needs_info, stuck_retry, answers_per_issue, paused] = fields;
+    let [
+        needs_info,
+        stuck_retry,
+        answers_per_issue,
+        paused,
+        disputed_finding,
+    ] = fields;
     Ok(vec![
         field::<NeedsInfoMode>(base, sent, needs_info, "off or draft")?,
         field::<StuckRetryMode>(base, sent, stuck_retry, "off, draft or send")?,
         field::<AnswersPerIssue>(base, sent, answers_per_issue, "a whole number from 1 to 5")?,
         field::<bool>(base, sent, paused, "true or false")?,
+        field::<DisputedFindingMode>(base, sent, disputed_finding, "off or rule")?,
     ])
 }
 
@@ -146,7 +159,8 @@ mod tests {
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::{
-        AnswersPerIssue, Machine, NeedsInfoMode, SharedSettings, StuckRetryMode,
+        AnswersPerIssue, DisputedFindingMode, Machine, NeedsInfoMode, SharedSettings,
+        StuckRetryMode,
     };
     use futures::future::BoxFuture;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -265,6 +279,7 @@ mod tests {
             "stuck_retry": "off",
             "answers_per_issue": 1,
             "paused": false,
+            "disputed_finding": "off",
         });
         body[field] = value;
         body
@@ -284,6 +299,7 @@ mod tests {
                 "stuck_retry": "off",
                 "answers_per_issue": 4,
                 "paused": true,
+                "disputed_finding": "rule",
             });
             let (status, answer) = served.post(&body).await;
 
@@ -293,6 +309,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(4).unwrap(),
                 true,
+                DisputedFindingMode::Rule,
             );
             assert_eq!(answer, serde_json::json!({ "settings": body }));
             let after = served.settings();
@@ -313,6 +330,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             ));
             let before = served.settings();
 
@@ -341,6 +359,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             ));
             let page = whole("paused", Value::Bool(false));
 
@@ -353,6 +372,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(2).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             );
             assert_eq!(served.settings().director, wanted);
             assert_eq!(answer["settings"], serde_json::to_value(&wanted).unwrap());
@@ -375,6 +395,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(1).unwrap(),
                 true,
+                DisputedFindingMode::Off,
             );
             served.hold(paused.clone());
             let before = served.settings();
@@ -402,6 +423,7 @@ mod tests {
                 StuckRetryMode::Off,
                 AnswersPerIssue::new(3).unwrap(),
                 false,
+                DisputedFindingMode::Off,
             );
             served.hold(held.clone());
             let before = served.settings();
@@ -432,6 +454,7 @@ mod tests {
                 "stuck_retry": "off",
                 "answers_per_issue": 9,
                 "paused": false,
+                "disputed_finding": "off",
                 "budget": 4,
             });
             let mut pause = page.clone();
@@ -495,6 +518,7 @@ mod tests {
                 ("needs_info", Value::from(1)),
                 ("stuck_retry", Value::from("always")),
                 ("stuck_retry", Value::Null),
+                ("disputed_finding", Value::from("maybe")),
             ] {
                 let (error, named) = served.refused(whole(field, value.clone())).await;
                 assert_eq!(named, field, "{value}: {error}");
@@ -534,6 +558,7 @@ mod tests {
                 StuckRetryMode::Draft,
                 AnswersPerIssue::default(),
                 false,
+                DisputedFindingMode::Off,
             );
             served.hold(held.clone());
             let mut body = whole("paused", Value::Bool(true));
@@ -566,6 +591,7 @@ mod tests {
                 "stuck_retry": "draft",
                 "answers_per_issue": 9,
                 "paused": false,
+                "disputed_finding": "off",
                 "budget": 4,
             });
             served.hold(serde_json::from_value(later.clone()).unwrap());
@@ -583,6 +609,7 @@ mod tests {
                 "stuck_retry": "draft",
                 "answers_per_issue": 2,
                 "paused": true,
+                "disputed_finding": "off",
             });
             let (status, answer) = served.post(&form).await;
             assert_eq!(status, 200, "{answer}");
@@ -620,6 +647,7 @@ mod tests {
                 "stuck_retry": "",
                 "answers_per_issue": 4.0,
                 "paused": false,
+                "disputed_finding": "off",
             });
             served.hold(serde_json::from_value(odd.clone()).unwrap());
             let mut pause = odd.clone();
@@ -637,6 +665,7 @@ mod tests {
                     "stuck_retry": "off",
                     "answers_per_issue": 3,
                     "paused": true,
+                    "disputed_finding": "off",
                 }))
                 .await;
             assert_eq!(status, 200, "{answer}");
@@ -675,9 +704,15 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_four_values_are_sent_whole_and_nothing_else_is_taken() {
+        async fn each_value_is_sent_whole_and_nothing_else_is_taken() {
             let served = Served::new().await;
-            for left_out in ["needs_info", "stuck_retry", "answers_per_issue", "paused"] {
+            for left_out in [
+                "needs_info",
+                "stuck_retry",
+                "answers_per_issue",
+                "paused",
+                "disputed_finding",
+            ] {
                 let mut body = whole("paused", Value::Bool(true));
                 body.as_object_mut().unwrap().remove(left_out);
                 let (error, _) = served.refused(body).await;
@@ -687,6 +722,81 @@ mod tests {
             body["learnings"] = Value::Bool(true);
             let (error, _) = served.refused(body).await;
             assert!(error.contains("learnings"), "{error}");
+        }
+    }
+
+    mod disputed_finding {
+        use super::*;
+
+        #[tokio::test]
+        async fn rule_and_off_are_saved_through_the_coordinator_naming_the_field() {
+            let served = Served::new().await;
+            let (status, answer) = served.post(&whole("disputed_finding", "rule".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["disputed_finding"], "rule", "{answer}");
+            assert_eq!(
+                served.settings().director.disputed_finding,
+                DisputedFindingMode::Rule
+            );
+
+            let (status, answer) = served.post(&whole("disputed_finding", "off".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["disputed_finding"], "off", "{answer}");
+            assert_eq!(
+                served.settings().director.disputed_finding,
+                DisputedFindingMode::Off
+            );
+            assert_eq!(served.settings().director, DirectorSettings::default());
+        }
+
+        #[tokio::test]
+        async fn rule_lands_beside_a_pause_saved_from_a_page_that_loaded_it_off() {
+            let served = Served::new().await;
+            served.hold(DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Off,
+                AnswersPerIssue::default(),
+                true,
+                DisputedFindingMode::Off,
+            ));
+            let page = whole("paused", Value::Bool(false));
+            let mut body = whole("disputed_finding", "rule".into());
+            body["loaded"] = page;
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            let held = served.settings().director;
+            assert_eq!(held.disputed_finding, DisputedFindingMode::Rule);
+            assert!(held.paused);
+        }
+
+        #[tokio::test]
+        async fn any_other_value_is_422_naming_disputed_finding() {
+            let served = Served::new().await;
+            for value in [
+                Value::from("maybe"),
+                Value::from("Rule"),
+                Value::from("draft"),
+                Value::from(""),
+                Value::from(1),
+                Value::Bool(true),
+                Value::Null,
+            ] {
+                let (error, named) = served
+                    .refused(whole("disputed_finding", value.clone()))
+                    .await;
+                assert_eq!(named, "disputed_finding", "{value}: {error}");
+                assert!(error.contains("off or rule"), "{value}: {error}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_with_no_disputed_finding_is_refused_as_missing() {
+            let served = Served::new().await;
+            let mut body = whole("paused", Value::Bool(true));
+            body.as_object_mut().unwrap().remove("disputed_finding");
+            let (error, named) = served.refused(body).await;
+            assert_eq!(named, "disputed_finding", "{error}");
+            assert!(error.starts_with("disputed_finding is missing"), "{error}");
         }
     }
 }
