@@ -1425,7 +1425,7 @@ describe("flow peek arbiter ruling", () => {
 
   it("shows no link when the ruling has no comment", async () => {
     const { drawer } = await arbiterPeek(ruling({ findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
-    expect(within(drawer).queryByRole("link", { name: "Comment on the pull request" })).toBeNull();
+    expect(within(drawer).queryByText("Comment on the pull request")).toBeNull();
   });
 
   it("shows no part for a card with no ruling", async () => {
