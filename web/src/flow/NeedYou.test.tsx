@@ -1167,10 +1167,13 @@ describe("director on the need you card", () => {
   });
 
   async function showLive(start: Placed) {
-    let swap: (next: Placed) => void = () => {};
     function Live() {
       const [shown, setShown] = useState(start);
-      swap = setShown;
+      useEffect(() => {
+        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+        window.addEventListener("swap-card", take);
+        return () => window.removeEventListener("swap-card", take);
+      }, []);
       return <FlowCard card={shown} now={NOW} projects={projects} machines={[]} typical={undefined} />;
     }
     await renderApp(
@@ -1179,7 +1182,7 @@ describe("director on the need you card", () => {
       </Shell.Provider>,
       "/",
     );
-    return { card: () => screen.getByRole("article"), swap: (next: Placed) => act(() => swap(next)) };
+    return { card: () => screen.getByRole("article"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
   }
 
   it("offers Send answer again, and a second press posts, once a sent draft comes back drafted with a reason", async () => {

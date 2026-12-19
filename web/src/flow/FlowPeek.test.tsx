@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
@@ -1502,10 +1502,13 @@ describe("flow peek director", () => {
   });
 
   async function peekLive(start: Placed) {
-    let swap: (next: Placed) => void = () => {};
     function Live() {
       const [shown, setShown] = useState(start);
-      swap = setShown;
+      useEffect(() => {
+        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+        window.addEventListener("swap-card", take);
+        return () => window.removeEventListener("swap-card", take);
+      }, []);
       return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
     }
     await renderApp(
@@ -1519,7 +1522,7 @@ describe("flow peek director", () => {
       ),
       "/",
     );
-    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => swap(next)) };
+    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
   }
 
   it("offers Send answer again in the foot, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
