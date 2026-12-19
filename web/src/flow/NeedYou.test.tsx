@@ -1200,6 +1200,36 @@ describe("director on the need you card", () => {
     await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
   });
 
+  it("offers Send answer again, with no sent line, when a send that could not post brings the draft back with the same reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const live = await showLive(asked(notReached));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    live.swap(asked(notReached));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again when the draft moved on before the send's answer arrived and came back with the same reason", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const live = await showLive(asked(notReached));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBe("true"));
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    act(() => answer(ok()));
+    await waitFor(() => expect(within(live.card()).queryByRole("button", { name: "Send answer" })).toBeNull());
+    live.swap(asked(notReached));
+    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+  });
+
   it.each([
     ["Send answer", "send", "Answer sent. The Director comments on the issue and sets factory:ready."],
     ["Leave", "leave", "Draft left. Answer on the issue yourself."],
