@@ -12178,7 +12178,12 @@ mod director {
                 DIRECTOR
             }
 
-            fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
+            fn post_comment(
+                &self,
+                repo: &str,
+                issue: u64,
+                text: &str,
+            ) -> Result<String, TrackerError> {
                 let (fault, hook) = {
                     let mut faults = self.faults();
                     faults.log.push("post".into());
@@ -12201,7 +12206,11 @@ mod director {
                 }
             }
 
-            fn issue_comments(&self, _: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+            fn issue_comments(
+                &self,
+                _: &str,
+                issue: u64,
+            ) -> Result<Vec<IssueComment>, TrackerError> {
                 {
                     let mut faults = self.faults();
                     faults.log.push("comments".into());
@@ -12225,10 +12234,18 @@ mod director {
                     .collect())
             }
 
-            fn move_label(&self, _: &str, issue: u64, from: State, to: State) -> Result<(), TrackerError> {
+            fn move_label(
+                &self,
+                _: &str,
+                issue: u64,
+                from: State,
+                to: State,
+            ) -> Result<(), TrackerError> {
                 let fault = {
                     let mut faults = self.faults();
-                    faults.log.push(format!("move {} {}", from.label(), to.label()));
+                    faults
+                        .log
+                        .push(format!("move {} {}", from.label(), to.label()));
                     faults.moves.pop_front()
                 };
                 if fault == Some(Fault::Fail) {
@@ -12256,7 +12273,9 @@ mod director {
                 if approval
                     && self
                         .clean
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                            left.checked_sub(1)
+                        })
                         .is_err()
                 {
                     return Ok(approval_answer(
@@ -12299,21 +12318,33 @@ mod director {
         }
 
         fn sendable(rig: &mut Rig) -> (RunId, Hand) {
-            sendable_with(rig, Arc::new(Reworded {
-                hub: rig.hub.clone(),
-                clean: AtomicUsize::new(usize::MAX),
-            }))
+            sendable_with(
+                rig,
+                Arc::new(Reworded {
+                    hub: rig.hub.clone(),
+                    clean: AtomicUsize::new(usize::MAX),
+                }),
+            )
         }
 
-        fn sendable_with(rig: &mut Rig, gh: Arc<dyn crate::factory::github::Tracker>) -> (RunId, Hand) {
+        fn sendable_with(
+            rig: &mut Rig,
+            gh: Arc<dyn crate::factory::github::Tracker>,
+        ) -> (RunId, Hand) {
             rig.shared.director.needs_info = NeedsInfoMode::Draft;
             rig.fleet_settings(|f| f.max_gates = 0);
             let hand = hand(rig, gh);
             rig.hub.issue(5, &["factory:needs-info"]);
-            rig.hub
-                .comment_as(5, LOGIN, "**Factory status:** an older stop\n\n<!-- foundry:questions 5 -->");
-            rig.hub
-                .comment_as(5, LOGIN, "**Factory status:** questions\n\n<!-- foundry:questions 5 -->");
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "**Factory status:** an older stop\n\n<!-- foundry:questions 5 -->",
+            );
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "**Factory status:** questions\n\n<!-- foundry:questions 5 -->",
+            );
             let run = stopped(
                 rig,
                 5,
@@ -12401,7 +12432,10 @@ mod director {
             assert_eq!(leave(&rig, &run), Ok(()));
             let left = record(&rig, &run).unwrap();
             assert_eq!(left.state, DirectorState::Left);
-            assert_eq!(left.decision, Some(DirectorDecision::Left { machine: me() }));
+            assert_eq!(
+                left.decision,
+                Some(DirectorDecision::Left { machine: me() })
+            );
             directed(&mut rig, DIRECTOR);
             directed(&mut rig, DIRECTOR);
 
@@ -12438,7 +12472,10 @@ mod director {
 
             assert_eq!(send(&rig, &run), Err(RETRY_NOT_BUILT.into()));
             let refused = record(&rig, &run).unwrap();
-            assert_eq!((refused.state, refused.decision), (DirectorState::Drafted, None));
+            assert_eq!(
+                (refused.state, refused.decision),
+                (DirectorState::Drafted, None)
+            );
             assert_eq!(leave(&rig, &run), Ok(()));
             assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Left);
             assert_eq!(hand.log(), Vec::<String>::new());
@@ -12454,7 +12491,10 @@ mod director {
             let sent = record(&rig, &run).unwrap();
             assert_eq!(sent.state, readied());
             assert_eq!(sent.reason, None);
-            assert_eq!(sent.decision, Some(DirectorDecision::Sent { machine: me() }));
+            assert_eq!(
+                sent.decision,
+                Some(DirectorDecision::Sent { machine: me() })
+            );
             assert_eq!(sent.comment, Some(sent_url()));
             assert_eq!(
                 hand.log(),
@@ -12465,10 +12505,18 @@ mod director {
             let posted = director_comments(&rig);
             assert_eq!(posted.len(), 1);
             assert!(posted[0].contains(ANSWER), "{}", posted[0]);
-            assert!(posted[0].contains("- 3: Builds run as softfac-bot."), "{}", posted[0]);
-            assert!(posted[0].contains("Sent by a person from studio."), "{}", posted[0]);
+            assert!(
+                posted[0].contains("- 3: Builds run as softfac-bot."),
+                "{}",
+                posted[0]
+            );
+            assert!(
+                posted[0].contains("Sent by a person from studio."),
+                "{}",
+                posted[0]
+            );
             assert_eq!(
-                posted[0].lines().filter(|line| !line.trim().is_empty()).last(),
+                posted[0].lines().rfind(|line| !line.trim().is_empty()),
                 Some(director::marker(5, 1).as_str())
             );
             assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
@@ -12495,16 +12543,37 @@ mod director {
 
         #[test]
         fn each_gate_failure_refuses_the_send_before_a_decision() {
-            let gates: [(&str, fn(&mut Rig), Option<&str>, &str); 5] = [
-                ("paused", |rig| rig.shared.director.paused = true, None, PAUSED),
+            type Gate = (
+                &'static str,
+                fn(&mut Rig),
+                Option<&'static str>,
+                &'static str,
+            );
+            let gates: [Gate; 5] = [
+                (
+                    "paused",
+                    |rig| rig.shared.director.paused = true,
+                    None,
+                    PAUSED,
+                ),
                 (
                     "off",
                     |rig| rig.shared.director.needs_info = NeedsInfoMode::Off,
                     None,
                     KIND_OFF,
                 ),
-                ("refused", |_| {}, Some("The director login is an instructor."), "The director login is an instructor."),
-                ("never", |rig| not_posting(rig, true), None, "the App is not installed on the repo"),
+                (
+                    "refused",
+                    |_| {},
+                    Some("The director login is an instructor."),
+                    "The director login is an instructor.",
+                ),
+                (
+                    "never",
+                    |rig| not_posting(rig, true),
+                    None,
+                    "the App is not installed on the repo",
+                ),
                 ("later", |rig| not_posting(rig, false), None, TIMED_OUT),
             ];
             for (name, gate, refusal, reason) in gates {
@@ -12522,7 +12591,11 @@ mod director {
                 assert_eq!(kept.decision, None, "{name}");
                 assert_eq!(kept.comment, None, "{name}");
                 assert!(director_comments(&rig).is_empty(), "{name}");
-                assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()], "{name}");
+                assert_eq!(
+                    rig.hub.labels(5),
+                    vec!["factory:needs-info".to_string()],
+                    "{name}"
+                );
             }
         }
 
@@ -12540,9 +12613,21 @@ mod director {
                     |hub| hub.comment_as(5, "mallory", "Actually, use the other repo."),
                     COMMENTED,
                 ),
-                ("title", |hub| hub.edit(5, |issue| issue.title = "Issue five".into()), TEXT_CHANGED),
-                ("body", |hub| hub.edit(5, |issue| issue.body = "Do another thing.".into()), TEXT_CHANGED),
-                ("closed", |hub| hub.edit(5, |issue| issue.closed = true), LABEL_GONE),
+                (
+                    "title",
+                    |hub| hub.edit(5, |issue| issue.title = "Issue five".into()),
+                    TEXT_CHANGED,
+                ),
+                (
+                    "body",
+                    |hub| hub.edit(5, |issue| issue.body = "Do another thing.".into()),
+                    TEXT_CHANGED,
+                ),
+                (
+                    "closed",
+                    |hub| hub.edit(5, |issue| issue.closed = true),
+                    LABEL_GONE,
+                ),
             ]
         }
 
@@ -12555,7 +12640,11 @@ mod director {
 
                 assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
 
-                assert_eq!(state_of(&rig, &run), Some(("dead", Some(reason.into()))), "{name}");
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some(("dead", Some(reason.into()))),
+                    "{name}"
+                );
                 assert_eq!(hand.posts(), 0, "{name}");
                 assert_eq!(hand.moves(), 0, "{name}");
             }
@@ -12572,7 +12661,10 @@ mod director {
 
             assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
 
-            assert_eq!(state_of(&rig, &run), Some(("dead", Some(APPROVAL_GONE.into()))));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("dead", Some(APPROVAL_GONE.into())))
+            );
             assert_eq!(hand.log(), Vec::<String>::new());
         }
 
@@ -12582,7 +12674,10 @@ mod director {
             let (run, hand) = sendable(&mut rig);
             rig.hub.lock().comments.retain(|row| row.0 != 101);
 
-            assert_eq!(send(&rig, &run), Err("The factory's stop comment is not on the issue.".into()));
+            assert_eq!(
+                send(&rig, &run),
+                Err("The factory's stop comment is not on the issue.".into())
+            );
             assert_eq!(hand.posts(), 0);
         }
 
@@ -12596,7 +12691,11 @@ mod director {
                 assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
 
                 let dead = record(&rig, &run).unwrap();
-                assert_eq!((dead.state.name(), dead.reason), ("dead", Some(reason.into())), "{name}");
+                assert_eq!(
+                    (dead.state.name(), dead.reason),
+                    ("dead", Some(reason.into())),
+                    "{name}"
+                );
                 assert_eq!(dead.comment, Some(sent_url()), "{name}");
                 assert_eq!(hand.posts(), 1, "{name}");
                 assert_eq!(hand.moves(), 0, "{name}");
@@ -12614,7 +12713,10 @@ mod director {
 
             assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
 
-            assert_eq!(state_of(&rig, &run), Some(("dead", Some(APPROVAL_GONE.into()))));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("dead", Some(APPROVAL_GONE.into())))
+            );
             assert_eq!((hand.posts(), hand.moves()), (1, 0));
         }
 
@@ -12624,7 +12726,10 @@ mod director {
             let (run, hand) = sendable(&mut rig);
             hand.faults().moves.push_back(Fault::Fail);
             assert_eq!(send(&rig, &run), Ok(()));
-            assert_eq!(state_of(&rig, &run), Some(("readied", Some(TIMED_OUT.into()))));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("readied", Some(TIMED_OUT.into())))
+            );
             rig.shared.director.paused = true;
 
             directed(&mut rig, DIRECTOR);
@@ -12650,7 +12755,10 @@ mod director {
             assert_eq!(send(&rig, &run), Ok(()));
 
             directed(&mut rig, DIRECTOR);
-            assert_eq!(state_of(&rig, &run), Some(("readied", Some(TIMED_OUT.into()))));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("readied", Some(TIMED_OUT.into())))
+            );
             directed(&mut rig, DIRECTOR);
 
             let sent = record(&rig, &run).unwrap();
@@ -12696,7 +12804,10 @@ mod director {
             hand.faults().posts.push_back(Fault::Lose);
             hand.faults().reads = 1;
             assert_eq!(send(&rig, &run), Ok(()));
-            assert_eq!(state_of(&rig, &run), Some(("sending", Some(TIMED_OUT.into()))));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("sending", Some(TIMED_OUT.into())))
+            );
 
             directed(&mut rig, DIRECTOR);
 
@@ -12714,7 +12825,10 @@ mod director {
             assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
 
             let back = record(&rig, &run).unwrap();
-            assert_eq!((back.state.clone(), back.reason.clone()), (DirectorState::Drafted, Some(NOT_REACHED.into())));
+            assert_eq!(
+                (back.state.clone(), back.reason.clone()),
+                (DirectorState::Drafted, Some(NOT_REACHED.into()))
+            );
             assert_eq!(back.decision, None);
             directed(&mut rig, DIRECTOR);
             directed(&mut rig, DIRECTOR);

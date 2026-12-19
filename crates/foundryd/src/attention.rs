@@ -3362,9 +3362,11 @@ mod tests {
                 })
             }
 
+            type Call = (String, Option<String>, Vec<u8>);
+
             struct Bodies {
                 status: u16,
-                calls: Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>>,
+                calls: Arc<Mutex<Vec<Call>>>,
             }
 
             impl Dialer for Bodies {
@@ -3377,10 +3379,11 @@ mod tests {
                             return;
                         };
                         if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
-                            calls
-                                .lock()
-                                .unwrap()
-                                .push((call.path, call.content_type, call.body.bytes()));
+                            calls.lock().unwrap().push((
+                                call.path,
+                                call.content_type,
+                                call.body.bytes(),
+                            ));
                         }
                         let answer = serde_json::json!({
                             "type": "answer",
@@ -3467,7 +3470,8 @@ mod tests {
                 for (route, act) in acts() {
                     let peer = MachineId::random();
                     let desk = desk(None);
-                    let (served, id) = at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
                     let (status, body) = served
                         .request(
                             "POST",
@@ -3497,9 +3501,12 @@ mod tests {
                 for (route, _) in acts() {
                     for body in &unreadable {
                         let desk = desk(None);
-                        let (served, id) =
-                            at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, MachineId::random())
-                                .await;
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
                         let (status, answer) = served
                             .request("POST", &path(&id, route), &marked(), body)
                             .await;

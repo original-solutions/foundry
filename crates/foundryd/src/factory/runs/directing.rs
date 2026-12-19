@@ -1309,7 +1309,10 @@ pub fn stop_label(stop: &DirectorStop) -> State {
 
 pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     let mut above = None;
-    for event in events.iter().filter(|event| event.event == names::STEP_CHANGED) {
+    for event in events
+        .iter()
+        .filter(|event| event.event == names::STEP_CHANGED)
+    {
         let Some(Event::StepChanged { step }) = Event::from_parts(&event.event, &event.data) else {
             continue;
         };
@@ -1412,13 +1415,11 @@ impl Desk<'_> {
         );
         self.post(&sending, events, &body)?;
         match self.record(run) {
-            Ok(record)
-                if matches!(
-                    record.state,
-                    DirectorState::Drafted | DirectorState::Dead
-                ) =>
-            {
-                Ok(Err(record.reason.clone().unwrap_or_else(|| not_sendable(&record))))
+            Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
+                Ok(Err(record
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| not_sendable(&record))))
             }
             _ => Ok(Ok(())),
         }
@@ -1466,7 +1467,12 @@ impl Desk<'_> {
         }
     }
 
-    fn post(&self, sending: &DirectorRecord, events: &[RunEvent], body: &str) -> Result<(), LeaseLost> {
+    fn post(
+        &self,
+        sending: &DirectorRecord,
+        events: &[RunEvent],
+        body: &str,
+    ) -> Result<(), LeaseLost> {
         let run = &sending.run;
         let from = DirectorState::Sending;
         let poster = match self.gate(&sending.stop) {
@@ -1625,9 +1631,10 @@ impl Desk<'_> {
                 }
             }
             Err(error) => {
-                let landed = self.tracker.issue(self.repo, run.issue()).is_ok_and(|detail| {
-                    !detail.closed && detail.state == Some(State::Ready)
-                });
+                let landed = self
+                    .tracker
+                    .issue(self.repo, run.issue())
+                    .is_ok_and(|detail| !detail.closed && detail.state == Some(State::Ready));
                 let reason = (!landed).then(|| self.tracker.hide(&error.to_string()));
                 self.settle(run, &readied, Move::to(readied.clone()), reason)?;
             }
