@@ -59,6 +59,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/schedules", get(list).post(create))
         .route("/api/schedules/{id}/pause", post(pause))
+        .route("/api/schedules/{id}/change", post(change))
         .route("/api/schedules/{id}/remove", post(remove))
         .with_state(Arc::new(Schedules { coordinator, store }))
 }
@@ -129,11 +130,7 @@ async fn create(
             "a schedule's name is at most {NAME_AT_MOST} bytes once made safe for a branch"
         )));
     }
-    if create.prompt.trim().is_empty() {
-        return Err(unprocessable("a schedule needs a prompt".to_owned()));
-    }
-    check_prompt(Some(&create.prompt))?;
-    one_word("model", &create.model)?;
+    task(&create.model, &create.prompt)?;
     let base = create.base.trim();
     if !base.is_empty() && branch_refused(base) {
         return Err(unprocessable(format!(
@@ -146,22 +143,7 @@ async fn create(
             create.zone
         )));
     }
-    let (hour, minute) = match create.when {
-        AskedWhen::Day { hour, minute }
-        | AskedWhen::Weekday { hour, minute }
-        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
-    };
-    let Some(hour) = Hour::new(hour) else {
-        return Err(unprocessable("hour is 0 to 23".to_owned()));
-    };
-    let Some(minute) = Minute::new(minute) else {
-        return Err(unprocessable("minute is 0 to 59".to_owned()));
-    };
-    let when = match create.when {
-        AskedWhen::Day { .. } => When::Day { hour, minute },
-        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
-        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
-    };
+    let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(unprocessable(format!(
@@ -239,6 +221,62 @@ async fn pause(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ScheduleChange"))]
+pub(crate) struct Change {
+    model: String,
+    prompt: String,
+    when: AskedWhen,
+}
+
+async fn change(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+    Body(change): Body<Change>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    task(&change.model, &change.prompt)?;
+    let when = checked_when(change.when)?;
+    edit(
+        &schedules,
+        Edit::ChangeSchedule {
+            id,
+            model: change.model,
+            prompt: change.prompt,
+            when,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn task(model: &str, prompt: &str) -> Result<(), ApiError> {
+    if prompt.trim().is_empty() {
+        return Err(unprocessable("a schedule needs a prompt".to_owned()));
+    }
+    check_prompt(Some(prompt))?;
+    one_word("model", model)
+}
+
+fn checked_when(asked: AskedWhen) -> Result<When, ApiError> {
+    let (hour, minute) = match asked {
+        AskedWhen::Day { hour, minute }
+        | AskedWhen::Weekday { hour, minute }
+        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
+    };
+    let Some(hour) = Hour::new(hour) else {
+        return Err(unprocessable("hour is 0 to 23".to_owned()));
+    };
+    let Some(minute) = Minute::new(minute) else {
+        return Err(unprocessable("minute is 0 to 59".to_owned()));
+    };
+    Ok(match asked {
+        AskedWhen::Day { .. } => When::Day { hour, minute },
+        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
+        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
+    })
 }
 
 async fn remove(
@@ -397,6 +435,16 @@ mod tests {
         /// `peer` links, stays linked, and answers every edit sent to it as numbered, as an
         /// acting coordinator would, without this machine's copy changing.
         async fn numbering(&self, peer: MachineId) {
+            self.answering(
+                peer,
+                Outcome::Numbered {
+                    stamp: Stamp { seq: 1, by: peer },
+                },
+            )
+            .await;
+        }
+
+        async fn answering(&self, peer: MachineId, outcome: Outcome) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -427,9 +475,7 @@ mod tests {
                     let answer = PeerMessage::Answer {
                         protocol: PROTOCOL,
                         id,
-                        outcome: Outcome::Numbered {
-                            stamp: Stamp { seq: 1, by: peer },
-                        },
+                        outcome: outcome.clone(),
                     };
                     let text = serde_json::to_string(&answer).unwrap();
                     if send.send(text).await.is_err() {
@@ -943,20 +989,29 @@ mod tests {
                     address: "100.64.0.2".into(),
                     key: Hex::default(),
                 }];
-                s.priority = vec![me, peer];
+                s.priority = vec![peer, me];
                 s.projects = vec![p];
                 s.schedules.insert(mine.id, mine);
             })
             .await;
-            let copy = served.settings();
             served
-                .coordinator
-                .take_settings(peer, 8, copy)
-                .await
-                .unwrap();
+                .answering(
+                    peer,
+                    Outcome::Refused {
+                        reason: format!("{peer} holds no schedule with that id"),
+                        conflict: true,
+                        field: None,
+                        runs: Vec::new(),
+                    },
+                )
+                .await;
             let path = format!("/api/schedules/{id}/change");
             let (status, body) = served.post(&path, Some(changed())).await;
             assert_eq!(status, 409, "{body}");
+            assert!(
+                error_of(&body).contains("holds no schedule with that id"),
+                "{body}"
+            );
             assert_eq!(
                 served.settings().schedules[&id].prompt,
                 "update the dependencies"
