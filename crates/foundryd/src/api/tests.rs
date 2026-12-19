@@ -6486,8 +6486,11 @@ mod review_session {
 mod arbiter_host {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::arbiter::{ArbiterHost as _, LiveHost, Look};
+    use super::super::arbiter::{Arbiter, ArbiterHost as _};
+    use super::super::session_job::Look;
     use super::*;
+
+    type LiveHost = super::super::session_job::LiveHost<Arbiter>;
 
     fn arbiter_start(project: ProjectId) -> crate::sessions::factory::ArbiterStart {
         crate::sessions::factory::ArbiterStart {
@@ -6656,9 +6659,11 @@ mod arbiter_host {
 mod director_host {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::arbiter::Look;
-    use super::super::director::{DirectorHost as _, Files, LiveHost};
+    use super::super::director::{Director, DirectorHost as _, Files};
+    use super::super::session_job::Look;
     use super::*;
+
+    type LiveHost = super::super::session_job::LiveHost<Director>;
 
     fn director_start(project: ProjectId) -> crate::sessions::factory::ArbiterStart {
         crate::sessions::factory::ArbiterStart {
