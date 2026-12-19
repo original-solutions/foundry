@@ -12100,10 +12100,12 @@ mod director {
         use crate::factory::director;
         use crate::factory::director_records::DirectorRecords;
         use crate::factory::github::Gh;
+        use crate::factory::runs::directing;
         use crate::factory::runs::directing::Desk;
         use crate::factory::runs::testing::approval_answer;
         use foundry_proto::factory::RunEvent;
         use foundry_proto::settings::DirectorSettings;
+        use foundry_proto::settings::StuckRetryMode;
         use std::collections::VecDeque;
 
         const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
@@ -12998,6 +13000,245 @@ mod director {
 
             assert_eq!(record(&rig, &run), before);
             assert_eq!(hand.log(), calls);
+        }
+
+        struct ViewFails {
+            hub: Arc<Hub>,
+            at: usize,
+            seen: AtomicUsize,
+        }
+
+        impl Gh for ViewFails {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                let view = args.first().is_some_and(|arg| arg == "issue")
+                    && args.get(1).is_some_and(|arg| arg == "view");
+                if view && self.seen.fetch_add(1, Ordering::SeqCst) == self.at {
+                    return Err(timeout());
+                }
+                self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        fn view_fails(rig: &mut Rig, at: usize) -> (RunId, Hand) {
+            let gh = Arc::new(ViewFails {
+                hub: rig.hub.clone(),
+                at,
+                seen: AtomicUsize::new(0),
+            });
+            sendable_with(rig, gh)
+        }
+
+        #[test]
+        fn a_read_error_after_the_decision_puts_the_draft_back_without_a_decision_and_posts_nothing()
+         {
+            let mut rig = Rig::new();
+            let (run, hand) = view_fails(&mut rig, 0);
+
+            assert_eq!(send(&rig, &run), Err(TIMED_OUT.into()));
+
+            let back = record(&rig, &run).unwrap();
+            assert_eq!(
+                (back.state.name(), back.reason, back.decision),
+                ("drafted", Some(TIMED_OUT.into()), None)
+            );
+            assert_eq!(hand.log(), Vec::<String>::new());
+            assert!(director_comments(&rig).is_empty());
+            assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+        }
+
+        #[test]
+        fn a_gate_that_closes_after_the_decision_puts_the_draft_back_and_posts_nothing() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let poster = hand.clone();
+            let gh = Arc::new(Reworded {
+                hub: rig.hub.clone(),
+                clean: AtomicUsize::new(usize::MAX),
+            });
+            rig.tracker = Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
+                .with_director_poster(DirectorPosting::new(
+                    || Ok(()),
+                    move || match asked.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                        _ => Err(refused(true)),
+                    },
+                ));
+
+            assert_eq!(
+                send(&rig, &run),
+                Err("the App is not installed on the repo".into())
+            );
+
+            let back = record(&rig, &run).unwrap();
+            assert_eq!((back.state.name(), back.decision), ("drafted", None));
+            assert_eq!(hand.log(), Vec::<String>::new());
+            assert!(director_comments(&rig).is_empty());
+        }
+
+        #[test]
+        fn a_record_left_posted_is_readied_by_the_next_pass_and_never_posted_again() {
+            let mut rig = Rig::new();
+            let (run, hand) = view_fails(&mut rig, 1);
+
+            assert_eq!(send(&rig, &run), Ok(()));
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("posted", Some(TIMED_OUT.into())))
+            );
+            assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+
+            directed(&mut rig, DIRECTOR);
+
+            let sent = record(&rig, &run).unwrap();
+            assert_eq!(
+                (sent.state, sent.reason, sent.comment),
+                (readied(), None, Some(sent_url()))
+            );
+            assert_eq!((hand.posts(), hand.moves()), (1, 1));
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_pass_with_no_poster_for_now_keeps_a_record_left_sending_as_it_stands() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Fail);
+            hand.faults().reads = 1;
+            assert_eq!(send(&rig, &run), Err(format!("{POST_UNKNOWN} {TIMED_OUT}")));
+            let calls = hand.log();
+            not_posting(&mut rig, false);
+
+            directed(&mut rig, DIRECTOR);
+            directed(&mut rig, DIRECTOR);
+
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("sending", Some(TIMED_OUT.into())))
+            );
+            assert_eq!(hand.log(), calls);
+            assert!(director_comments(&rig).is_empty());
+            assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+        }
+
+        fn stuck(rig: &mut Rig, draft: DirectorDraft) -> (RunId, Hand) {
+            rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+            rig.fleet_settings(|f| f.max_gates = 0);
+            let gh = Arc::new(Reworded {
+                hub: rig.hub.clone(),
+                clean: AtomicUsize::new(usize::MAX),
+            });
+            let hand = hand(rig, gh);
+            rig.hub.issue(5, &["factory:stuck"]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "**Factory status:** an older stop\n\n<!-- foundry:held 5 -->",
+            );
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                "**Factory status:** stuck: the gate failed\n\n<!-- foundry:held 5 -->",
+            );
+            let run = stopped(
+                rig,
+                5,
+                1,
+                Stop {
+                    before: vec![Event::StepChanged {
+                        step: "stuck-commenting 100".into(),
+                    }],
+                    ..Stop::default()
+                },
+            );
+            put(
+                rig,
+                me(),
+                DirectorRecord {
+                    stop: DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft,
+                    },
+                    draft: Some(draft),
+                    ..held(&run, 1, DirectorState::Drafted)
+                },
+            );
+            (run, hand)
+        }
+
+        fn retry() -> DirectorDraft {
+            DirectorDraft::Retry {
+                reason: "The checks failed on main.".into(),
+                checks: Vec::new(),
+                default_commit: None,
+            }
+        }
+
+        #[test]
+        fn the_stop_comment_of_a_stuck_stop_is_found_above_its_stuck_commenting_step() {
+            let mut rig = Rig::new();
+            let (run, _) = stuck(&mut rig, retry());
+            let events = rig.ledger.read(&run).unwrap();
+            let stop = record(&rig, &run).unwrap().stop;
+
+            assert_eq!(directing::stop_above(&events, &stop), 100);
+            assert_eq!(directing::stop_label(&stop), State::Stuck);
+        }
+
+        #[test]
+        fn leave_declines_a_stuck_stops_draft_and_posts_nothing() {
+            let mut rig = Rig::new();
+            let (run, hand) = stuck(&mut rig, retry());
+
+            assert_eq!(send(&rig, &run), Err(RETRY_NOT_BUILT.into()));
+            assert_eq!(leave(&rig, &run), Ok(()));
+
+            let left = record(&rig, &run).unwrap();
+            assert_eq!(
+                (left.state, left.decision),
+                (
+                    DirectorState::Left,
+                    Some(DirectorDecision::Left { machine: me() })
+                )
+            );
+            assert_eq!(hand.log(), Vec::<String>::new());
+            assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+        }
+
+        #[test]
+        fn a_stuck_stop_is_refused_while_its_kind_is_off() {
+            let mut rig = Rig::new();
+            let (run, hand) = stuck(&mut rig, answer());
+            rig.shared.director.stuck_retry = StuckRetryMode::Off;
+
+            assert_eq!(send(&rig, &run), Err(KIND_OFF.into()));
+
+            let kept = record(&rig, &run).unwrap();
+            assert_eq!((kept.state, kept.decision), (DirectorState::Drafted, None));
+            assert_eq!(hand.log(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_send_on_a_stuck_stop_moves_the_stuck_label_to_ready() {
+            let mut rig = Rig::new();
+            let (run, hand) = stuck(&mut rig, answer());
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            assert_eq!(
+                hand.log(),
+                vec![
+                    "post".to_string(),
+                    "move factory:stuck factory:ready".to_string()
+                ]
+            );
+            assert_eq!(record(&rig, &run).unwrap().state, readied());
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
         }
     }
 }
