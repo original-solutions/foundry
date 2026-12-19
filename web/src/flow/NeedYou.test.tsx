@@ -1255,7 +1255,7 @@ describe("director on the need you card", () => {
       fakeDaemon({});
       const card = await showCard(readyOf("answered"));
       expect(lineOf(card)?.textContent).toBe("Director answered");
-      expect(lineOf(card)?.innerHTML).toContain("--flow-accent-text");
+      expect(lineOf(card)?.outerHTML).toContain("--flow-accent-text");
     });
 
     it("says Director retried when the Director retried the stopped run", async () => {

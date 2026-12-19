@@ -40,3 +40,13 @@ export async function retryItem(id: string): Promise<void> {
   const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/retry`);
   if (status !== 204) throw refused(status, json);
 }
+
+export async function sendItem(id: string): Promise<void> {
+  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/send`);
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function leaveItem(id: string): Promise<void> {
+  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/leave`);
+  if (status !== 204) throw refused(status, json);
+}

@@ -1404,7 +1404,7 @@ describe("flow peek director", () => {
     return placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Demo seed", run: { item: up, held: up.kind }, items: [notice], terminals: [], lead: undefined });
   };
 
-  async function peekAs(placedCard: Placed, director: string | undefined = "foundry-director") {
+  async function peekAs(placedCard: Placed, director: string | null = "foundry-director") {
     await renderApp(
       withFleet(
         <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", ...(director && { director }) } }}>
@@ -1435,8 +1435,8 @@ describe("flow peek director", () => {
       expect(next, piece).toBeGreaterThan(at);
       at = next;
     }
-    expect(within(part).getByText(QUESTIONS).className).toContain("whitespace-pre-wrap");
-    expect(within(part).getByText(ANSWER).className).toContain("whitespace-pre-wrap");
+    expect(within(part).getByText(QUESTIONS, { normalizer: (t) => t }).className).toContain("whitespace-pre-wrap");
+    expect(within(part).getByText(ANSWER, { normalizer: (t) => t }).className).toContain("whitespace-pre-wrap");
   });
 
   it("puts the Director part under the need's reason", async () => {
@@ -1445,7 +1445,7 @@ describe("flow peek director", () => {
   });
 
   it("leaves out Sends as when the project names no director login", async () => {
-    const drawer = await peekAs(card(drafted()), undefined);
+    const drawer = await peekAs(card(drafted()), null);
     expect(partOf(drawer)!.textContent).not.toContain("Sends as");
     expect(partOf(drawer)!.textContent).toContain("comments on #42, sets factory:ready");
   });

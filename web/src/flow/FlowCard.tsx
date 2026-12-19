@@ -10,8 +10,8 @@ import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
-import { GithubMark, LucideGitMerge, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
+import { GithubMark, LucideFactory, LucideGitMerge, LucideLoader } from "./icons";
+import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -323,6 +323,19 @@ export function focusCard(root: ParentNode | null | undefined, key?: string): bo
   return card !== undefined;
 }
 
+const DIRECTOR_DID = { answered: "Director answered", retried: "Director retried" } as const;
+
+function DirectorLine({ card }: { card: Placed }) {
+  const director = card.ready?.director;
+  if (director !== "answered" && director !== "retried") return null;
+  return (
+    <p data-director-line className="flex items-center gap-1.5 border-t border-(--flow-border) pt-1.5 text-xs leading-[normal] text-(--flow-accent-text)">
+      <LucideFactory className="flow-accent-icon size-3 shrink-0" />
+      {DIRECTOR_DID[director]}
+    </p>
+  );
+}
+
 export function FlowCard({
   card,
   now,
@@ -393,6 +406,7 @@ export function FlowCard({
               Whole reason
             </button>
           )}
+          {card.column === "need" && <DirectorBlock card={card} />}
           {card.kind !== "alert" && (card.terminals.length > 0 || card.ended) && (
             <ul className="flex flex-col border-t border-(--flow-border) pt-1.5">
               {card.terminals
@@ -410,6 +424,7 @@ export function FlowCard({
           )}
           <Activity card={card} now={now} />
           <Meta card={card} machines={machines} />
+          <DirectorLine card={card} />
           <Progress card={card} typical={typical} />
           {card.column === "need" && <NeedActions card={card} />}
           <MergeActions card={card} />

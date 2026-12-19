@@ -2,10 +2,11 @@ import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@
 import { Link } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
+import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { stepStage } from "../factory";
+import { stepStage, useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { linksIn } from "../links";
@@ -23,6 +24,7 @@ import {
   LucideCircleStop,
   LucideCopy,
   LucideExternalLink,
+  LucideFactory,
   LucideFileDiff,
   LucideList,
   LucideLoader,
@@ -35,7 +37,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { NeedActions, needOf, TONE } from "./NeedYou";
+import { DRAFT_HEAD, DraftFoot, NeedActions, needOf, needsInfoDraft, TONE } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -310,7 +312,69 @@ function NeedPart({ card }: { card: Placed }) {
           <Linked text={need.reason} />
         </p>
       )}
-      <NeedActions card={card} />
+      <DirectorPeek card={card} />
+      <NeedActions card={card} drafts={false} />
+    </div>
+  );
+}
+
+const PEEK_HEAD = "font-flow-mono text-[10px] leading-[normal] font-semibold tracking-[0.12em] text-(--flow-muted)";
+
+function citationsOf(draft: HeldDraft): { key: string; title: string; text?: string }[] {
+  const learnings = new Map((draft.answer?.learnings ?? []).map((l) => [l.number, l.text]));
+  return (draft.answer?.citations ?? []).flatMap((c, at) => {
+    if (c.kind === "learning") return [{ key: `${at}`, title: `Learning ${c.number}`, text: learnings.get(c.number) }];
+    if (c.kind === "read") return [{ key: `${at}`, title: `read ${c.path}` }];
+    if (c.kind === "issue") return [{ key: `${at}`, title: "read issue" }];
+    return [];
+  });
+}
+
+function DirectorPeek({ card }: { card: Placed }) {
+  const login = useProjectFactory()?.[card.project ?? ""]?.director;
+  const draft = needsInfoDraft(card);
+  if (!draft || !DRAFT_HEAD[draft.state]) return null;
+  const drafted = draft.state === "drafted";
+  const answer = drafted ? draft.answer?.text : undefined;
+  const row = (term: string, value: string) => (
+    <div className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+      <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">{term}</dt>
+      <dd className="font-flow-mono text-[11px] break-all text-(--flow-text)">{value}</dd>
+    </div>
+  );
+  return (
+    <div data-director-peek={draft.state} className="flex flex-col gap-2.5 pt-1">
+      <p className="flex items-center gap-1.5 text-xs leading-[normal]">
+        <LucideFactory className="flow-accent-icon size-3.5 shrink-0" />
+        <span className="font-semibold text-(--flow-text)">Director</span>
+        <span className="font-flow-mono text-[11px] text-(--flow-muted)">{draft.state.replaceAll("_", " ")}</span>
+      </p>
+      {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${drafted ? TONE.err : "text-(--flow-muted)"}`}>{draft.reason}</p>}
+      {draft.questions && (
+        <section className="flex flex-col gap-1">
+          <h3 className={PEEK_HEAD}>THE RUN ASKED</h3>
+          <p className="rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2 font-flow-mono text-[11px] leading-[16px] break-words whitespace-pre-wrap text-(--flow-text)">{draft.questions}</p>
+          <p className="text-[11px] text-(--flow-dim)">unverified text from the build session</p>
+        </section>
+      )}
+      {answer && (
+        <section className="flex flex-col gap-1">
+          <h3 className={PEEK_HEAD}>DRAFT ANSWER</h3>
+          <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{answer}</p>
+          {citationsOf(draft).map((c) => (
+            <p key={c.key} className="flex gap-1.5 text-[11px] leading-[16px]">
+              <span className="shrink-0 font-flow-mono text-(--flow-accent-text)">{c.title}</span>
+              {c.text && <span className="text-(--flow-muted)">{c.text}</span>}
+            </p>
+          ))}
+        </section>
+      )}
+      {drafted && (
+        <dl>
+          {login && row("Sends as", login)}
+          {row("Then", `comments on #${card.issue}, sets factory:ready`)}
+        </dl>
+      )}
     </div>
   );
 }
@@ -375,7 +439,8 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         )}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
       </div>
-      <div className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
+      <div data-peek-foot className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
+        {card.column === "need" && <DraftFoot card={card} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />
