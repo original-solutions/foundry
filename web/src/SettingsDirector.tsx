@@ -11,6 +11,7 @@ import { button, dangerButton, field, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
+import { newId } from "./projectApi";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
@@ -227,6 +228,7 @@ function Learnings({ project, seq }: { project: string; seq: number }) {
   const list = useQuery({ queryKey: [...learningsKey, project, seq], queryFn: () => listLearnings(project), retry: false, placeholderData: (previous) => previous });
   const [adding, setAdding] = useState(false);
   const [all, setAll] = useState(false);
+  const attempt = useRef<{ text: string; id: string }>(undefined);
   const reload = () => client.invalidateQueries({ queryKey: learningsKey });
   const held = [...(list.data ?? [])].sort((a, b) => b.number - a.number);
   const shown = all ? held : held.slice(0, SHOWN);
@@ -254,7 +256,14 @@ function Learnings({ project, seq }: { project: string; seq: number }) {
           <LearningField
             initial=""
             save={async (text) => {
-              await addLearning(project, text);
+              if (attempt.current?.text !== text) attempt.current = { text, id: newId() };
+              try {
+                await addLearning(project, text, attempt.current.id);
+              } catch (e) {
+                void reload();
+                throw e;
+              }
+              attempt.current = undefined;
               await reload();
               setAdding(false);
             }}

@@ -15,8 +15,8 @@ export async function listLearnings(project: string): Promise<DirectorLearning[]
   return Array.isArray(json.learnings) ? (json.learnings as DirectorLearnings["learnings"]) : [];
 }
 
-export async function addLearning(project: string, text: string): Promise<void> {
-  const { status, json } = await post("/api/director/learnings", { project, text });
+export async function addLearning(project: string, text: string, id: string): Promise<void> {
+  const { status, json } = await post("/api/director/learnings", { project, text, id });
   if (status !== 200) throw refused(status, json);
 }
 
