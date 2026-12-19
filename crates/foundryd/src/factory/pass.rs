@@ -2119,11 +2119,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
             let of_issue: Vec<&Known> = known.iter().filter(|k| k.info.id.issue() == n).collect();
-            let director = self
-                .ledger
-                .next_attempt(&repo, n)
-                .ok()
-                .and_then(|next| up_next_director(&self.drafts.borrow(), &repo, n, next));
+            let director = up_next_director(&self.drafts.borrow(), &repo, n, || {
+                self.ledger.next_attempt(&repo, n).ok()
+            });
             let wait_on = |pass: &mut Self, reason: String, blockers: Option<&[Blocker]>| {
                 let waiting = Waiting {
                     issue: n,
@@ -3150,18 +3148,27 @@ fn up_next_director(
     records: &[StoredDirector],
     repo: &str,
     issue: u64,
-    next: u32,
+    next: impl FnOnce() -> Option<u32>,
 ) -> Option<WaitingDirector> {
-    records
+    let readied: Vec<_> = records
         .iter()
         .map(|held| &held.record)
         .filter(|record| {
             record.run.issue() == issue && record.run.repo().eq_ignore_ascii_case(repo)
         })
-        .find(
-            |record| matches!(record.state, DirectorState::Readied { attempt } if attempt == next),
-        )
-        .map(|record| match record.stop {
+        .filter_map(|record| match record.state {
+            DirectorState::Readied { attempt } => Some((attempt, &record.stop)),
+            _ => None,
+        })
+        .collect();
+    if readied.is_empty() {
+        return None;
+    }
+    let next = next()?;
+    readied
+        .into_iter()
+        .find(|(attempt, _)| *attempt == next)
+        .map(|(_, stop)| match stop {
             DirectorStop::NeedsInfo { .. } => WaitingDirector::Answered,
             DirectorStop::StuckRetry { .. } => WaitingDirector::Retried,
         })
