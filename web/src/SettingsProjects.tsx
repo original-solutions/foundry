@@ -9,7 +9,7 @@ import { PrLink } from "./FactoryMark";
 import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
-import { FACTORY_DEFAULTS } from "./generated/limits";
+import { DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
 import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
 import type { FactorySettings } from "./generated/wire";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
@@ -655,8 +655,6 @@ const isLimit = (value: unknown): value is ConfigLimit => {
   const limit = value as ConfigLimit;
   return typeof limit.key === "string" && typeof limit.value === "number" && typeof limit.default === "boolean";
 };
-
-const DIRECTOR_MODEL = "fable";
 
 const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
 
