@@ -2701,6 +2701,7 @@ mod review_progress_baseline {
             review_rounds: 10,
             stuck_rounds: 3,
             stuck_window_hours: 24,
+            present: Default::default(),
         }
     }
 

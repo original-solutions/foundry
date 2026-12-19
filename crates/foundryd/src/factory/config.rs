@@ -1,5 +1,6 @@
 //! The factory block of a project's `.dw/config.yml`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde_yaml_ng::{Mapping, Value};
@@ -67,6 +68,21 @@ pub struct Limits {
     pub review_rounds: u64,
     pub stuck_rounds: u64,
     pub stuck_window_hours: u64,
+    pub present: BTreeSet<&'static str>,
+}
+
+impl Limits {
+    pub fn each(&self) -> [(&'static str, u64); 7] {
+        [
+            ("minutes", self.minutes),
+            ("gate_retries", self.gate_retries),
+            ("checks_minutes", self.checks_minutes),
+            ("interruption_resumes", self.interruption_resumes),
+            ("review_rounds", self.review_rounds),
+            ("stuck_rounds", self.stuck_rounds),
+            ("stuck_window_hours", self.stuck_window_hours),
+        ]
+    }
 }
 
 /// The `factory` block of a project's `.dw/config.yml`.
@@ -270,7 +286,7 @@ impl Checker {
             DEFAULT_STUCK_WINDOW_HOURS,
             1,
         );
-        Some(Limits {
+        let mut read = Limits {
             minutes: minutes?,
             gate_retries: gate_retries?,
             checks_minutes: checks_minutes?,
@@ -278,7 +294,15 @@ impl Checker {
             review_rounds: review_rounds?,
             stuck_rounds: stuck_rounds?,
             stuck_window_hours: stuck_window_hours?,
-        })
+            present: BTreeSet::new(),
+        };
+        read.present = read
+            .each()
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| limits.is_some_and(|map| get(map, key).is_some()))
+            .collect();
+        Some(read)
     }
 
     fn project(&mut self, root: &Mapping) -> Option<ProjectConfig> {
@@ -718,6 +742,7 @@ factory:
                         review_rounds: 10,
                         stuck_rounds: 0,
                         stuck_window_hours: 24,
+                        present: ["minutes", "gate_retries"].into(),
                     }
                 );
                 let inline = PROJECT.replace(
@@ -1014,10 +1039,12 @@ factory:
 
             #[test]
             fn the_defaults_written_out_load_as_a_config_without_either_key() {
-                let c = project(&edit(PROJECT, |t| {
+                let mut c = project(&edit(PROJECT, |t| {
                     set(t, FLAG, "false");
                     set(t, ROUNDS, "10");
                 }));
+                assert!(c.limits.present.contains("review_rounds"));
+                c.limits.present.remove("review_rounds");
                 assert_eq!(c, project(PROJECT));
             }
 
@@ -1034,6 +1061,7 @@ factory:
                         review_gate: true,
                         limits: Limits {
                             review_rounds: 2,
+                            present: ["minutes", "gate_retries", "review_rounds"].into(),
                             ..without.limits.clone()
                         },
                         ..without

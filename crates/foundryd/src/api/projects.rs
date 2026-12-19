@@ -206,6 +206,29 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     arbiter_set: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<ConfigLimit>>"))]
+    limits: Vec<ConfigLimit>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigLimit {
+    key: String,
+    value: u64,
+    default: bool,
+}
+
+fn limits_in_effect(limits: &config::Limits) -> Vec<ConfigLimit> {
+    limits
+        .each()
+        .into_iter()
+        .map(|(key, value)| ConfigLimit {
+            key: key.to_owned(),
+            value,
+            default: !limits.present.contains(key),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -410,13 +433,18 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 head,
                 branch,
                 arbiter_set: false,
+                limits: Vec::new(),
             });
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set) = match config::parse(&text) {
-        Ok(config) => (Vec::new(), config.arbiter_set),
-        Err(refused) => (problems(&refused), false),
+    let (errors, arbiter_set, limits) = match config::parse(&text) {
+        Ok(config) => (
+            Vec::new(),
+            config.arbiter_set,
+            limits_in_effect(&config.limits),
+        ),
+        Err(refused) => (problems(&refused), false, Vec::new()),
     };
     Ok(FactoryConfig {
         text,
@@ -424,6 +452,7 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
         branch,
         errors,
         arbiter_set,
+        limits,
     })
 }
 
@@ -1588,7 +1617,8 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn a_config_that_loads_answers_every_limit_in_loader_order_marking_the_defaults() {
+            async fn a_config_that_loads_answers_every_limit_in_loader_order_marking_the_defaults()
+            {
                 let json = answer(Some(CONFIG)).await;
                 assert_eq!(
                     json["limits"],

@@ -9,7 +9,9 @@ import { PrLink } from "./FactoryMark";
 import { Issue, RunPlace, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import { machineName, type MachineView } from "./fleet";
-import type { ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
+import { FACTORY_DEFAULTS } from "./generated/limits";
+import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
+import type { FactorySettings } from "./generated/wire";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { localTimes } from "./localTimes";
@@ -625,7 +627,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
                         <td colSpan={7} className="px-3 pb-3">
-                          <FactoryConfigBlock project={p} />
+                          <FactoryConfigBlock project={p} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
                         </td>
                       </tr>
                     )}
@@ -647,6 +649,14 @@ const configPath = (project: string) => `/api/projects/${project}/factory-config
 const problemLine = (problem: ConfigProblem) => (problem.field ? `${problem.field}: ${problem.message}` : problem.message);
 
 const isProblem = (value: unknown): value is ConfigProblem => typeof value === "object" && value !== null && typeof (value as ConfigProblem).message === "string";
+
+const isLimit = (value: unknown): value is ConfigLimit => {
+  if (typeof value !== "object" || value === null) return false;
+  const limit = value as ConfigLimit;
+  return typeof limit.key === "string" && typeof limit.value === "number" && typeof limit.default === "boolean";
+};
+
+const DIRECTOR_MODEL = "fable";
 
 const unanswered = "the answer did not arrive, so a pull request may have been opened: look for a foundry/config-* branch and its pull request on GitHub before proposing again";
 
@@ -684,6 +694,7 @@ async function readFactoryConfig(project: string): Promise<FactoryConfig> {
     branch: json.branch,
     errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [],
     ...(json.arbiter_set === true ? { arbiter_set: true } : {}),
+    ...(Array.isArray(json.limits) ? { limits: json.limits.filter(isLimit) } : {}),
   };
 }
 
@@ -704,7 +715,7 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
   throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);
 }
 
-function FactoryConfigBlock({ project }: { project: Project }) {
+function FactoryConfigBlock({ project, fleet }: { project: Project; fleet: FactorySettings }) {
   const read = useQuery({
     queryKey: ["factory-config", project.id],
     queryFn: () => readFactoryConfig(project.id),
@@ -716,24 +727,92 @@ function FactoryConfigBlock({ project }: { project: Project }) {
     refetchOnReconnect: false,
   });
   return (
-    <div data-testid="factory-config-block" className="mt-1 border-t border-neutral-800 pt-3">
-      <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
-      {read.data?.arbiter_set && (
+    <>
+      <InEffect project={project} fleet={fleet} loaded={read.data} />
+      <div data-testid="factory-config-block" className="mt-3 border-t border-neutral-800 pt-3">
+        <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Factory config</h4>
+        {read.isError && (
+          <p role="alert" className="mt-2 text-xs text-red-400">
+            {read.error.message}
+          </p>
+        )}
+        {read.data ? (
+          <ConfigEditor project={project} loaded={read.data} onMoved={() => void read.refetch()} />
+        ) : (
+          read.isPending && <p className="mt-2 text-xs text-neutral-500">Loading…</p>
+        )}
+      </div>
+    </>
+  );
+}
+
+const effectTerm = "text-neutral-400";
+const effectTag = "ml-2 rounded border border-neutral-700 px-1 text-[10px] tracking-wide text-neutral-400 uppercase";
+
+function InEffect({ project, fleet, loaded }: { project: Project; fleet: FactorySettings; loaded: FactoryConfig | undefined }) {
+  const heading = useId();
+  return (
+    <section aria-labelledby={heading} data-testid="in-effect-block" className="mt-1 border-t border-neutral-800 pt-3">
+      <h4 id={heading} className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">
+        In effect
+      </h4>
+      <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
+        <div className="contents">
+          <dt className={effectTerm}>
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+              Factory
+            </Link>
+          </dt>
+          <dd className="text-neutral-200">
+            <span className="font-mono">{`${fleet.model} · ${fleet.effort}`}</span>
+            <span className={effectTag}>fleet</span>
+          </dd>
+        </div>
+        <div className="contents">
+          <dt className={effectTerm}>
+            <Link to="/settings/$category" params={{ category: "factory" }} className="text-sky-400 hover:underline">
+              Director
+            </Link>
+          </dt>
+          <dd className="text-neutral-200">
+            <span className="font-mono">{`${DIRECTOR_MODEL} · ${fleet.effort}`}</span>
+          </dd>
+        </div>
+        {loaded?.limits?.map((limit) => (
+          <div key={limit.key} className="contents">
+            <dt className={`${effectTerm} font-mono`}>{limit.key}</dt>
+            <dd className="text-neutral-200">
+              <span className="font-mono">{limit.value}</span>
+              {limit.default && <span className={effectTag}>default</span>}
+            </dd>
+          </div>
+        ))}
+        {loaded && (
+          <div className="contents">
+            <dt className={effectTerm}>Config</dt>
+            <dd>
+              {loaded.errors.length === 0 ? (
+                <span className="text-emerald-400">Loads</span>
+              ) : (
+                <div className="text-amber-300">
+                  <p>This config does not load:</p>
+                  <ul aria-label={`Errors in the factory config for ${project.name}`} className="mt-1 space-y-0.5 font-mono">
+                    {loaded.errors.map((problem, i) => (
+                      <li key={i}>{problemLine(problem)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {loaded?.arbiter_set && (
         <p className="mt-2 text-xs text-neutral-400">
           <code>factory.arbiter</code> is ignored. Turn rulings on in Settings → Director.
         </p>
       )}
-      {read.isError && (
-        <p role="alert" className="mt-2 text-xs text-red-400">
-          {read.error.message}
-        </p>
-      )}
-      {read.data ? (
-        <ConfigEditor project={project} loaded={read.data} onMoved={() => void read.refetch()} />
-      ) : (
-        read.isPending && <p className="mt-2 text-xs text-neutral-500">Loading…</p>
-      )}
-    </div>
+    </section>
   );
 }
 
@@ -771,16 +850,6 @@ function ConfigEditor({ project, loaded, onMoved }: { project: Project; loaded: 
   const refusal = shown?.error ? (shown.error instanceof ConfigRefusal ? shown.error.lines : [shown.error.message]) : [];
   return (
     <>
-      {loaded.errors.length > 0 && (
-        <div className="mt-2 text-xs text-amber-300">
-          <p>This config does not load:</p>
-          <ul className="mt-1 space-y-0.5 font-mono">
-            {loaded.errors.map((problem, i) => (
-              <li key={i}>{problemLine(problem)}</li>
-            ))}
-          </ul>
-        </div>
-      )}
       <textarea
         aria-label={`Factory config for ${project.name}`}
         autoComplete="off"
