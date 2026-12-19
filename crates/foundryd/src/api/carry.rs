@@ -36,13 +36,13 @@
 //! from another machine: it runs here, where a handler refuses what this machine does not own, and
 //! is never carried on. Any other request runs here.
 //!
-//! Seven Factory view routes are taken from a peer too, and carried by their own handlers, never
+//! Nine Factory view routes are taken from a peer too, and carried by their own handlers, never
 //! by this layer ([`super::factory::view_router`], [`super::attention`], [`super::projects`]):
 //! `POST /api/factory/runs/{id}/stop` and `.../merge`, to the machine believed to hold the run's lease, and to
 //! the acting coordinator `POST /api/projects/{id}/factory` when it must fill in its default
-//! login, `POST /api/projects/{id}/host`, which writes the host's login, and, as they need the
-//! project's login, `POST /api/attention/run_stuck:{run}/retry` and a project's factory config
-//! proposal and read, `POST /api/projects/{id}/factory-config` and `.../factory-config/read`.
+//! login, `POST /api/projects/{id}/host`, which writes the host's login, and, as they need the project's
+//! login, `POST /api/attention/run_stuck:{run}/retry`, a drafted answer's `POST /api/attention/{kind}:{run}/send`
+//! and `.../leave`, and a project's factory config proposal and read, `POST /api/projects/{id}/factory-config` and `.../factory-config/read`.
 //!
 //! The factory's worker routes ([`super::factory`]) are carried too, but never by this layer: a
 //! request to one runs here, where it is `404` unless marked. A run carries its own call with
@@ -140,7 +140,7 @@ enum Target {
     Worker(Worker),
     /// A Factory view route whose handler carries it: a stop, to the lease holder, and to the
     /// acting coordinator a project's factory edit (when it must fill in its default login), its
-    /// host edit, a stuck run's retry, and its factory config read or proposal.
+    /// host edit, a stuck run's retry, a drafted answer's send or leave, and its factory config read or proposal.
     View,
 }
 
@@ -285,6 +285,13 @@ fn target(path: &str) -> Option<Target> {
         ["skills", "bundle"] | ["factory", "room"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
+                .parse::<foundry_proto::factory::RunId>()
+                .ok()?;
+            Some(Target::View)
+        }
+        ["attention", id, "send" | "leave"] => {
+            id.strip_prefix("run_needs_info:")
+                .or_else(|| id.strip_prefix("run_stuck:"))?
                 .parse::<foundry_proto::factory::RunId>()
                 .ok()?;
             Some(Target::View)
