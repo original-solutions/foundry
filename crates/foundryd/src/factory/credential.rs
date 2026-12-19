@@ -436,7 +436,7 @@ impl Trackers {
     fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
         if login.is_empty() {
             return Err(github::NoPoster::Never(
-                "the project names no arbiter login in Settings → Projects".into(),
+                "the project names no Director login in Settings → Projects".into(),
             ));
         }
         match usable_token(&*self.secrets, login) {
@@ -445,7 +445,7 @@ impl Trackers {
                 token,
             }),
             Ok(None) => Err(github::NoPoster::Never(format!(
-                "the fleet holds no secret github:{login} for the arbiter"
+                "the fleet holds no secret github:{login} for the Director"
             ))),
             Err(_) => Err(github::NoPoster::Later(github::TrackerError::Other {
                 kind: github::OtherKind::NoAnswer,

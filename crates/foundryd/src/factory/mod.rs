@@ -143,7 +143,6 @@ pub struct Watched {
     /// `login` is then the one login of `logins`. `None` for a fleet project.
     pub host: Option<ProjectHost>,
     pub host_login: Option<String>,
-    pub arbiter: String,
     pub director: String,
 }
 
@@ -214,9 +213,6 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
             })
             .unwrap_or_default();
         let factory_on = factory.is_some_and(|factory| factory.on);
-        let arbiter = factory
-            .map(|factory| factory.arbiter.clone())
-            .unwrap_or_default();
         let director = factory
             .map(|factory| factory.director.clone())
             .unwrap_or_default();
@@ -259,7 +255,6 @@ fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<Pr
                 .get(&project.id)
                 .map(|host| host.login.clone())
                 .filter(|login| crate::secrets::is_login(login)),
-            arbiter,
             director,
         });
     }
@@ -1300,7 +1295,6 @@ fn one_pass<H: Host>(
         host: vims_worker.as_ref().map(|w| w as &dyn HostWorker),
     };
     let world = pass::World {
-        arbiter: &watched.arbiter,
         director: &watched.director,
         credential,
         project: &project,
@@ -1446,7 +1440,6 @@ fn not_begun<H: Host>(
         host: None,
     };
     let world = pass::World {
-        arbiter: &watched.arbiter,
         director: &watched.director,
         credential,
         project: &project,
@@ -1678,7 +1671,7 @@ impl Host for Daemon {
             watched.logins.clone(),
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
-        let arbiter = self.trackers.arbiter_posting(&watched.arbiter);
+        let arbiter = self.trackers.arbiter_posting(&watched.director);
         let director = self.trackers.director_posting(&watched.director);
         Some((
             Arc::new(
@@ -7847,10 +7840,8 @@ mod tests {
             async fn a_host_projects_tracker_posts_a_ruling_as_the_director_with_its_token() {
                 tokio::task::spawn_blocking(|| {
                     posts_as_the_director(Watched {
-                        login: "tom".into(),
-                        logins: vec!["tom".into()],
-                        host: Some(vims_host("tom")),
-                        host_login: Some("tom".into()),
+                        host: Some(vims_host("softfac-bot")),
+                        host_login: Some("softfac-bot".into()),
                         ..director_watched("foundry-director")
                     });
                 })

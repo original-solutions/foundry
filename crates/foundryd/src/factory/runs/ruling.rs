@@ -50,6 +50,7 @@ pub enum Ruling {
 pub enum Dispute {
     Ask(Vec<String>),
     RuledAgain(Vec<arbiter::Ruling>),
+    Refused(String),
     None,
 }
 
@@ -340,12 +341,9 @@ pub fn dispute(
     message: &str,
 ) -> Result<Dispute, RunError> {
     let director = &ctx.settings.director;
-    let arbiter = &ctx.settings.project.arbiter;
     if !ctx.config.review_gate
         || director.disputed_finding != DisputedFindingMode::Rule
         || director.paused
-        || arbiter.is_empty()
-        || ctx.project.identity().is_own_login(arbiter)
     {
         return Ok(Dispute::None);
     }
@@ -378,6 +376,13 @@ pub fn dispute(
     });
     if failed {
         return Ok(Dispute::None);
+    }
+    if let Some(why) = super::directing::refusal(
+        &ctx.settings.project.director,
+        &ctx.project.identity().logins,
+        &ctx.config.instructors,
+    ) {
+        return Ok(Dispute::Refused(why));
     }
     Ok(Dispute::Ask(disputed))
 }
@@ -512,7 +517,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn login(&self) -> String {
-        self.ctx.settings.project.arbiter.clone()
+        self.ctx.settings.project.director.clone()
     }
 
     fn workspace(&self, k: u32) -> Option<foundry_proto::ids::WorkspaceId> {

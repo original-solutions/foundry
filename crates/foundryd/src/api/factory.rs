@@ -1937,9 +1937,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     priority: Option<Priority>,
-    #[serde(default)]
+    #[serde(default, rename = "arbiter")]
     #[cfg_attr(test, ts(optional))]
-    arbiter: Option<String>,
+    _arbiter: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
@@ -1957,13 +1957,6 @@ async fn project_factory(
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
             rules::field::LOGINS,
-        ));
-    }
-    let arbiter = edit.arbiter.as_deref().map(str::trim);
-    if arbiter.is_some_and(|arbiter| !arbiter.is_empty() && !secrets::is_login(arbiter)) {
-        return Err(unprocessable_field(
-            format!("an arbiter login is {}", secrets::LOGIN_RULE),
-            rules::field::ARBITER,
         ));
     }
     let given_director = edit.director.as_deref().map(str::trim);
@@ -2089,21 +2082,7 @@ async fn project_factory(
     let held_director = held
         .map(|factory| factory.director.as_str())
         .unwrap_or_default();
-    let arbiter_changed = arbiter.is_some_and(|arbiter| arbiter != held_arbiter);
-    let arbiter = arbiter.unwrap_or(held_arbiter).to_owned();
-    if let Some(login) = logins
-        .iter()
-        .find(|login| login.eq_ignore_ascii_case(&arbiter))
-    {
-        return Err(unprocessable_field(
-            format!(
-                "the arbiter login of {:?} must not be {login:?}, one of its GitHub logins: \
-                 review-gate ignores a settle by the factory's own logins",
-                held_project.name
-            ),
-            rules::field::ARBITER,
-        ));
-    }
+    let arbiter = held_arbiter.to_owned();
     let director_changed = given_director.is_some_and(|director| director != held_director);
     let director = given_director.unwrap_or(held_director).to_owned();
     let logins_changed = held.is_none_or(|factory| {
@@ -2115,16 +2094,6 @@ async fn project_factory(
                 .any(|(held, given)| !held.eq_ignore_ascii_case(given))
     });
     if !director.is_empty() {
-        if arbiter_changed && arbiter.eq_ignore_ascii_case(&director) {
-            return Err(unprocessable_field(
-                format!(
-                    "the arbiter login of {:?} must not be {director:?}, its Director login: the \
-                     two act under different logins",
-                    held_project.name
-                ),
-                rules::field::ARBITER,
-            ));
-        }
         let refused = |reason: DirectorRefusal| {
             unprocessable_field(
                 format!(
@@ -2135,7 +2104,7 @@ async fn project_factory(
             )
         };
         if director_changed {
-            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &[]) {
+            if let Some(reason) = director_refusal(&director, &logins, &[]) {
                 return Err(refused(reason));
             }
         } else if logins_changed
@@ -2163,7 +2132,7 @@ async fn project_factory(
                     rules::field::DIRECTOR,
                 ));
             };
-            if let Some(reason) = director_refusal(&director, &logins, &arbiter, &instructors) {
+            if let Some(reason) = director_refusal(&director, &logins, &instructors) {
                 return Err(refused(reason));
             }
         }

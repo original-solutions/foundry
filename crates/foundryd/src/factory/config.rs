@@ -349,7 +349,6 @@ pub enum DirectorRefusal {
     NoneNamed,
     Bot,
     FactoryLogin(String),
-    Arbiter,
     Instructor(String),
 }
 
@@ -364,9 +363,6 @@ impl fmt::Display for DirectorRefusal {
                 f,
                 "the Director login is `{login}`, one of the project's GitHub logins, so its answers would read as the factory's own"
             ),
-            DirectorRefusal::Arbiter => f.write_str(
-                "the Director login is the project's arbiter, and the two must act under different logins",
-            ),
             DirectorRefusal::Instructor(login) => write!(
                 f,
                 "the Director login is `{login}`, an instructor in {PATH}, so its answers would read as a person's instructions"
@@ -378,7 +374,6 @@ impl fmt::Display for DirectorRefusal {
 pub fn director_refusal(
     director: &str,
     logins: &[String],
-    arbiter: &str,
     instructors: &[String],
 ) -> Option<DirectorRefusal> {
     if director.is_empty() {
@@ -392,9 +387,6 @@ pub fn director_refusal(
         .find(|login| login.eq_ignore_ascii_case(director))
     {
         return Some(DirectorRefusal::FactoryLogin(login.clone()));
-    }
-    if !arbiter.is_empty() && arbiter.eq_ignore_ascii_case(director) {
-        return Some(DirectorRefusal::Arbiter);
     }
     instructors
         .iter()

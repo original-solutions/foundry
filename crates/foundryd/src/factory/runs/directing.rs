@@ -2175,10 +2175,9 @@ impl Desk<'_> {
 pub fn refusal(
     director: &str,
     logins: &[String],
-    arbiter: &str,
     instructors: &[String],
 ) -> Option<String> {
-    crate::factory::config::director_refusal(director, logins, arbiter, instructors)
+    crate::factory::config::director_refusal(director, logins, instructors)
         .map(|refusal| refusal.to_string())
 }
 
@@ -2289,7 +2288,6 @@ impl Counter<'_> {
             refusal: refusal(
                 &watched.director,
                 &watched.logins,
-                &watched.arbiter,
                 &instructors,
             ),
             instructors: &instructors,
