@@ -9884,6 +9884,29 @@ mod director {
             assert_eq!(director, None);
         }
 
+        fn rows_a_pass_reads_with_ready(issues: u64) -> usize {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            for issue in 1..=issues {
+                stopped(&rig, issue, 1, Stop::default());
+                rig.hub.ready(issue);
+            }
+            rig.pass();
+            let before = Store::run_rows_read();
+            rig.pass();
+            Store::run_rows_read() - before
+        }
+
+        #[test]
+        fn a_pass_reads_no_run_ids_per_ready_issue_the_director_did_not_ready() {
+            let three = rows_a_pass_reads_with_ready(3);
+            let twelve = rows_a_pass_reads_with_ready(12);
+            assert!(
+                twelve <= 4 * three,
+                "3 issues: {three} rows, 12 issues: {twelve} rows"
+            );
+        }
+
         #[test]
         fn an_issue_with_no_record_says_nothing() {
             let mut rig = Rig::new();
