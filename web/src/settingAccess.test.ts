@@ -87,7 +87,7 @@ describe("actingCoordinator", () => {
     name: id,
     listed: true,
     status: "online",
-    sample: { load_per_core: 0, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null },
+    sample: { update_refused: null, version: null, update_ready: null },
     workspaces: [],
     ...over,
   });

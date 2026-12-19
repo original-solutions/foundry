@@ -387,7 +387,7 @@ describe("director defaults", () => {
 
 describe("director setting access", () => {
   const PEER = "machine-2";
-  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { load_per_core: 0, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
   const reason = `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`;
 
   async function behind(coordinator: number) {
@@ -411,7 +411,7 @@ describe("director setting access", () => {
     await behind(DIRECTOR_SETTINGS_SINCE - 1);
     for (const button of within(kind("Run needs info")).getAllByRole("radio")) expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(within(row(kind("Run needs info"))).getByText(reason)).toBeDefined();
-    expect(answers().disabled).toBe(true);
+    expect(answers().matches(":disabled")).toBe(true);
     expect(within(row(answers())).getByText(reason)).toBeDefined();
     fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
     expect(bar()).toBeNull();

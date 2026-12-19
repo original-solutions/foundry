@@ -46,18 +46,18 @@ describe("apply and the AI accounts", () => {
 
 describe("apply and setting access", () => {
   it("keeps each peer's protocol and the serving machine's own protocol from a state message", () => {
-    const state = apply(emptyState, { ...full([]), protocol: 33, protocols: { [OTHER]: 29 } });
+    const state = apply(emptyState, { type: "state", protocol: 33, records: [], settings: settings(), protocols: { [OTHER]: 29 } });
     expect(state.protocols).toEqual({ [OTHER]: 29 });
     expect(state.protocol).toBe(33);
   });
 
   it("keeps them through a record and a settings message, and a later state replaces them", () => {
-    let state = apply(emptyState, { ...full([]), protocol: 33, protocols: { [OTHER]: 29 } });
+    let state = apply(emptyState, { type: "state", protocol: 33, records: [], settings: settings(), protocols: { [OTHER]: 29 } });
     state = apply(state, one(session(ME, "s1", "w1", "t1")));
     state = apply(state, { type: "settings", protocol: 1, settings: settings() });
     expect(state.protocols).toEqual({ [OTHER]: 29 });
     expect(state.protocol).toBe(33);
-    state = apply(state, { ...full([]), protocol: 33, protocols: { [OTHER]: 33 } });
+    state = apply(state, { type: "state", protocol: 33, records: [], settings: settings(), protocols: { [OTHER]: 33 } });
     expect(state.protocols).toEqual({ [OTHER]: 33 });
   });
 

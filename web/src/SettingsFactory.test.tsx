@@ -855,7 +855,7 @@ describe("defaults", () => {
 });
 
 describe("SettingsFactory setting access", () => {
-  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { load_per_core: 0, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
   const reason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
 
   async function behind(coordinator: number) {
@@ -869,7 +869,7 @@ describe("SettingsFactory setting access", () => {
   it("disables Claim new issues and says why on its row when the acting coordinator is too old, and a click sends nothing", async () => {
     const calls = await behind(MIN_PROTOCOL - 1);
     const claim = screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement;
-    expect(claim.disabled).toBe(true);
+    expect(claim.matches(":disabled")).toBe(true);
     expect(within(claim.closest("[data-row]") as HTMLElement).getByText(reason)).toBeDefined();
     fireEvent.click(claim);
     expect(bar()).toBeNull();
@@ -878,7 +878,7 @@ describe("SettingsFactory setting access", () => {
 
   it("leaves Claim new issues editable when the acting coordinator speaks the factory's protocol", async () => {
     await behind(MIN_PROTOCOL);
-    expect((screen.getByRole("switch", { name: "Claim new issues" }) as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByRole("switch", { name: "Claim new issues" }).matches(":disabled")).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
   });
 });
