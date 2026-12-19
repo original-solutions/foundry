@@ -120,7 +120,10 @@ impl DirectorRecords {
         let mut store = self.lock();
         if !matches!(
             new.state,
-            DirectorState::Waiting | DirectorState::NotDrafted | DirectorState::Drafting { .. }
+            DirectorState::Waiting
+                | DirectorState::NotDrafted
+                | DirectorState::Drafting { .. }
+                | DirectorState::LeftForPerson
         ) {
             return Err(DirectorRecordError::Starts {
                 run: new.run,
@@ -230,6 +233,18 @@ impl DirectorRecords {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn holds(
+        &self,
+        held: &StoredDirector,
+        state: &DirectorState,
+        reason: Option<&str>,
+    ) -> bool {
+        held.owner == self.me
+            && held.record.generation == self.generation
+            && held.record.state == *state
+            && held.record.reason == reason.map(|reason| self.hidden(reason))
     }
 
     fn hidden(&self, text: &str) -> String {
@@ -642,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_starts_waiting_not_drafted_or_drafting_and_no_later_state_is_written() {
+    fn a_record_starts_waiting_not_drafted_drafting_or_left_for_person_and_in_no_later_state() {
         let (_dir, store, me, _) = setup();
         let records = records(&store, me, 1);
         let starts = [
@@ -652,6 +667,7 @@ mod tests {
                 machine: me,
                 workspace: WorkspaceId::random(),
             },
+            DirectorState::LeftForPerson,
         ];
         for (attempt, state) in (1..).zip(starts) {
             let written = records
@@ -664,7 +680,6 @@ mod tests {
         }
         let later = [
             DirectorState::Drafted,
-            DirectorState::LeftForPerson,
             DirectorState::Left,
             DirectorState::Sending,
             DirectorState::Posted,
@@ -1032,5 +1047,36 @@ mod tests {
             panic!("no answer: {json}");
         };
         assert!(text.starts_with("Set the token to "), "{text}");
+    }
+
+    mod holds {
+        use foundry_proto::factory::DirectorState;
+        use foundry_proto::ids::MachineId;
+
+        use super::super::DirectorRecords;
+        use super::{TOKEN, new, setup};
+        use crate::factory::ledger::testing::hiding;
+
+        #[test]
+        fn a_record_holds_its_own_state_and_reason_as_hidden_at_its_own_generation() {
+            let (_dir, store, me, stopped) = setup();
+            let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+            let reason = format!("token {TOKEN} refused");
+            records
+                .write(super::New {
+                    reason: Some(&reason),
+                    ..new(stopped.clone())
+                })
+                .unwrap();
+            let held = records.read(&stopped).unwrap().unwrap();
+            assert!(records.holds(&held, &DirectorState::Waiting, Some(&reason)));
+            assert!(!records.holds(&held, &DirectorState::Waiting, Some("paused")));
+            assert!(!records.holds(&held, &DirectorState::Waiting, None));
+            assert!(!records.holds(&held, &DirectorState::LeftForPerson, Some(&reason)));
+            let later = DirectorRecords::new(store.clone(), me, 4, hiding(TOKEN));
+            assert!(!later.holds(&held, &DirectorState::Waiting, Some(&reason)));
+            let other = DirectorRecords::new(store.clone(), MachineId::random(), 3, hiding(TOKEN));
+            assert!(!other.holds(&held, &DirectorState::Waiting, Some(&reason)));
+        }
     }
 }

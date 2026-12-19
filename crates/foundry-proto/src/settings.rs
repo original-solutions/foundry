@@ -1116,6 +1116,12 @@ pub enum Edit {
     RemoveSchedule {
         id: ScheduleId,
     },
+    ChangeSchedule {
+        id: ScheduleId,
+        model: String,
+        prompt: String,
+        when: When,
+    },
     PutSkill {
         skill: Skill,
     },
@@ -1202,7 +1208,8 @@ impl Edit {
                 Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
                 Self::PauseSchedule { id, .. }
                 | Self::ScheduleFired { id, .. }
-                | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
+                | Self::RemoveSchedule { id }
+                | Self::ChangeSchedule { id, .. } => SettingKey::Schedule(*id),
                 Self::PutSkill { skill } => SettingKey::Skill(skill.id),
                 Self::RemoveSkill { id } => SettingKey::Skill(*id),
                 Self::AddLesson { lesson } => SettingKey::Lesson(lesson.id),
@@ -1260,6 +1267,7 @@ impl Edit {
             }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
+            | Self::ChangeSchedule { .. }
             | Self::ExportLesson { .. }
             | Self::AppendAccount { .. }
             | Self::DisableAccount { .. }
@@ -3503,11 +3511,23 @@ pub(crate) mod tests {
         }
         .value();
         let removed = Edit::RemoveSchedule { id }.value();
+        let changed = Edit::ChangeSchedule {
+            id,
+            model: "sonnet".into(),
+            prompt: "Triage the old issues.".into(),
+            when: When::Day {
+                hour: Hour::new(15).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
+        }
+        .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
         assert_eq!(fired, EditValue::AdjustsHeld);
+        assert_eq!(changed, EditValue::AdjustsHeld);
         assert_eq!(removed, EditValue::Removes);
         assert_ne!(pause, removed);
         assert_ne!(fired, removed);
+        assert_ne!(changed, removed);
     }
 
     #[test]
@@ -3535,6 +3555,18 @@ pub(crate) mod tests {
                 EditValue::AdjustsHeld,
             ),
             (Edit::RemoveSchedule { id }, EditValue::Removes),
+            (
+                Edit::ChangeSchedule {
+                    id,
+                    model: "sonnet".into(),
+                    prompt: "Triage the old issues.".into(),
+                    when: When::Day {
+                        hour: Hour::new(15).unwrap(),
+                        minute: Minute::new(0).unwrap(),
+                    },
+                },
+                EditValue::AdjustsHeld,
+            ),
         ];
         for (edit, value) in edits {
             assert_eq!(edit.key(), key, "{edit:?}");
@@ -3562,6 +3594,21 @@ pub(crate) mod tests {
             serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_schedule","id":"{id}"}}"#))
                 .unwrap(),
             Edit::RemoveSchedule { id }
+        );
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(
+                r#"{{"kind":"change_schedule","id":"{id}","model":"sonnet","prompt":"Triage the old issues.","when":{{"every":"day","hour":15,"minute":0}}}}"#
+            ))
+            .unwrap(),
+            Edit::ChangeSchedule {
+                id,
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+            }
         );
         assert_eq!(
             Edit::Dismiss {

@@ -6630,7 +6630,8 @@ mod tests {
     #[tokio::test]
     async fn a_retry_for_an_acting_peer_is_answered_as_the_peer_answers_and_runs_nothing_here() {
         let refused = r#"{"error":"issue #12 of o/foundry no longer carries factory:stuck, so nothing was changed"}"#;
-        let older = r#"{"error":"a carried call names a route that is not carried"}"#;
+        let older =
+            r#"{"error":"the other machine does not take this request","reason":"not_carried"}"#;
         for (status, body) in [(204, ""), (409, refused), (400, older)] {
             let peer = MachineId::random();
             let tracker = approving(crate::factory::github::FakeTracker::new());

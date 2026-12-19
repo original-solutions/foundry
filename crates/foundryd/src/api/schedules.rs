@@ -59,6 +59,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/schedules", get(list).post(create))
         .route("/api/schedules/{id}/pause", post(pause))
+        .route("/api/schedules/{id}/change", post(change))
         .route("/api/schedules/{id}/remove", post(remove))
         .with_state(Arc::new(Schedules { coordinator, store }))
 }
@@ -129,11 +130,7 @@ async fn create(
             "a schedule's name is at most {NAME_AT_MOST} bytes once made safe for a branch"
         )));
     }
-    if create.prompt.trim().is_empty() {
-        return Err(unprocessable("a schedule needs a prompt".to_owned()));
-    }
-    check_prompt(Some(&create.prompt))?;
-    one_word("model", &create.model)?;
+    task(&create.model, &create.prompt)?;
     let base = create.base.trim();
     if !base.is_empty() && branch_refused(base) {
         return Err(unprocessable(format!(
@@ -146,22 +143,7 @@ async fn create(
             create.zone
         )));
     }
-    let (hour, minute) = match create.when {
-        AskedWhen::Day { hour, minute }
-        | AskedWhen::Weekday { hour, minute }
-        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
-    };
-    let Some(hour) = Hour::new(hour) else {
-        return Err(unprocessable("hour is 0 to 23".to_owned()));
-    };
-    let Some(minute) = Minute::new(minute) else {
-        return Err(unprocessable("minute is 0 to 59".to_owned()));
-    };
-    let when = match create.when {
-        AskedWhen::Day { .. } => When::Day { hour, minute },
-        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
-        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
-    };
+    let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(unprocessable(format!(
@@ -239,6 +221,62 @@ async fn pause(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ScheduleChange"))]
+pub(crate) struct Change {
+    model: String,
+    prompt: String,
+    when: AskedWhen,
+}
+
+async fn change(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+    Body(change): Body<Change>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    task(&change.model, &change.prompt)?;
+    let when = checked_when(change.when)?;
+    edit(
+        &schedules,
+        Edit::ChangeSchedule {
+            id,
+            model: change.model,
+            prompt: change.prompt,
+            when,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn task(model: &str, prompt: &str) -> Result<(), ApiError> {
+    if prompt.trim().is_empty() {
+        return Err(unprocessable("a schedule needs a prompt".to_owned()));
+    }
+    check_prompt(Some(prompt))?;
+    one_word("model", model)
+}
+
+fn checked_when(asked: AskedWhen) -> Result<When, ApiError> {
+    let (hour, minute) = match asked {
+        AskedWhen::Day { hour, minute }
+        | AskedWhen::Weekday { hour, minute }
+        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
+    };
+    let Some(hour) = Hour::new(hour) else {
+        return Err(unprocessable("hour is 0 to 23".to_owned()));
+    };
+    let Some(minute) = Minute::new(minute) else {
+        return Err(unprocessable("minute is 0 to 59".to_owned()));
+    };
+    Ok(match asked {
+        AskedWhen::Day { .. } => When::Day { hour, minute },
+        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
+        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
+    })
 }
 
 async fn remove(
@@ -397,6 +435,16 @@ mod tests {
         /// `peer` links, stays linked, and answers every edit sent to it as numbered, as an
         /// acting coordinator would, without this machine's copy changing.
         async fn numbering(&self, peer: MachineId) {
+            self.answering(
+                peer,
+                Outcome::Numbered {
+                    stamp: Stamp { seq: 1, by: peer },
+                },
+            )
+            .await;
+        }
+
+        async fn answering(&self, peer: MachineId, outcome: Outcome) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -427,9 +475,7 @@ mod tests {
                     let answer = PeerMessage::Answer {
                         protocol: PROTOCOL,
                         id,
-                        outcome: Outcome::Numbered {
-                            stamp: Stamp { seq: 1, by: peer },
-                        },
+                        outcome: outcome.clone(),
                     };
                     let text = serde_json::to_string(&answer).unwrap();
                     if send.send(text).await.is_err() {
@@ -819,5 +865,157 @@ mod tests {
         let json: Value = serde_json::from_str(&body).unwrap();
         let next = json["next"].as_u64();
         assert!(next.is_some() && next >= low && next <= high, "{body}");
+    }
+
+    mod change {
+        use super::*;
+
+        fn changed() -> Value {
+            json!({
+                "model": "claude-opus-5-5",
+                "prompt": "bump the lockfile",
+                "when": { "every": "week", "day": "tue", "hour": 7, "minute": 45 },
+            })
+        }
+
+        #[tokio::test]
+        async fn a_change_answers_204_and_the_list_shows_the_new_task_model_and_time() {
+            let p = project("foundry");
+            let mut mine = held(p.id, "nightly", true);
+            mine.base = Some("release".into());
+            mine.fired = Some(EpochMs(5));
+            let id = mine.id;
+            let before = mine.clone();
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 204, "{body}");
+            assert!(body.is_empty(), "{body}");
+            let (status, body) = served.get("/api/schedules").await;
+            assert_eq!(status, 200, "{body}");
+            let json: Value = serde_json::from_str(&body).unwrap();
+            let rows = json["schedules"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{body}");
+            let row = &rows[0];
+            assert_eq!(row["model"], "claude-opus-5-5");
+            assert_eq!(row["prompt"], "bump the lockfile");
+            assert_eq!(
+                row["when"],
+                json!({ "every": "week", "day": "tue", "hour": 7, "minute": 45 })
+            );
+            assert_eq!(row["id"], id.to_string());
+            assert_eq!(row["project"], before.project.to_string());
+            assert_eq!(row["name"], "nightly");
+            assert_eq!(row["base"], "release");
+            assert_eq!(row["zone"], "Australia/Brisbane");
+            assert_eq!(row["paused"], true);
+            assert_eq!(row["fired"], json!(before.fired));
+        }
+
+        #[tokio::test]
+        async fn a_change_the_schedule_cannot_hold_is_422_as_a_create_would_answer() {
+            let p = project("foundry");
+            let mine = held(p.id, "nightly", false);
+            let id = mine.id;
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            let path = format!("/api/schedules/{id}/change");
+            let mut blank = changed();
+            blank["prompt"] = json!("  \n");
+            let (status, text) = served.post(&path, Some(blank)).await;
+            assert_eq!(status, 422, "{text}");
+            assert_eq!(error_of(&text), "a schedule needs a prompt");
+            let with = |field: &str, value: Value| {
+                let mut body = changed();
+                body[field] = value;
+                body
+            };
+            let cases = [
+                ("prompt", with("prompt", json!("a\0b"))),
+                ("model", with("model", json!("two words"))),
+                ("model", with("model", json!("-x"))),
+                (
+                    "hour",
+                    with("when", json!({ "every": "day", "hour": 24, "minute": 0 })),
+                ),
+                (
+                    "minute",
+                    with(
+                        "when",
+                        json!({ "every": "weekday", "hour": 9, "minute": 60 }),
+                    ),
+                ),
+            ];
+            for (field, body) in cases {
+                let (status, text) = served.post(&path, Some(body)).await;
+                assert_eq!(status, 422, "{field}: {text}");
+                assert!(error_of(&text).contains(field), "{field}: {text}");
+            }
+            let stored = &served.settings().schedules[&id];
+            assert_eq!(stored.prompt, "update the dependencies");
+            assert_eq!(stored.model, "sonnet");
+        }
+
+        #[tokio::test]
+        async fn a_change_of_an_unknown_id_is_404() {
+            let p = project("foundry");
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let path = format!("/api/schedules/{}/change", ScheduleId::random());
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 404, "{body}");
+            let (status, body) = served
+                .post("/api/schedules/nonsense/change", Some(changed()))
+                .await;
+            assert_eq!(status, 404, "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_change_the_coordinator_refuses_is_409_and_keeps_the_schedule() {
+            let peer = MachineId::random();
+            let p = project("foundry");
+            let mine = held(p.id, "nightly", false);
+            let id = mine.id;
+            let served = Served::new(move |me, s| {
+                s.machines = vec![Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: Hex::default(),
+                }];
+                s.priority = vec![peer, me];
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            served
+                .answering(
+                    peer,
+                    Outcome::Refused {
+                        reason: format!("{peer} holds no schedule with that id"),
+                        conflict: true,
+                        field: None,
+                        runs: Vec::new(),
+                    },
+                )
+                .await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(changed())).await;
+            assert_eq!(status, 409, "{body}");
+            assert!(
+                error_of(&body).contains("holds no schedule with that id"),
+                "{body}"
+            );
+            assert_eq!(
+                served.settings().schedules[&id].prompt,
+                "update the dependencies"
+            );
+        }
     }
 }
