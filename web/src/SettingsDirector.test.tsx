@@ -4,7 +4,7 @@ import { emptyState } from "./fleet";
 import type { DirectorSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -17,7 +17,7 @@ const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
 const kind = (name: string) => screen.getByRole("radiogroup", { name });
 
 async function show(director: DirectorSettings | undefined, ...answers: Response[]) {
-  const calls = mockFetch(...answers);
+  const calls = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }) }, ...answers).calls;
   const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
   await renderApp(<SettingsDirector {...pageProps({ state })} />);
   await screen.findByRole("heading", { name: "Director" });
@@ -173,7 +173,7 @@ describe("director", () => {
     };
 
     async function showWith(director: DirectorSettings | undefined, ...answers: (Response | Promise<Response>)[]) {
-      const { calls } = fakeDaemon({}, ...answers);
+      const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }) }, ...answers);
       const state = { ...emptyState, synced: true, settings: settings(director ? { director } : {}) };
       await renderApp(<SettingsDirector {...pageProps({ state })} />);
       await screen.findByRole("heading", { name: "Director" });

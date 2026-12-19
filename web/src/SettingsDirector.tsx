@@ -1,9 +1,13 @@
-import { useEffect, useId, useRef, useState, type FC } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { refusedField } from "./api";
 import { numberIn } from "./dial";
-import { directorDefaults, saveDirector } from "./directorApi";
+import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
+import type { DirectorLearning } from "./generated/rest";
 import type { DirectorSettings, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import { plural } from "./labels";
+import { button, dangerButton, field, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
@@ -62,10 +66,24 @@ export const SettingsDirector: FC<PageProps> = ({ state }) => {
     queue.current = run.catch(() => undefined);
     return run;
   };
+  const projects = state.settings.projects;
+  const [picked, setPicked] = useState<string>();
+  const project = projects.find((p) => p.id === picked) ?? projects[0];
   return (
     <Page title="Director" intro="Drafts the answer to a run that stopped for you. You send, edit or leave each draft.">
       <Pause saved={saved} send={send} />
-      <Form saved={saved} send={send} />
+      {projects.length > 1 && (
+        <Row label="Project" help="The learnings below belong to this project." htmlFor="director-project">
+          <select id="director-project" aria-label="Project" value={project.id} onChange={(e) => setPicked(e.target.value)} className="rounded-md border border-(--set-border) bg-(--set-card) px-2 py-1 text-[13px] text-(--set-text) max-sm:min-h-10">
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+      <Form saved={saved} send={send} between={project && <Learnings key={project.id} project={project.id} seq={seq} />} />
     </Page>
   );
 };
@@ -126,7 +144,7 @@ function Modes<M extends Mode>({ name, offered, value, onChange }: { name: strin
   );
 }
 
-function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
+function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; between: ReactNode }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
@@ -190,6 +208,7 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
           <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
         </Row>
       </Section>
+      {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
         <Row label="Answers per issue" help="A run that stops again after the Director answered goes to you." htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
           <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
@@ -197,5 +216,162 @@ function Form({ saved, send }: { saved: DirectorSettings; send: Send }) {
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
     </>
+  );
+}
+
+const SHOWN = 20;
+const learningsKey = ["director-learnings"];
+
+function Learnings({ project, seq }: { project: string; seq: number }) {
+  const client = useQueryClient();
+  const list = useQuery({ queryKey: [...learningsKey, project, seq], queryFn: () => listLearnings(project), retry: false, placeholderData: (previous) => previous });
+  const [adding, setAdding] = useState(false);
+  const [all, setAll] = useState(false);
+  const reload = () => client.invalidateQueries({ queryKey: learningsKey });
+  const held = [...(list.data ?? [])].sort((a, b) => b.number - a.number);
+  const shown = all ? held : held.slice(0, SHOWN);
+  const rest = held.length - shown.length;
+  return (
+    <Section
+      title="Learnings"
+      sub={`${plural(held.length, "learning")} · you wrote each one`}
+      className="mt-8"
+      action={
+        !adding && (
+          <button type="button" onClick={() => setAdding(true)} className={button}>
+            Add a learning
+          </button>
+        )
+      }
+    >
+      {list.error && (
+        <p role="alert" className="mt-2 text-xs text-red-400">
+          {failed(list.error, "The learnings were not loaded.")}
+        </p>
+      )}
+      {adding && (
+        <div className="mt-3">
+          <LearningField
+            initial=""
+            save={async (text) => {
+              await addLearning(project, text);
+              await reload();
+              setAdding(false);
+            }}
+            cancel={() => setAdding(false)}
+          />
+        </div>
+      )}
+      {list.data && held.length === 0 && !adding && <p className="mt-3 text-[13px] text-(--set-muted)">No learnings yet. Add one, or add one after you edit an answer.</p>}
+      <ul className="mt-2 divide-y divide-(--set-border)">
+        {shown.map((l) => (
+          <LearningItem key={l.number} project={project} learning={l} reload={reload} />
+        ))}
+      </ul>
+      {rest > 0 && (
+        <button type="button" onClick={() => setAll(true)} className={`${button} mt-2`}>
+          {rest} more
+        </button>
+      )}
+    </Section>
+  );
+}
+
+function LearningItem({ project, learning, reload }: { project: string; learning: DirectorLearning; reload: () => Promise<unknown> }) {
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (confirming) cancel.current?.focus();
+  }, [confirming]);
+  const discard = useMutation({ mutationFn: () => removeLearning(project, learning.number), onSuccess: reload, onSettled: () => setConfirming(false) });
+  if (editing) {
+    return (
+      <li className="py-3">
+        <LearningField
+          initial={learning.text}
+          save={async (text) => {
+            await changeLearning(project, learning.number, text);
+            await reload();
+            setEditing(false);
+          }}
+          cancel={() => setEditing(false)}
+        />
+      </li>
+    );
+  }
+  return (
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-1 py-3 text-[13px]">
+      <span className="w-8 shrink-0 font-mono text-(--set-dim)">{learning.number}</span>
+      <span className="min-w-0 flex-1 basis-56 whitespace-pre-wrap text-(--set-text)">{learning.text}</span>
+      <span className="flex items-center gap-2">
+        {confirming ? (
+          <>
+            <span className="text-xs text-(--set-muted)">Discard learning {learning.number}? Drafts that used it keep its text.</span>
+            <button type="button" ref={cancel} onClick={() => setConfirming(false)} disabled={discard.isPending} className={button}>
+              Cancel
+            </button>
+            <button type="button" onClick={() => discard.mutate()} disabled={discard.isPending} className={dangerButton}>
+              Discard learning
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" onClick={() => setEditing(true)} className={button}>
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                discard.reset();
+                setConfirming(true);
+              }}
+              className={button}
+            >
+              Discard
+            </button>
+          </>
+        )}
+      </span>
+      {discard.error && (
+        <p role="alert" className="basis-full text-xs text-red-400">
+          {discard.error.message}
+        </p>
+      )}
+    </li>
+  );
+}
+
+function LearningField({ initial, save, cancel }: { initial: string; save: (text: string) => Promise<void>; cancel: () => void }) {
+  const [text, setText] = useState(initial);
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const submit = async () => {
+    setPending(true);
+    setError(undefined);
+    try {
+      await save(text);
+    } catch (e) {
+      setError(failed(e, "The learning was not saved."));
+      setPending(false);
+    }
+  };
+  return (
+    <div>
+      <textarea aria-label="Learning" value={text} rows={2} autoFocus disabled={pending} onChange={(e) => setText(e.target.value)} className={`${field} mt-0`} />
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => void submit()} disabled={pending} className={primaryButton}>
+          Save
+        </button>
+        <button type="button" onClick={cancel} disabled={pending} className={button}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
