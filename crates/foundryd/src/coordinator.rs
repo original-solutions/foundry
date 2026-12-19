@@ -546,7 +546,14 @@ impl Coordinator {
         };
         on_store(&self.store, move |store| {
             let held = store.settings()?;
-            let merged = with_copy_among(&held, speak, settings, &speaks);
+            let (merged, refused) = with_copy_among(&held, speak, settings, &speaks);
+            if !refused.is_empty() {
+                let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
+                tracing::warn!(
+                    "coordinator: keeps its own {} in place of the copy from {peer}, which speaks {speak}: the copy carries a factory settings change by a machine whose change or protocol is not known here",
+                    refused.join(", ")
+                );
+            }
             if merged != held {
                 store.apply_settings(merged)?;
             }
