@@ -4465,6 +4465,28 @@ mod tests {
         }
 
         #[test]
+        fn an_answers_learnings_are_the_drafts_learnings_and_read_with_a_later_field() {
+            let read: DirectorResult = serde_json::from_value(serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [{"learning": 3}],
+                "learnings": [{"number": 3, "text": "Clockwise.", "later": true}],
+            }))
+            .unwrap();
+            let DirectorResult::Answer { learnings, .. } = read else {
+                panic!("not an answer: {read:?}");
+            };
+            let kept: Vec<foundry_proto::factory::DirectorLearning> = learnings;
+            assert_eq!(
+                kept,
+                vec![foundry_proto::factory::DirectorLearning {
+                    number: 3,
+                    text: "Clockwise.".into(),
+                }]
+            );
+        }
+
+        #[test]
         fn an_answer_without_learnings_still_reads_and_an_empty_list_is_not_written() {
             let read: DirectorResult = serde_json::from_value(serde_json::json!({
                 "kind": "answer",
