@@ -46,7 +46,7 @@ export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learni
 
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
-export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, };
+export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, };
 
 export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 

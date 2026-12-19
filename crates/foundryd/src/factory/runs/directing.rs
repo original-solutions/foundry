@@ -754,7 +754,7 @@ pub fn shown(
         .unwrap_or_else(PoisonError::into_inner)
         .director_record(run);
     match read {
-        Ok(held) => held.and_then(|held| draft_of(&held.record, questions, shared)),
+        Ok(held) => held.and_then(|held| draft_of(&held.record, held.version, questions, shared)),
         Err(error) => {
             tracing::warn!(
                 project = %project,
@@ -1537,6 +1537,7 @@ pub fn waiting_on_the_label(record: &DirectorRecord) -> bool {
 
 pub fn draft_of(
     record: &DirectorRecord,
+    version: u64,
     questions: Option<String>,
     shared: &SharedSettings,
 ) -> Option<HeldDraft> {
@@ -1597,6 +1598,7 @@ pub fn draft_of(
             .as_ref()
             .map(|decision| decision.name().to_owned()),
         comment: record.comment.clone(),
+        version: Some(version),
     })
 }
 

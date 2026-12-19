@@ -1616,6 +1616,9 @@ pub struct HeldDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2502,6 +2505,7 @@ pub(crate) mod tests {
                         }),
                         decision: Some("sent".into()),
                         comment: Some("https://example.com/c".into()),
+                        version: Some(3),
                     }),
                     code: None,
                     run: id.clone(),
@@ -3663,11 +3667,13 @@ pub(crate) mod tests {
                 retry: None,
                 decision: Some("sent".into()),
                 comment: Some("https://example.com/c".into()),
+                version: Some(7),
             }),
             ..held_up(None, None)
         };
         let json = serde_json::to_value(&answered).unwrap();
         assert_eq!(json["draft"]["kind"], "needs_info");
+        assert_eq!(json["draft"]["version"], 7);
         assert_eq!(
             json["draft"]["answer"]["citations"],
             serde_json::json!([{"kind": "learning", "number": 4}, {"kind": "read", "path": "a.md"}, {"kind": "issue"}])

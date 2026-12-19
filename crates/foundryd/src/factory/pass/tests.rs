@@ -9829,13 +9829,20 @@ mod director {
         }
     }
 
-    fn draft_of(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
+    fn shown_draft(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
         rig.status()
             .held_up
             .into_iter()
             .find(|held| held.run == *run)
             .expect("the run is held up")
             .draft
+    }
+
+    fn draft_of(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
+        shown_draft(rig, run).map(|draft| HeldDraft {
+            version: None,
+            ..draft
+        })
     }
 
     mod up_next_line {
@@ -13221,9 +13228,11 @@ mod director {
             hand.faults().posts.push_back(Fault::Fail);
 
             assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
-            let first = draft_of(&rig, &run).expect("the draft is shown");
+            directed(&mut rig, DIRECTOR);
+            let first = shown_draft(&rig, &run).expect("the draft is shown");
             assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
-            let second = draft_of(&rig, &run).expect("the draft is shown");
+            directed(&mut rig, DIRECTOR);
+            let second = shown_draft(&rig, &run).expect("the draft is shown");
 
             assert_eq!(
                 (first.state.as_str(), first.reason.as_deref()),
