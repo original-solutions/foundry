@@ -260,10 +260,10 @@ describe("Utilisation", () => {
   });
 
   it("shows the daemon's message for another refusal", async () => {
-    stub((id) => (id === "m2" ? json(400, { error: "bad days", reason: "bad_days" }) : json(200, body([0]))));
+    stub((id) => (id === "m2" ? json(400, { error: 'the body must be {"days": N}, N one of 1, 7, 30 or 90', reason: "bad_days" }) : json(200, body([0]))));
     await renderApp(<Utilisation machines={machines} />);
     const row = await screen.findByRole("row", { name: "laptop" });
-    expect(within(row).getByText("Usage could not be loaded: bad days")).toBeDefined();
+    expect(within(row).getByText('Usage could not be loaded: the body must be {"days": N}, N one of 1, 7, 30 or 90')).toBeDefined();
   });
 
   it("lets a failed refresh win over the earlier answer", async () => {
