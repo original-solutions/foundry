@@ -2958,6 +2958,24 @@ mod tests {
         }
 
         #[test]
+        fn a_pull_request_from_a_fork_on_the_runs_branch_name_is_not_its_pull_request() {
+            const FORK_HEAD: &str = "2222222222222222222222222222222222222222";
+            let hub = FakeGitHub::new("fleet", Arc::new(|text: &str| text.to_owned()));
+            hub.add_repo(REPO, "main");
+            hub.set_tip(REPO, "main", TIP);
+            let mut fork = FakePull::new(3, BRANCH, FORK_HEAD);
+            fork.pull.cross_repository = true;
+            hub.put_pull(REPO, fork);
+            red(&hub, FORK_HEAD, &["test"]);
+            red(&hub, TIP, &["test"]);
+            let seen = Seen {
+                last_pr: None,
+                ..stopped(StuckCode::SessionStuck, None)
+            };
+            assert_eq!(classified(&hub, &seen, &["test"]).unwrap(), None);
+        }
+
+        #[test]
         fn a_run_with_no_open_pull_request_is_no_retry() {
             let hub = hub();
             red(&hub, HEAD, &["test"]);
