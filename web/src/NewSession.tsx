@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { dots, groupAccounts, providerLabel, sessionDefaults, tones, words } from "./accounts";
+import { dots, EFFORTS, groupAccounts, providerLabel, sessionDefaults, tones, words } from "./accounts";
 import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
@@ -13,11 +13,10 @@ import type { AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
 import { takesStartChoices } from "./machineAccess";
-import { ModelPicker } from "./ModelPicker";
+import { ModelPicker, popover } from "./ModelPicker";
 import { button, useReturnFocus } from "./Modal";
 
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-clip rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
-const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 const field = `flex h-[34px] w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 ${outlined}`;
 
 interface Where {
@@ -223,7 +222,8 @@ export function NewSession({
   });
   const chosenModel = model ?? defaults.model;
   const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
-  const chosenEffort = choosing ? (effort ?? defaults.effort) : undefined;
+  const storedEffort = EFFORTS.includes(defaults.effort) ? defaults.effort : "high";
+  const chosenEffort = choosing ? (effort ?? storedEffort) : undefined;
 
   const signed: Signed[] =
     machine === undefined

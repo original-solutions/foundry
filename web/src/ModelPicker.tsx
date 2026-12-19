@@ -4,7 +4,7 @@ import { CheckIcon, PencilIcon, SearchIcon } from "./accountIcons";
 import { KNOWN_MODELS, providerLabel } from "./accounts";
 import { outlined, shadow } from "./AddAccount";
 
-const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
+export const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 
 function ModelRows({ model, onPick }: { model: string; onPick: (model: string) => void }) {
   const known = KNOWN_MODELS.includes(model);
