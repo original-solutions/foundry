@@ -67,12 +67,6 @@ async fn save(
         words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
-    if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
-        return Err(unprocessable_field(
-            "The draft is not built yet.".to_owned(),
-            "needs_info",
-        ));
-    }
     if settings.stuck_retry != StuckRetryMode::Off && settings.stuck_retry != kept.stuck_retry {
         return Err(unprocessable_field(
             "The retry draft is not built yet.".to_owned(),
@@ -510,11 +504,16 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_needs_info_draft_is_422_because_the_draft_is_not_built_yet() {
+        async fn a_needs_info_draft_is_saved_through_the_coordinator_and_answered() {
             let served = Served::new().await;
-            let (error, named) = served.refused(whole("needs_info", "draft".into())).await;
-            assert_eq!(named, "needs_info");
-            assert_eq!(error, "The draft is not built yet.");
+            let (status, answer) = served.post(&whole("needs_info", "draft".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["needs_info"], "draft", "{answer}");
+            assert_eq!(served.settings().director.needs_info, NeedsInfoMode::Draft);
+
+            let (status, answer) = served.post(&whole("needs_info", "off".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().director.needs_info, NeedsInfoMode::Off);
         }
 
         #[tokio::test]
@@ -555,8 +554,8 @@ mod tests {
             turned_on["stuck_retry"] = "draft".into();
             served.hold(DirectorSettings::default());
             let (error, named) = served.refused(turned_on).await;
-            assert_eq!(named, "needs_info");
-            assert_eq!(error, "The draft is not built yet.");
+            assert_eq!(named, "stuck_retry");
+            assert_eq!(error, "The retry draft is not built yet.");
         }
 
         #[tokio::test]

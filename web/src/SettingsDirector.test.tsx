@@ -49,13 +49,22 @@ describe("director", () => {
       expect(bar()).toBeNull();
     });
 
-    it("offers Off only for each kind, checked, until the drafts are built", async () => {
+    it("offers Off and Draft for a run that needs info, and Off only for a stuck run until its draft is built", async () => {
       await show(undefined);
-      for (const name of ["Run needs info", "Stuck on a fault that is not the run's"]) {
-        const options = within(kind(name)).getAllByRole("radio");
-        expect(options.map((o) => o.textContent)).toEqual(["Off"]);
-        expect(options[0].getAttribute("aria-checked")).toBe("true");
-      }
+      const needsInfo = within(kind("Run needs info")).getAllByRole("radio");
+      expect(needsInfo.map((o) => o.textContent)).toEqual(["Off", "Draft"]);
+      expect(needsInfo.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+      const stuck = within(kind("Stuck on a fault that is not the run's")).getAllByRole("radio");
+      expect(stuck.map((o) => o.textContent)).toEqual(["Off"]);
+      expect(stuck[0].getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("saves Draft for a run that needs info", async () => {
+      const calls = await show(undefined, json(200, { settings: { ...defaults, needs_info: "draft" } }));
+      fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, loaded: defaults });
     });
 
     it("reads a fleet that never saved as off, off, 1 and not paused", async () => {

@@ -9829,13 +9829,129 @@ mod director {
         }
     }
 
-    fn draft_of(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
+    fn shown_draft(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
         rig.status()
             .held_up
             .into_iter()
             .find(|held| held.run == *run)
             .expect("the run is held up")
             .draft
+    }
+
+    fn draft_of(rig: &Rig, run: &RunId) -> Option<HeldDraft> {
+        shown_draft(rig, run).map(|draft| HeldDraft {
+            version: None,
+            ..draft
+        })
+    }
+
+    mod up_next_line {
+        use super::*;
+        use foundry_proto::factory::WaitingDirector;
+        use foundry_proto::settings::StuckRetryMode;
+
+        fn waits_with(rig: &mut Rig, records: Vec<DirectorRecord>) -> Option<WaitingDirector> {
+            rig.fleet_settings(|f| f.max_runs = 0);
+            for record in records {
+                put(rig, me(), record);
+            }
+            rig.hub.ready(5);
+            let report = rig.pass();
+            report
+                .waiting
+                .iter()
+                .find(|w| w.issue == 5)
+                .expect("the issue waits in Up next")
+                .director
+        }
+
+        fn retried(run: &RunId, state: DirectorState) -> DirectorRecord {
+            DirectorRecord {
+                stop: DirectorStop::StuckRetry {
+                    mode: StuckRetryMode::Draft,
+                },
+                ..held(run, 1, state)
+            }
+        }
+
+        #[test]
+        fn an_issue_whose_newest_stopped_run_the_director_readied_is_answered() {
+            let mut rig = Rig::new();
+            let run = stopped(&rig, 5, 1, Stop::default());
+            let director = waits_with(
+                &mut rig,
+                vec![held(&run, 1, DirectorState::Readied { attempt: 2 })],
+            );
+            assert_eq!(director, Some(WaitingDirector::Answered));
+        }
+
+        #[test]
+        fn an_issue_whose_newest_stopped_run_the_director_retried_is_retried() {
+            let mut rig = Rig::new();
+            let run = stopped(&rig, 5, 1, Stop::default());
+            let director = waits_with(
+                &mut rig,
+                vec![retried(&run, DirectorState::Readied { attempt: 2 })],
+            );
+            assert_eq!(director, Some(WaitingDirector::Retried));
+        }
+
+        #[test]
+        fn a_record_that_has_not_readied_the_issue_says_nothing() {
+            for state in [
+                DirectorState::Drafted,
+                DirectorState::Posted,
+                DirectorState::LeftForPerson,
+                DirectorState::Left,
+            ] {
+                let mut rig = Rig::new();
+                let run = stopped(&rig, 5, 1, Stop::default());
+                let director = waits_with(&mut rig, vec![held(&run, 1, state.clone())]);
+                assert_eq!(director, None, "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_readied_record_of_an_older_run_says_nothing_once_a_later_run_stopped() {
+            let mut rig = Rig::new();
+            let first = stopped(&rig, 5, 1, Stop::default());
+            stopped(&rig, 5, 2, Stop::default());
+            let director = waits_with(
+                &mut rig,
+                vec![held(&first, 1, DirectorState::Readied { attempt: 2 })],
+            );
+            assert_eq!(director, None);
+        }
+
+        fn rows_a_pass_reads_with_ready(issues: u64) -> usize {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            for issue in 1..=issues {
+                stopped(&rig, issue, 1, Stop::default());
+                rig.hub.ready(issue);
+            }
+            rig.pass();
+            let before = Store::run_rows_read();
+            rig.pass();
+            Store::run_rows_read() - before
+        }
+
+        #[test]
+        fn a_pass_reads_no_run_ids_per_ready_issue_the_director_did_not_ready() {
+            let three = rows_a_pass_reads_with_ready(3);
+            let twelve = rows_a_pass_reads_with_ready(12);
+            assert!(
+                twelve <= 4 * three,
+                "3 issues: {three} rows, 12 issues: {twelve} rows"
+            );
+        }
+
+        #[test]
+        fn an_issue_with_no_record_says_nothing() {
+            let mut rig = Rig::new();
+            stopped(&rig, 5, 1, Stop::default());
+            assert_eq!(waits_with(&mut rig, vec![]), None);
+        }
     }
 
     const NO_CRITERIA: &str =
@@ -13102,6 +13218,40 @@ mod director {
             assert_eq!(state_of(&rig, &run), Some(("readied", None)));
             assert_eq!(hand.posts(), 2);
             assert_eq!(director_comments(&rig).len(), 1);
+        }
+
+        #[test]
+        fn a_draft_back_at_drafted_with_the_same_reason_shows_a_newer_version_each_time() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            hand.faults().posts.push_back(Fault::Fail);
+            hand.faults().posts.push_back(Fault::Fail);
+
+            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            directed(&mut rig, DIRECTOR);
+            let first = shown_draft(&rig, &run).expect("the draft is shown");
+            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            directed(&mut rig, DIRECTOR);
+            let second = shown_draft(&rig, &run).expect("the draft is shown");
+
+            assert_eq!(
+                (first.state.as_str(), first.reason.as_deref()),
+                ("drafted", Some(NOT_REACHED))
+            );
+            let (Some(was), Some(now)) = (first.version, second.version) else {
+                panic!("the draft carries its record's version: {first:?} {second:?}");
+            };
+            assert!(now > was, "{was} then {now}");
+            assert_eq!(
+                HeldDraft {
+                    version: None,
+                    ..second
+                },
+                HeldDraft {
+                    version: None,
+                    ..first
+                }
+            );
         }
 
         #[test]

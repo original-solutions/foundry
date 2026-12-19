@@ -46,7 +46,7 @@ export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learni
 
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
-export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, };
+export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, };
 
 export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 
@@ -202,7 +202,9 @@ export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
-export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, };
+export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
+
+export type WaitingDirector = "answered" | "retried" | "unknown";
 
 export type When = { "every": "day", hour: Hour, minute: Minute, } | { "every": "weekday", hour: Hour, minute: Minute, } | { "every": "week", day: Day, hour: Hour, minute: Minute, };
 

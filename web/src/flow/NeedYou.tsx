@@ -2,12 +2,15 @@ import { type Mutation, type QueryClient, useMutation, useMutationState, useQuer
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
-import { closable, dismissable, retryable, retryItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { closable, dismissable, leaveItem, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
+import type { HeldDraft } from "../generated/wire";
+import { plural } from "../labels";
 import { projectSpot } from "../landing";
 import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { flowAttentionKey } from "./attention";
+import { LucideFactory } from "./icons";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
@@ -155,11 +158,13 @@ export function useForgetRefused(mutationKey: string[], forget: Forget = refused
 
 const RETRY = "retry";
 
+type Does = typeof RETRY | "send" | "leave";
+
 const sentRetry: Forget = (m) => m.options.meta?.does === RETRY && m.state.status === "success";
 
 const refusedOrSent: Forget = (m) => refused(m) || sentRetry(m);
 
-function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<void>, does?: typeof RETRY) {
+function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, does?: Does) {
   const client = useQueryClient();
   return useMutation({
     mutationKey,
@@ -173,7 +178,7 @@ function useSettle(mutationKey: string[], run: (item: AttentionItem) => Promise<
 
 type Act =
   | { key: string; does: "open"; terminal: string }
-  | { key: string; does: "retry" | "close" | "dismiss"; item: AttentionItem }
+  | { key: string; does: "retry" | "close" | "dismiss" | "send" | "leave"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
@@ -182,7 +187,20 @@ interface Offered {
   primary: boolean;
 }
 
+export function needsInfoDraft(card: Placed): HeldDraft | undefined {
+  const draft = card.run?.held !== undefined ? card.run.item.draft : undefined;
+  return draft?.kind === "needs_info" ? draft : undefined;
+}
+
+const answering = (card: Placed, item: AttentionItem): boolean => item.kind === "run_needs_info" && needsInfoDraft(card)?.state === "drafted";
+
+const draftActs = (item: AttentionItem): Offered[] => [
+  { act: { key: `send ${item.id}`, does: "send", item }, primary: true },
+  { act: { key: `leave ${item.id}`, does: "leave", item }, primary: false },
+];
+
 function actsOf(card: Placed, item: AttentionItem | undefined): Offered[] {
+  if (item && answering(card, item)) return draftActs(item);
   const row = item ? rowOf(item.kind) : undefined;
   const acts: Offered[] = [];
   const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
@@ -231,17 +249,98 @@ function GoesLink({ goes, machine, project, className, primary, onClick }: { goe
   );
 }
 
-export function NeedActions({ card }: { card: Placed }) {
+const needKey = (card: Placed) => ["flow-need", card.key];
+
+type Answer = "send" | "leave";
+
+interface Answering {
+  item: AttentionItem;
+  answers: string;
+}
+
+const ANSWERED: Record<Answer, string> = {
+  send: "Answer sent. The Director comments on the issue and sets factory:ready.",
+  leave: "Draft left. Answer on the issue yourself.",
+};
+
+const isAnswer = (does: unknown): does is Answer => does === "send" || does === "leave";
+
+const answeredCall: Forget = (m) => isAnswer(m.options.meta?.does) && m.state.status === "success";
+
+function useDraftAnswer(card: Placed) {
+  const mutationKey = needKey(card);
+  const sending = useSettle(mutationKey, ({ item }: Answering) => sendItem(item.id), "send");
+  const leaving = useSettle(mutationKey, ({ item }: Answering) => leaveItem(item.id), "leave");
+  const client = useQueryClient();
+  const draftNow = needsInfoDraft(card);
+  const answers = JSON.stringify(draftNow ?? null);
+  const drafted = draftNow?.state === "drafted";
+  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, does: m.options.meta?.does, answers: (m.state.variables as Partial<Answering> | undefined)?.answers }) });
+  const pending = rows.some((r) => r.state.status === "pending");
+  const last = rows.at(-1)?.state;
+  const answered = [...rows].reverse().find((r) => isAnswer(r.does) && r.state.status === "success" && r.answers === answers)?.does;
+  const done = isAnswer(answered) ? answered : null;
+  const succeeded = rows.filter((r) => isAnswer(r.does) && r.state.status === "success").length;
+  const id = JSON.stringify(mutationKey);
+  useEffect(() => {
+    if (drafted || succeeded === 0) return;
+    const cache = client.getMutationCache();
+    for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: answeredCall })) cache.remove(m);
+  }, [client, id, drafted, succeeded]);
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const button = pressed.current;
+    if (pending || !button) return;
+    pressed.current = null;
+    if (button.isConnected && lostFocus()) button.focus();
+  }, [pending, last]);
+  return {
+    item: card.items.find((one) => answering(card, one)),
+    done,
+    disabled: pending || done !== null,
+    doing: (does: Answer) => rows.some((r) => r.does === does && r.state.status === "pending"),
+    press: (button: HTMLButtonElement, does: Answer, item: AttentionItem) => {
+      pressed.current = button;
+      (does === "send" ? sending : leaving).mutate({ item, answers });
+    },
+  };
+}
+
+type DraftAnswer = ReturnType<typeof useDraftAnswer>;
+
+function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: Answer; item: AttentionItem; primary: boolean; draft: DraftAnswer; before?: () => void; fit?: string }) {
+  return (
+    <button type="button" disabled={draft.disabled} aria-busy={draft.doing(does) || undefined} onClick={(event) => {
+        before?.();
+        draft.press(event.currentTarget, does, item);
+      }} className={`${look(primary)} ${fit}`.trim()} data-primary={primary || undefined}>
+      {does === "send" ? "Send answer" : "Leave"}
+    </button>
+  );
+}
+
+export function DraftFoot({ card }: { card: Placed }) {
+  const draft = useDraftAnswer(card);
+  if (!draft.item) return null;
+  return (
+    <>
+      {draftActs(draft.item).map(({ act, primary }) => (isAnswer(act.does) && "item" in act ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" /> : null))}
+    </>
+  );
+}
+
+export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: boolean }) {
   const { openChanges } = useShell();
   const client = useQueryClient();
-  const mutationKey = ["flow-need", card.key];
+  const mutationKey = needKey(card);
   const settling = useSettle(mutationKey, settle);
-  const retrying = useSettle(mutationKey, (item) => retryItem(item.id), RETRY);
+  const retrying = useSettle(mutationKey, (item: AttentionItem) => retryItem(item.id), RETRY);
+  const draft = useDraftAnswer(card);
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card);
+  const acts = cardActs(card).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "leave"));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {
@@ -255,7 +354,7 @@ export function NeedActions({ card }: { card: Placed }) {
     pressed.current = null;
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
-  if (acts.length === 0 && !sent) return null;
+  if (acts.length === 0 && !sent && draft.done === null && (drafts || failed === null)) return null;
   return (
     <div className="flex flex-col gap-1 pt-1">
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
@@ -287,6 +386,9 @@ export function NeedActions({ card }: { card: Placed }) {
                   Changes
                 </button>
               );
+            case "send":
+            case "leave":
+              return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
             case "goes":
               return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
             case "close":
@@ -311,6 +413,54 @@ export function NeedActions({ card }: { card: Placed }) {
       {sent && (
         <p role="status" className="text-xs text-(--flow-muted)">
           Retry sent. The factory takes the issue up on its next pass.
+        </p>
+      )}
+      {draft.done && (
+        <p role="status" className="text-xs text-(--flow-muted)">
+          {ANSWERED[draft.done]}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export const DRAFT_HEAD: Partial<Record<string, string>> = {
+  drafted: "DRAFT ANSWER",
+  left_for_person: "LEFT FOR YOU",
+  waiting: "WAITING",
+  drafting: "DRAFTING",
+  sending: "SENDING",
+  posted: "SENT",
+  readied: "SENT",
+  dead: "DRAFT DROPPED",
+  refused: "RESTART REFUSED",
+};
+
+const DRAFT_SAID: Partial<Record<string, string>> = { drafted: "Director's draft answer", left_for_person: "Left for you by the Director" };
+
+export const learningsCited = (draft: HeldDraft) => new Set(draft.answer?.citations?.flatMap((c) => (c.kind === "learning" ? [c.number] : []))).size;
+
+export function DirectorBlock({ card }: { card: Placed }) {
+  const draft = needsInfoDraft(card);
+  const head = draft && DRAFT_HEAD[draft.state];
+  if (!draft || !head) return null;
+  const muted = draft.state === "left_for_person";
+  const said = DRAFT_SAID[draft.state];
+  const answer = draft.state === "drafted" ? draft.answer?.text : undefined;
+  const learnings = learningsCited(draft);
+  return (
+    <div data-director={draft.state} className="flex flex-col gap-1 rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2">
+      <p aria-hidden={said ? true : undefined} className={`flex items-center gap-1.5 font-flow-mono text-[10px] leading-[normal] font-semibold tracking-[0.12em] ${muted ? "text-(--flow-muted)" : "text-(--flow-accent-text)"}`}>
+        <LucideFactory className={`size-3 shrink-0 ${muted ? "flow-muted-icon" : "flow-accent-icon"}`} />
+        {`DIRECTOR · ${head}`}
+      </p>
+      {said && <span className="sr-only">{said}</span>}
+      {answer && <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{answer}</p>}
+      {draft.state === "drafting" && draft.machine && <p className="font-flow-mono text-[11px] text-(--flow-muted)">{`on ${draft.machine}`}</p>}
+      {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${draft.state === "drafted" ? TONE.err : muted ? "text-(--flow-muted)" : "text-(--flow-text)"}`}>{draft.reason}</p>}
+      {draft.state === "drafted" && (
+        <p data-director-foot className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">
+          {learnings > 0 ? `from ${plural(learnings, "learning")} · not sent` : "not sent"}
         </p>
       )}
     </div>

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
@@ -11,6 +11,7 @@ import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import type { RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
+import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
@@ -1376,6 +1377,259 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       await waitFor(() => expect(shellPosts()).toHaveLength(1));
       expect(within(workspaceRow()).getByRole("button", { name: "New shell" })).toHaveProperty("disabled", false);
     });
+  });
+});
+
+describe("flow peek director", () => {
+  const ok = () => new Response(null, { status: 204 });
+  const QUESTIONS = "1. The seeded bills come to more than each client's advised funding.\nShould I lower the bill amounts?\n\n2. Is the Late tab in scope?";
+  const ANSWER = "1. Keep the bill amounts. Raise each client's seeded funding.\n2. Yes. Reseed the Late tab in the same change.";
+  type Draft = NonNullable<HeldUp["draft"]>;
+
+  const drafted = (extra: Partial<Draft> = {}): Draft => ({
+    kind: "needs_info",
+    state: "drafted",
+    questions: QUESTIONS,
+    answer: {
+      text: ANSWER,
+      citations: [{ kind: "learning", number: 7 }, { kind: "read", path: "database/seeders/Q3FundingSeeder.php:41" }, { kind: "issue" }],
+      learnings: [{ number: 7, text: "Seed data follows the last quarter's seed" }],
+    },
+    ...extra,
+  });
+
+  const notice: AttentionItem = { id: "n1", kind: "run_needs_info", project: "p0", machine: ME, machine_name: "foundry-studio", what: "Run needs info: which?", todo: "answer", terminal: null, issue_url: "https://github.com/o/r/issues/42", pr_url: null, retryable: false };
+
+  const card = (draft: Draft | undefined): Placed => {
+    const up = heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Run asked 2 questions before building", ...(draft && { draft }) });
+    return placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Demo seed", run: { item: up, held: up.kind }, items: [notice], terminals: [], lead: undefined });
+  };
+
+  async function peekAs(placedCard: Placed, director: string | null = "foundry-director") {
+    await renderApp(
+      withFleet(
+        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", ...(director && { director }) } }}>
+          <Shell.Provider value={noShell}>
+            <FlowPeek card={placedCard} projects={projects} here={ME} onClose={vi.fn()} />
+          </Shell.Provider>
+        </FactoryContext.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return screen.getByRole("complementary");
+  }
+
+  const partOf = (drawer: HTMLElement) => drawer.querySelector("[data-director-peek]") as HTMLElement | null;
+  const before = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
+  const footOf = (drawer: HTMLElement) => drawer.querySelector("[data-peek-foot]") as HTMLElement;
+
+  it("shows the Director line, the run's questions whole, the draft and its citations, then Sends as and Then, in that order", async () => {
+    const drawer = await peekAs(card(drafted()));
+    const part = partOf(drawer)!;
+    const text = part.textContent!;
+    const order = ["Director", "drafted", "THE RUN ASKED", QUESTIONS, "unverified text from the build session", "DRAFT ANSWER", ANSWER, "Learning 7", "Seed data follows the last quarter's seed", "read database/seeders/Q3FundingSeeder.php:41", "read issue", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+    let at = -1;
+    for (const piece of order) {
+      const next = text.indexOf(piece, at + 1);
+      expect(next, piece).toBeGreaterThan(at);
+      at = next;
+    }
+    expect(within(part).getByText(QUESTIONS, { normalizer: (t) => t }).className).toContain("whitespace-pre-wrap");
+    expect(within(part).getByText(ANSWER, { normalizer: (t) => t }).className).toContain("whitespace-pre-wrap");
+  });
+
+  it("puts the Director part under the need's reason", async () => {
+    const drawer = await peekAs(card(drafted()));
+    expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
+  });
+
+  it("leaves out Sends as when the project names no director login", async () => {
+    const drawer = await peekAs(card(drafted()), null);
+    expect(partOf(drawer)!.textContent).not.toContain("Sends as");
+    expect(partOf(drawer)!.textContent).toContain("comments on #42, sets factory:ready");
+  });
+
+  it("has Send answer and Leave in the foot and not twice in the body", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card(drafted()));
+    const foot = footOf(drawer);
+    expect(within(foot).getByRole("button", { name: "Send answer" })).toBeDefined();
+    expect(within(foot).getByRole("button", { name: "Leave" })).toBeDefined();
+    expect(within(drawer).getAllByRole("button", { name: "Send answer" })).toHaveLength(1);
+    expect(within(drawer).getAllByRole("button", { name: "Leave" })).toHaveLength(1);
+  });
+
+  it("keeps Send answer and Leave on one line each in the foot beside the key hint", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card(drafted()));
+    const foot = footOf(drawer);
+    for (const name of ["Send answer", "Leave"]) {
+      const classes = within(foot).getByRole("button", { name }).className.split(/\s+/);
+      expect(classes).toContain("shrink-0");
+      expect(classes).toContain("whitespace-nowrap");
+    }
+  });
+
+  it("Send answer in the foot posts the item's send", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const drawer = await peekAs(card(drafted()));
+    fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/send")).toBe(true));
+  });
+
+  it("Leave in the foot posts the item's leave", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+    const drawer = await peekAs(card(drafted()));
+    fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/leave")).toBe(true));
+  });
+
+  it("offers no second call from the foot after Send answer succeeds while the draft still reads drafted", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/leave": ok });
+    const drawer = await peekAs(card(drafted()));
+    const send = within(footOf(drawer)).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const leave = within(footOf(drawer)).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
+    fireEvent.click(send);
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/send")).toBe(true));
+    await waitFor(() => expect(send.getAttribute("aria-busy")).toBeNull());
+    expect(send.disabled).toBe(true);
+    expect(leave.disabled).toBe(true);
+    fireEvent.click(send);
+    fireEvent.click(leave);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url)).toEqual(["/api/attention/n1/send"]);
+  });
+
+  async function peekLive(start: Placed) {
+    function Live() {
+      const [shown, setShown] = useState(start);
+      useEffect(() => {
+        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+        window.addEventListener("swap-card", take);
+        return () => window.removeEventListener("swap-card", take);
+      }, []);
+      return <FlowPeek card={shown} projects={projects} here={ME} onClose={vi.fn()} />;
+    }
+    await renderApp(
+      withFleet(
+        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+          <Shell.Provider value={noShell}>
+            <Live />
+          </Shell.Provider>
+        </FactoryContext.Provider>,
+        { connected: true },
+      ),
+      "/",
+    );
+    return { drawer: () => screen.getByRole("complementary"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
+  }
+
+  it("offers Send answer again in the foot, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await peekLive(card(drafted()));
+    const foot = () => footOf(live.drawer());
+    fireEvent.click(within(foot()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect((within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(within(foot()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBeNull());
+    live.swap(card({ kind: "needs_info", state: "sending" }));
+    live.swap(card(drafted({ reason: "GitHub answered 502" })));
+    const send = within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again in the foot, with no sent line, when a send that could not post brings the draft back with the same reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const live = await peekLive(card(notReached));
+    const foot = () => footOf(live.drawer());
+    fireEvent.click(within(foot()).getByRole("button", { name: "Send answer" }));
+    await within(live.drawer()).findByRole("status");
+    live.swap(card({ kind: "needs_info", state: "sending" }));
+    live.swap(card(notReached));
+    const send = within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(within(live.drawer()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again in the foot, with no sent line, when a send that could not post brings the draft straight back with the same reason at a newer version", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = (version: number) => drafted({ reason: "The post did not reach GitHub. Send again.", version });
+    const live = await peekLive(card(notReached(4)));
+    const foot = () => footOf(live.drawer());
+    fireEvent.click(within(foot()).getByRole("button", { name: "Send answer" }));
+    await within(live.drawer()).findByRole("status");
+    live.swap(card(notReached(4)));
+    expect((within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true);
+    live.swap(card(notReached(6)));
+    const send = within(foot()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(foot()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(live.drawer()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("says Answer sent in the peek once Send answer in the foot succeeds", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const drawer = await peekAs(card(drafted()));
+    fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Send answer" }));
+    expect((await within(drawer).findByRole("status")).textContent).toBe("Answer sent. The Director comments on the issue and sets factory:ready.");
+  });
+
+  it("gives focus back to Leave in the foot when its refusal arrives, after the browser dropped it from the disabled button", async () => {
+    fakeDaemon({ "POST /api/attention/:id/leave": () => json(409, { error: "already sent" }) });
+    const drawer = await peekAs(card(drafted()));
+    const leave = within(footOf(drawer)).getByRole("button", { name: "Leave" });
+    leave.focus();
+    fireEvent.click(leave);
+    leave.blur();
+    expect(document.activeElement).toBe(document.body);
+    await within(drawer).findByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(within(footOf(drawer)).getByRole("button", { name: "Leave" })));
+  });
+
+  it("disables both foot buttons while a call runs and shows a refusal", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/leave": () => new Promise<Response>((done) => (answer = done)) });
+    const drawer = await peekAs(card(drafted()));
+    const leave = within(footOf(drawer)).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
+    const send = within(footOf(drawer)).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    fireEvent.click(leave);
+    await waitFor(() => expect(leave.getAttribute("aria-busy")).toBe("true"));
+    expect(send.disabled).toBe(true);
+    expect(leave.disabled).toBe(true);
+    act(() => answer(json(409, { error: "already sent" })));
+    expect((await within(drawer).findByRole("alert")).textContent).toBe("already sent");
+  });
+
+  it("shows a left-for-you draft's line and reason with no rows and no foot buttons", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card({ kind: "needs_info", state: "left_for_person", reason: "A product call", questions: QUESTIONS }));
+    const part = partOf(drawer)!;
+    expect(part.textContent).toContain("left for person");
+    expect(part.textContent).toContain("A product call");
+    expect(part.textContent).not.toContain("Sends as");
+    expect(within(drawer).queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Leave" })).toBeNull();
+  });
+
+  it("shows no Director part for a card with no draft", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card(undefined));
+    expect(partOf(drawer)).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Send answer" })).toBeNull();
+  });
+
+  it("shows no Director part for a left draft", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card({ kind: "needs_info", state: "left" }));
+    expect(partOf(drawer)).toBeNull();
   });
 });
 

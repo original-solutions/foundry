@@ -127,6 +127,10 @@
   fill: var(--flow-warn);
 }
 
+.flow-muted-icon path {
+  fill: var(--flow-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .flow-activity-spin {
     animation: none;

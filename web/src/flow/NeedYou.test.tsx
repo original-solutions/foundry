@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
@@ -7,7 +7,7 @@ import { emptyState, type MachineView, type SessionView, type WorkspaceView } fr
 import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { letters } from "../face";
-import { heldUp, ME, settings } from "../test-fixtures";
+import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { needOf } from "./NeedYou";
@@ -1048,5 +1048,355 @@ describe("need you actions on a phone", () => {
     const open = within(card).getByRole("link", { name: "Open" });
     expect(classes(open)).toContain("max-md:h-10");
     expect(classes(open)).toContain("max-md:flex-1");
+  });
+});
+
+describe("director on the need you card", () => {
+  const ok = () => new Response(null, { status: 204 });
+  const RUN = "o__r__42__1";
+  const ANSWER = "1. Keep the bill amounts.\n2. Yes, reseed the Late tab too.";
+  type Draft = NonNullable<HeldUp["draft"]>;
+
+  const drafted = (extra: Partial<Draft> = {}): Draft => ({
+    kind: "needs_info",
+    state: "drafted",
+    answer: { text: ANSWER, citations: [{ kind: "learning", number: 7 }, { kind: "learning", number: 22 }, { kind: "learning", number: 7 }, { kind: "read", path: "seed.php" }], learnings: [{ number: 7, text: "Seed data follows the last quarter" }] },
+    ...extra,
+  });
+
+  const asked = (draft: Draft | undefined, id = "n1") =>
+    heldCard(heldUp({ run: RUN, kind: "needs_info", reason: "Seeded bills exceed advised funding", ...(draft && { draft }) }), [item("run_needs_info", { id, issue_url: "https://github.com/o/r/issues/42" })]);
+
+  const blockOf = (card: HTMLElement) => card.querySelector("[data-director]") as HTMLElement | null;
+  const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
+
+  it("shows a drafted answer under the reason, headed DIRECTOR · DRAFT ANSWER, with the learnings it cites and not sent", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted()));
+    const block = blockOf(card)!;
+    expect(block.getAttribute("data-director")).toBe("drafted");
+    expect(block.textContent).toContain("DIRECTOR · DRAFT ANSWER");
+    expect(block.textContent).toContain(ANSWER);
+    expect(block.textContent).toContain("from 2 learnings · not sent");
+    const reason = reasonOf(card)!;
+    expect(reason.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says not sent alone when the draft cites no learning", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted({ answer: { text: ANSWER, citations: [{ kind: "issue" }] } })));
+    const foot = blockOf(card)!.querySelector("[data-director-foot]");
+    expect(foot?.textContent).toBe("not sent");
+  });
+
+  it("says from 1 learning for a single learning", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted({ answer: { text: ANSWER, citations: [{ kind: "learning", number: 3 }] } })));
+    expect(blockOf(card)!.querySelector("[data-director-foot]")?.textContent).toBe("from 1 learning · not sent");
+  });
+
+  it("shows the record's reason in a drafted block when a post did not land", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted({ reason: "GitHub answered 502" })));
+    expect(blockOf(card)!.textContent).toContain("GitHub answered 502");
+  });
+
+  it("offers Send answer as the primary button and Leave beside it, and no Changes", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted()));
+    expect(actionsOf(card)).toEqual(["Send answer", "Leave"]);
+    expect(primary(within(card).getByRole("button", { name: "Send answer" }))).toBe(true);
+    expect(secondary(within(card).getByRole("button", { name: "Leave" }))).toBe(true);
+  });
+
+  it("tells a screen reader it is the Director's draft answer before the text", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(drafted()));
+    const block = blockOf(card)!;
+    const said = block.querySelector(".sr-only");
+    expect(said?.textContent).toBe("Director's draft answer");
+    expect(block.textContent!.indexOf("Director's draft answer")).toBeLessThan(block.textContent!.indexOf(ANSWER));
+  });
+
+  it("Send answer posts the item's send", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/send")).toBe(true));
+    expect(posted(daemon, "/api/attention/n1/leave")).toBe(false);
+  });
+
+  it("Leave posts the item's leave", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(posted(daemon, "/api/attention/n1/leave")).toBe(true));
+    expect(posted(daemon, "/api/attention/n1/send")).toBe(false);
+  });
+
+  it("marks the pressed button busy and disables both while the call runs", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+    const card = await showCard(asked(drafted()));
+    const send = within(card).getByRole("button", { name: "Send answer" });
+    const leave = within(card).getByRole("button", { name: "Leave" });
+    fireEvent.click(send);
+    await waitFor(() => expect(send.getAttribute("aria-busy")).toBe("true"));
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+    expect((leave as HTMLButtonElement).disabled).toBe(true);
+    expect(leave.getAttribute("aria-busy")).toBeNull();
+    act(() => answer(ok()));
+    await waitFor(() => expect(send.getAttribute("aria-busy")).toBeNull());
+  });
+
+  it.each(["Send answer", "Leave"])("offers no second call after %s succeeds while the draft still reads drafted", async (pressed) => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/leave": ok });
+    const card = await showCard(asked(drafted()));
+    const send = within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    const leave = within(card).getByRole("button", { name: "Leave" }) as HTMLButtonElement;
+    const button = pressed === "Leave" ? leave : send;
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull());
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1));
+    expect(send.disabled).toBe(true);
+    expect(leave.disabled).toBe(true);
+    fireEvent.click(send);
+    fireEvent.click(leave);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(daemon.reads.filter((c) => c.method === "POST").length).toBe(1);
+  });
+
+  async function showLive(start: Placed) {
+    function Live() {
+      const [shown, setShown] = useState(start);
+      useEffect(() => {
+        const take = (event: Event) => setShown((event as CustomEvent<Placed>).detail);
+        window.addEventListener("swap-card", take);
+        return () => window.removeEventListener("swap-card", take);
+      }, []);
+      return <FlowCard card={shown} now={NOW} projects={projects} machines={[]} typical={undefined} />;
+    }
+    await renderApp(
+      <Shell.Provider value={noShell}>
+        <Live />
+      </Shell.Provider>,
+      "/",
+    );
+    return { card: () => screen.getByRole("article"), swap: (next: Placed) => act(() => void window.dispatchEvent(new CustomEvent("swap-card", { detail: next }))) };
+  }
+
+  it("offers Send answer again, and a second press posts, once a sent draft comes back drafted with a reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await showLive(asked(drafted()));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBeNull());
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    live.swap(asked(drafted({ reason: "GitHub answered 502" })));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again, with no sent line, when a send that could not post brings the draft back with the same reason", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const live = await showLive(asked(notReached));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    live.swap(asked(notReached));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again, with no sent line, when a send that could not post brings the draft straight back with the same reason at a newer version", async () => {
+    const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const notReached = (version: number) => drafted({ reason: "The post did not reach GitHub. Send again.", version });
+    const live = await showLive(asked(notReached(4)));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked(notReached(4)));
+    expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(true);
+    live.swap(asked(notReached(6)));
+    const send = within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect((within(live.card()).getByRole("button", { name: "Leave" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send").length).toBe(2));
+  });
+
+  it("offers Send answer again when the draft moved on before the send's answer arrived and came back with the same reason", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+    const notReached = drafted({ reason: "The post did not reach GitHub. Send again." });
+    const live = await showLive(asked(notReached));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(within(live.card()).getByRole("button", { name: "Send answer" }).getAttribute("aria-busy")).toBe("true"));
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    act(() => answer(ok()));
+    await waitFor(() => expect(within(live.card()).queryByRole("button", { name: "Send answer" })).toBeNull());
+    live.swap(asked(notReached));
+    await waitFor(() => expect((within(live.card()).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(live.card()).queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["Send answer", "send", "Answer sent. The Director comments on the issue and sets factory:ready."],
+    ["Leave", "leave", "Draft left. Answer on the issue yourself."],
+  ])("says what happened under the buttons once %s succeeds", async (name, call, said) => {
+    fakeDaemon({ [`POST /api/attention/:id/${call}`]: ok });
+    const card = await showCard(asked(drafted()));
+    expect(within(card).queryByRole("status")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name }));
+    const status = await within(card).findByRole("status");
+    expect(status.textContent).toBe(said);
+    const actions = card.querySelector("[data-actions]")!;
+    expect(actions.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("drops the sent line once the draft moves on", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": ok });
+    const live = await showLive(asked(drafted()));
+    fireEvent.click(within(live.card()).getByRole("button", { name: "Send answer" }));
+    await within(live.card()).findByRole("status");
+    live.swap(asked({ kind: "needs_info", state: "sending" }));
+    await waitFor(() => expect(within(live.card()).queryByRole("status")).toBeNull());
+  });
+
+  it("offers Send answer again after a refused send", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
+    await within(card).findByRole("alert");
+    expect((within(card).getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows a refused send's reason under the buttons", async () => {
+    fakeDaemon({ "POST /api/attention/:id/send": () => json(409, { error: "the draft moved on" }) });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Send answer" }));
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toBe("the draft moved on");
+    const actions = card.querySelector("[data-actions]")!;
+    expect(actions.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows a refused leave's reason under the buttons", async () => {
+    fakeDaemon({ "POST /api/attention/:id/leave": () => json(409, { error: "already sent" }) });
+    const card = await showCard(asked(drafted()));
+    fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+    expect((await within(card).findByRole("alert")).textContent).toBe("already sent");
+  });
+
+  it("shows a draft left for the person in the muted style with its reason, for a screen reader too, and no new button", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked({ kind: "needs_info", state: "left_for_person", reason: "A product call the issue does not settle" }));
+    const block = blockOf(card)!;
+    expect(block.getAttribute("data-director")).toBe("left_for_person");
+    expect(block.textContent).toContain("DIRECTOR · LEFT FOR YOU");
+    expect(block.textContent).toContain("A product call the issue does not settle");
+    expect(block.querySelector(".sr-only")?.textContent).toBe("Left for you by the Director");
+    expect(block.innerHTML).toContain("--flow-muted");
+    expect(block.innerHTML).not.toContain("--flow-accent-text");
+    expect(actionsOf(card)).not.toContain("Send answer");
+    expect(actionsOf(card)).not.toContain("Leave");
+  });
+
+  const STATES: [string, string][] = [
+    ["waiting", "DIRECTOR · WAITING"],
+    ["drafting", "DIRECTOR · DRAFTING"],
+    ["sending", "DIRECTOR · SENDING"],
+    ["posted", "DIRECTOR · SENT"],
+    ["readied", "DIRECTOR · SENT"],
+    ["dead", "DIRECTOR · DRAFT DROPPED"],
+    ["refused", "DIRECTOR · RESTART REFUSED"],
+  ];
+
+  it.each(STATES)("shows one %s block headed %s with its reason and no new button", async (state, head) => {
+    fakeDaemon({});
+    const card = await showCard(asked({ kind: "needs_info", state, reason: `the ${state} reason` }));
+    const blocks = card.querySelectorAll("[data-director]");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].textContent).toContain(head);
+    expect(blocks[0].textContent).toContain(`the ${state} reason`);
+    expect(actionsOf(card)).not.toContain("Send answer");
+    expect(actionsOf(card)).not.toContain("Leave");
+  });
+
+  it("names the machine a draft is being written on", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked({ kind: "needs_info", state: "drafting", machine: "foundry-w1" }));
+    expect(blockOf(card)!.textContent).toContain("DIRECTOR · DRAFTING");
+    expect(blockOf(card)!.textContent).toContain("foundry-w1");
+  });
+
+  it("shows a state's block with no reason line when the record has none", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked({ kind: "needs_info", state: "waiting" }));
+    expect(blockOf(card)!.textContent).toBe("DIRECTOR · WAITING");
+  });
+
+  async function today() {
+    fakeDaemon({});
+    const card = await showCard(asked(undefined));
+    const shown = { html: htmlOf(card), actions: actionsOf(card) };
+    cleanup();
+    return shown;
+  }
+
+  const htmlOf = (card: HTMLElement) => card.innerHTML.replace(/radix-[^"]+/g, "radix");
+
+  it.each(["left", "not_drafted", "held", "something_new"])("a %s draft leaves the card exactly as it is today", async (state) => {
+    const before = await today();
+    fakeDaemon({});
+    const card = await showCard(asked({ kind: "needs_info", state, reason: "left alone" }));
+    expect(blockOf(card)).toBeNull();
+    expect(actionsOf(card)).toEqual(before.actions);
+    expect(htmlOf(card)).toBe(before.html);
+  });
+
+  it("a card with no draft has no director block and keeps its buttons", async () => {
+    fakeDaemon({});
+    const card = await showCard(asked(undefined));
+    expect(blockOf(card)).toBeNull();
+    expect(actionsOf(card)).toEqual(["Changes"]);
+  });
+
+  it("a stuck run's retry draft is not this card's block", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldCard(heldUp({ run: RUN, kind: "stuck", draft: { kind: "stuck_retry", state: "drafted" } }), [item("run_stuck", { retryable: true })]));
+    expect(blockOf(card)).toBeNull();
+  });
+
+  describe("the Up next line", () => {
+    const readyOf = (director?: "answered" | "retried" | "unknown") =>
+      placed({ key: "p0#42", kind: "ready", column: "next", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", ready: waitingIssue({ issue: 42, title: "Fix login", ...(director && { director }) }) });
+    const lineOf = (card: HTMLElement) => card.querySelector("[data-director-line]") as HTMLElement | null;
+
+    it("says Director answered when the Director answered the stopped run", async () => {
+      fakeDaemon({});
+      const card = await showCard(readyOf("answered"));
+      expect(lineOf(card)?.textContent).toBe("Director answered");
+      expect(lineOf(card)?.outerHTML).toContain("--flow-accent-text");
+    });
+
+    it("says Director retried when the Director retried the stopped run", async () => {
+      fakeDaemon({});
+      const card = await showCard(readyOf("retried"));
+      expect(lineOf(card)?.textContent).toBe("Director retried");
+    });
+
+    it.each([undefined, "unknown"] as const)("shows no line for %s", async (director) => {
+      fakeDaemon({});
+      const card = await showCard(readyOf(director));
+      expect(lineOf(card)).toBeNull();
+    });
   });
 });

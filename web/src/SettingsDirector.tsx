@@ -20,7 +20,7 @@ type Mode = NeedsInfoMode | StuckRetryMode;
 
 const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send" };
 
-const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off"];
+const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
 const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off"];
 
 const ANSWERS_MIN = 1;

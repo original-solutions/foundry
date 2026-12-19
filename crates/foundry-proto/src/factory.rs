@@ -1278,6 +1278,19 @@ pub struct Waiting {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub blockers_read: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub director: Option<WaitingDirector>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingDirector {
+    Answered,
+    Retried,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1603,6 +1616,9 @@ pub struct HeldDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2407,6 +2423,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }],
             feedback_waiting: vec![Waiting {
                 issue: 130,
@@ -2416,6 +2433,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }],
             runs: vec![LiveRun {
                 run: id.clone(),
@@ -2487,6 +2505,7 @@ pub(crate) mod tests {
                         }),
                         decision: Some("sent".into()),
                         comment: Some("https://example.com/c".into()),
+                        version: Some(3),
                     }),
                     code: None,
                     run: id.clone(),
@@ -2981,6 +3000,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }
         }
 
@@ -3647,11 +3667,13 @@ pub(crate) mod tests {
                 retry: None,
                 decision: Some("sent".into()),
                 comment: Some("https://example.com/c".into()),
+                version: Some(7),
             }),
             ..held_up(None, None)
         };
         let json = serde_json::to_value(&answered).unwrap();
         assert_eq!(json["draft"]["kind"], "needs_info");
+        assert_eq!(json["draft"]["version"], 7);
         assert_eq!(
             json["draft"]["answer"]["citations"],
             serde_json::json!([{"kind": "learning", "number": 4}, {"kind": "read", "path": "a.md"}, {"kind": "issue"}])
@@ -4339,6 +4361,60 @@ pub(crate) mod tests {
                 }
                 (read, written) => panic!("read {read:?} for {written:?}"),
             }
+        }
+    }
+
+    mod the_director_up_next_line {
+        use super::*;
+
+        fn waiting(director: Option<WaitingDirector>) -> Waiting {
+            Waiting {
+                issue: 131,
+                title: "feat: the clock".into(),
+                reason: "no room".into(),
+                run: None,
+                high_priority: false,
+                blocked_by: vec![],
+                blockers_read: false,
+                director,
+            }
+        }
+
+        #[test]
+        fn an_answered_and_a_retried_waiting_round_trip_with_their_words() {
+            for (director, word) in [
+                (WaitingDirector::Answered, "answered"),
+                (WaitingDirector::Retried, "retried"),
+            ] {
+                let waiting = waiting(Some(director));
+                assert_round_trip(&waiting);
+                let json = serde_json::to_value(&waiting).unwrap();
+                assert_eq!(json["director"], word, "{json}");
+            }
+        }
+
+        #[test]
+        fn a_waiting_the_director_did_not_touch_writes_no_director_key() {
+            let json = serde_json::to_value(waiting(None)).unwrap();
+            assert!(json.get("director").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_waiting_from_an_older_build_reads_no_director() {
+            let read: Waiting = serde_json::from_str(
+                r#"{"issue":131,"title":"feat: the clock","reason":"no room","run":null}"#,
+            )
+            .unwrap();
+            assert_eq!(read.director, None);
+        }
+
+        #[test]
+        fn a_director_word_from_a_later_build_reads_as_unknown() {
+            let read: Waiting = serde_json::from_str(
+                r#"{"issue":131,"title":"t","reason":"r","run":null,"director":"edited"}"#,
+            )
+            .unwrap();
+            assert_eq!(read.director, Some(WaitingDirector::Unknown));
         }
     }
 

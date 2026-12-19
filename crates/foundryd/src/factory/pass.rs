@@ -200,9 +200,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp,
-    HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost, RunOutcome, StuckCode,
-    TurnMode, Waiting,
+    ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
+    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost,
+    RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -2034,6 +2034,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             };
             self.results.feedback_waiting.push(waiting);
         }
@@ -2118,6 +2119,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
             let of_issue: Vec<&Known> = known.iter().filter(|k| k.info.id.issue() == n).collect();
+            let director = up_next_director(&self.drafts.borrow(), &repo, n, || {
+                self.ledger.next_attempt(&repo, n).ok()
+            });
             let wait_on = |pass: &mut Self, reason: String, blockers: Option<&[Blocker]>| {
                 let waiting = Waiting {
                     issue: n,
@@ -2127,6 +2131,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     high_priority: high_priority(&issue),
                     blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
                     blockers_read: blockers.is_some(),
+                    director,
                 };
                 pass.report.waiting.push(waiting.clone());
                 pass.results.ready.push(waiting);
@@ -3163,6 +3168,36 @@ fn read_blockers(
         blockers: text,
         from_text: true,
     })
+}
+
+fn up_next_director(
+    records: &[StoredDirector],
+    repo: &str,
+    issue: u64,
+    next: impl FnOnce() -> Option<u32>,
+) -> Option<WaitingDirector> {
+    let readied: Vec<_> = records
+        .iter()
+        .map(|held| &held.record)
+        .filter(|record| {
+            record.run.issue() == issue && record.run.repo().eq_ignore_ascii_case(repo)
+        })
+        .filter_map(|record| match record.state {
+            DirectorState::Readied { attempt } => Some((attempt, &record.stop)),
+            _ => None,
+        })
+        .collect();
+    if readied.is_empty() {
+        return None;
+    }
+    let next = next()?;
+    readied
+        .into_iter()
+        .find(|(attempt, _)| *attempt == next)
+        .map(|(_, stop)| match stop {
+            DirectorStop::NeedsInfo { .. } => WaitingDirector::Answered,
+            DirectorStop::StuckRetry { .. } => WaitingDirector::Retried,
+        })
 }
 
 fn issue_refs(repo: &str, blockers: &[Blocker]) -> Vec<IssueRef> {
