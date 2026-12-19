@@ -42,9 +42,9 @@ This browser's settings save the moment you change them. So do the coordinator o
 
 ## Factory
 
-The settings every project's factory runs with: **Pause claims**, **When the model pool is spent**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+The settings every project's factory runs with: **Claim new issues**, **When the model pool is spent**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
 
-**Pause claims** is a switch that reads **Claiming** or **Paused**. Each number has **−** and **+** after it, so on a phone you can step it without typing. **Runs at once** and **Gates at once** draw a bar per slot: while you edit, slots you add show a paler green and slots you drop show hollow. The two intervals also read as time, such as `every 15 min` for 900 seconds.
+**Claim new issues** is a switch that is on and reads **Claiming**, or off and reads **Paused**. Each number has **−** and **+** after it, so on a phone you can step it without typing. **Runs at once** and **Gates at once** draw a bar per slot: while you edit, slots you add show a paler green and slots you drop show hollow. The two intervals also read as time, such as `every 15 min` for 900 seconds.
 
 **When the model pool is spent** is a choice of **Claim as usual**, the default, or **Hold back issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
 
@@ -150,7 +150,7 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
 
 ![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
 
@@ -172,6 +172,18 @@ To change a value, click its cell. The machine's page opens at the control that 
 **Coordinator order** lists the machines in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and **Coordinator** marks the one that does now. Each name opens the machine's page.
 
 With two or more machines, click a machine's ↑ or ↓ to swap it with its neighbour. The change is sent at once. The arrows wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
+
+### Store a token on every machine
+
+**Token on every machine** stores one GitHub login's token on the machines you choose, so you type it once and not on each machine's page. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
+
+1. Type the **Login** and the **Token**. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent.
+2. Under the fields is one box per machine, in coordinator order. Every machine that can be changed starts ticked, except one that already holds the login, in any letter case, which reads `already holds a token`. A machine that is offline, or that needs a newer Foundry, reads so and cannot be ticked. Tick or untick any other machine; your choice stays while you keep typing.
+3. Click **Add token on 3 machines**, which names how many are ticked.
+
+Foundry stores the token on each chosen machine separately, one after another in the order shown. Beside each machine, `Storing…` shows while its turn runs, then `Token stored.` or the reason it was not saved. One machine failing does not stop the rest. A machine that held the login in another letter case keeps the spelling it holds. When the last machine answers, the token field clears, whatever the answers, and the login stays. Leaving the page clears the token too, and machines not yet reached get nothing.
+
+To give one machine a different token, or to add one machine's token alone, use **Add token** on that machine's page.
 
 ### Add a machine
 

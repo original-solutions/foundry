@@ -1277,7 +1277,7 @@ describe("settings in the palette", () => {
     const rows = Array.from(dialog.querySelectorAll("#jump-list > *"));
     const under = (head: string) => rows[rows.findIndex((r) => r.textContent === head) + 1].textContent;
     expect(under("Settings")).toContain("Runs at once");
-    expect(under("More settings")).toContain("Pause claims");
+    expect(under("More settings")).toContain("Claim new issues");
   });
 
   it("heads a setting found by a number in its value More settings", async () => {

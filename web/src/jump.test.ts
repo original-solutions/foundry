@@ -330,17 +330,22 @@ describe("settings in the palette", () => {
   it("puts a setting found only by its page or its help after the terminals and shells", () => {
     const titles = search(all, "factory").map((d) => d.title);
     expect(titles.slice(0, 3)).toEqual(["Settings: Factory", "poll the factory / opus", "New shell in poll the factory"]);
-    expect(titles).toContain("Pause claims");
+    expect(titles).toContain("Claim new issues");
     const runs = search(all, "runs").filter((d) => d.kind === "setting").map((d) => d.title);
     expect(runs[0]).toBe("Runs at once");
-    expect(runs.indexOf("Pause claims")).toBeGreaterThan(0);
+    expect(runs.indexOf("Claim new issues")).toBeGreaterThan(0);
   });
 
   it("marks a setting found only by its page or its help as loose, and one found by its label not", () => {
     const loose = (query: string) => search(all, query).flatMap((d) => (d.kind === "setting" ? [[d.title, d.loose === true]] : []));
     expect(loose("runs")).toContainEqual(["Runs at once", false]);
-    expect(loose("runs")).toContainEqual(["Pause claims", true]);
+    expect(loose("runs")).toContainEqual(["Claim new issues", true]);
     expect(loose("poll")).toEqual([["Poll interval", false]]);
+  });
+
+  it("still finds Claim new issues by its old name, Pause claims", () => {
+    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
+    expect(search(all, "paused").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
   });
 
   it("puts settings found by a number in their value after the terminals and shells, loose like any other found by its value", () => {
