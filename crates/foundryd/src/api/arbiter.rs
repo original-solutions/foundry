@@ -8,14 +8,16 @@ use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 
-use super::jobs::Jobs;
+use super::session_job::{
+    self, Kind, LiveHost, Running, plain_factory, remove_stale, write_new, write_result,
+};
+pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::messages::Message;
 use crate::factory::worker::RulingStart;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
-use crate::workspaces::{WorkspaceError, Workspaces};
 
 pub(super) const RESULT_PATH: &str = crate::factory::worker::FactoryFile::ArbiterResult.path();
 const RESULT_WRITING: &str = ".factory/arbiter-result.txt.part";
@@ -30,19 +32,6 @@ pub(crate) struct Files {
     head: String,
     run: String,
     body: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct Unprepared {
-    worktree: Option<PathBuf>,
-    why: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Look {
-    Ended(String),
-    Running,
-    Gone,
 }
 
 pub(crate) trait ArbiterHost: Send + Sync + 'static {
@@ -65,71 +54,43 @@ pub(crate) trait ArbiterHost: Send + Sync + 'static {
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
-pub(crate) struct LiveHost {
-    workspaces: Arc<Workspaces>,
-    sessions: Arc<Sessions>,
-}
+#[derive(Default)]
+pub(crate) struct Arbiter;
 
-impl LiveHost {
-    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
-        Self {
-            workspaces,
-            sessions,
-        }
+impl Kind for Arbiter {
+    type Files = Files;
+
+    const RESULT_PATH: &'static str = RESULT_PATH;
+    const RESULT_WRITING: &'static str = RESULT_WRITING;
+    const STOPPED: &'static str = "the ruling was stopped";
+    const STOPPED_NOT_ENDED: &'static str = "a stopped ruling's arbiter session did not end";
+    const NOT_ENDED: &'static str = "an arbiter session did not end";
+
+    async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
+        write_files(worktree, files).await
+    }
+
+    async fn start_session(
+        &self,
+        sessions: &Sessions,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        sessions
+            .start_arbiter_session(workspace, worktree, start, first)
+            .await
     }
 }
 
-enum Failed {
-    Workspace(WorkspaceError),
-    Session(SessionError),
-    Unwritten(PathBuf, String),
-    Stopped,
-}
-
-impl From<WorkspaceError> for Failed {
-    fn from(error: WorkspaceError) -> Self {
-        Failed::Workspace(error)
-    }
-}
-
-impl Failed {
-    fn said(&self) -> String {
-        match self {
-            Failed::Workspace(error) => redact(&error.to_string()),
-            Failed::Session(error) => redact(&error.to_string()),
-            Failed::Unwritten(_, why) => why.clone(),
-            Failed::Stopped => "the ruling was stopped".to_owned(),
-        }
-    }
-}
-
-impl ArbiterHost for LiveHost {
+impl ArbiterHost for LiveHost<Arbiter> {
     fn prepare(
         &self,
         workspace: WorkspaceId,
         files: Files,
     ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        let workspaces = self.workspaces.clone();
-        Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    match write_files(&worktree, &files).await {
-                        Ok(()) => Ok(worktree),
-                        Err(why) => Err(Failed::Unwritten(worktree, why)),
-                    }
-                })
-                .await
-                .map_err(|failed: Failed| match failed {
-                    Failed::Unwritten(worktree, why) => Unprepared {
-                        worktree: Some(worktree),
-                        why,
-                    },
-                    other => Unprepared {
-                        worktree: None,
-                        why: other.said(),
-                    },
-                })
-        })
+        self.prepare_files(workspace, files)
     }
 
     fn start(
@@ -139,95 +100,16 @@ impl ArbiterHost for LiveHost {
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {
-        let workspaces = self.workspaces.clone();
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    if stopped.load(Ordering::SeqCst) {
-                        return Err(Failed::Stopped);
-                    }
-                    let session = sessions
-                        .start_arbiter_session(workspace, &worktree, start, first)
-                        .await
-                        .map_err(Failed::Session)?;
-                    if stopped.load(Ordering::SeqCst) {
-                        if let Err(error) = sessions.end_factory(workspace).await {
-                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "a stopped ruling's arbiter session did not end");
-                        }
-                        return Err(Failed::Stopped);
-                    }
-                    Ok(session)
-                })
-                .await
-                .map_err(|failed: Failed| failed.said())
-        })
+        self.open_session(workspace, start, first, stopped)
     }
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Some(turn) = sessions.turn_text(session, 1).await {
-                return Look::Ended(turn.message);
-            }
-            if sessions.all_factory_sessions().contains(&session) {
-                return Look::Running;
-            }
-            match sessions.turn_text(session, 1).await {
-                Some(turn) => Look::Ended(turn.message),
-                None => Look::Gone,
-            }
-        })
+        self.look_session(session)
     }
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Err(error) = sessions.end_factory(workspace).await {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "an arbiter session did not end");
-            }
-        })
+        self.end_sessions(workspace)
     }
-}
-
-pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
-    let factory = worktree.join(".factory");
-    match tokio::fs::symlink_metadata(&factory).await {
-        Ok(found) if found.file_type().is_dir() => Ok(()),
-        Ok(_) => Err(".factory is not a folder".to_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tokio::fs::create_dir(&factory)
-                .await
-                .map_err(|error| format!(".factory cannot be made: {error}"))
-        }
-        Err(error) => Err(format!(".factory cannot be read: {error}")),
-    }
-}
-
-pub(super) async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
-    match tokio::fs::remove_file(worktree.join(path)).await {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{path} cannot be removed: {error}"))
-        }
-        _ => Ok(()),
-    }
-}
-
-pub(super) async fn write_new(worktree: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt as _;
-    remove_stale(worktree, path).await?;
-    let written = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(worktree.join(path))
-            .await?;
-        file.write_all(bytes).await?;
-        file.flush().await
-    };
-    written
-        .await
-        .map_err(|error| format!("{path} cannot be written: {error}"))
 }
 
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
@@ -327,7 +209,7 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
 #[derive(Clone)]
 pub(crate) struct Rulings {
     host: Arc<dyn ArbiterHost>,
-    jobs: Jobs<(String, String), Arc<AtomicBool>>,
+    jobs: Running,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -337,7 +219,7 @@ impl Rulings {
     pub(crate) fn new(host: Arc<dyn ArbiterHost>) -> Self {
         Self {
             host,
-            jobs: Jobs::default(),
+            jobs: Running::default(),
             gh: PathBuf::from("gh"),
             look_every: LOOK_EVERY,
             limit: ruling::TIME_LIMIT,
@@ -368,47 +250,18 @@ impl Rulings {
 
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) {
         let key = (start.run.clone(), start.head.clone());
-        let done = Arc::new(AtomicBool::new(false));
-        let finished = done.clone();
-        self.jobs.begin(workspace, key, done, |stopped| {
-            let job = Job {
+        session_job::begin(&self.jobs, workspace, key, |stopped| {
+            Job {
                 workspace,
                 start,
                 host: self.host.clone(),
                 gh: self.gh.clone(),
                 look_every: self.look_every,
                 limit: self.limit,
-                stopped: stopped.clone(),
-            };
-            let jobs = self.jobs.clone();
-            tokio::spawn(async move {
-                let mut forget = Forget {
-                    jobs,
-                    workspace,
-                    mine: stopped,
-                    armed: true,
-                };
-                let recorded = job.run().await;
-                finished.store(true, Ordering::SeqCst);
-                forget.armed = !recorded;
-            })
+                stopped,
+            }
+            .run()
         });
-    }
-}
-
-struct Forget {
-    jobs: Jobs<(String, String), Arc<AtomicBool>>,
-    workspace: WorkspaceId,
-    mine: Arc<AtomicBool>,
-    armed: bool,
-}
-
-impl Drop for Forget {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        self.jobs.forget(self.workspace, &self.mine);
     }
 }
 
@@ -485,7 +338,7 @@ impl Job {
     }
 
     async fn record(&self, worktree: &Path, result: &str) -> bool {
-        match write_result(worktree, result).await {
+        match write_result::<Arbiter>(worktree, result).await {
             Ok(()) => true,
             Err(error) => {
                 let workspace = self.workspace;
@@ -702,14 +555,6 @@ fn write_rulings(result: &mut String, rulings: &[Ruling]) {
             found.reason
         ));
     }
-}
-
-async fn write_result(worktree: &Path, result: &str) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    write_new(worktree, RESULT_WRITING, result.as_bytes()).await?;
-    tokio::fs::rename(worktree.join(RESULT_WRITING), worktree.join(RESULT_PATH))
-        .await
-        .map_err(|error| format!("{RESULT_PATH} cannot be written: {error}"))
 }
 
 #[cfg(test)]

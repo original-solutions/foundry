@@ -170,8 +170,8 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    DirectorRead, DirectorStart, DirectorState, FactoryFile, Guard, ReviewRead, ReviewStart,
-    RulingRead, RulingStart, RulingState,
+    DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard, ReviewRead,
+    ReviewStart, RulingRead, RulingStart, RulingState,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -740,35 +740,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
     let running = api.arbiters.running(id, &ask.commit);
-    let commit = ask.commit.clone();
-    let found = api
-        .workspaces
-        .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(
-                file_read(
-                    &Git::new(),
-                    &worktree,
-                    FactoryFile::ArbiterResult,
-                    &commit,
-                    super::carry::CARRIED_FILE,
-                )
-                .await,
-            )
-        })
-        .await;
-    let found = match found {
-        Ok(Ok(found)) => Some(found),
-        Ok(Err(ReadError::BadCommit)) | Err(ApiError::Workspace(WorkspaceError::Unknown(_))) => {
-            None
-        }
-        Ok(Err(ReadError::Failed(why))) => {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                why.to_owned(),
-            ));
-        }
-        Err(error) => return Err(error),
-    };
+    let found = result_in_worktree(api, id, FactoryFile::ArbiterResult, &ask.commit).await?;
     let mut read = RulingRead::from(if running {
         RulingState::Running
     } else {
@@ -786,15 +758,7 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
             read.result = Some(text);
         }
     }
-    let value = serde_json::to_value(read).map_err(|e| {
-        ApiError::Rejected(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the ruling's state could not be answered: {e}"),
-        )
-    })?;
-    let secrets = api.secrets.clone();
-    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
-    Ok(Json(value).into_response())
+    hidden_state(api, read, "the ruling").await
 }
 
 const DIRECTOR_FIELDS: &str = "run, project, effort, head and request";
@@ -841,35 +805,7 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
         ));
     }
     let running = api.directors.running(id, &ask.run, &ask.commit);
-    let commit = ask.commit.clone();
-    let found = api
-        .workspaces
-        .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(
-                file_read(
-                    &Git::new(),
-                    &worktree,
-                    FactoryFile::DirectorResult,
-                    &commit,
-                    super::carry::CARRIED_FILE,
-                )
-                .await,
-            )
-        })
-        .await;
-    let found = match found {
-        Ok(Ok(found)) => Some(found),
-        Ok(Err(ReadError::BadCommit)) | Err(ApiError::Workspace(WorkspaceError::Unknown(_))) => {
-            None
-        }
-        Ok(Err(ReadError::Failed(why))) => {
-            return Err(ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                why.to_owned(),
-            ));
-        }
-        Err(error) => return Err(error),
-    };
+    let found = result_in_worktree(api, id, FactoryFile::DirectorResult, &ask.commit).await?;
     let mut read = DirectorRead::from(if running {
         DirectorState::Running
     } else {
@@ -886,10 +822,49 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
             read.state = DirectorState::Done { result };
         }
     }
+    hidden_state(api, read, "the director").await
+}
+
+async fn result_in_worktree(
+    api: &Api,
+    id: WorkspaceId,
+    file: FactoryFile,
+    commit: &str,
+) -> Result<Option<FileRead>, ApiError> {
+    let commit = commit.to_owned();
+    let found = api
+        .workspaces
+        .start_in(id, move |worktree| async move {
+            Ok::<_, ApiError>(
+                file_read(
+                    &Git::new(),
+                    &worktree,
+                    file,
+                    &commit,
+                    super::carry::CARRIED_FILE,
+                )
+                .await,
+            )
+        })
+        .await;
+    match found {
+        Ok(Ok(found)) => Ok(Some(found)),
+        Ok(Err(ReadError::BadCommit)) | Err(ApiError::Workspace(WorkspaceError::Unknown(_))) => {
+            Ok(None)
+        }
+        Ok(Err(ReadError::Failed(why))) => Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            why.to_owned(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+async fn hidden_state(api: &Api, read: impl Serialize, whose: &str) -> Result<Response, ApiError> {
     let value = serde_json::to_value(read).map_err(|e| {
         ApiError::Rejected(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the director's state could not be answered: {e}"),
+            format!("{whose}'s state could not be answered: {e}"),
         )
     })?;
     let secrets = api.secrets.clone();

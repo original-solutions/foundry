@@ -598,7 +598,7 @@ impl Harvest {
                 .map(|record| record.body.project);
             (store.settings()?, project)
         };
-        let at = super::wall_ms();
+        let at = crate::wall::system_ms();
         for lesson in crate::lessons::adds(self.session, project, at, found, &settings) {
             self.lessons.add(lesson);
         }

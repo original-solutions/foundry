@@ -5,7 +5,9 @@ import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
-import { firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import type { ScheduleChange } from "./generated/rest";
+import { changeSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 
@@ -90,9 +92,17 @@ function Row({
       makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
+  const [editing, setEditing] = useState(false);
+  const change = useMutation({
+    mutationFn: (c: ScheduleChange) => changeSchedule(s.id, c),
+    onSuccess: async () => {
+      await reread();
+      setEditing(false);
+    },
+  });
   const started = fleet.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((session) => session.id === run.data?.session);
-  const busy = pause.isPending || remove.isPending || run.isPending;
-  const error = pause.error ?? remove.error ?? run.error;
+  const busy = pause.isPending || remove.isPending || run.isPending || change.isPending;
+  const error = pause.error ?? remove.error ?? run.error ?? change.error;
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
   return (
@@ -110,81 +120,113 @@ function Row({
       }}
       className={`border-b border-neutral-800 py-3.5 transition-[background-color,box-shadow] duration-200 ${lit ? "bg-(--set-accent-wash) shadow-[-8px_0_0_var(--set-accent-wash),8px_0_0_var(--set-accent-wash)]" : ""}`}
     >
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="text-sm font-medium text-neutral-100 max-sm:line-clamp-3 sm:truncate" title={name}>
-            {name}
-          </p>
-          <p className="text-xs text-neutral-400">
-            {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone}
-          </p>
-          <p className="text-xs text-neutral-500">
-            <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {confirming ? (
-            <>
-              <button type="button" onClick={() => setConfirming(false)} disabled={busy} className={button}>
-                Cancel
-              </button>
-              <button type="button" onClick={() => remove.mutate()} disabled={busy} className={dangerButton}>
-                Remove schedule
-              </button>
-            </>
-          ) : (
-            <>
-              {!orphan && (
+      {editing && !orphan ? (
+        <ScheduleEdit
+          schedule={s}
+          pending={change.isPending}
+          onSave={(c) => change.mutate(c)}
+          onCancel={() => {
+            change.reset();
+            setEditing(false);
+          }}
+        />
+      ) : (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-sm font-medium text-neutral-100 max-sm:line-clamp-3 sm:truncate" title={name}>
+              {name}
+            </p>
+            <p className="text-xs text-neutral-400">
+              {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone}
+            </p>
+            <p className="text-xs text-neutral-500">
+              <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {confirming ? (
+              <>
+                <button type="button" onClick={() => setConfirming(false)} disabled={busy} className={button}>
+                  Cancel
+                </button>
+                <button type="button" onClick={() => remove.mutate()} disabled={busy} className={dangerButton}>
+                  Remove schedule
+                </button>
+              </>
+            ) : (
+              <>
+                {!orphan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pause.reset();
+                      remove.reset();
+                      run.reset();
+                      setPicked("");
+                      setChoice("asking");
+                    }}
+                    disabled={busy}
+                    aria-label={`Run now ${name}`}
+                    className={button}
+                  >
+                    Run now
+                  </button>
+                )}
+                {!orphan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      remove.reset();
+                      run.reset();
+                      pause.mutate(!s.paused);
+                    }}
+                    disabled={busy}
+                    aria-label={`${s.paused ? "Resume" : "Pause"} ${name}`}
+                    className={button}
+                  >
+                    {s.paused ? "Resume" : "Pause"}
+                  </button>
+                )}
+                {!orphan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pause.reset();
+                      remove.reset();
+                      run.reset();
+                      change.reset();
+                      setChoice("closed");
+                      setConfirming(false);
+                      setEditing(true);
+                    }}
+                    disabled={busy}
+                    aria-label={`Edit ${name}`}
+                    className={button}
+                  >
+                    Edit
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     pause.reset();
                     remove.reset();
                     run.reset();
-                    setPicked("");
-                    setChoice("asking");
+                    change.reset();
+                    setChoice("closed");
+                    setConfirming(true);
                   }}
                   disabled={busy}
-                  aria-label={`Run now ${name}`}
+                  aria-label={`Remove ${name}`}
                   className={button}
                 >
-                  Run now
+                  Remove
                 </button>
-              )}
-              {!orphan && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    remove.reset();
-                    run.reset();
-                    pause.mutate(!s.paused);
-                  }}
-                  disabled={busy}
-                  aria-label={`${s.paused ? "Resume" : "Pause"} ${name}`}
-                  className={button}
-                >
-                  {s.paused ? "Resume" : "Pause"}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  pause.reset();
-                  remove.reset();
-                  run.reset();
-                  setChoice("closed");
-                  setConfirming(true);
-                }}
-                disabled={busy}
-                aria-label={`Remove ${name}`}
-                className={button}
-              >
-                Remove
-              </button>
-            </>
-          )}
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {choice !== "closed" && !orphan && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
           <span>{runQuestion}</span>

@@ -82,6 +82,8 @@ export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", o
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, };
 
+export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, };
+
 export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };

@@ -276,6 +276,17 @@ describe("need you item title and detail", () => {
   });
 });
 
+describe("quiet factory status reason", () => {
+  it("shows a quiet factory's title as its heading and the holder's status reason as its reason line", async () => {
+    fakeDaemon({});
+    const title = "The factory of foundry has had no word for 10 minutes from trilogy-mac, which holds its lease at generation 4";
+    const detail = "its status says: gh failed three passes running";
+    const card = await showCard(alertCard(item("factory_idle", { project: "p0", what: `${title}: ${detail}`, title, detail })));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expect(reasonOf(card)?.textContent).toBe(detail);
+  });
+});
+
 describe("need you alert head", () => {
   it("shows the project chip, then project, and no rows", async () => {
     fakeDaemon({});
@@ -331,6 +342,28 @@ describe("need you alert head", () => {
     fakeDaemon({});
     const card = await showCard(alertCard(item("run_stuck", { project: "p0", issue_url: "https://gitlab.com/o/r/-/issues/3" })));
     expect(within(card).queryByRole("link", { name: /^#/ })).toBeNull();
+  });
+});
+
+describe("need you alert chip for machine names that share a first part", () => {
+  const chipOf = async (name: string, fleet: string[]) => {
+    fakeDaemon({});
+    const machines = fleet.map((n, i) => machineWith([], { id: i === 0 ? ME : `m${i}`, name: n }));
+    await renderApp(
+      <Shell.Provider value={noShell}>
+        <FlowCard card={alertCard(item("machine_offline", { machine_name: name }))} now={NOW} projects={projects} machines={machines} typical={undefined} />
+      </Shell.Provider>,
+      "/",
+    );
+    return within(screen.getByRole("article")).getByText("machine").previousElementSibling?.textContent;
+  };
+
+  it("shows the machine's full name when another machine in the fleet has the same short name", async () => {
+    expect(await chipOf("rack-1", ["rack-1", "rack-2", "studio"])).toBe("rack-1");
+  });
+
+  it("keeps the short name when no other machine in the fleet shares it", async () => {
+    expect(await chipOf("foundry-w1", ["foundry-w1", "foundry-w2", "trilogy-mac"])).toBe("w1");
   });
 });
 

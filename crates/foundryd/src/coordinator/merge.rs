@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
-use foundry_proto::ids::{LessonId, MachineId, ScheduleId, SkillId};
-use foundry_proto::messages::{POOL_SINCE, RE_ADDS_SINCE};
+use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
+use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
 use foundry_proto::settings::{
     DirectorSettings, Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned,
     Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
+
+use super::edit_rules::held_director;
 
 pub(super) const NUMBERED_KEPT: u64 = 128;
 
@@ -59,11 +61,18 @@ fn forget_old(numbered: &mut BTreeMap<EditId, Stamp>) {
     numbered.retain(|_, stamp| stamp.seq.saturating_add(NUMBERED_KEPT) > top);
 }
 
-pub(super) fn with_copy(
+#[cfg(test)]
+pub(super) fn with_copy(held: &SharedSettings, speak: u16, copy: SharedSettings) -> SharedSettings {
+    with_copy_among(held, speak, copy, &BTreeMap::new()).0
+}
+
+pub(super) fn with_copy_among(
     held: &SharedSettings,
     speak: u16,
     mut copy: SharedSettings,
-) -> SharedSettings {
+    speaks: &BTreeMap<MachineId, u16>,
+) -> (SharedSettings, BTreeSet<SettingKey>) {
+    let mut refused = BTreeSet::new();
     for family in Family::ALL {
         if speak < family.since() {
             keep_family(held, &mut copy, family);
@@ -72,11 +81,14 @@ pub(super) fn with_copy(
     if speak < POOL_SINCE {
         keep_pool(held, &mut copy);
     }
+    if speak < DIRECTOR_SETTINGS_SINCE {
+        refused = keep_directors(held, &mut copy, speaks);
+    }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
     keep_keys(held, &mut copy);
-    merge(held, &copy)
+    (merge(held, &copy), refused)
 }
 
 fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -151,6 +163,188 @@ fn keep_pool(held: &SharedSettings, copy: &mut SharedSettings) {
     }
 }
 
+fn keep_directors(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
+) -> BTreeSet<SettingKey> {
+    let held_at = |project: &ProjectId| {
+        stamp(
+            held,
+            &StampKey::Setting(SettingKey::ProjectFactory(*project)),
+        )
+    };
+    let held_seen = family_seen(held, Family::Factory);
+    let director_known = |by: &MachineId, seq: u64| {
+        speaks
+            .get(by)
+            .is_some_and(|speak| *speak < DIRECTOR_SETTINGS_SINCE)
+            || held_seen.get(by).is_some_and(|held| *held >= seq)
+    };
+    let copy_seen = family_seen(copy, Family::Factory);
+    let covered = copy_seen.iter().all(|(by, seq)| director_known(by, *seq));
+    let kept = |project: &ProjectId, at: Stamp| {
+        (at <= held_at(project) || (covered && director_known(&at.by, at.seq)))
+            .then(|| held_director(held, project).to_owned())
+    };
+    let mut refused = BTreeSet::new();
+    let stamps = copy.stamps.clone();
+    let at = |project: &ProjectId| {
+        stamps
+            .get(&StampKey::Setting(SettingKey::ProjectFactory(*project)))
+            .copied()
+            .unwrap_or(Stamp::NONE)
+    };
+    for (project, theirs) in &mut copy.project_factory {
+        match kept(project, at(project)) {
+            Some(director) => theirs.director = director,
+            None => {
+                refused.insert(SettingKey::ProjectFactory(*project));
+            }
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::ProjectFactory(project) = key else {
+            continue;
+        };
+        let ours = held
+            .overwritten
+            .get(key)
+            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+        let lost_stamp = theirs.lost_stamp;
+        for (theirs, ours, guess) in [
+            (
+                &mut theirs.kept,
+                ours.map(|ours| &ours.kept),
+                kept(project, at(project)),
+            ),
+            (
+                &mut theirs.lost,
+                ours.map(|ours| &ours.lost),
+                kept(project, lost_stamp),
+            ),
+        ] {
+            let director = match ours {
+                Some(Some(SettingValue::ProjectFactory(ours))) => Some(ours.director.clone()),
+                _ => guess,
+            };
+            match (theirs, director) {
+                (Some(SettingValue::ProjectFactory(theirs)), Some(director)) => {
+                    theirs.director = director;
+                }
+                (Some(SettingValue::ProjectFactory(_)), None) => {
+                    refused.insert(key.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    if refused.is_empty() {
+        return refused;
+    }
+    refused.extend(
+        stamps
+            .iter()
+            .filter(|(key, stamp)| {
+                key.setting().family() == Some(Family::Factory)
+                    && !director_known(&stamp.by, stamp.seq)
+            })
+            .map(|(key, _)| key.setting().clone()),
+    );
+    let mut lowest: BTreeMap<MachineId, u64> = BTreeMap::new();
+    for (key, stamp) in &stamps {
+        if *stamp != Stamp::NONE && refused.contains(key.setting()) {
+            let low = lowest.entry(stamp.by).or_insert(stamp.seq);
+            *low = (*low).min(stamp.seq);
+        }
+    }
+    refused.extend(
+        stamps
+            .iter()
+            .filter(|(key, stamp)| {
+                key.setting().family() == Some(Family::Factory)
+                    && lowest.get(&stamp.by).is_some_and(|low| stamp.seq >= *low)
+            })
+            .map(|(key, _)| key.setting().clone()),
+    );
+    for key in &refused {
+        keep_key(held, copy, key);
+    }
+    let mut seen: BTreeMap<MachineId, u64> = copy_seen
+        .into_iter()
+        .filter(|(by, seq)| director_known(by, *seq))
+        .collect();
+    for (by, low) in &lowest {
+        if let Some(seq) = seen.get_mut(by) {
+            *seq = (*seq).min(low.saturating_sub(1));
+        }
+    }
+    for (key, stamp) in &copy.stamps {
+        if key.setting().family() == Some(Family::Factory) {
+            let held = seen.entry(stamp.by).or_default();
+            *held = (*held).max(stamp.seq);
+        }
+    }
+    *copy.seen_mut(Family::Factory) = seen;
+    refused
+}
+
+fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
+    match key {
+        SettingKey::Factory => {
+            copy.factory.clone_from(&held.factory);
+            copy.pool_stamp = held.pool_stamp;
+        }
+        SettingKey::ProjectFactory(project) => match held.project_factory.get(project) {
+            Some(ours) => {
+                copy.project_factory.insert(*project, ours.clone());
+            }
+            None => {
+                copy.project_factory.remove(project);
+            }
+        },
+        SettingKey::Machine(_)
+        | SettingKey::Priority
+        | SettingKey::Project(_)
+        | SettingKey::Limits(_)
+        | SettingKey::Host(_)
+        | SettingKey::ProjectHost(_)
+        | SettingKey::Schedule(_)
+        | SettingKey::Skill(_)
+        | SettingKey::Lesson(_)
+        | SettingKey::AccountOrder(_)
+        | SettingKey::AccountDisabled(_)
+        | SettingKey::AccountRemoved(_)
+        | SettingKey::AccountDefaults
+        | SettingKey::Director => {}
+    }
+}
+
+fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) {
+    keep_factory_value(held, copy, key);
+    for stamp_key in [
+        StampKey::Setting(key.clone()),
+        StampKey::Overwritten(key.clone()),
+    ] {
+        match held.stamps.get(&stamp_key) {
+            Some(ours) => {
+                copy.stamps.insert(stamp_key, *ours);
+            }
+            None => {
+                copy.stamps.remove(&stamp_key);
+            }
+        }
+    }
+    match held.overwritten.get(key) {
+        Some(ours) => {
+            copy.overwritten.insert(key.clone(), ours.clone());
+        }
+        None => {
+            copy.overwritten.remove(key);
+        }
+    }
+}
+
 pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
     let stamps = copy.stamps.clone();
     for machine in copy.machines.iter_mut().filter(|m| m.key.is_empty()) {
@@ -168,9 +362,16 @@ pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
 pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Family) {
     match family {
         Family::Factory => {
-            copy.factory.clone_from(&held.factory);
-            copy.pool_stamp = held.pool_stamp;
-            copy.project_factory.clone_from(&held.project_factory);
+            let projects: BTreeSet<ProjectId> = held
+                .project_factory
+                .keys()
+                .chain(copy.project_factory.keys())
+                .copied()
+                .collect();
+            keep_factory_value(held, copy, &SettingKey::Factory);
+            for project in projects {
+                keep_factory_value(held, copy, &SettingKey::ProjectFactory(project));
+            }
         }
         Family::Host => {
             copy.host.clone_from(&held.host);
@@ -298,8 +499,8 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
             && !alike
-            && !covers(seen_a, sb)
-            && !covers(seen_b, sa)
+            && ((!covers(seen_a, sb) && !covers(seen_b, sa))
+                || (sa == sb && login_cleared(&held, &lost)))
         {
             let item = Overwritten {
                 kept: self::setting(&held),
@@ -548,6 +749,16 @@ fn schedule_removed(settings: &SharedSettings, id: ScheduleId) -> bool {
         && settings
             .stamps
             .contains_key(&StampKey::Setting(SettingKey::Schedule(id)))
+}
+
+fn login_cleared(held: &Option<Value>, lost: &Option<Value>) -> bool {
+    matches!(
+        (held, lost),
+        (
+            Some(Value::Setting(SettingValue::ProjectFactory(held))),
+            Some(Value::Setting(SettingValue::ProjectFactory(lost))),
+        ) if held.director.is_empty() && !lost.director.is_empty()
+    )
 }
 
 fn covers(seen: &BTreeMap<MachineId, u64>, stamp: Stamp) -> bool {

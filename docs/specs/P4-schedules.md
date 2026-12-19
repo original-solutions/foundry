@@ -33,6 +33,7 @@ Exit criterion: on a two-machine fleet, a schedule set to every day at 09:00 in 
 In:
 
 - A `Schedule` shared setting on protocol 9, with edits to create, pause or resume, remove, and record a fired slot.
+- An edit that changes a held schedule's model, prompt and time, from `SCHEDULE_CHANGES_SINCE`. Its name, base, zone and project are not editable.
 - Three presets, each in the schedule's own IANA time zone:
   - every day at HH:MM;
   - weekdays at HH:MM;
@@ -45,7 +46,6 @@ Out:
 
 - Hourly schedules. The three presets give each civil date at most one slot. Hourly breaks that on DST days, and it makes 24 workspaces a day. A later spec can add it with its own fold rule.
 - Cron expressions.
-- Editing a schedule's time or prompt. Remove it and make a new one.
 - Pinning a schedule to one machine. Placement picks, as it does for "Any machine" today.
 - Durable dispatch. A run recorded as fired but lost before its session starts is not retried (see Risks).
 - Skipping a run while the last run's session still works. Each run gets its own workspace.
@@ -91,12 +91,13 @@ pub struct Schedule {
 
 ### Edits and the coordinator rules
 
-There are four edits, and each one stamps `SettingKey::Schedule(id)`:
+There are five edits, and each one stamps `SettingKey::Schedule(id)`:
 
 - `CreateSchedule { schedule }`
 - `PauseSchedule { id, paused }`
 - `ScheduleFired { id, slot }`
 - `RemoveSchedule { id }`
+- `ChangeSchedule { id, model, prompt, when }`
 
 **Wall clock.** Issue A gives `Coordinator` an injected wall clock, `with_wall_clock`, beside `with_vims`. It also adds `now: u64` to `Facts`. `Coordinator::new` defaults to the system clock, so issue A needs no `daemon.rs` edit. Tests pass a fake one, and issue C passes that same fake clock to the firing loop.
 
@@ -109,6 +110,7 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 
   Otherwise `armed` is `facts.now`, `fired` is `None` and `paused` is `false`, whatever the request carried.
 - **Pause.** Refused when the schedule is not held. It keeps every held field but `paused`. A resume (`paused: false` on a paused schedule) also sets `armed` to `facts.now`, so slots that passed while paused are skipped. It is not refused when the project is gone, so an orphan can still be paused.
+- **Change.** Refused when the schedule is not held. It is not refused when the schedule is paused or its project is gone. It keeps every held field and takes `model`, `prompt` and `when` from the edit. When `when` differs from the held one, `armed` becomes `facts.now`, so a time moved to a slot already past today first runs at the next slot. When `when` is the same, `armed` is kept, so a prompt or model change never skips a slot. `fired` and `paused` are always kept.
 - **Fired.** Refused when:
   - the schedule is not held;
   - it is paused;
@@ -121,9 +123,9 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 
 Refusals are `CoordinatorError::Conflict`.
 
-`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `EditValue::Sets(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`project_host` in `coordinator.rs`).
+`breaks` rewrites every accepted create, pause, fired and change edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `EditValue::Sets(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`project_host` in `coordinator.rs`).
 
-If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, whose `Edit::value` is `EditValue::AdjustsHeld`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
+If `numbered` is ever handed a raw `PauseSchedule`, `ScheduleFired` or `ChangeSchedule`, whose `Edit::value` is `EditValue::AdjustsHeld`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
 
 **Merge.** The existing rule keeps the higher stamp's whole value. Schedules add two exceptions:
 
@@ -142,6 +144,8 @@ Other fields, including `armed` and `paused`, follow the higher stamp. When both
 - A frozen protocol 8 parser test.
 
 **Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on, which `coordinator.rs` checks with `SharedSettings::behind`. Pause, fired and remove need only the acting machine to speak 9. After a restart the coordinator reads back the protocol of the last link to each listed machine (ADR 0098), so only a peer that has never linked to it is unknown. That gap must not stop a catch-up run.
+
+**Schedule changes.** `ChangeSchedule` needs `SCHEDULE_CHANGES_SINCE`, and only the acting machine has to speak it. `Coordinator::uncarried` does not send the edit to an acting machine below it, and the refusal names `SCHEDULE_CHANGES_SINCE` as what the change needs. Other machines are not checked: the acting machine numbers the change as the whole schedule value, so a machine below `SCHEDULE_CHANGES_SINCE` that takes the copy reads the changed schedule.
 
 A protocol 8 machine that takes the coordinator role numbers no schedule edits, and it has no firing loop. Schedules wait until a protocol 9 machine acts again. Downgrading below protocol 9 once a schedule exists is not supported, as with hosts at 8.
 
@@ -166,7 +170,7 @@ A civil date gives at most one slot, and equal resolved instants count once:
 
 ### Firing
 
-`schedule::run(coordinator: Arc<Coordinator>, me: MachineId, store: Arc<Mutex<Store>>, placements: Arc<Queue>, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. It is handed the placement queue, not the `Api`, so `schedule` does not import `api`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
+`schedule::run(coordinator: Arc<dyn Fires>, me: MachineId, store: Arc<Mutex<Store>>, placements: Arc<Queue>, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. It is handed the placement queue, not the `Api`, so `schedule` does not import `api`. `Fires` is schedule's port for who acts and the fired edit, and `coordinator.rs` implements it, so `schedule` does not import `coordinator`; a fired edit that gets no answer comes back as `NotFired::Unanswered`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
 
 **The hold.** A machine fires only after two things:
 
@@ -200,6 +204,7 @@ The routes live in `crates/foundryd/src/api/schedules.rs`. They are built as `sc
   - An unknown zone, or an hour or minute out of range, is `422`, naming the field.
   - `next` comes from the schedule in the local copy if it has arrived, and otherwise from the request with `armed` set to this machine's clock. On a machine that is not acting, the stamp can arrive before the copy.
 - `POST /api/schedules/{id}/pause` takes `{"paused": bool}` and answers `204`.
+- `POST /api/schedules/{id}/change` takes `{model, prompt, when}`, with `when` in the three shapes a create takes, sends `Edit::ChangeSchedule` and answers `204` with no body. Name, base, zone and project are not editable, and the route does no rearming of its own: the coordinator's change rule does. Its checks are the create's for the same fields, made by the same code: a blank prompt is `422` `a schedule needs a prompt`, the prompt must pass `check_prompt`, the model must pass `one_word`, and an hour or minute out of range is `422`, naming the field.
 - `POST /api/schedules/{id}/remove` answers `204`.
 
 An unknown id is `404`. Coordinator refusals go through `edit_status` (`api/mod.rs:554-566`), so a conflict is `409`.
@@ -228,6 +233,7 @@ Settings gains a Schedules category after Projects. Its nav summary is counted f
 - `Next run <date>`, or `Paused`, or `—` when the project is gone;
 - `Last fired <date>` or `Never fired`. "Fired" is the honest word, because the run may still wait for room;
 - Pause or Resume, hidden on an orphaned row;
+- Edit, named `Edit <task>` and hidden on an orphaned row. It replaces the row's text and its buttons with a form, closing an open Run now question or Remove confirm. The form holds the textarea `Task` with the whole prompt, the select `Repeat` with Every day, Weekdays and Every week (there is no Don't repeat), the select `Day` for Every week (`Mon` when the schedule had none), the time field `Time` followed by the schedule's own zone, the text field `Model`, and the buttons `Cancel` and `Save`. The time is edited in the schedule's zone, because the zone is not editable. `Save` is off while the task is blank, the time is not a valid `HH:MM`, the model is blank, a save is pending, or nothing differs. It sends `POST /api/schedules/{id}/change` with `{model, prompt, when}`, the model trimmed and the prompt as typed. On `204` the form closes and the list is read again; on an error the form keeps what was typed and the row shows the API's message. `Cancel`, or `Escape` while no save is pending, closes the form and changes nothing. While the form is open the row still lights its dots, and The week draws the saved time until the save lands;
 - Remove, after a confirm.
 
 A project removed while it has schedules leaves them in place. The loop skips them and the page marks them.

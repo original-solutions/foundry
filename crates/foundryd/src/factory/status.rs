@@ -724,6 +724,7 @@ mod tests {
             gate_machine: Some(machine),
         }];
         let held_up = vec![HeldUp {
+            draft: None,
             code: None,
             run: run(7),
             kind: HeldUpKind::Stuck,

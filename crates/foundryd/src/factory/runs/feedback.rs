@@ -5460,7 +5460,7 @@ mod tests {
         /// What `building::time_limit` measures from starts again at the round's move to
         /// `building`: the worked time and the running stint, which are what this checks.
         /// `time_limit` itself is not called: it takes "now" from the wall clock
-        /// (`ledger::system_ms`) and `time_limit_at`, which is given it, is private to
+        /// (`wall::system_ms`) and `time_limit_at`, which is given it, is private to
         /// `building`, while the ledger of a test is stamped from a fixed start, so no call to
         /// it can say a run is within its limit.
         #[test]

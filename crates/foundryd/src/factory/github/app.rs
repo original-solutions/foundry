@@ -28,9 +28,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::base64::encode_url;
-use crate::factory::ledger::{WallClock, parse_ts, system_ms};
+use crate::factory::ledger::{WallClock, parse_ts};
 use crate::lock::lock;
 use crate::secrets::{self, GithubApp, Secrets};
+use crate::wall::system_ms;
 
 /// GitHub's REST API, which the daemon's minter calls.
 pub const API: &str = "https://api.github.com";

@@ -331,7 +331,6 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
           key={shown.leaving.id}
           workspace={shown.leaving}
           machine={shown.owner}
-          here={here}
           held={shown.held}
           failed={shown.failed}
           onClose={() => done(shown.leaving.id)}

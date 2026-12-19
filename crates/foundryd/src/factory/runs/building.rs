@@ -1114,7 +1114,7 @@ impl Step<'_, '_> {
 }
 
 /// Stops `run` when it has worked longer than `limits.minutes`, with "now" the system's wall
-/// clock on the ledger's stamping base ([`system_ms`](crate::factory::ledger::system_ms)).
+/// clock on the ledger's stamping base ([`system_ms`](crate::wall::system_ms)).
 /// Called by the pass before any step. The time is taken from the timestamps the events carry
 /// (spec, `limits.minutes`), so the running stint ends at the wall clock, not at the
 /// sleep-counting clock of [`RunContext::clock`], whose readings are never compared with a
@@ -1131,7 +1131,7 @@ pub fn time_limit(
     run: &RunId,
     excused: &[(u64, u64)],
 ) -> Result<LimitStep, RunError> {
-    time_limit_at(ctx, run, crate::factory::ledger::system_ms(), excused)
+    time_limit_at(ctx, run, crate::wall::system_ms(), excused)
 }
 
 /// Whether `turn` ended and was not read yet, `read` being the newest turn read since the last
@@ -6088,7 +6088,7 @@ mod tests {
 
         #[test]
         fn takes_its_now_from_the_system_wall_clock_the_ledger_stamps_with() {
-            let now = crate::factory::ledger::system_ms();
+            let now = crate::wall::system_ms();
             for (ago, stops) in [(LIMIT_MS + 10 * MINUTE, true), (10 * MINUTE, false)] {
                 let (rig, cell) = timed();
                 cell.store(now - ago, Ordering::SeqCst);

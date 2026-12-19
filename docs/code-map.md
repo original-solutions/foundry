@@ -30,6 +30,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/factory/director_records.rs` | The Director's record of each stopped run, one per run and generation beside the ledger: write, move from a named state, the one decision it keeps, and the reads by run, issue and project. Its texts pass through `secrets::hide_known`. |
 | `crates/foundryd/src/factory/gate_spend.rs` | What one gate event spends, `gate_retries` or `review_rounds`, and the stuck reason it ends with, such as `review-rounds-spent`, `review-no-progress` or `gate-no-change`. |
 | `crates/foundryd/src/factory/pressure.rs` | Whether a ready issue waits for the model pool. |
+| `crates/foundryd/src/factory/runs/directing.rs` | Which needs-info stop the Director may answer: each pass's verdict on a finished stop (left for a person, or waiting with the first reason it cannot go on yet), the first `waiting` or `left_for_person` record with the issue's digests and approval, the `dead` record once the issue leaves `factory:needs-info` or a newer run of it starts, and the draft a held-up run shows. |
 | `crates/foundryd/src/factory/receipt.rs` | The gate session's acceptance receipt: the criteria read from the issue body, the check of each block against them and the commit's git tree, and whether the session wrote outside `.factory/`. |
 | `crates/foundryd/src/factory/review.rs` | Reads review-gate's result file and decides what the round means for a run: pass, findings, a stop, or a review that could not run. |
 | `crates/foundryd/src/factory/stuck_rounds.rs` | Whether a ready issue is held for its stuck endings in the window. |
@@ -58,7 +59,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/terminals.rs` | Starts holders, reattaches to them after a restart, relays their bytes. `crates/foundryd/src/redraw.rs` turns the bytes a holder kept into the screen they leave, at a viewer's size. |
 | `crates/foundryd/src/update.rs` | Readies newer releases to install and rolls back a trial that does not stay up. |
 | `crates/foundryd/src/usage.rs` | This machine's CPU and memory use, one row a minute, kept 90 days. |
-| `crates/foundryd/src/wall.rs` | The wall-clock seam (`WallClock`) the coordinator, schedules, sessions and the api judge due times and expiry by, so a session reads the wall clock without naming the coordinator. |
+| `crates/foundryd/src/wall.rs` | The wall-clock seam (`WallClock`) the coordinator, schedules, sessions and the api judge due times and expiry by, so a session reads the wall clock without naming the coordinator, and the one read of this machine's clock as epoch milliseconds (`system_ms`, `SystemWall`). |
 | `crates/foundryd/src/workspaces/mod.rs` | Bare clones, worktrees, setup commands, pull requests and archiving. `crates/foundryd/src/workspaces/tidy.rs` archives a quiet workspace whose pull request merged and deletes the build caches of one quiet for 12 hours. |
 
 ## Web areas

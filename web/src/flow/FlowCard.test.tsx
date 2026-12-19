@@ -392,7 +392,7 @@ describe("copy link buttons", () => {
   });
 
   it("keeps the peek's head links and draws no copy buttons there, as the peek's link rows carry them", () => {
-    render(<Head card={withPr()} projects={projects} peek />);
+    render(<Head card={withPr()} projects={projects} machines={[]} peek />);
     expect(screen.getByRole("link", { name: "#42" }).getAttribute("href")).toBe("https://github.com/o/r/issues/42");
     expect(screen.getByRole("link", { name: "PR #77" }).getAttribute("href")).toBe(prUrl);
     expect(screen.queryByRole("button", { name: /link to/ })).toBeNull();
@@ -413,7 +413,7 @@ describe("copy link buttons", () => {
   });
 
   it("keeps each link and its copy button together when the head row wraps, putting the button under its link only when the pair alone is wider than the head", () => {
-    const { container } = render(<Head card={withPr()} projects={projects} />);
+    const { container } = render(<Head card={withPr()} projects={projects} machines={[]} />);
     const head = container.querySelector("[class~='group/head']")!;
     for (const [name, button] of [["#42", "Copy link to #42"], ["PR #77", "Copy link to PR #77"]]) {
       const link = within(head as HTMLElement).getByRole("link", { name });
@@ -1794,7 +1794,7 @@ describe("flow filter chip", () => {
   });
 
   it("leaves the chip a plain span in the peek", () => {
-    render(<Head card={placed({ project: "p0" })} projects={projects} peek />);
+    render(<Head card={placed({ project: "p0" })} projects={projects} machines={[]} peek />);
     expect(screen.queryByRole("button", { name: "Filter by alpha" })).toBeNull();
     expect(screen.getByText("AL").tagName).toBe("SPAN");
   });

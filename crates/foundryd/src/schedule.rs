@@ -63,15 +63,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ScheduleId};
-use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
+use foundry_proto::settings::{Day, Schedule, SharedSettings, Stamp, When};
 use foundry_proto::units::EpochMs;
+use futures::future::BoxFuture;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
-use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::placement::{Queue, Want};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -159,7 +159,7 @@ pub const GAP: Duration = Duration::from_secs(30);
 /// Fires each due schedule while this machine acts, for as long as the daemon runs ([`self`]).
 /// `wall` is the wall clock the coordinator judges schedule edits by.
 pub async fn run(
-    coordinator: Arc<Coordinator>,
+    coordinator: Arc<dyn Fires>,
     me: MachineId,
     store: Arc<Mutex<Store>>,
     placements: Arc<Queue>,
@@ -188,14 +188,27 @@ pub(crate) trait Here: Send + Sync + 'static {
         &self,
         id: ScheduleId,
         slot: u64,
-    ) -> impl Future<Output = Result<Stamp, CoordinatorError>> + Send;
+    ) -> impl Future<Output = Result<Stamp, NotFired>> + Send;
     /// Puts a run in this machine's placement queue.
     fn place(&self, want: Want);
 }
 
+pub trait Fires: Send + Sync {
+    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>>;
+    fn fired(&self, id: ScheduleId, slot: EpochMs) -> BoxFuture<'_, Result<Stamp, NotFired>>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotFired {
+    #[error("{0}")]
+    Unanswered(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
 /// This machine's coordinator and its placement queue.
 pub(crate) struct Live {
-    pub(crate) coordinator: Arc<Coordinator>,
+    pub(crate) coordinator: Arc<dyn Fires>,
     pub(crate) me: MachineId,
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) placements: Arc<Queue>,
@@ -214,13 +227,8 @@ impl Here for Live {
         on_store(&self.store, |store| store.settings()).await
     }
 
-    async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
-        self.coordinator
-            .edit(Edit::ScheduleFired {
-                id,
-                slot: EpochMs(slot),
-            })
-            .await
+    async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
+        self.coordinator.fired(id, EpochMs(slot)).await
     }
 
     fn place(&self, want: Want) {
@@ -337,7 +345,7 @@ async fn fire_due(
             Ok(_) => {}
             // The edit may have been numbered all the same: the next tick then finds the slot
             // spent, and the run is lost, the at-most-once side of the trade.
-            Err(error @ CoordinatorError::NoAnswer { .. }) => {
+            Err(error @ NotFired::Unanswered(_)) => {
                 tracing::warn!(
                     "schedule {}: no run is placed, and its slot may have been recorded all the \
                      same, so its run may be lost: {error}",
@@ -864,7 +872,7 @@ mod firing {
             settings
         }
 
-        async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+        async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
             self.sent.lock().unwrap().push(id);
             if self.slow_edit.swap(false, Ordering::SeqCst) {
                 let slow = Duration::from_secs(40);
@@ -873,11 +881,11 @@ mod firing {
             let fired = if self.refuse.load(Ordering::SeqCst)
                 || self.refused.lock().unwrap().contains(&id)
             {
-                Err(CoordinatorError::Conflict {
+                Err(NotFired::from(CoordinatorError::Conflict {
                     reason: "refused by the test".into(),
                     field: None,
                     runs: Vec::new(),
-                })
+                }))
             } else {
                 self.live.fired(id, slot).await
             };
@@ -885,9 +893,9 @@ mod firing {
                 self.sleep.advance(Duration::from_secs(600));
             }
             if self.unanswered.swap(false, Ordering::SeqCst) {
-                return Err(CoordinatorError::NoAnswer {
+                return Err(NotFired::from(CoordinatorError::NoAnswer {
                     acting: self.live.me(),
-                });
+                }));
             }
             fired
         }
@@ -1070,7 +1078,7 @@ mod firing {
             async fn settings(&self) -> Result<SharedSettings, StoreError> {
                 self.inner.settings().await
             }
-            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
                 self.inner.fired(id, slot).await
             }
             fn place(&self, want: Want) {
@@ -1436,5 +1444,140 @@ mod firing {
         let text = logged.text();
         assert_eq!(text.matches("Mars/Olympus_Mons").count(), 1, "{text}");
         assert!(!text.contains("marmalade"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod schedule_changes {
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+    use foundry_proto::settings::{Edit, Hour, Minute, Project, Schedule, SharedSettings, When};
+
+    use super::*;
+    use crate::coordinator::Coordinator;
+    use crate::store::Store;
+    use crate::sync::Peers;
+    use crate::wall::WallClock;
+
+    fn ms(text: &str) -> u64 {
+        text.parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond()
+            .try_into()
+            .unwrap()
+    }
+
+    fn at(hour: u8) -> When {
+        When::Day {
+            hour: Hour::new(hour).unwrap(),
+            minute: Minute::new(0).unwrap(),
+        }
+    }
+
+    struct StillWall(u64);
+
+    impl WallClock for StillWall {
+        fn now(&self) -> u64 {
+            self.0
+        }
+    }
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn nine_in_brisbane(fired: &str) -> Schedule {
+        Schedule {
+            id: ScheduleId(uuid::Uuid::from_u128(1)),
+            project: ProjectId(uuid::Uuid::from_u128(1)),
+            base: Some("main".into()),
+            name: "morning".into(),
+            model: "opus".into(),
+            prompt: "Triage the new issues.".into(),
+            when: at(9),
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: EpochMs(ms("2026-11-20T20:00:00+10:00")),
+            fired: Some(EpochMs(ms(fired))),
+        }
+    }
+
+    async fn changed(held: Schedule, prompt: &str, when: When, now: &str) -> Schedule {
+        let dir = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let settings = SharedSettings {
+            seq: 1,
+            projects: vec![Project {
+                id: held.project,
+                name: "portal".into(),
+                repo: "https://example.invalid/portal.git".into(),
+            }],
+            schedules: [(held.id, held.clone())].into(),
+            ..SharedSettings::default()
+        };
+        assert!(store.apply_settings(settings).unwrap());
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let coordinator = Coordinator::new(me, store.clone(), peers)
+            .with_wall_clock(Arc::new(StillWall(ms(now))));
+        coordinator
+            .edit(Edit::ChangeSchedule {
+                id: held.id,
+                model: held.model.clone(),
+                prompt: prompt.into(),
+                when,
+            })
+            .await
+            .unwrap();
+        store.lock().unwrap().settings().unwrap().schedules[&held.id].clone()
+    }
+
+    #[tokio::test]
+    async fn a_time_moved_to_a_slot_already_past_today_is_not_due_until_tomorrow() {
+        let held = nine_in_brisbane("2026-12-01T09:00:00+10:00");
+        let prompt = held.prompt.clone();
+        let s = changed(held, &prompt, at(15), "2026-12-01T16:00:00+10:00").await;
+        assert_eq!(latest_due(&s, ms("2026-12-01T16:01:00+10:00")), None);
+        assert_eq!(
+            next(&s, ms("2026-12-01T16:01:00+10:00")),
+            Some(ms("2026-12-02T15:00:00+10:00"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_time_moved_to_a_slot_later_today_is_due_at_it() {
+        let held = nine_in_brisbane("2026-12-01T09:00:00+10:00");
+        let prompt = held.prompt.clone();
+        let s = changed(held, &prompt, at(15), "2026-12-01T10:00:00+10:00").await;
+        assert_eq!(
+            latest_due(&s, ms("2026-12-01T15:00:30+10:00")),
+            Some(ms("2026-12-01T15:00:00+10:00"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_change_a_minute_before_the_slot_leaves_the_slot_due() {
+        let held = nine_in_brisbane("2026-11-30T09:00:00+10:00");
+        let s = changed(
+            held,
+            "Sweep the dependencies.",
+            at(9),
+            "2026-12-01T08:59:00+10:00",
+        )
+        .await;
+        assert_eq!(s.prompt, "Sweep the dependencies.");
+        assert_eq!(
+            latest_due(&s, ms("2026-12-01T09:00:30+10:00")),
+            Some(ms("2026-12-01T09:00:00+10:00"))
+        );
     }
 }

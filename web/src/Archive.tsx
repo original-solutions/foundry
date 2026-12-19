@@ -57,25 +57,23 @@ export function useLeaving(workspace: string): boolean {
 export function ArchiveDialog({
   workspace,
   machine,
-  here,
   held,
   failed,
   onClose,
   onArchive,
 }: {
   workspace: WorkspaceView;
-  machine: Pick<MachineView, "id" | "name">;
-  here?: string;
+  machine: Pick<MachineView, "name" | "status">;
   held?: Blockers;
   failed?: unknown;
   onClose: () => void;
   onArchive: (force: boolean) => void;
 }) {
   const leaving = useLeaving(workspace.id);
-  const elsewhere = here !== undefined && machine.id !== here;
-  const changes = useQuery({ ...changesQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
+  const unreachable = machine.status === "offline";
+  const changes = useQuery({ ...changesQuery(workspace.id), enabled: !leaving && !unreachable, retry: false });
   const blockers = held ?? null;
-  const shipping = useQuery({ ...shippingQuery(workspace.id), enabled: !leaving && !elsewhere, retry: false });
+  const shipping = useQuery({ ...shippingQuery(workspace.id), enabled: !leaving && !unreachable, retry: false });
   const unpushed = shipping.data?.unpushed ?? 0;
   const lost = changes.data?.files.filter((f) => f.uncommitted) ?? [];
   const lostOnly = blockers ? lost.filter((f) => !blockers.uncommitted.includes(f.path)) : lost;
@@ -116,7 +114,7 @@ export function ArchiveDialog({
           tone="text-emerald-400"
           icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0"
         >
-          {elsewhere ? (
+          {unreachable ? (
             <p className="text-xs text-neutral-500">
               {words.unreadable}. {machine.name} lists any work that would be lost before it archives.
             </p>

@@ -1,6 +1,7 @@
 # Read by the /factory skill and the factory runner. One GitHub issue in, one draft pull request out.
 factory:
   review_gate: true
+  arbiter: true
   instructors: [tomkaczocha, rawphp]
   base: main
   provision:

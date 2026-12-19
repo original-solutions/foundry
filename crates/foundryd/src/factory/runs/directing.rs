@@ -1,0 +1,1615 @@
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
+
+use foundry_proto::factory::{
+    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
+    HostKind, RunId,
+};
+use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::CREATE_LOGIN_SINCE;
+use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
+
+use super::RunProject;
+use super::gating::UNSEEN_PASSES;
+use super::progress::Seen;
+use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
+use crate::factory::gate;
+use crate::factory::github::read::is_factory_comment;
+use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
+use crate::factory::ledger::Ledger;
+use crate::factory::placing;
+use crate::factory::receipt;
+use crate::factory::stuck_rounds::{self, Ending};
+use crate::factory::text::sha256;
+use crate::factory::worker::{
+    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRead,
+    DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
+    LeaseLost, Target, Worker, WorkerError,
+};
+use crate::store::factory::StoredDirector;
+use crate::store::{Store, StoreError};
+use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
+pub const REVIEW_KIND: &str = "review";
+
+pub const UNAPPROVED: &str = "This run has no recorded approval.";
+pub const NO_CRITERIA: &str =
+    "The issue has no acceptance criteria, and a comment cannot add them.";
+pub const REVIEWED: &str = "The run stopped after a review sent it back.";
+pub const ANSWERED: &str = "The Director has already posted its answers on this issue.";
+pub const ON_VIMS: &str = "The run was built on a Vims host.";
+pub const PAUSED: &str = "The Director is paused.";
+pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
+pub const NEWER: &str = "A newer run of the issue started before a draft was made.";
+pub const NO_SLOT: &str = "Waits for a free gate slot.";
+pub const BUSY: &str = "No machine is free to run the director session: ";
+pub const NO_MACHINE: &str = "No machine can run the director session.";
+pub const NO_ANSWER: &str = "The director session ended with no answer.";
+pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
+pub const TIMED_OUT_CODE: &str = "timed-out";
+pub const WROTE: &str = "The director session wrote in its workspace.";
+pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
+
+pub struct Stopped<'a> {
+    pub seen: &'a Seen,
+    pub held: Option<String>,
+    pub answered: usize,
+    pub answers_per_issue: u8,
+}
+
+pub fn left_for_person(stopped: &Stopped<'_>) -> Option<String> {
+    let seen = stopped.seen;
+    if seen.approved_at.is_none() {
+        return Some(UNAPPROVED.into());
+    }
+    if seen.questions_cause.as_deref() == Some(NO_CRITERIA_CAUSE) {
+        return Some(NO_CRITERIA.into());
+    }
+    if seen.sent_back_kind.as_deref() == Some(REVIEW_KIND) {
+        return Some(REVIEWED.into());
+    }
+    if let Some(held) = &stopped.held {
+        return Some(held.clone());
+    }
+    if stopped.answered >= usize::from(stopped.answers_per_issue) {
+        return Some(ANSWERED.into());
+    }
+    if Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims) {
+        return Some(ON_VIMS.into());
+    }
+    None
+}
+
+pub fn answered(records: &[StoredDirector]) -> usize {
+    records
+        .iter()
+        .filter(|held| held.record.comment.is_some())
+        .count()
+}
+
+pub fn waiting_reason(
+    paused: bool,
+    refusal: Option<String>,
+    never: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if paused {
+        return Some(PAUSED.into());
+    }
+    refusal.or_else(never)
+}
+
+pub struct First<'a> {
+    pub run: &'a RunId,
+    pub mode: NeedsInfoMode,
+    pub text: Option<(&'a str, &'a str)>,
+    pub seen: &'a Seen,
+}
+
+pub fn settle(
+    records: &DirectorRecords,
+    first: &First<'_>,
+    state: DirectorState,
+    reason: Option<String>,
+) -> Result<bool, DirectorRecordError> {
+    let Some(held) = records.read(first.run)? else {
+        let Some((title, body)) = first.text else {
+            return Ok(false);
+        };
+        records.write(New {
+            run: first.run.clone(),
+            stop: DirectorStop::NeedsInfo { mode: first.mode },
+            title,
+            body,
+            approved_at: first.seen.approved_at.as_deref().unwrap_or_default(),
+            approved_by: first.seen.approved_by.as_deref().unwrap_or_default(),
+            state,
+            reason: reason.as_deref(),
+        })?;
+        return Ok(true);
+    };
+    if records.holds(&held, &state, reason.as_deref()) {
+        return Ok(false);
+    }
+    moved(records.move_to(
+        first.run,
+        DirectorStateName::Waiting,
+        Move {
+            reason,
+            ..Move::to(state)
+        },
+    ))
+}
+
+pub fn bury(
+    records: &DirectorRecords,
+    run: &RunId,
+    reason: &str,
+) -> Result<bool, DirectorRecordError> {
+    moved(records.move_to(
+        run,
+        DirectorStateName::Waiting,
+        Move {
+            reason: Some(reason.to_owned()),
+            ..Move::to(DirectorState::Dead)
+        },
+    ))
+}
+
+fn moved(result: Result<DirectorRecord, DirectorRecordError>) -> Result<bool, DirectorRecordError> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(
+            DirectorRecordError::Missing { .. }
+            | DirectorRecordError::NotIn { .. }
+            | DirectorRecordError::Superseded { .. },
+        ) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub struct Rounds {
+    pub stuck_rounds: u64,
+    pub window_hours: u64,
+    pub now_ms: u64,
+}
+
+pub struct Director<'a> {
+    pub project: &'a RunProject,
+    pub guard: &'a dyn Guard,
+    pub ledger: &'a Ledger,
+    pub tracker: &'a dyn Commenting,
+    pub settings: &'a DirectorSettings,
+    pub refusal: Option<String>,
+    pub snapshot: Option<&'a IssueSnapshot>,
+    pub endings: Vec<(u64, Option<Ending>)>,
+    pub rounds: Rounds,
+    pub never: OnceCell<Option<String>>,
+}
+
+impl Director<'_> {
+    pub fn waiting(&self, records: &[StoredDirector]) -> Vec<DirectorRecord> {
+        records
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(waiting_on_the_label)
+            .collect()
+    }
+
+    pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<bool, LeaseLost> {
+        let issue = run.issue();
+        let read = self
+            .ledger
+            .director_records()
+            .of_issue(&self.project.repo, issue);
+        let records = match read {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the issue's director records could not be read, so the stop is not directed this pass: {error}"
+                );
+                return Ok(false);
+            }
+        };
+        let own = records.iter().find(|held| held.record.run == *run);
+        if own.is_some_and(|held| held.record.state != DirectorState::Waiting) {
+            return Ok(false);
+        }
+        let stopped = Stopped {
+            seen,
+            held: self.held(issue),
+            answered: answered(&records),
+            answers_per_issue: self.settings.answers_per_issue.get(),
+        };
+        let (state, reason) = match left_for_person(&stopped) {
+            Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
+            None => (
+                DirectorState::Waiting,
+                waiting_reason(self.settings.paused, self.refusal.clone(), || self.never()),
+            ),
+        };
+        let ready = state == DirectorState::Waiting && reason.is_none();
+        if ready
+            && own.is_some_and(|held| held.record.reason.as_deref().is_some_and(waits_for_room))
+        {
+            return Ok(true);
+        }
+        let text = if own.is_some() {
+            None
+        } else {
+            match self.text(run) {
+                Some(text) => Some(text),
+                None => return Ok(false),
+            }
+        };
+        let first = First {
+            run,
+            mode: self.settings.needs_info,
+            text: text
+                .as_ref()
+                .map(|(title, body)| (title.as_str(), body.as_str())),
+            seen,
+        };
+        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let records = self.records()?;
+        if let Err(error) = settle(&records, &first, state, reason) {
+            tracing::warn!(
+                project = %self.project.id,
+                run = %run,
+                "factory: the stop's director record was not written: {error}"
+            );
+        }
+        Ok(ready)
+    }
+
+    pub fn sweep(
+        &self,
+        waiting: &[DirectorRecord],
+        labelled: &BTreeSet<u64>,
+        newest: &BTreeMap<u64, &RunId>,
+    ) -> Result<(), LeaseLost> {
+        for record in waiting {
+            let issue = record.run.issue();
+            let reason = if !labelled.contains(&issue) {
+                LEFT_LABEL
+            } else if newest
+                .get(&issue)
+                .is_some_and(|run| run.attempt() > record.run.attempt())
+            {
+                NEWER
+            } else {
+                continue;
+            };
+            let records = self.records()?;
+            if let Err(error) = bury(&records, &record.run, reason) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %record.run,
+                    "factory: the waiting director record was not ended: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn records(&self) -> Result<DirectorRecords, LeaseLost> {
+        let generation = self.guard.check()?;
+        Ok(self.ledger.at(generation).director_records())
+    }
+
+    fn held(&self, issue: u64) -> Option<String> {
+        let endings: Vec<Option<Ending>> = self
+            .endings
+            .iter()
+            .filter(|(of, _)| *of == issue)
+            .map(|(_, ending)| ending.clone())
+            .collect();
+        let Rounds {
+            stuck_rounds,
+            window_hours,
+            now_ms,
+        } = self.rounds;
+        let hold = stuck_rounds::hold(&endings, stuck_rounds, window_hours, now_ms)?;
+        Some(stuck_rounds::reason(&hold, stuck_rounds, window_hours))
+    }
+
+    fn never(&self) -> Option<String> {
+        self.never
+            .get_or_init(|| match self.tracker.director_could_post() {
+                Err(NoPoster::Never(reason)) => Some(reason),
+                Ok(()) | Err(NoPoster::Later(_)) => None,
+            })
+            .clone()
+    }
+
+    fn text(&self, run: &RunId) -> Option<(String, String)> {
+        let issue = run.issue();
+        if let Some(snapped) = self.snapshot.and_then(|snapshot| snapshot.issue(issue)) {
+            return Some((snapped.title.clone(), snapped.body.clone()));
+        }
+        match self.tracker.issue(&self.project.repo, issue) {
+            Ok(read) => Some((read.title, read.body)),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the issue's title and body could not be read, so the stop gets no director record this pass: {error}"
+                );
+                None
+            }
+        }
+    }
+}
+
+pub fn shown(
+    store: &Mutex<Store>,
+    project: &ProjectId,
+    run: &RunId,
+    questions: Option<String>,
+    shared: &SharedSettings,
+) -> Option<HeldDraft> {
+    let read = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .director_record(run);
+    match read {
+        Ok(held) => held.and_then(|held| draft_of(&held.record, questions, shared)),
+        Err(error) => {
+            tracing::warn!(
+                project = %project,
+                run = %run,
+                "factory: the run's director record could not be read, so it shows no draft: {error}"
+            );
+            None
+        }
+    }
+}
+
+pub fn waits_for_room(reason: &str) -> bool {
+    reason == NO_SLOT || reason.starts_with(BUSY)
+}
+
+fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
+    match read {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(
+                repo = %repo,
+                "factory: the director records could not be read, so no drafting session is counted: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+pub fn records_read(director: &DirectorRecords, repo: &str) -> Vec<StoredDirector> {
+    or_none(director.of_project(repo), repo)
+}
+
+pub fn count_drafting(records: &[StoredDirector]) -> u32 {
+    u32::try_from(
+        records
+            .iter()
+            .filter(|held| matches!(held.record.state, DirectorState::Drafting { .. }))
+            .count(),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+pub trait Room {
+    fn take(&self, run: &RunId) -> bool;
+
+    fn give(&self);
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        run: &RunId,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused>;
+}
+
+enum Launched {
+    Started(WorkspaceId, (String, String)),
+    Later,
+    Failed,
+}
+
+pub struct Drafter<'a> {
+    pub project: &'a RunProject,
+    pub guard: &'a dyn Guard,
+    pub me: MachineId,
+    pub tracker: &'a dyn Commenting,
+    pub worker: &'a dyn Worker,
+    pub view: &'a dyn FleetView,
+    pub shared: &'a SharedSettings,
+    pub effort: String,
+    pub instructors: &'a [String],
+    pub room: &'a dyn Room,
+    pub unseen: &'a Mutex<BTreeMap<RunId, u32>>,
+    pub resent: &'a Mutex<BTreeSet<RunId>>,
+    pub director: DirectorRecords,
+    pub drafts: &'a RefCell<Vec<StoredDirector>>,
+}
+
+impl Drafter<'_> {
+    pub fn drafting(&self) -> Vec<DirectorRecord> {
+        self.drafts
+            .borrow()
+            .iter()
+            .map(|held| held.record.clone())
+            .filter(|record| {
+                matches!(record.state, DirectorState::Drafting { .. })
+                    && matches!(record.stop, DirectorStop::NeedsInfo { .. })
+            })
+            .collect()
+    }
+
+    pub fn draft(&self, run: &RunId, seen: &Seen, ready: bool) -> Result<(), LeaseLost> {
+        let read = self.director.read(run);
+        let record = match read {
+            Ok(Some(held)) if matches!(held.record.stop, DirectorStop::NeedsInfo { .. }) => {
+                held.record
+            }
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record could not be read, so it is not drafted this pass: {error}"
+                );
+                return Ok(());
+            }
+        };
+        match record.state.clone() {
+            DirectorState::Waiting if ready => self.start(run, seen),
+            DirectorState::Drafting { machine, workspace } => {
+                self.follow(run, seen, &record, machine, workspace)
+            }
+            _ => {
+                self.finished(run);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn unvisited(&self, visited: &BTreeSet<RunId>) -> Result<Vec<RunId>, LeaseLost> {
+        let mut ended = Vec::new();
+        for record in self.drafting() {
+            if !visited.contains(&record.run) {
+                self.guard.check()?;
+                if self.unread_ended(&record.run, &record.state)? {
+                    ended.push(record.run);
+                }
+            }
+        }
+        Ok(ended)
+    }
+
+    pub fn sweep(
+        &self,
+        drafting: &[DirectorRecord],
+        labelled: &BTreeSet<u64>,
+        newest: &BTreeMap<u64, &RunId>,
+    ) -> Result<(), LeaseLost> {
+        for record in drafting {
+            let issue = record.run.issue();
+            let reason = if !labelled.contains(&issue) {
+                LEFT_DRAFTING
+            } else if newest
+                .get(&issue)
+                .is_some_and(|run| run.attempt() > record.run.attempt())
+            {
+                NEWER
+            } else {
+                continue;
+            };
+            self.write(
+                &record.run,
+                &record.state,
+                DirectorState::Dead,
+                Some(reason.into()),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn cleanup(&self) -> Result<(), LeaseLost> {
+        let records = self.drafts.borrow().clone();
+        for held in &records {
+            let keep = match &held.record.state {
+                DirectorState::Drafting { workspace, .. } => Some(*workspace),
+                _ => None,
+            };
+            self.retire(&held.record.run, keep)?;
+        }
+        Ok(())
+    }
+
+    fn upsert(&self, owner: MachineId, version: u64, record: DirectorRecord) {
+        let mut drafts = self.drafts.borrow_mut();
+        let stored = StoredDirector {
+            owner,
+            version,
+            record,
+        };
+        match drafts
+            .iter_mut()
+            .find(|held| held.record.run == stored.record.run)
+        {
+            Some(held) => *held = stored,
+            None => drafts.push(stored),
+        }
+    }
+
+    fn retire(&self, run: &RunId, keep: Option<WorkspaceId>) -> Result<(), LeaseLost> {
+        let name = gate::director_name(run);
+        let ids: Vec<WorkspaceId> = self
+            .view
+            .workspaces_named(self.project.id, &name)
+            .into_iter()
+            .map(|record| record.body.id)
+            .filter(|id| Some(*id) != keep)
+            .collect();
+        for id in ids {
+            self.guard.check()?;
+            if let Err(error) = self.worker.end_sessions(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director session was not ended: {error}"
+                );
+            }
+            if let Err(error) = self.worker.archive(id) {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: a director workspace was not archived: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn finished(&self, run: &RunId) {
+        self.forget(run);
+        self.resent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+    }
+
+    fn forget(&self, run: &RunId) {
+        self.unseen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+    }
+
+    fn write(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+    ) -> Result<bool, LeaseLost> {
+        self.write_text(run, from, to, reason, draft, None)
+    }
+
+    fn write_text(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: DirectorState,
+        reason: Option<String>,
+        draft: Option<DirectorDraft>,
+        digests: Option<(String, String)>,
+    ) -> Result<bool, LeaseLost> {
+        self.guard.check()?;
+        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let held = match self.director.read(run) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record was not read: {error}"
+                );
+                return Ok(false);
+            }
+        };
+        let unchanged = held.owner == self.me
+            && held.record.generation == self.director.generation()
+            && held.record.state == to
+            && held.record.reason == reason
+            && draft.is_none()
+            && digests.as_ref().is_none_or(|(title, body)| {
+                *title == held.record.title_digest && *body == held.record.body_digest
+            });
+        if held.record.state != *from || unchanged {
+            return Ok(false);
+        }
+        let moved = self.director.move_to(
+            run,
+            from.named(),
+            Move {
+                reason,
+                draft,
+                digests,
+                ..Move::to(to)
+            },
+        );
+        match moved {
+            Ok(record) => {
+                self.upsert(self.me, held.version, record);
+                Ok(true)
+            }
+            Err(
+                DirectorRecordError::Superseded { .. }
+                | DirectorRecordError::NotIn { .. }
+                | DirectorRecordError::Missing { .. },
+            ) => Ok(false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stop's director record was not written: {error}"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    fn start(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+        self.guard.check()?;
+        let waiting = DirectorState::Waiting;
+        if !self.room.take(run) {
+            self.write(run, &waiting, waiting.clone(), Some(NO_SLOT.into()), None)?;
+            return Ok(());
+        }
+        let name = gate::director_name(run);
+        let machine = match self.room.place(
+            self.view,
+            self.shared,
+            &self.project.fleet_login,
+            run,
+            &name,
+        ) {
+            Ok(machine) => machine,
+            Err(refused) => {
+                self.room.give();
+                if refused.busy {
+                    let reason = format!("{BUSY}{}", refused.reasons.join("; "));
+                    self.write(run, &waiting, waiting.clone(), Some(reason), None)?;
+                } else {
+                    self.write(
+                        run,
+                        &waiting,
+                        DirectorState::LeftForPerson,
+                        Some(NO_MACHINE.into()),
+                        None,
+                    )?;
+                }
+                return Ok(());
+            }
+        };
+        match self.launch(run, seen, machine, &name)? {
+            Launched::Started(workspace, digests) => {
+                let drafting = DirectorState::Drafting { machine, workspace };
+                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
+                    self.room.give();
+                }
+            }
+            Launched::Later => self.room.give(),
+            Launched::Failed => {
+                self.room.give();
+                self.write(
+                    run,
+                    &waiting,
+                    DirectorState::LeftForPerson,
+                    Some(NO_MACHINE.into()),
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn launch(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        machine: MachineId,
+        name: &str,
+    ) -> Result<Launched, LeaseLost> {
+        let Some(commit) = self.commit(run, seen) else {
+            return Ok(Launched::Later);
+        };
+        let Some(request) = self.request(run, seen) else {
+            return Ok(Launched::Later);
+        };
+        let target = Target::Machine(machine);
+        self.retire(run, None)?;
+        self.guard.check()?;
+        let created = self.worker.create(
+            target,
+            CreateWorkspace {
+                project: self.project.id,
+                name: name.to_owned(),
+                checkout: Checkout::Commit {
+                    sha: commit.clone(),
+                },
+                setup: Setup::None,
+                tag: FactoryTag {
+                    project: self.project.id,
+                    run: run.to_string(),
+                },
+                turn_mode: Default::default(),
+                login: self
+                    .view
+                    .protocol(target)
+                    .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
+                    .then(|| self.project.fleet_login.clone()),
+            },
+        );
+        let workspace = match created {
+            Ok(workspace) => workspace,
+            Err(WorkerError::Unreachable(_)) => return Ok(Launched::Later),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director workspace was not created: {error}"
+                );
+                return Ok(Launched::Failed);
+            }
+        };
+        self.guard.check()?;
+        let digests = (sha256(&request.title), sha256(&request.issue_body));
+        match self.send(workspace, run, commit, request) {
+            Ok(()) => Ok(Launched::Started(workspace, digests)),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director session was not started: {error}"
+                );
+                Ok(Launched::Failed)
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        head: String,
+        request: DirectorRequest,
+    ) -> Result<(), WorkerError> {
+        let sent = self.worker.start_director(
+            workspace,
+            DirectorStart {
+                run: session_run(run),
+                project: self.project.id,
+                effort: self.effort.clone(),
+                head,
+                request,
+            },
+        );
+        match sent {
+            Err(WorkerError::Unreachable(_)) => Ok(()),
+            other => other,
+        }
+    }
+
+    fn commit(&self, run: &RunId, seen: &Seen) -> Option<String> {
+        let repo = &self.project.repo;
+        if let Some(branch) = seen
+            .last_branch
+            .as_deref()
+            .filter(|branch| !branch.is_empty())
+        {
+            match self.tracker.branch_tip(repo, branch) {
+                Ok(tip) => return Some(tip),
+                Err(crate::factory::github::TrackerError::NotFound { .. }) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        project = %self.project.id,
+                        run = %run,
+                        "factory: the tip of the stop's branch could not be read, so the stop is not drafted this pass: {error}"
+                    );
+                    return None;
+                }
+            }
+        }
+        let read = self
+            .tracker
+            .default_branch(repo)
+            .and_then(|branch| self.tracker.branch_tip(repo, &branch));
+        match read {
+            Ok(commit) => Some(commit),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the commit the director reads could not be found, so the stop is not drafted this pass: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    fn request(&self, run: &RunId, seen: &Seen) -> Option<DirectorRequest> {
+        let repo = &self.project.repo;
+        let issue = run.issue();
+        let read = (|| {
+            let detail = self.tracker.issue(repo, issue)?;
+            let comments = self.tracker.issue_comments(repo, issue)?;
+            let pull_request = match seen.last_pr.as_ref() {
+                Some(pr) => match self.tracker.pull_request(repo, pr.pr)? {
+                    Some(found) if found.open => {
+                        let (title, body) = self.tracker.pull_request_text(repo, pr.pr)?;
+                        let files = self.tracker.pull_request_files(repo, pr.pr)?;
+                        let mut paths: Vec<String> = Vec::new();
+                        for file in files.files {
+                            for path in std::iter::once(file.filename).chain(file.previous_filename)
+                            {
+                                if !paths.contains(&path) {
+                                    paths.push(path);
+                                }
+                            }
+                        }
+                        Some(DirectorPullRequest { title, body, paths })
+                    }
+                    _ => None,
+                },
+                None => None,
+            };
+            Ok::<_, crate::factory::github::TrackerError>((detail, comments, pull_request))
+        })();
+        let (detail, comments, pull_request) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: what the director reads of the issue could not be read, so the stop is not drafted this pass: {error}"
+                );
+                return None;
+            }
+        };
+        let mut instructor_comments = Vec::new();
+        let mut other_comments = Vec::new();
+        for comment in comments {
+            if is_factory_comment(&comment.body) {
+                continue;
+            }
+            let author = comment.author.unwrap_or_default();
+            let instructor = self
+                .instructors
+                .iter()
+                .any(|login| login.eq_ignore_ascii_case(&author));
+            let made = DirectorComment {
+                author,
+                body: comment.body,
+            };
+            if instructor {
+                instructor_comments.push(made);
+            } else {
+                other_comments.push(made);
+            }
+        }
+        Some(DirectorRequest {
+            issue,
+            title: detail.title,
+            issue_body: detail.body,
+            instructor_comments,
+            other_comments,
+            pull_request,
+            question: seen.questions.clone().unwrap_or_default(),
+            learnings: Vec::new(),
+        })
+    }
+
+    fn gone(&self, machine: MachineId) -> bool {
+        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+    }
+
+    fn follow(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        record: &DirectorRecord,
+        machine: MachineId,
+        workspace: WorkspaceId,
+    ) -> Result<(), LeaseLost> {
+        let from = &record.state;
+        let name = gate::director_name(run);
+        let found = self
+            .view
+            .workspaces_named(self.project.id, &name)
+            .into_iter()
+            .find(|found| found.body.id == workspace)
+            .map(|found| found.body.base.clone());
+        let Some(commit) = found else {
+            return self.unanswered(run, from, machine, true);
+        };
+        self.guard.check()?;
+        let read = match self
+            .worker
+            .director_state(workspace, &session_run(run), &commit)
+        {
+            Ok(read) => read,
+            Err(WorkerError::Unreachable(_)) => return self.unanswered(run, from, machine, false),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the director session's state could not be read: {error}"
+                );
+                return self.unread(run, from);
+            }
+        };
+        if matches!(
+            read.state,
+            Reading::Unknown
+                | Reading::Done {
+                    result: DirectorResult::Unknown
+                }
+        ) {
+            return self.unread(run, from);
+        }
+        self.forget(run);
+        if matches!(read.state, Reading::Running | Reading::Done { .. }) && wrote(&read, &commit) {
+            self.write(
+                run,
+                from,
+                DirectorState::LeftForPerson,
+                Some(WROTE.into()),
+                None,
+            )?;
+            return Ok(());
+        }
+        match read.state {
+            Reading::Running | Reading::Unknown => Ok(()),
+            Reading::Lost => {
+                let resent = self
+                    .resent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(run);
+                if resent {
+                    self.write(
+                        run,
+                        from,
+                        DirectorState::LeftForPerson,
+                        Some(NO_ANSWER.into()),
+                        None,
+                    )?;
+                    return Ok(());
+                }
+                let Some(request) = self.request(run, seen) else {
+                    return Ok(());
+                };
+                self.guard.check()?;
+                let digests = (sha256(&request.title), sha256(&request.issue_body));
+                if let Err(error) = self.send(workspace, run, commit, request) {
+                    tracing::warn!(
+                        project = %self.project.id,
+                        run = %run,
+                        "factory: the director session was not started again: {error}"
+                    );
+                    self.write(
+                        run,
+                        from,
+                        DirectorState::LeftForPerson,
+                        Some(NO_ANSWER.into()),
+                        None,
+                    )?;
+                } else {
+                    self.resent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(run.clone());
+                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
+                }
+                Ok(())
+            }
+            Reading::Done { result } => {
+                let (to, reason, draft) = match result {
+                    DirectorResult::Answer { text, citations } => (
+                        DirectorState::Drafted,
+                        None,
+                        Some(DirectorDraft::Answer {
+                            text: self.tracker.hide(&text),
+                            citations: citations.iter().filter_map(cited).collect(),
+                            learnings: Vec::new(),
+                        }),
+                    ),
+                    DirectorResult::Person { reason } => (
+                        DirectorState::LeftForPerson,
+                        Some(
+                            Some(reason)
+                                .filter(|reason| !reason.is_empty())
+                                .unwrap_or_else(|| NO_ANSWER.into()),
+                        ),
+                        None,
+                    ),
+                    DirectorResult::Failed { code } => (
+                        DirectorState::LeftForPerson,
+                        Some(
+                            if code == TIMED_OUT_CODE {
+                                TIMED_OUT
+                            } else {
+                                NO_ANSWER
+                            }
+                            .into(),
+                        ),
+                        None,
+                    ),
+                    DirectorResult::Unknown => return Ok(()),
+                };
+                self.write(run, from, to, reason, draft)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn unanswered(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        machine: MachineId,
+        missing: bool,
+    ) -> Result<(), LeaseLost> {
+        if self.gone(machine) {
+            let minutes = gate::MACHINE_GONE_AFTER.as_secs() / 60;
+            let reason = format!(
+                "The director's machine {} was unreachable for {minutes} minutes.",
+                self.shared.machine_name(machine)
+            );
+            self.write(run, from, DirectorState::LeftForPerson, Some(reason), None)?;
+            return Ok(());
+        }
+        if missing {
+            return self.unread(run, from);
+        }
+        Ok(())
+    }
+
+    fn unread(&self, run: &RunId, from: &DirectorState) -> Result<(), LeaseLost> {
+        self.unread_ended(run, from).map(|_| ())
+    }
+
+    fn unread_ended(&self, run: &RunId, from: &DirectorState) -> Result<bool, LeaseLost> {
+        let passes = {
+            let mut unseen = self.unseen.lock().unwrap_or_else(PoisonError::into_inner);
+            let passes = unseen.entry(run.clone()).or_insert(0);
+            *passes += 1;
+            *passes
+        };
+        if passes >= UNSEEN_PASSES {
+            self.forget(run);
+            let reason = format!(
+                "The director session's state could not be read for {UNSEEN_PASSES} passes."
+            );
+            return self.write(run, from, DirectorState::LeftForPerson, Some(reason), None);
+        }
+        Ok(false)
+    }
+}
+
+fn session_run(run: &RunId) -> String {
+    format!("{}-{}-d1", run.issue(), run.attempt())
+}
+
+fn wrote(read: &DirectorRead, head: &str) -> bool {
+    let committed = !read.head.is_empty() && !read.head.eq_ignore_ascii_case(head);
+    let status: Vec<receipt::StatusPath> = read
+        .status
+        .iter()
+        .map(|path| receipt::StatusPath {
+            path: path.clone(),
+            gitignored: false,
+        })
+        .collect();
+    receipt::gate_session_wrote(committed, &status)
+}
+
+fn cited(citation: &Cited) -> Option<DirectorCitation> {
+    match citation {
+        Cited::Learning(number) => Some(DirectorCitation::Learning { number: *number }),
+        Cited::Read(path) => Some(DirectorCitation::Read { path: path.clone() }),
+        Cited::Issue => Some(DirectorCitation::Issue),
+        Cited::Unknown(_) => None,
+    }
+}
+
+pub fn waiting_on_the_label(record: &DirectorRecord) -> bool {
+    record.state == DirectorState::Waiting && matches!(record.stop, DirectorStop::NeedsInfo { .. })
+}
+
+pub fn draft_of(
+    record: &DirectorRecord,
+    questions: Option<String>,
+    shared: &SharedSettings,
+) -> Option<HeldDraft> {
+    if record.state == DirectorState::NotDrafted {
+        return None;
+    }
+    let kind = match record.stop {
+        DirectorStop::NeedsInfo { .. } => HeldDraftKind::NeedsInfo,
+        DirectorStop::StuckRetry { .. } => HeldDraftKind::StuckRetry,
+    };
+    let machine = match &record.state {
+        DirectorState::Drafting { machine, .. } => Some(shared.machine_name(*machine)),
+        _ => None,
+    };
+    let (answer, retry) = match &record.draft {
+        Some(DirectorDraft::Answer {
+            text,
+            citations,
+            learnings,
+        }) => (
+            Some(HeldAnswer {
+                text: text.clone(),
+                citations: citations.iter().map(citation_of).collect(),
+                learnings: learnings
+                    .iter()
+                    .map(|learning| HeldLearning {
+                        number: learning.number,
+                        text: learning.text.clone(),
+                    })
+                    .collect(),
+            }),
+            None,
+        ),
+        Some(DirectorDraft::Retry {
+            reason,
+            checks,
+            default_commit,
+        }) => (
+            None,
+            Some(HeldRetry {
+                reason: reason.clone(),
+                checks: checks.clone(),
+                commit: default_commit.clone(),
+            }),
+        ),
+        None => (None, None),
+    };
+    Some(HeldDraft {
+        kind,
+        state: record.state.name().to_owned(),
+        reason: record.reason.clone(),
+        machine,
+        questions: questions.filter(|text| !text.is_empty() && kind == HeldDraftKind::NeedsInfo),
+        answer,
+        retry,
+        decision: record
+            .decision
+            .as_ref()
+            .map(|decision| decision.name().to_owned()),
+        comment: record.comment.clone(),
+    })
+}
+
+fn citation_of(citation: &DirectorCitation) -> HeldCitation {
+    match citation {
+        DirectorCitation::Learning { number } => HeldCitation::Learning { number: *number },
+        DirectorCitation::Read { path } => HeldCitation::Read { path: path.clone() },
+        DirectorCitation::Issue => HeldCitation::Issue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::OnceCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::factory::{DirectorState, RunId};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::{DirectorSettings, NeedsInfoMode};
+
+    use super::{Director, First, LEFT_LABEL, NEWER, Rounds, bury, settle};
+    use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
+    use crate::factory::github::fake::FakeGitHub;
+    use crate::factory::ledger::Ledger;
+    use crate::factory::ledger::testing::{hiding, open_store, shown};
+    use crate::factory::runs::RunProject;
+    use crate::factory::runs::progress::Seen;
+    use crate::factory::worker::AlwaysHeld;
+    use crate::store::factory::StoredDirector;
+    use crate::store::{Applied, Store};
+
+    const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
+    fn run() -> RunId {
+        RunId::new("acme/app", 5, 1).unwrap()
+    }
+
+    fn approved() -> Seen {
+        Seen {
+            approved_at: Some("2026-12-18T09:00:00Z".into()),
+            approved_by: Some("tomkaczocha".into()),
+            ..Seen::default()
+        }
+    }
+
+    fn first<'a>(run: &'a RunId, seen: &'a Seen) -> First<'a> {
+        First {
+            run,
+            mode: NeedsInfoMode::Draft,
+            text: Some(("Add the director record", "## Outcome")),
+            seen,
+        }
+    }
+
+    fn records(store: &Arc<Mutex<Store>>, me: MachineId, generation: u64) -> DirectorRecords {
+        DirectorRecords::new(store.clone(), me, generation, shown())
+    }
+
+    fn held(store: &Arc<Mutex<Store>>, run: &RunId) -> StoredDirector {
+        store.lock().unwrap().director_record(run).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_record_past_waiting_is_neither_resettled_nor_buried() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        assert!(
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
+            .unwrap()
+        );
+        assert!(!settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        assert!(!bury(&records, &run, "gone").unwrap());
+        let held = held(&store, &run);
+        assert_eq!(held.record.state, DirectorState::LeftForPerson);
+        assert_eq!(held.record.reason.as_deref(), Some("held"));
+    }
+
+    #[test]
+    fn a_record_of_a_newer_generation_is_neither_resettled_nor_buried() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let newer = records(&store, me, 4);
+        assert!(settle(&newer, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        let older = records(&store, me, 3);
+        assert!(
+            !settle(
+                &older,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("paused".into())
+            )
+            .unwrap()
+        );
+        assert!(!bury(&older, &run, "gone").unwrap());
+        let held = held(&store, &run);
+        assert_eq!(held.record.generation, 4);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+    }
+
+    #[test]
+    fn an_older_writer_cannot_advance_a_newer_record() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        assert!(
+            settle(
+                &records(&store, me, 4),
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
+        );
+        let older = records(&store, me, 3);
+        assert!(matches!(
+            older.move_to(
+                &run,
+                DirectorState::Waiting.named(),
+                Move {
+                    reason: Some("held".into()),
+                    ..Move::to(DirectorState::LeftForPerson)
+                }
+            ),
+            Err(DirectorRecordError::Superseded { .. })
+        ));
+        let held = store
+            .lock()
+            .unwrap()
+            .director_record(&run)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.record.generation, 4);
+        assert_eq!(held.record.state, DirectorState::Waiting);
+        assert_eq!(held.record.reason, None);
+    }
+
+    #[test]
+    fn a_stop_whose_issue_is_not_in_the_snapshot_writes_no_first_record() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        let unread = First {
+            text: None,
+            ..first(&run, &seen)
+        };
+        assert!(!settle(&records, &unread, DirectorState::Waiting, None).unwrap());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .director_record(&run)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_waiting_record_that_already_holds_the_state_and_reason_gets_no_new_version() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let three = records(&store, me, 3);
+        let paused = || Some("paused".to_string());
+        assert!(
+            settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        let version = held(&store, &run).version;
+        assert!(
+            !settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, version);
+        assert!(
+            settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert!(moved.version > version);
+        assert_eq!(moved.record.reason.as_deref(), Some("refused"));
+        let later = records(&store, me, 4);
+        assert!(
+            settle(
+                &later,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).record.generation, 4);
+    }
+
+    #[test]
+    fn a_waiting_record_moves_to_left_for_person_and_is_written_by_its_first_settle() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        assert!(settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        let written = held(&store, &run);
+        assert_eq!(written.owner, me);
+        assert_eq!(written.record.approved_by, "tomkaczocha");
+        assert_eq!(written.record.approved_at, "2026-12-18T09:00:00Z");
+        assert!(
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert_eq!(moved.record.state, DirectorState::LeftForPerson);
+        assert_eq!(moved.record.reason.as_deref(), Some("held"));
+    }
+
+    #[test]
+    fn a_waiting_record_is_buried_dead_with_its_reason() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap();
+        assert!(bury(&records, &run, NEWER).unwrap());
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(NEWER));
+        assert!(!bury(&records, &run, NEWER).unwrap());
+        assert!(!bury(&records, &RunId::new("acme/app", 6, 1).unwrap(), NEWER).unwrap());
+    }
+
+    #[test]
+    fn a_secret_in_a_settled_reason_is_hidden_by_the_records() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        settle(
+            &records,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            Some(format!("token {TOKEN} refused")),
+        )
+        .unwrap();
+        let first_reason = held(&store, &run).record.reason.unwrap();
+        assert!(!first_reason.contains(TOKEN), "{first_reason}");
+        settle(
+            &records,
+            &first(&run, &seen),
+            DirectorState::LeftForPerson,
+            Some(format!("held by {TOKEN}")),
+        )
+        .unwrap();
+        let moved = held(&store, &run).record.reason.unwrap();
+        assert!(!moved.contains(TOKEN), "{moved}");
+    }
+
+    #[test]
+    fn a_waiting_reason_the_records_hide_is_unchanged_when_settled_again() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        let reason = || Some(format!("token {TOKEN} refused"));
+        assert!(
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        let before = held(&store, &run).version;
+        assert!(
+            !settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, before);
+    }
+
+    #[test]
+    fn a_waiting_record_another_machine_holds_at_the_same_generation_is_an_error_not_unchanged() {
+        let (_dir, store) = open_store();
+        let owner = MachineId::random();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, owner, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let before = held(&store, &run);
+        let error = settle(
+            &records(&store, me, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DirectorRecordError::NotStored {
+                    applied: Applied::NotOwner,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        let after = held(&store, &run);
+        assert_eq!(after.owner, owner);
+        assert_eq!(after.version, before.version);
+    }
+
+    #[test]
+    fn the_director_writes_at_the_generation_its_guard_answers_not_its_ledgers() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, me, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let waiting = vec![held(&store, &run).record];
+        let ledger = Ledger::new(store.clone(), me, 2, shown());
+        let tracker = FakeGitHub::new("fleet", Arc::new(|text: &str| text.to_owned()));
+        let settings = DirectorSettings::default();
+        let project = RunProject {
+            id: crate::factory::runs::testing::project_id(),
+            repo: "acme/app".into(),
+            fleet_login: "fleet".into(),
+            logins: vec!["fleet".into()],
+            bot: None,
+            host: None,
+            finishing: BTreeMap::new(),
+            host_login: None,
+            overflow: None,
+        };
+        let director = Director {
+            project: &project,
+            guard: &AlwaysHeld(5),
+            ledger: &ledger,
+            tracker: &tracker,
+            settings: &settings,
+            refusal: None,
+            snapshot: None,
+            endings: Vec::new(),
+            rounds: Rounds {
+                stuck_rounds: 0,
+                window_hours: 0,
+                now_ms: 0,
+            },
+            never: OnceCell::new(),
+        };
+        director
+            .sweep(&waiting, &BTreeSet::new(), &BTreeMap::new())
+            .unwrap();
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(LEFT_LABEL));
+        assert_eq!(buried.record.generation, 5);
+    }
+}

@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -4152,6 +4152,7 @@ mod unsettle {
         assert_eq!(new.body.folder, folder);
         assert_eq!(new.body.conversation.as_deref(), Some("conv-a"));
         assert_eq!(new.body.transcript, transcript);
+        assert_eq!(new.body.name.as_deref(), Some("kept"));
         assert_cleared_and_deleted(&f, old);
         assert!(lock(&f.sessions.inner.unsettle).is_empty());
     }
@@ -5748,6 +5749,61 @@ mod unsettle {
             assert_eq!(stored(&f, old), before);
             assert_eq!(live_replacements(&f, old).len(), 1);
             assert_eq!(open_terminals(&f), 1);
+        }
+
+        mod resumed_name {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_settled_session_never_renamed_is_resumed_with_no_name() {
+                let f = Fixture::new(WAITS).await;
+                let old = settled(
+                    &f,
+                    Session {
+                        name: None,
+                        ..ended(&f)
+                    },
+                );
+
+                started(unsettle(&f, old).await);
+
+                let new = replacements(&f, old);
+                assert_eq!(new.len(), 1);
+                assert!(!new[0].deleted);
+                assert_eq!(new[0].body.name, None);
+            }
+
+            #[tokio::test]
+            async fn a_retry_after_a_stop_half_way_hands_over_a_replacement_with_the_old_name() {
+                let f = Fixture::new(WAITS).await;
+                let old = settled(&f, ended(&f));
+                stopped_half_way(&f, old).await;
+
+                let terminal = started(never_started(&f, old).await);
+
+                let new = live_replacements(&f, old);
+                assert_eq!(new.len(), 1);
+                assert_eq!(new[0].body.terminal, terminal);
+                assert_eq!(new[0].body.name.as_deref(), Some("kept"));
+                assert_cleared_and_deleted(&f, old);
+            }
+
+            #[tokio::test]
+            async fn a_replacement_recovered_from_its_marker_after_a_restart_has_the_old_name() {
+                let mut f = Fixture::new(WAITS).await;
+                let old = settled(&f, ended(&f));
+                let marked = stopped_before_record(&f, old).await;
+                assert_eq!(marked.name.as_deref(), Some("kept"));
+
+                restart(&mut f).await;
+                let terminal = started(never_started(&f, old).await);
+
+                let new = live_replacements(&f, old);
+                assert_eq!(new.len(), 1);
+                assert_eq!(new[0].body.terminal, terminal);
+                assert_eq!(new[0].body.name.as_deref(), Some("kept"));
+                assert_cleared_and_deleted(&f, old);
+            }
         }
     }
 }
