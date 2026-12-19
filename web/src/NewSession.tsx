@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { dots, EFFORTS, groupAccounts, providerLabel, sessionDefaults, tones, words } from "./accounts";
+import { dots, groupAccounts, providerLabel, sessionDefaults, startEffort, tones, words } from "./accounts";
 import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
@@ -222,8 +222,7 @@ export function NewSession({
   });
   const chosenModel = model ?? defaults.model;
   const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
-  const storedEffort = EFFORTS.includes(defaults.effort) ? defaults.effort : "high";
-  const chosenEffort = choosing ? (effort ?? storedEffort) : undefined;
+  const chosenEffort = choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
 
   const signed: Signed[] =
     machine === undefined

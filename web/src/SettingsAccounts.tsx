@@ -15,6 +15,7 @@ import {
   saveOrder,
   sendAction,
   sessionDefaults,
+  startEffort,
   tones,
   withAction,
   withDefaults,
@@ -490,7 +491,7 @@ export function SettingsAccounts(props: PageProps) {
             pending={pending}
           />
           <DefaultModel sub="The model a new session starts with." model={defaults.model} onChoose={(model) => choose({ model })} pending={pending} />
-          <DefaultEffort sub="The effort a new session starts with." effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={pending} />
+          <DefaultEffort sub={startEffort(defaults.effort) === defaults.effort ? "The effort a new session starts with." : "Not a known effort, so a new session starts at high."} effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={pending} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim) max-md:whitespace-normal">The factory keeps its own model and effort.</p>

@@ -59,6 +59,8 @@ export function sessionDefaults(settings: AccountSettings | undefined): SessionD
   return settings?.defaults ?? { provider: "claude", model: "opus", effort: "high" };
 }
 
+export const startEffort = (effort: string) => (EFFORTS.includes(effort) ? effort : "high");
+
 export const providerLabel = (provider: string) => (provider === "claude" ? "Claude" : provider);
 
 export { EFFORTS, KNOWN_MODELS };
