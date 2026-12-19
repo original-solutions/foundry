@@ -704,7 +704,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_four_values_are_sent_whole_and_nothing_else_is_taken() {
+        async fn each_value_is_sent_whole_and_nothing_else_is_taken() {
             let served = Served::new().await;
             for left_out in [
                 "needs_info",
