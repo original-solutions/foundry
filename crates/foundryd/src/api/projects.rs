@@ -1531,6 +1531,42 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {key} in {call:?}"))
         }
 
+        mod the_ignored_arbiter_key {
+            use super::*;
+
+            async fn answer(text: &str) -> Value {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD).holding(Some(text));
+                let (status, body) = served.read().await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str(&body).unwrap()
+            }
+
+            #[tokio::test]
+            async fn a_config_setting_the_key_to_any_value_answers_arbiter_set_and_no_error() {
+                for value in ["true", "false", "foundry-arbiter", "5", "{ login: x }"] {
+                    let text = format!("{CONFIG}  arbiter: {value}\n");
+                    let json = answer(&text).await;
+                    assert_eq!(json["arbiter_set"], true, "{value}: {json}");
+                    assert_eq!(json["errors"], json!([]), "{value}: {json}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_config_without_the_key_answers_no_arbiter_set() {
+                let json = answer(CONFIG).await;
+                assert!(json.get("arbiter_set").is_none(), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_that_does_not_load_answers_no_arbiter_set_though_it_sets_the_key() {
+                let text = format!("{BROKEN}  arbiter: true\n");
+                let json = answer(&text).await;
+                assert!(json.get("arbiter_set").is_none(), "{json}");
+                assert_ne!(json["errors"], json!([]), "{json}");
+            }
+        }
+
         #[tokio::test]
         async fn a_read_answers_the_config_at_the_tip_of_the_default_branch_as_the_first_login() {
             let served = Config::new(Setup::default()).await;
