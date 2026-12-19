@@ -1699,6 +1699,15 @@ describe("flow peek director", () => {
       expect(text).not.toContain("THE RUN ASKED");
     });
 
+    it("shows no DRAFT ANSWER even when the retry draft carries an answer", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ answer: { text: "stray answer", citations: [{ kind: "issue" }], learnings: [] } })));
+      const text = partOf(drawer)!.textContent!;
+      expect(text).toContain("RETRY DRAFT");
+      expect(text).not.toContain("DRAFT ANSWER");
+      expect(text).not.toContain("stray answer");
+    });
+
     it("puts the Director part under the stuck reason", async () => {
       fakeDaemon({});
       const drawer = await peekAs(stuckCard(retryDraft()));
