@@ -22,6 +22,10 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type DirectorCount = { decided: number, unchanged: number, };
+
+export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
+
 export type DirectorLearningAdded = { number?: number | null, };
 
 export type DirectorLearningSaved = Record<symbol, never>;
