@@ -261,3 +261,17 @@ fn a_machine_link_and_a_shared_file_declare_the_fields_the_web_reads() {
         "{text}"
     );
 }
+
+#[test]
+fn a_learning_list_declares_its_learnings_as_the_wire_director_learning() {
+    let text = build();
+    assert!(
+        text.contains("export type DirectorLearnings = { learnings: Array<DirectorLearning>, };"),
+        "{text}"
+    );
+    assert!(
+        text.lines().next().unwrap().contains(" DirectorLearning,"),
+        "{text}"
+    );
+    assert!(!text.contains("ProjectLearning"), "{text}");
+}

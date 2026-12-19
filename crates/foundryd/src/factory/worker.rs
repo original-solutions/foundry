@@ -4455,9 +4455,10 @@ mod tests {
         fn a_director_start_reads_with_its_learnings_as_numbers_and_texts() {
             let read: DirectorStart = serde_json::from_value(start()).unwrap();
             assert_eq!(read.run, "9-1-d1");
+            let learnings: Vec<foundry_proto::factory::DirectorLearning> = read.request.learnings;
             assert_eq!(
-                read.request.learnings,
-                vec![DirectorLearning {
+                learnings,
+                vec![foundry_proto::factory::DirectorLearning {
                     number: 3,
                     text: "Clockwise.".into(),
                 }]
