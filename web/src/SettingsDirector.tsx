@@ -4,7 +4,7 @@ import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
 import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
-import type { DirectorLearning } from "./generated/rest";
+import type { ProjectLearning } from "./generated/rest";
 import type { DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
 import { button, dangerButton, field, primaryButton } from "./Modal";
@@ -299,7 +299,7 @@ function Learnings({ project, removed, seq }: { project: string; removed: boolea
   );
 }
 
-function LearningItem({ project, removed, learning, reload }: { project: string; removed: boolean; learning: DirectorLearning; reload: () => Promise<unknown> }) {
+function LearningItem({ project, removed, learning, reload }: { project: string; removed: boolean; learning: ProjectLearning; reload: () => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);

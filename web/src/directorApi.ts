@@ -1,5 +1,5 @@
 import { get, post, refused } from "./api";
-import type { DirectorLearning, DirectorLearnings } from "./generated/rest";
+import type { DirectorLearnings, ProjectLearning } from "./generated/rest";
 import type { DirectorSettings } from "./generated/wire";
 
 export const directorDefaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off" };
@@ -10,7 +10,7 @@ export async function saveDirector(settings: DirectorSettings, loaded: DirectorS
   return json.settings as DirectorSettings;
 }
 
-export async function listLearnings(project: string): Promise<DirectorLearning[]> {
+export async function listLearnings(project: string): Promise<ProjectLearning[]> {
   const json = await get(`/api/director/learnings?project=${encodeURIComponent(project)}`);
   return Array.isArray(json.learnings) ? (json.learnings as DirectorLearnings["learnings"]) : [];
 }

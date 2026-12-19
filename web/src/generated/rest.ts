@@ -22,13 +22,11 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
-export type DirectorLearning = { number: number, text: string, };
-
 export type DirectorLearningAdded = { number?: number | null, };
 
 export type DirectorLearningSaved = Record<symbol, never>;
 
-export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
+export type DirectorLearnings = { learnings: Array<ProjectLearning>, };
 
 export type DirectorSaved = { settings: DirectorSettings, };
 
@@ -79,6 +77,8 @@ export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
+
+export type ProjectLearning = { number: number, text: string, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
 

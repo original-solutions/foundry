@@ -105,7 +105,7 @@ const NUMBER_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct DirectorLearning {
+pub(crate) struct ProjectLearning {
     number: u64,
     text: String,
 }
@@ -113,7 +113,7 @@ pub(crate) struct DirectorLearning {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct DirectorLearnings {
-    learnings: Vec<DirectorLearning>,
+    learnings: Vec<ProjectLearning>,
 }
 
 #[derive(Serialize)]
@@ -272,7 +272,7 @@ async fn list_learnings(
         .get(&project)
         .into_iter()
         .flatten()
-        .map(|(number, learning)| DirectorLearning {
+        .map(|(number, learning)| ProjectLearning {
             number: *number,
             text: learning.text.clone(),
         })
