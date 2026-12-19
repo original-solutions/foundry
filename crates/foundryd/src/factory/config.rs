@@ -1277,6 +1277,66 @@ factory:
             }
         }
 
+        mod the_limits_in_effect {
+            use super::*;
+
+            fn keys(limits: &Limits) -> Vec<&'static str> {
+                limits.present.iter().copied().collect()
+            }
+
+            #[test]
+            fn every_limit_is_listed_with_its_value_in_the_order_the_loader_reads_it() {
+                assert_eq!(
+                    project(PROJECT).limits.each(),
+                    [
+                        ("minutes", 90),
+                        ("gate_retries", 2),
+                        ("checks_minutes", 30),
+                        ("interruption_resumes", 2),
+                        ("review_rounds", 10),
+                        ("stuck_rounds", 0),
+                        ("stuck_window_hours", 24),
+                    ]
+                );
+            }
+
+            #[test]
+            fn only_the_keys_the_file_sets_are_recorded_as_present() {
+                let mut want = vec!["gate_retries", "minutes"];
+                assert_eq!(keys(&project(PROJECT).limits), want);
+                let t = edit(PROJECT, |t| set(t, "factory.limits.stuck_rounds", "3"));
+                want.push("stuck_rounds");
+                assert_eq!(keys(&project(&t).limits), want);
+            }
+
+            #[test]
+            fn a_key_set_to_its_default_value_is_still_present() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.review_rounds", "10"));
+                let limits = project(&t).limits;
+                assert_eq!(limits.review_rounds, DEFAULT_REVIEW_ROUNDS);
+                assert!(limits.present.contains("review_rounds"));
+            }
+
+            #[test]
+            fn a_retired_or_unknown_key_is_not_recorded() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.regates", "12"));
+                assert_eq!(keys(&project(&t).limits), ["gate_retries", "minutes"]);
+            }
+
+            #[test]
+            fn every_key_set_inline_is_present() {
+                let t = PROJECT.replace(
+                    "limits: { minutes: 90, gate_retries: 2 }",
+                    "limits: { minutes: 90, gate_retries: 2, checks_minutes: 5, interruption_resumes: 1, review_rounds: 3, stuck_rounds: 2, stuck_window_hours: 6 }",
+                );
+                let limits = project(&t).limits;
+                assert_eq!(limits.present.len(), 7);
+                for (key, _) in limits.each() {
+                    assert!(limits.present.contains(key), "{key}");
+                }
+            }
+        }
+
         #[test]
         fn project_ignores_other_top_level_keys() {
             let t = "tracker: 5\nmodels: [a]\nfactory:\n  instructors: [a]\n  base: main\n  provision: []\n  gate: [make]\n  limits: { minutes: 1, gate_retries: 0 }\n  autonomy: pr\n";
