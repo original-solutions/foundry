@@ -2874,7 +2874,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(retrier) = retrier {
                 retrier
-                    .sweep_retries(&left_waiting, &labelled)
+                    .sweep_retries(&left_waiting, &labelled, &newest)
                     .map_err(|_| Ended::Lost)?;
             }
             drafter

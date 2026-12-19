@@ -78,6 +78,7 @@ pub const POST_UNKNOWN: &str =
 pub const SERVER_FAILED: &str =
     "The model's server failed on this run's request. Not this run's fault.";
 pub const LEFT_STUCK: &str = "The issue left factory:stuck before the retry was sent.";
+pub const NEWER_RETRY: &str = "A newer run of the issue started before the retry was sent.";
 const NOT_ITS_FAULT: &str = "Not this run's fault.";
 const SERVER_ERROR: &str = "server_error";
 
@@ -484,6 +485,7 @@ impl Director<'_> {
             }
         };
         let written = match records.iter().find(|held| held.record.run == *run) {
+            Some(own) if own.record.draft.is_none() => self.recover(own, seen, &records),
             Some(own) => self.redraft(own),
             None => self.first_retry(run, seen, &records),
         };
@@ -501,17 +503,26 @@ impl Director<'_> {
         &self,
         retries: &[DirectorRecord],
         labelled: &BTreeSet<u64>,
+        newest: &BTreeMap<u64, &RunId>,
     ) -> Result<(), LeaseLost> {
         for record in retries {
-            if labelled.contains(&record.run.issue()) {
+            let issue = record.run.issue();
+            let reason = if !labelled.contains(&issue) {
+                LEFT_STUCK
+            } else if newest
+                .get(&issue)
+                .is_some_and(|run| run.attempt() > record.run.attempt())
+            {
+                NEWER_RETRY
+            } else {
                 continue;
-            }
+            };
             let records = self.records()?;
             let ended = moved(records.move_to(
                 &record.run,
                 record.state.named(),
                 Move {
-                    reason: Some(LEFT_STUCK.to_owned()),
+                    reason: Some(reason.to_owned()),
                     ..Move::to(DirectorState::Dead)
                 },
             ));
@@ -533,7 +544,6 @@ impl Director<'_> {
         let record = &own.record;
         if record.state != DirectorState::Waiting
             || !matches!(record.stop, DirectorStop::StuckRetry { .. })
-            || record.draft.is_none()
         {
             return Ok(Ok(false));
         }
@@ -566,16 +576,8 @@ impl Director<'_> {
         let Some((title, body)) = self.text(run) else {
             return Ok(Ok(false));
         };
-        let draft = match classify(self.tracker, &self.project.repo, run, seen, &self.checks) {
-            Ok(draft) => draft,
-            Err(error) => {
-                tracing::warn!(
-                    project = %self.project.id,
-                    run = %run,
-                    "factory: the stuck stop could not be classified this pass: {error}"
-                );
-                return Ok(Ok(false));
-            }
+        let Some(draft) = self.classified(run, seen) else {
+            return Ok(Ok(false));
         };
         let (state, reason) = match &draft {
             None => (DirectorState::NotDrafted, None),
@@ -604,13 +606,72 @@ impl Director<'_> {
         let Some(draft) = draft.filter(|_| state == DirectorState::Waiting) else {
             return Ok(Ok(true));
         };
+        Ok(self.place(&records, run, draft))
+    }
+
+    fn recover(
+        &self,
+        own: &StoredDirector,
+        seen: &Seen,
+        held: &[StoredDirector],
+    ) -> Result<Result<bool, DirectorRecordError>, LeaseLost> {
+        let run = &own.record.run;
+        if own.record.state != DirectorState::Waiting
+            || !matches!(own.record.stop, DirectorStop::StuckRetry { .. })
+        {
+            return Ok(Ok(false));
+        }
+        let Some(draft) = self.classified(run, seen) else {
+            return Ok(Ok(false));
+        };
+        let records = self.records()?;
+        let Some(draft) = draft else {
+            return Ok(moved(records.move_to(
+                run,
+                DirectorStateName::Waiting,
+                Move::to(DirectorState::NotDrafted),
+            )));
+        };
+        if let Some(reason) = self.leaves(run.issue(), held) {
+            return Ok(moved(records.move_to(
+                run,
+                DirectorStateName::Waiting,
+                Move {
+                    reason: Some(self.tracker.hide(&reason)),
+                    ..Move::to(DirectorState::LeftForPerson)
+                },
+            )));
+        }
+        Ok(self.place(&records, run, draft))
+    }
+
+    fn classified(&self, run: &RunId, seen: &Seen) -> Option<Option<DirectorDraft>> {
+        match classify(self.tracker, &self.project.repo, run, seen, &self.checks) {
+            Ok(draft) => Some(draft),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the stuck stop could not be classified this pass: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    fn place(
+        &self,
+        records: &DirectorRecords,
+        run: &RunId,
+        draft: DirectorDraft,
+    ) -> Result<bool, DirectorRecordError> {
         let waiting = self.holding().map(|reason| self.tracker.hide(&reason));
         let state = if waiting.is_some() {
             DirectorState::Waiting
         } else {
             DirectorState::Drafted
         };
-        Ok(moved(records.move_to(
+        moved(records.move_to(
             run,
             DirectorStateName::Waiting,
             Move {
@@ -618,7 +679,7 @@ impl Director<'_> {
                 draft: Some(draft),
                 ..Move::to(state)
             },
-        )))
+        ))
     }
 
     fn leaves(&self, issue: u64, held: &[StoredDirector]) -> Option<String> {
@@ -2710,7 +2771,8 @@ mod tests {
         use crate::factory::ledger::testing::{open_store, shown};
         use crate::factory::runs::RunProject;
         use crate::factory::runs::directing::{
-            ANSWERED, Checks, Director, LEFT_STUCK, PAUSED, Rounds, SERVER_FAILED, classify,
+            ANSWERED, Checks, Director, LEFT_STUCK, NEWER_RETRY, PAUSED, Rounds, SERVER_FAILED,
+            classify,
         };
         use crate::factory::runs::progress::{PullRequest, Seen};
         use crate::factory::runs::{Stop, StuckStop};
@@ -3465,10 +3527,12 @@ mod tests {
             let director = rig.director();
             let retries = director.retries(&[rig.record().unwrap()]);
             director
-                .sweep_retries(&retries, &BTreeSet::from([5]))
+                .sweep_retries(&retries, &BTreeSet::from([5]), &BTreeMap::new())
                 .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
-            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            director
+                .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
+                .unwrap();
             let dead = rig.record().unwrap().record;
             assert_eq!(dead.state, DirectorState::Dead);
             assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
@@ -3485,10 +3549,122 @@ mod tests {
             rig.retry(&stopped(StuckCode::SessionStuck, None));
             let director = rig.director();
             let retries = director.retries(&[rig.record().unwrap()]);
-            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            director
+                .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
+                .unwrap();
             let dead = rig.record().unwrap().record;
             assert_eq!(dead.state, DirectorState::Dead);
             assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
+        }
+
+        #[test]
+        fn a_drafted_retry_of_an_older_attempt_than_the_issues_newest_run_is_dead() {
+            let rig = Rig::new();
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let director = rig.director();
+            let retries = director.retries(&[rig.record().unwrap()]);
+            let same = run();
+            director
+                .sweep_retries(
+                    &retries,
+                    &BTreeSet::from([5]),
+                    &BTreeMap::from([(5, &same)]),
+                )
+                .unwrap();
+            assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            let newer = RunId::new(REPO, 5, run().attempt() + 1).unwrap();
+            director
+                .sweep_retries(
+                    &retries,
+                    &BTreeSet::from([5]),
+                    &BTreeMap::from([(5, &newer)]),
+                )
+                .unwrap();
+            let dead = rig.record().unwrap().record;
+            assert_eq!(dead.state, DirectorState::Dead);
+            assert_eq!(dead.reason.as_deref(), Some(NEWER_RETRY));
+            assert_eq!(
+                NEWER_RETRY,
+                "A newer run of the issue started before the retry was sent."
+            );
+        }
+
+        fn waiting_with_no_draft(rig: &Rig) {
+            rig.records()
+                .write(New {
+                    run: run(),
+                    stop: DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft,
+                    },
+                    title: "Add the retry",
+                    body: "## Outcome",
+                    approved_at: "2026-12-18T09:00:00Z",
+                    approved_by: "tomkaczocha",
+                    state: DirectorState::Waiting,
+                    reason: None,
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn a_waiting_retry_whose_draft_was_never_written_is_classified_again_and_drafted() {
+            let rig = Rig::new();
+            waiting_with_no_draft(&rig);
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::Drafted);
+            assert_eq!(held.reason, None);
+            assert_eq!(held.draft, Some(the_test_retry()));
+        }
+
+        #[test]
+        fn a_waiting_retry_with_no_draft_that_no_longer_fits_is_not_drafted() {
+            let rig = Rig::new();
+            waiting_with_no_draft(&rig);
+            rig.hub
+                .put_checks(REPO, TIP, vec![check("test", CheckState::Passed)]);
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::NotDrafted);
+            assert_eq!(held.draft, None);
+        }
+
+        #[test]
+        fn a_waiting_retry_with_no_draft_on_an_issue_stuck_rounds_holds_is_left_for_a_person() {
+            let mut rig = Rig::new();
+            waiting_with_no_draft(&rig);
+            rig.stuck_rounds = 1;
+            rig.endings = vec![(
+                5,
+                Some(Ending {
+                    run: run(),
+                    outcome: RunOutcome::Stuck,
+                    ms: Some(NOW - 1_000),
+                }),
+            )];
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            let held = rig.record().unwrap().record;
+            assert_eq!(held.state, DirectorState::LeftForPerson);
+            assert!(
+                held.reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with("held: 1 stuck endings")),
+                "{:?}",
+                held.reason
+            );
+            assert_eq!(held.draft, None);
+        }
+
+        #[test]
+        fn a_waiting_retry_with_no_draft_stays_so_when_the_read_fails() {
+            let rig = Rig::new();
+            waiting_with_no_draft(&rig);
+            let before = rig.record().unwrap();
+            rig.hub.fail(Op::BranchTip, 1);
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            assert_eq!(rig.record().unwrap().version, before.version);
+            rig.retry(&stopped(StuckCode::SessionStuck, None));
+            assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
         }
 
         #[test]
@@ -3509,7 +3685,9 @@ mod tests {
                     },
                 )
                 .unwrap();
-            director.sweep_retries(&retries, &BTreeSet::new()).unwrap();
+            director
+                .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
+                .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Sending);
         }
     }
