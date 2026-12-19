@@ -389,7 +389,6 @@ fn director_check(
     if let Some(refusal) = director_refusal(
         &ctx.settings.project.director,
         &ctx.project.identity().logins,
-        &ctx.settings.project.arbiter,
         &ctx.config.instructors,
     ) {
         return Ok(Some(refusal.to_string()));
