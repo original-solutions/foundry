@@ -292,3 +292,64 @@ mod login_pattern {
         assert_eq!(emitted(&build(), "LOGIN_RULE"), LOGIN_RULE);
     }
 }
+
+mod settings_defaults {
+    use super::{build, path};
+    use foundry_proto::factory::FactorySettings;
+    use foundry_proto::settings::DirectorSettings;
+
+    fn emitted(text: &str, name: &str, of: &str) -> serde_json::Value {
+        let prefix = format!("export const {name}: {of} = ");
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("{name} in {text}"));
+        serde_json::from_str(line.strip_suffix(';').unwrap()).unwrap()
+    }
+
+    fn committed() -> String {
+        std::fs::read_to_string(path()).unwrap()
+    }
+
+    #[test]
+    fn the_committed_factory_defaults_are_the_daemon_factory_defaults() {
+        let value = emitted(&committed(), "FACTORY_DEFAULTS", "FactorySettings");
+        let read: FactorySettings = serde_json::from_value(value).unwrap();
+        assert_eq!(read, FactorySettings::default());
+        assert_eq!(
+            emitted(&build(), "FACTORY_DEFAULTS", "FactorySettings"),
+            serde_json::to_value(FactorySettings::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_committed_director_defaults_are_the_daemon_director_defaults() {
+        let value = emitted(&committed(), "DIRECTOR_DEFAULTS", "DirectorSettings");
+        let read: DirectorSettings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(read, DirectorSettings::default());
+        assert_eq!(value["disputed_finding"], "off");
+        assert_eq!(
+            emitted(&build(), "DIRECTOR_DEFAULTS", "DirectorSettings"),
+            serde_json::to_value(DirectorSettings::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_default_the_file_disagrees_with_is_caught() {
+        let stale = committed().replace("\"max_runs\":3", "\"max_runs\":4");
+        let value = emitted(&stale, "FACTORY_DEFAULTS", "FactorySettings");
+        let read: FactorySettings = serde_json::from_value(value).unwrap();
+        assert_ne!(read, FactorySettings::default());
+    }
+
+    #[test]
+    fn the_defaults_take_their_types_from_the_wire() {
+        assert!(
+            build()
+                .lines()
+                .any(|l| l == "import type { DirectorSettings, FactorySettings } from \"./wire\";"),
+            "{}",
+            build()
+        );
+    }
+}
