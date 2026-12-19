@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
-    HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, HostKind, RunId,
+    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
+    HostKind, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
@@ -13,10 +14,11 @@ use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
 use super::RunProject;
 use super::gating::UNSEEN_PASSES;
 use super::progress::Seen;
-use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
+use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
+use crate::factory::ledger::Ledger;
 use crate::factory::placing;
 use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
@@ -27,7 +29,7 @@ use crate::factory::worker::{
     LeaseLost, Target, Worker, WorkerError,
 };
 use crate::store::factory::StoredDirector;
-use crate::store::{Applied, Store, StoreError};
+use crate::store::{Store, StoreError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const NO_CRITERIA_CAUSE: &str = "no-acceptance-criteria";
@@ -50,14 +52,6 @@ pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes."
 pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
-
-#[derive(Debug, thiserror::Error)]
-pub enum DirectingError {
-    #[error("the director record of run {run} was not stored: {applied:?}")]
-    NotStored { run: RunId, applied: Applied },
-    #[error(transparent)]
-    Store(#[from] StoreError),
-}
 
 pub struct Stopped<'a> {
     pub seen: &'a Seen,
@@ -114,86 +108,65 @@ pub struct First<'a> {
     pub seen: &'a Seen,
 }
 
-pub struct Writer<'a> {
-    pub store: &'a Mutex<Store>,
-    pub me: MachineId,
-    pub generation: u64,
+pub fn settle(
+    records: &DirectorRecords,
+    first: &First<'_>,
+    state: DirectorState,
+    reason: Option<String>,
+) -> Result<bool, DirectorRecordError> {
+    let Some(held) = records.read(first.run)? else {
+        let Some((title, body)) = first.text else {
+            return Ok(false);
+        };
+        records.write(New {
+            run: first.run.clone(),
+            stop: DirectorStop::NeedsInfo { mode: first.mode },
+            title,
+            body,
+            approved_at: first.seen.approved_at.as_deref().unwrap_or_default(),
+            approved_by: first.seen.approved_by.as_deref().unwrap_or_default(),
+            state,
+            reason: reason.as_deref(),
+        })?;
+        return Ok(true);
+    };
+    if records.holds(&held, &state, reason.as_deref()) {
+        return Ok(false);
+    }
+    moved(records.move_to(
+        first.run,
+        DirectorStateName::Waiting,
+        Move {
+            reason,
+            ..Move::to(state)
+        },
+    ))
 }
 
-impl Writer<'_> {
-    pub fn settle(
-        &self,
-        first: &First<'_>,
-        state: DirectorState,
-        reason: Option<String>,
-    ) -> Result<bool, DirectingError> {
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let record = match store.director_record(first.run)? {
-            Some(held) => {
-                let unchanged = held.owner == self.me
-                    && held.record.generation == self.generation
-                    && held.record.state == state
-                    && held.record.reason == reason;
-                if held.record.state != DirectorState::Waiting
-                    || held.record.generation > self.generation
-                    || unchanged
-                {
-                    return Ok(false);
-                }
-                DirectorRecord {
-                    generation: self.generation,
-                    state,
-                    reason,
-                    ..held.record
-                }
-            }
-            None => {
-                let Some((title, body)) = first.text else {
-                    return Ok(false);
-                };
-                DirectorRecord {
-                    run: first.run.clone(),
-                    generation: self.generation,
-                    stop: DirectorStop::NeedsInfo { mode: first.mode },
-                    title_digest: sha256(title),
-                    body_digest: sha256(body),
-                    approved_at: first.seen.approved_at.clone().unwrap_or_default(),
-                    approved_by: first.seen.approved_by.clone().unwrap_or_default(),
-                    state,
-                    reason,
-                    draft: None,
-                    comment: None,
-                    decision: None,
-                }
-            }
-        };
-        self.store(&mut store, record).map(|()| true)
-    }
-
-    pub fn bury(&self, run: &RunId, reason: &str) -> Result<bool, DirectingError> {
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(held) = store.director_record(run)? else {
-            return Ok(false);
-        };
-        if held.record.state != DirectorState::Waiting || held.record.generation > self.generation {
-            return Ok(false);
-        }
-        let record = DirectorRecord {
-            generation: self.generation,
-            state: DirectorState::Dead,
+pub fn bury(
+    records: &DirectorRecords,
+    run: &RunId,
+    reason: &str,
+) -> Result<bool, DirectorRecordError> {
+    moved(records.move_to(
+        run,
+        DirectorStateName::Waiting,
+        Move {
             reason: Some(reason.to_owned()),
-            ..held.record
-        };
-        self.store(&mut store, record).map(|()| true)
-    }
+            ..Move::to(DirectorState::Dead)
+        },
+    ))
+}
 
-    fn store(&self, store: &mut Store, record: DirectorRecord) -> Result<(), DirectingError> {
-        let run = record.run.clone();
-        let (_, applied) = store.write_own_factory(self.me, FactoryBody::Director(record))?;
-        match applied {
-            Applied::Stored => Ok(()),
-            applied => Err(DirectingError::NotStored { run, applied }),
-        }
+fn moved(result: Result<DirectorRecord, DirectorRecordError>) -> Result<bool, DirectorRecordError> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(
+            DirectorRecordError::Missing { .. }
+            | DirectorRecordError::NotIn { .. }
+            | DirectorRecordError::Superseded { .. },
+        ) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -206,8 +179,7 @@ pub struct Rounds {
 pub struct Director<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
-    pub store: &'a Mutex<Store>,
-    pub me: MachineId,
+    pub ledger: &'a Ledger,
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
     pub refusal: Option<String>,
@@ -229,10 +201,9 @@ impl Director<'_> {
     pub fn direct(&self, run: &RunId, seen: &Seen) -> Result<bool, LeaseLost> {
         let issue = run.issue();
         let read = self
-            .store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .director_records_of_issue(&self.project.repo, issue);
+            .ledger
+            .director_records()
+            .of_issue(&self.project.repo, issue);
         let records = match read {
             Ok(records) => records,
             Err(error) => {
@@ -284,7 +255,8 @@ impl Director<'_> {
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
-        if let Err(error) = self.writer()?.settle(&first, state, reason) {
+        let records = self.records()?;
+        if let Err(error) = settle(&records, &first, state, reason) {
             tracing::warn!(
                 project = %self.project.id,
                 run = %run,
@@ -312,7 +284,8 @@ impl Director<'_> {
             } else {
                 continue;
             };
-            if let Err(error) = self.writer()?.bury(&record.run, reason) {
+            let records = self.records()?;
+            if let Err(error) = bury(&records, &record.run, reason) {
                 tracing::warn!(
                     project = %self.project.id,
                     run = %record.run,
@@ -323,12 +296,9 @@ impl Director<'_> {
         Ok(())
     }
 
-    fn writer(&self) -> Result<Writer<'_>, LeaseLost> {
-        Ok(Writer {
-            store: self.store,
-            me: self.me,
-            generation: self.guard.check()?,
-        })
+    fn records(&self) -> Result<DirectorRecords, LeaseLost> {
+        let generation = self.guard.check()?;
+        Ok(self.ledger.at(generation).director_records())
     }
 
     fn held(&self, issue: u64) -> Option<String> {
@@ -1243,13 +1213,26 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
     use foundry_proto::factory::{DirectorState, RunId};
     use foundry_proto::ids::MachineId;
-    use foundry_proto::settings::NeedsInfoMode;
+    use foundry_proto::settings::{DirectorSettings, NeedsInfoMode};
 
-    use super::{DirectorRecordError, DirectorRecords, First, Move, Writer};
-    use crate::factory::ledger::testing::open_store;
+    use super::{Director, First, LEFT_LABEL, NEWER, Rounds, bury, settle};
+    use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
+    use crate::factory::github::fake::FakeGitHub;
+    use crate::factory::ledger::Ledger;
+    use crate::factory::ledger::testing::{hiding, open_store, shown};
+    use crate::factory::runs::RunProject;
     use crate::factory::runs::progress::Seen;
+    use crate::factory::worker::AlwaysHeld;
+    use crate::store::factory::StoredDirector;
+    use crate::store::{Applied, Store};
+
+    const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
     fn run() -> RunId {
         RunId::new("acme/app", 5, 1).unwrap()
@@ -1272,38 +1255,33 @@ mod tests {
         }
     }
 
+    fn records(store: &Arc<Mutex<Store>>, me: MachineId, generation: u64) -> DirectorRecords {
+        DirectorRecords::new(store.clone(), me, generation, shown())
+    }
+
+    fn held(store: &Arc<Mutex<Store>>, run: &RunId) -> StoredDirector {
+        store.lock().unwrap().director_record(run).unwrap().unwrap()
+    }
+
     #[test]
     fn a_record_past_waiting_is_neither_resettled_nor_buried() {
         let (_dir, store) = open_store();
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let writer = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
+        let records = records(&store, me, 3);
         assert!(
-            writer
-                .settle(
-                    &first(&run, &seen),
-                    DirectorState::LeftForPerson,
-                    Some("held".into())
-                )
-                .unwrap()
-        );
-        assert!(
-            !writer
-                .settle(&first(&run, &seen), DirectorState::Waiting, None)
-                .unwrap()
-        );
-        assert!(!writer.bury(&run, "gone").unwrap());
-        let held = store
-            .lock()
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
             .unwrap()
-            .director_record(&run)
-            .unwrap()
-            .unwrap();
+        );
+        assert!(!settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        assert!(!bury(&records, &run, "gone").unwrap());
+        let held = held(&store, &run);
         assert_eq!(held.record.state, DirectorState::LeftForPerson);
         assert_eq!(held.record.reason.as_deref(), Some("held"));
     }
@@ -1314,37 +1292,20 @@ mod tests {
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let newer = Writer {
-            store: &store,
-            me,
-            generation: 4,
-        };
+        let newer = records(&store, me, 4);
+        assert!(settle(&newer, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        let older = records(&store, me, 3);
         assert!(
-            newer
-                .settle(&first(&run, &seen), DirectorState::Waiting, None)
-                .unwrap()
-        );
-        let older = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
-        assert!(
-            !older
-                .settle(
-                    &first(&run, &seen),
-                    DirectorState::Waiting,
-                    Some("paused".into())
-                )
-                .unwrap()
-        );
-        assert!(!older.bury(&run, "gone").unwrap());
-        let held = store
-            .lock()
+            !settle(
+                &older,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("paused".into())
+            )
             .unwrap()
-            .director_record(&run)
-            .unwrap()
-            .unwrap();
+        );
+        assert!(!bury(&older, &run, "gone").unwrap());
+        let held = held(&store, &run);
         assert_eq!(held.record.generation, 4);
         assert_eq!(held.record.state, DirectorState::Waiting);
         assert_eq!(held.record.reason, None);
@@ -1356,22 +1317,16 @@ mod tests {
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let newer = Writer {
-            store: &store,
-            me,
-            generation: 4,
-        };
         assert!(
-            newer
-                .settle(&first(&run, &seen), DirectorState::Waiting, None)
-                .unwrap()
+            settle(
+                &records(&store, me, 4),
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                None
+            )
+            .unwrap()
         );
-        let older = DirectorRecords::new(
-            store.clone(),
-            me,
-            3,
-            crate::factory::ledger::testing::shown(),
-        );
+        let older = records(&store, me, 3);
         assert!(matches!(
             older.move_to(
                 &run,
@@ -1400,20 +1355,12 @@ mod tests {
         let me = MachineId::random();
         let run = run();
         let seen = approved();
-        let writer = Writer {
-            store: &store,
-            me,
-            generation: 3,
-        };
+        let records = records(&store, me, 3);
         let unread = First {
             text: None,
             ..first(&run, &seen)
         };
-        assert!(
-            !writer
-                .settle(&unread, DirectorState::Waiting, None)
-                .unwrap()
-        );
+        assert!(!settle(&records, &unread, DirectorState::Waiting, None).unwrap());
         assert!(
             store
                 .lock()
@@ -1422,5 +1369,247 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_waiting_record_that_already_holds_the_state_and_reason_gets_no_new_version() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let three = records(&store, me, 3);
+        let paused = || Some("paused".to_string());
+        assert!(
+            settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        let version = held(&store, &run).version;
+        assert!(
+            !settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                paused()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, version);
+        assert!(
+            settle(
+                &three,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert!(moved.version > version);
+        assert_eq!(moved.record.reason.as_deref(), Some("refused"));
+        let later = records(&store, me, 4);
+        assert!(
+            settle(
+                &later,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                Some("refused".into())
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).record.generation, 4);
+    }
+
+    #[test]
+    fn a_waiting_record_moves_to_left_for_person_and_is_written_by_its_first_settle() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        assert!(settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap());
+        let written = held(&store, &run);
+        assert_eq!(written.owner, me);
+        assert_eq!(written.record.approved_by, "tomkaczocha");
+        assert_eq!(written.record.approved_at, "2026-12-18T09:00:00Z");
+        assert!(
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::LeftForPerson,
+                Some("held".into())
+            )
+            .unwrap()
+        );
+        let moved = held(&store, &run);
+        assert_eq!(moved.record.state, DirectorState::LeftForPerson);
+        assert_eq!(moved.record.reason.as_deref(), Some("held"));
+    }
+
+    #[test]
+    fn a_waiting_record_is_buried_dead_with_its_reason() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = records(&store, me, 3);
+        settle(&records, &first(&run, &seen), DirectorState::Waiting, None).unwrap();
+        assert!(bury(&records, &run, NEWER).unwrap());
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(NEWER));
+        assert!(!bury(&records, &run, NEWER).unwrap());
+        assert!(!bury(&records, &RunId::new("acme/app", 6, 1).unwrap(), NEWER).unwrap());
+    }
+
+    #[test]
+    fn a_secret_in_a_settled_reason_is_hidden_by_the_records() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        settle(
+            &records,
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            Some(format!("token {TOKEN} refused")),
+        )
+        .unwrap();
+        let first_reason = held(&store, &run).record.reason.unwrap();
+        assert!(!first_reason.contains(TOKEN), "{first_reason}");
+        settle(
+            &records,
+            &first(&run, &seen),
+            DirectorState::LeftForPerson,
+            Some(format!("held by {TOKEN}")),
+        )
+        .unwrap();
+        let moved = held(&store, &run).record.reason.unwrap();
+        assert!(!moved.contains(TOKEN), "{moved}");
+    }
+
+    #[test]
+    fn a_waiting_reason_the_records_hide_is_unchanged_when_settled_again() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        let records = DirectorRecords::new(store.clone(), me, 3, hiding(TOKEN));
+        let reason = || Some(format!("token {TOKEN} refused"));
+        assert!(
+            settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        let before = held(&store, &run).version;
+        assert!(
+            !settle(
+                &records,
+                &first(&run, &seen),
+                DirectorState::Waiting,
+                reason()
+            )
+            .unwrap()
+        );
+        assert_eq!(held(&store, &run).version, before);
+    }
+
+    #[test]
+    fn a_waiting_record_another_machine_holds_at_the_same_generation_is_an_error_not_unchanged() {
+        let (_dir, store) = open_store();
+        let owner = MachineId::random();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, owner, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let before = held(&store, &run);
+        let error = settle(
+            &records(&store, me, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DirectorRecordError::NotStored {
+                    applied: Applied::NotOwner,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        let after = held(&store, &run);
+        assert_eq!(after.owner, owner);
+        assert_eq!(after.version, before.version);
+    }
+
+    #[test]
+    fn the_director_writes_at_the_generation_its_guard_answers_not_its_ledgers() {
+        let (_dir, store) = open_store();
+        let me = MachineId::random();
+        let run = run();
+        let seen = approved();
+        settle(
+            &records(&store, me, 3),
+            &first(&run, &seen),
+            DirectorState::Waiting,
+            None,
+        )
+        .unwrap();
+        let waiting = vec![held(&store, &run).record];
+        let ledger = Ledger::new(store.clone(), me, 2, shown());
+        let tracker = FakeGitHub::new("fleet", Arc::new(|text: &str| text.to_owned()));
+        let settings = DirectorSettings::default();
+        let project = RunProject {
+            id: crate::factory::runs::testing::project_id(),
+            repo: "acme/app".into(),
+            fleet_login: "fleet".into(),
+            logins: vec!["fleet".into()],
+            bot: None,
+            host: None,
+            finishing: BTreeMap::new(),
+            host_login: None,
+            overflow: None,
+        };
+        let director = Director {
+            project: &project,
+            guard: &AlwaysHeld(5),
+            ledger: &ledger,
+            tracker: &tracker,
+            settings: &settings,
+            refusal: None,
+            snapshot: None,
+            endings: Vec::new(),
+            rounds: Rounds {
+                stuck_rounds: 0,
+                window_hours: 0,
+                now_ms: 0,
+            },
+            never: OnceCell::new(),
+        };
+        director
+            .sweep(&waiting, &BTreeSet::new(), &BTreeMap::new())
+            .unwrap();
+        let buried = held(&store, &run);
+        assert_eq!(buried.record.state, DirectorState::Dead);
+        assert_eq!(buried.record.reason.as_deref(), Some(LEFT_LABEL));
+        assert_eq!(buried.record.generation, 5);
     }
 }
