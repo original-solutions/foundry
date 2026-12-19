@@ -55,7 +55,7 @@ const HELP = {
   logins:
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   arbiter:
-    "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. The repo's .dw/config.yml turns the arbiter on with factory.arbiter: true.",
+    "The GitHub login that rules on a finding the build session disputes, and settles the ones it finds wrong. It must not be one of the project's GitHub logins or its Director login. Settings → Director turns rulings on.",
   director:
     "The GitHub login the Director posts answers and retries under. It must not be one of the project's GitHub logins, its arbiter or an instructor. Settings → Director turns the Director on.",
 };
