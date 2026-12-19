@@ -569,3 +569,188 @@ mod truthful_activities {
         assert_eq!(activity_now(&events), (None, None));
     }
 }
+
+#[cfg(test)]
+mod arbiter_ruling {
+    use foundry_proto::factory::{RunActivity, RunEvent, RunId, RunRuling, RunRulingFinding};
+
+    use super::{activity_of, ruling_now};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::{Ruled, Ruling, Step};
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn requested(k: u32, ids: &[&str]) -> Step {
+        Step::RulingRequested {
+            k,
+            head: HEAD.into(),
+            machine: "forge".into(),
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    fn saved(k: u32, comment: Option<&str>) -> Step {
+        Step::RulingSaved {
+            k,
+            comment: comment.map(str::to_owned),
+            rulings: vec![
+                Ruling {
+                    id: "f1".into(),
+                    ruling: Ruled::Wrong,
+                    reason: "the code does it".into(),
+                },
+                Ruling {
+                    id: "f2".into(),
+                    ruling: Ruled::Stands,
+                    reason: "no test".into(),
+                },
+            ],
+        }
+    }
+
+    fn base(k: u32, ids: &[&str]) -> RunRuling {
+        RunRuling {
+            k,
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            machine: "forge".into(),
+            workspace: format!("fac/7-1-a{k}"),
+            login: None,
+            findings: Vec::new(),
+            comment: None,
+        }
+    }
+
+    fn findings() -> Vec<RunRulingFinding> {
+        vec![
+            RunRulingFinding {
+                id: "f1".into(),
+                ruling: "wrong".into(),
+                reason: "the code does it".into(),
+            },
+            RunRulingFinding {
+                id: "f2".into(),
+                ruling: "stands".into(),
+                reason: "no test".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn each_ruling_step_that_shows_gives_ruling_and_the_two_that_do_not_give_none() {
+        for step in [
+            requested(1, &["f1"]),
+            Step::RulingLogin {
+                k: 1,
+                login: "arb".into(),
+            },
+            Step::RulingStarted { k: 1 },
+            Step::RulingUnseen { k: 1 },
+        ] {
+            assert_eq!(activity_of(&step), Some(RunActivity::Ruling), "{step:?}");
+        }
+        assert_eq!(activity_of(&saved(1, None)), None);
+        assert_eq!(
+            activity_of(&Step::RulingGateRequested {
+                attempt: 1,
+                head: HEAD.into(),
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_requested_ruling_gives_its_number_ids_machine_and_workspace() {
+        let events = [step(10, &requested(1, &["f1", "f2"]))];
+        assert_eq!(ruling_now(&events), Some(base(1, &["f1", "f2"])));
+    }
+
+    #[test]
+    fn a_ruling_with_its_login_gives_the_login() {
+        let events = [
+            step(10, &requested(1, &["f1"])),
+            step(
+                20,
+                &Step::RulingLogin {
+                    k: 1,
+                    login: "arb".into(),
+                },
+            ),
+        ];
+        let want = RunRuling {
+            login: Some("arb".into()),
+            ..base(1, &["f1"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
+    }
+
+    #[test]
+    fn a_saved_ruling_with_a_comment_gives_its_findings_and_comment() {
+        let url = "https://github.com/o/foundry/pull/9#issuecomment-1";
+        let events = [
+            step(10, &requested(1, &["f1", "f2"])),
+            step(20, &saved(1, Some(url))),
+        ];
+        let want = RunRuling {
+            findings: findings(),
+            comment: Some(url.into()),
+            ..base(1, &["f1", "f2"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
+    }
+
+    #[test]
+    fn a_saved_ruling_with_no_comment_gives_findings_and_no_comment() {
+        let events = [
+            step(10, &requested(1, &["f1", "f2"])),
+            step(20, &saved(1, None)),
+        ];
+        let want = RunRuling {
+            findings: findings(),
+            ..base(1, &["f1", "f2"])
+        };
+        assert_eq!(ruling_now(&events), Some(want));
+    }
+
+    #[test]
+    fn the_newer_of_two_rulings_wins_by_order_not_by_time() {
+        let events = [
+            step(90, &requested(1, &["f1", "f2"])),
+            step(95, &saved(1, Some("https://example.test/c"))),
+            step(
+                5,
+                &Step::RulingLogin {
+                    k: 1,
+                    login: "old".into(),
+                },
+            ),
+            step(6, &requested(2, &["f3"])),
+        ];
+        assert_eq!(ruling_now(&events), Some(base(2, &["f3"])));
+    }
+
+    #[test]
+    fn a_run_with_no_ruling_requested_has_none() {
+        let events = [
+            step(10, &Step::RulingStarted { k: 1 }),
+            step(20, &saved(1, None)),
+        ];
+        assert_eq!(ruling_now(&events), None);
+        assert_eq!(ruling_now(&[]), None);
+    }
+}

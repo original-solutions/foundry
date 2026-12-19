@@ -9,6 +9,7 @@ import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import type { RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
@@ -1375,5 +1376,61 @@ describe("flow peek v2 links, workspace actions and terminal controls", () => {
       await waitFor(() => expect(shellPosts()).toHaveLength(1));
       expect(within(workspaceRow()).getByRole("button", { name: "New shell" })).toHaveProperty("disabled", false);
     });
+  });
+});
+
+describe("flow peek arbiter ruling", () => {
+  const ruling = (extra: Partial<RunRuling> = {}): RunRuling => ({ k: 2, ids: ["f1", "f2"], machine: "forge", workspace: "fac/42-1-a2", ...extra });
+  const arbiterPeek = (rule: RunRuling | undefined) => peek(runCard({ step: "pr-open", ...(rule && { ruling: rule }) }, "gate"));
+
+  it("shows the part in progress with its heading, rows and no Rules as without a login", async () => {
+    const { drawer } = await arbiterPeek(ruling());
+    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    expect(within(part).getByText("ARBITER")).toBeDefined();
+    const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
+    expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2", Session: "fac/42-1-a2 · forge" });
+    expect(within(part).getByText("Ruling in progress")).toBeDefined();
+    expect(within(part).queryByText("unverified text from the arbiter session")).toBeNull();
+    expect(within(part).queryByRole("link")).toBeNull();
+  });
+
+  it("shows Rules as when the login is known", async () => {
+    const { drawer } = await arbiterPeek(ruling({ login: "arb-bot" }));
+    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    expect(within(part).getByText("Rules as").nextElementSibling?.textContent).toBe("arb-bot");
+  });
+
+  it("lists each finding with its ruling as a word and its reason, and links the comment in a new tab", async () => {
+    const findings = [
+      { id: "f1", ruling: "wrong", reason: "the code does it" },
+      { id: "f2", ruling: "stands", reason: "no test" },
+      { id: "f3", ruling: "unsure", reason: "cannot tell" },
+    ];
+    const { drawer } = await arbiterPeek(ruling({ findings, comment: "https://github.com/o/r/pull/7#issuecomment-9" }));
+    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    expect(within(part).queryByText("Ruling in progress")).toBeNull();
+    expect(within(part).getByText("unverified text from the arbiter session")).toBeDefined();
+    const items = within(part).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+    expect(items[0].textContent).toContain("f1");
+    expect(items[0].textContent).toContain("Wrong");
+    expect(items[0].textContent).toContain("the code does it");
+    expect(items[1].textContent).toContain("Stands");
+    expect(items[2].textContent).toContain("Unsure");
+    expect(items[2].textContent).toContain("cannot tell");
+    const link = within(part).getByRole("link", { name: "Comment on the pull request" });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7#issuecomment-9");
+    expect(link.getAttribute("target")).toBe("_blank");
+  });
+
+  it("shows no link when the ruling has no comment", async () => {
+    const { drawer } = await arbiterPeek(ruling({ findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
+    expect(within(drawer).queryByRole("link", { name: "Comment on the pull request" })).toBeNull();
+  });
+
+  it("shows no part for a card with no ruling", async () => {
+    const { drawer } = await arbiterPeek(undefined);
+    expect(within(drawer).queryByRole("region", { name: "Arbiter ruling" })).toBeNull();
+    expect(within(drawer).queryByText("ARBITER")).toBeNull();
   });
 });

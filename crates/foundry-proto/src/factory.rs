@@ -4430,6 +4430,7 @@ pub(crate) mod tests {
                 (RunActivity::Checks, "checks"),
                 (RunActivity::Reviewing, "reviewing"),
                 (RunActivity::SendingBack, "sending_back"),
+                (RunActivity::Ruling, "ruling"),
                 (RunActivity::Finishing, "finishing"),
                 (RunActivity::BackingOff, "backing_off"),
                 (RunActivity::Archiving, "archiving"),
@@ -4480,6 +4481,64 @@ pub(crate) mod tests {
             let fields = json.as_object().unwrap();
             assert!(!fields.contains_key("activity"), "{json}");
             assert!(!fields.contains_key("activity_since"), "{json}");
+        }
+    }
+
+    mod arbiter_ruling {
+        use super::*;
+
+        #[test]
+        fn a_live_run_without_a_ruling_parses_and_does_not_write_it() {
+            let read: LiveRun = serde_json::from_str(TODAYS_RUN_RULING).unwrap();
+            assert_eq!(read.ruling, None);
+            let json = serde_json::to_value(&read).unwrap();
+            assert!(!json.as_object().unwrap().contains_key("ruling"), "{json}");
+        }
+
+        const TODAYS_RUN_RULING: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false,"claimed_at":1000}"#;
+
+        #[test]
+        fn a_ruling_skips_its_empty_findings_and_absent_login_and_comment() {
+            let ruling = RunRuling {
+                k: 1,
+                ids: vec!["f1".into()],
+                machine: "forge".into(),
+                workspace: "fac/7-1-a1".into(),
+                login: None,
+                findings: Vec::new(),
+                comment: None,
+            };
+            let json = serde_json::to_value(&ruling).unwrap();
+            let fields = json.as_object().unwrap();
+            for key in ["login", "findings", "comment"] {
+                assert!(!fields.contains_key(key), "{key} in {json}");
+            }
+            let read: RunRuling = serde_json::from_value(json).unwrap();
+            assert_eq!(read, ruling);
+        }
+
+        #[test]
+        fn a_live_run_with_a_ruling_round_trips() {
+            let ruling = RunRuling {
+                k: 2,
+                ids: vec!["f1".into()],
+                machine: "forge".into(),
+                workspace: "fac/7-1-a2".into(),
+                login: Some("arb".into()),
+                findings: vec![RunRulingFinding {
+                    id: "f1".into(),
+                    ruling: "wrong".into(),
+                    reason: "because".into(),
+                }],
+                comment: Some("https://example.test/c".into()),
+            };
+            let run = LiveRun {
+                ruling: Some(ruling),
+                ..status().runs[0].clone()
+            };
+            assert_round_trip(&run);
+            let json = serde_json::to_value(&run).unwrap();
+            assert_eq!(json["ruling"]["findings"][0]["ruling"], "wrong", "{json}");
         }
     }
 

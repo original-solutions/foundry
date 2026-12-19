@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryWaiting, HeldUp, LiveRun, Project, SessionState, TerminalState } from "../api";
-import type { RunActivity } from "../generated/wire";
+import type { RunActivity, RunRuling } from "../generated/wire";
 import type { MachineView, SessionView, WorkspaceView } from "../fleet";
 import { menu, TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
@@ -1797,5 +1797,37 @@ describe("flow filter chip", () => {
     render(<Head card={placed({ project: "p0" })} projects={projects} machines={[]} peek />);
     expect(screen.queryByRole("button", { name: "Filter by alpha" })).toBeNull();
     expect(screen.getByText("AL").tagName).toBe("SPAN");
+  });
+});
+
+describe("flow card arbiter ruling", () => {
+  const ruling = (extra: Partial<RunRuling> = {}): RunRuling => ({ k: 1, ids: ["f1", "f2"], machine: "forge", workspace: "fac/42-1-a1", ...extra });
+  const finding = (id: string, word: string) => ({ id, ruling: word, reason: `reason ${id}` });
+  const arbiterCard = (rule: RunRuling | undefined, activity: RunActivity | undefined = "ruling") =>
+    runCard(liveRun({ step: "pr-open", ...(activity && { activity }), activity_since: NOW - 4 * MIN, pr_url: "https://github.com/o/r/pull/7", ...(rule && { ruling: rule }) }), "gate", { terminals: [sessionRow("idle")] });
+
+  it("reads Arbiter ruling on disputed findings for the ruling activity", () => {
+    const row = within(show(arbiterCard(ruling()))).getByRole("status");
+    expect(row.textContent).toContain("Arbiter ruling on disputed findings");
+  });
+
+  it("counts each kind in order and leaves out a kind whose count is 0", () => {
+    const rule = ruling({ findings: [finding("a", "wrong"), finding("b", "unsure"), finding("c", "wrong")] });
+    const card = show(arbiterCard(rule));
+    expect(within(card).getByText("Arbiter: 2 wrong · 1 unsure")).toBeDefined();
+  });
+
+  it("counts all three kinds", () => {
+    const rule = ruling({ findings: [finding("a", "wrong"), finding("b", "wrong"), finding("c", "stands"), finding("d", "unsure")] });
+    expect(within(show(arbiterCard(rule, undefined))).getByText("Arbiter: 2 wrong · 1 stands · 1 unsure")).toBeDefined();
+  });
+
+  it.each([["a ruling with no findings", ruling()], ["no ruling", undefined]])("shows no count line for %s", (_, rule) => {
+    const card = show(arbiterCard(rule, undefined));
+    expect(within(card).queryByText(/^Arbiter:/)).toBeNull();
+  });
+
+  it("shows no activity text for a ruling activity a page reads from before, as for unknown", () => {
+    expect(within(show(arbiterCard(undefined, "unknown"))).queryByRole("status")).toBeNull();
   });
 });
