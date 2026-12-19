@@ -9281,6 +9281,28 @@ mod tests {
         }
 
         #[test]
+        fn a_kept_director_login_saved_again_here_is_still_cleared_and_reported_once_an_older_machine_that_took_the_save_is_upgraded()
+         {
+            let held = directed();
+            let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
+            let at_c = from_older(&held, older.clone());
+            let mut renamed = paused("boss");
+            renamed.logins = vec!["builder".to_owned(), "ops".to_owned()];
+            let at_c = numbered(&at_c, &edit_of(renamed), id(A));
+            assert_eq!(director_of(&at_c), "boss");
+            let at_b = as_older(&merge(&older, &as_older(&at_c)));
+            assert_eq!(factory_stamp(&at_b), factory_stamp(&at_c));
+            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_b.clone());
+            let b_takes_c = with_copy(&at_b, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            for out in [c_takes_b, b_takes_c] {
+                assert_eq!(director_of(&out), "");
+                let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                assert_eq!(director_side(&item.lost).director, "boss");
+                assert_eq!(item.lost_stamp, factory_stamp(&at_c));
+            }
+        }
+
+        #[test]
         fn a_same_stamp_tie_that_keeps_a_set_director_login_or_keeps_the_same_one_records_nothing()
         {
             let held = directed();
