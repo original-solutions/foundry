@@ -445,6 +445,27 @@ describe("director", () => {
       expect(ids[2]).not.toBe(ids[0]);
     });
 
+    it("sends a Save pressed again after a refused add under a new id", async () => {
+      const answers = [json(500, { error: "could not store it" }), json(200, { number: 1 })];
+      const lists: Record<string, Held[]> = { p1: [] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings": (init) => {
+          const answer = answers.shift() ?? json(500, {});
+          if (answer.status === 200) lists.p1 = [{ number: 1, text: JSON.parse(init.body as string).text }];
+          return answer;
+        },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Add a learning" }));
+      fireEvent.change(field(), { target: { value: "Read the whole thread" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("could not store it");
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await screen.findByText("Read the whole thread");
+      const ids = posted(daemon.reads).map((c) => (c.body as { id: string }).id);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).not.toBe(ids[0]);
+    });
+
     it("cancels an add without calling a route", async () => {
       const daemon = await open([demo], { p1: [] });
       fireEvent.click(await screen.findByRole("button", { name: "Add a learning" }));
