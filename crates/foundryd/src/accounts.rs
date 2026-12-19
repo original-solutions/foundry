@@ -13,7 +13,6 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::lock::lock;
 use crate::sessions::claude::{self, LoggedOut};
 use crate::store::{Store, StoreError};
@@ -83,14 +82,18 @@ impl Watched for Terminals {
     }
 }
 
-trait Orders: Send + Sync {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>>;
+pub trait Orders: Send + Sync {
+    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>>;
 }
 
-impl Orders for Coordinator {
-    fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-        Box::pin(async move { Coordinator::edit(self, edit).await.map(|_| ()) })
-    }
+#[derive(Debug, thiserror::Error)]
+pub enum NotOrdered {
+    #[error("{0}")]
+    Passing(String),
+    #[error("{0}")]
+    Older(String),
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,17 +162,9 @@ impl SignIns {
         claude: Vec<String>,
         store: Arc<Mutex<Store>>,
         terminals: Arc<Terminals>,
-        coordinator: Arc<Coordinator>,
+        orders: Arc<dyn Orders>,
     ) -> Self {
-        Self::build(
-            me,
-            home,
-            claude,
-            store,
-            terminals,
-            coordinator,
-            Timing::DAEMON,
-        )
+        Self::build(me, home, claude, store, terminals, orders, Timing::DAEMON)
     }
 
     fn build(
@@ -453,7 +448,7 @@ impl Inner {
                 let un_removed = tokio::time::timeout(self.timing.settle, async {
                     self.tried(id, back, &mut unanswered).await?;
                     self.left_removed(&sign_in.identity).await;
-                    Ok::<(), CoordinatorError>(())
+                    Ok::<(), NotOrdered>(())
                 })
                 .await;
                 match un_removed {
@@ -510,7 +505,7 @@ impl Inner {
         let append = self.ordered(id, appended(&sign_in.identity));
         match tokio::time::timeout(self.timing.settle, append).await {
             Ok(Ok(())) => sent(home).await,
-            Ok(Err(error @ CoordinatorError::Older { .. })) => {
+            Ok(Err(error @ NotOrdered::Older(_))) => {
                 tracing::warn!(sign_in = %id, %error, "the account cannot join the shared order until the acting coordinator is upgraded; the order keeper keeps trying");
             }
             Ok(Err(error)) => {
@@ -583,7 +578,7 @@ impl Inner {
                 tracing::warn!(sign_in = %id, "the account was not re-added, so it stays removed; sign in again");
                 false
             }
-            Ok(Err(error @ CoordinatorError::Older { .. })) => {
+            Ok(Err(error @ NotOrdered::Older(_))) => {
                 tracing::warn!(sign_in = %id, %error, "the account was not re-added and cannot be put back in the removed accounts until the acting coordinator is upgraded; the order keeper keeps trying");
                 true
             }
@@ -605,7 +600,7 @@ impl Inner {
         }
     }
 
-    async fn ordered(&self, id: AccountId, edit: Edit) -> Result<(), CoordinatorError> {
+    async fn ordered(&self, id: AccountId, edit: Edit) -> Result<(), NotOrdered> {
         self.tried(id, edit, &mut false).await
     }
 
@@ -614,7 +609,7 @@ impl Inner {
         id: AccountId,
         edit: Edit,
         unanswered: &mut bool,
-    ) -> Result<(), CoordinatorError> {
+    ) -> Result<(), NotOrdered> {
         let mut wait = self.timing.again;
         let mut said: Option<String> = None;
         loop {
@@ -662,9 +657,7 @@ impl Inner {
         for (identity, home) in owing {
             match self.orders.edit(appended(&identity)).await {
                 Ok(()) => {}
-                Err(error)
-                    if passing(&error) || matches!(error, CoordinatorError::Older { .. }) =>
-                {
+                Err(error) if passing(&error) || matches!(error, NotOrdered::Older(_)) => {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
                     return;
                 }
@@ -726,9 +719,7 @@ impl Inner {
                 };
                 match self.orders.edit(again).await {
                     Ok(()) => {}
-                    Err(error)
-                        if passing(&error) || matches!(error, CoordinatorError::Older { .. }) =>
-                    {
+                    Err(error) if passing(&error) || matches!(error, NotOrdered::Older(_)) => {
                         tracing::debug!(%error, "an account was not put back in the removed accounts; trying again later");
                         return;
                     }
@@ -792,14 +783,8 @@ fn folder_name(record: &AccountRecord) -> OsString {
         .map_or_else(|| OsString::from(record.id.to_string()), OsString::from)
 }
 
-fn passing(error: &CoordinatorError) -> bool {
-    matches!(
-        error,
-        CoordinatorError::NotLinked(_)
-            | CoordinatorError::NoAnswer { .. }
-            | CoordinatorError::Unsettled { .. }
-            | CoordinatorError::Store(_)
-    )
+fn passing(error: &NotOrdered) -> bool {
+    matches!(error, NotOrdered::Passing(_))
 }
 
 fn adopt(from: &Path, into: &Path) -> io::Result<()> {
@@ -904,10 +889,17 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::coordinator::{Coordinator, CoordinatorError};
     use crate::sync::{Conn, Dialer, Peers};
     use crate::test_log::Logged;
 
     const WAIT: Duration = Duration::from_secs(20);
+
+    fn classified<'a>(
+        sent: impl Future<Output = Result<(), CoordinatorError>> + Send + 'a,
+    ) -> BoxFuture<'a, Result<(), NotOrdered>> {
+        Box::pin(async move { sent.await.map_err(NotOrdered::from) })
+    }
 
     const TOKEN: &str = "sk-ant-oat01-SignInFixtureToken0123456789abcdefABCDEF";
 
@@ -1483,8 +1475,8 @@ mod tests {
         }
 
         impl Orders for Shut {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     self.tries.fetch_add(1, Ordering::SeqCst);
                     if !self.open.load(Ordering::SeqCst) {
                         return Err(CoordinatorError::NotLinked(MachineId::random()));
@@ -1828,8 +1820,8 @@ mod tests {
         }
 
         impl Orders for Refusing {
-            fn edit(&self, _: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, _: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     self.tries.fetch_add(1, Ordering::SeqCst);
                     Err(CoordinatorError::Refused {
                         reason: "refused in this test".into(),
@@ -2111,8 +2103,8 @@ mod tests {
         }
 
         impl Orders for Refuses {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     let (Edit::AppendAccount { identity, .. }
                     | Edit::RemoveAccount { identity, .. }) = &edit
                     else {
@@ -2390,8 +2382,8 @@ mod tests {
         }
 
         impl Orders for Stalls {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if *named(&edit) == self.stalled && !self.open.load(Ordering::SeqCst) {
                         self.tries.fetch_add(1, Ordering::SeqCst);
                         return Err(CoordinatorError::NotLinked(MachineId::random()));
@@ -2415,8 +2407,8 @@ mod tests {
         }
 
         impl Orders for Unanswered {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         self.coordinator.edit(edit).await.unwrap();
                         return Err(CoordinatorError::NoAnswer {
@@ -2435,8 +2427,8 @@ mod tests {
         }
 
         impl Orders for NotYetUpgraded {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if !self.upgraded.load(Ordering::SeqCst) {
                         self.tries.fetch_add(1, Ordering::SeqCst);
                         return Err(CoordinatorError::Older {
@@ -2456,8 +2448,8 @@ mod tests {
         }
 
         impl Orders for OlderAtRemoves {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     let conditional = matches!(
                         edit,
                         Edit::RemoveAccount {
@@ -2606,8 +2598,8 @@ mod tests {
         }
 
         impl Orders for LostAnswer {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     match edit {
                         Edit::RemoveAccount { removed: false, .. } => {
                             self.coordinator.edit(edit).await.unwrap();
@@ -2854,8 +2846,8 @@ mod tests {
         }
 
         impl Orders for CutOff {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         self.coordinator.edit(edit).await.unwrap();
                         return std::future::pending().await;
@@ -2932,8 +2924,8 @@ mod tests {
         }
 
         impl Orders for PutBackRefused {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     match edit {
                         Edit::RemoveAccount { removed: false, .. } => {
                             self.coordinator.edit(edit).await.unwrap();
@@ -3008,8 +3000,8 @@ mod tests {
         }
 
         impl Orders for Gated {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     let un_removes = match edit {
                         Edit::RemoveAccount { removed, .. } => Some(removed),
                         _ => None,
@@ -3163,8 +3155,8 @@ mod tests {
         }
 
         impl Orders for LandedThenOlder {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         if self.tries.fetch_add(1, Ordering::SeqCst) == 0 {
                             self.coordinator.edit(edit).await.unwrap();
@@ -3220,8 +3212,8 @@ mod tests {
         }
 
         impl Orders for Counted {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { .. }) {
                         self.removals.fetch_add(1, Ordering::SeqCst);
                     }
@@ -3255,7 +3247,6 @@ mod tests {
         use super::sign_in_hardening::quick;
         use super::sign_in_round_two::listed_then_removed;
         use super::*;
-        use crate::coordinator::CoordinatorError;
 
         pub(super) struct HeldBack {
             coordinator: Arc<Coordinator>,
@@ -3263,8 +3254,8 @@ mod tests {
         }
 
         impl Orders for HeldBack {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         *lock(&self.held) = Some(edit);
                         return Ok(());
@@ -3453,8 +3444,8 @@ mod tests {
         }
 
         impl Orders for UnRemoved {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if !matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         return self.coordinator.edit(edit).await.map(|_| ());
                     }
@@ -3672,8 +3663,8 @@ mod tests {
         }
 
         impl Orders for Counted {
-            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), CoordinatorError>> {
-                Box::pin(async move {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
+                classified(async move {
                     if matches!(edit, Edit::RemoveAccount { removed: false, .. }) {
                         self.un_removes.fetch_add(1, Ordering::SeqCst);
                     }

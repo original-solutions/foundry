@@ -162,8 +162,18 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
     ),
     (
         "coordinator",
+        "accounts",
+        "the coordinator is accounts' Orders port and says which of its refusals pass, so a sign-in keeps the shared account order without naming the coordinator",
+    ),
+    (
+        "coordinator",
         "factory",
         "the coordinator checks factory settings with the factory's rules, and the factory asks who acts and for room on Vims through its ActingCoordinator port",
+    ),
+    (
+        "coordinator",
+        "lessons",
+        "the coordinator is lessons' Edits port and says which of its refusals a lesson waits out, so the queue adds a lesson without naming the coordinator",
     ),
     (
         "coordinator",
@@ -2037,6 +2047,32 @@ mod wall_clock_owner {
                 "fn c() { SystemTime::now().duration_since(std::time::UNIX_EPOCH) }"
             ))),
             1
+        );
+    }
+}
+
+mod lesson_rollout_owner {
+    use super::*;
+
+    #[test]
+    fn only_the_coordinator_writes_and_reads_the_lesson_rollout_refusal() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, "LESSON_ROLLOUT"))
+            .collect();
+        assert_eq!(
+            found,
+            set(&["coordinator.rs", "coordinator/edit_rules.rs"]),
+            "the coordinator writes the rollout refusal and sorts it for lessons' Edits port"
+        );
+    }
+
+    #[test]
+    fn only_the_edit_rules_spell_the_lesson_rollout_phrase() {
+        assert_eq!(
+            files_with_string("cannot add a lesson while"),
+            set(&["coordinator/edit_rules.rs"]),
+            "a refusal is told apart through LESSON_ROLLOUT, never by its words"
         );
     }
 }
