@@ -1278,6 +1278,19 @@ pub struct Waiting {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub blockers_read: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub director: Option<WaitingDirector>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingDirector {
+    Answered,
+    Retried,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2371,6 +2384,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }],
             feedback_waiting: vec![Waiting {
                 issue: 130,
@@ -2380,6 +2394,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }],
             runs: vec![LiveRun {
                 run: id.clone(),
@@ -2944,6 +2959,7 @@ pub(crate) mod tests {
                 high_priority: false,
                 blocked_by: vec![],
                 blockers_read: false,
+                director: None,
             }
         }
 

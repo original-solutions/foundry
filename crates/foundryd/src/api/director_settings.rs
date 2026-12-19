@@ -67,12 +67,6 @@ async fn save(
         words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
-    if settings.needs_info != NeedsInfoMode::Off && settings.needs_info != kept.needs_info {
-        return Err(unprocessable_field(
-            "The draft is not built yet.".to_owned(),
-            "needs_info",
-        ));
-    }
     if settings.stuck_retry != StuckRetryMode::Off && settings.stuck_retry != kept.stuck_retry {
         return Err(unprocessable_field(
             "The retry draft is not built yet.".to_owned(),

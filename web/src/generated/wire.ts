@@ -198,7 +198,9 @@ export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
-export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, };
+export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
+
+export type WaitingDirector = "answered" | "retried" | "unknown";
 
 export type When = { "every": "day", hour: Hour, minute: Minute, } | { "every": "weekday", hour: Hour, minute: Minute, } | { "every": "week", day: Day, hour: Hour, minute: Minute, };
 

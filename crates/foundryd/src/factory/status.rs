@@ -688,6 +688,7 @@ mod tests {
             high_priority: false,
             blocked_by: vec![],
             blockers_read: false,
+            director: None,
         }];
         let feedback_waiting = vec![Waiting {
             issue: 5,
@@ -697,6 +698,7 @@ mod tests {
             high_priority: false,
             blocked_by: vec![],
             blockers_read: false,
+            director: None,
         }];
         let runs = vec![LiveRun {
             run: run(6),
