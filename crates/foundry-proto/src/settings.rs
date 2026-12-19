@@ -1666,6 +1666,7 @@ pub(crate) mod tests {
             SettingKey::AccountRemoved(Provider::Claude),
             SettingKey::AccountDefaults,
             SettingKey::Director,
+            SettingKey::Learning(ProjectId::random(), 1),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -1676,8 +1677,8 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL,
-            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+            MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1698,10 +1699,11 @@ pub(crate) mod tests {
                 SettingKey::AccountRemoved(_) => ("account_removed", Some(Family::Account)),
                 SettingKey::AccountDefaults => ("account_defaults", Some(Family::Account)),
                 SettingKey::Director => ("director", Some(Family::Director)),
+                SettingKey::Learning(..) => ("learning", Some(Family::Learning)),
             }
         }
 
-        const VARIANTS: usize = 16;
+        const VARIANTS: usize = 17;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -1734,12 +1736,16 @@ pub(crate) mod tests {
                     usize::from(!settings.director.is_default()),
                     &settings.director_seen,
                 ),
+                Family::Learning => (
+                    settings.learnings.values().map(BTreeMap::len).sum(),
+                    &settings.learning_seen,
+                ),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = settings_with_director();
+            let mut settings = super::director_learnings::settings_with_learnings();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -1815,6 +1821,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_lesson(), family == Some(Family::Lesson), "{key}");
                 assert_eq!(key.is_account(), family == Some(Family::Account), "{key}");
                 assert_eq!(key.is_director(), family == Some(Family::Director), "{key}");
+                assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -1835,6 +1842,7 @@ pub(crate) mod tests {
                     Family::Lesson,
                     Family::Account,
                     Family::Director,
+                    Family::Learning,
                 ]
             );
             assert_eq!(
@@ -1847,12 +1855,14 @@ pub(crate) mod tests {
                     LESSONS_SINCE,
                     ACCOUNTS_SINCE,
                     DIRECTOR_SETTINGS_SINCE,
+                    LEARNINGS_SINCE,
                 ]
             );
             assert_eq!(
                 Family::ALL.map(Family::name),
                 [
-                    "factory", "host", "schedule", "skill", "lesson", "account", "director"
+                    "factory", "host", "schedule", "skill", "lesson", "account", "director",
+                    "learning"
                 ]
             );
             for family in Family::ALL {
@@ -1939,6 +1949,7 @@ pub(crate) mod tests {
             assert_eq!(settings.lesson_seen.get(&mac), Some(&104));
             assert_eq!(settings.account_seen.get(&mac), Some(&105));
             assert_eq!(settings.director_seen.get(&mac), Some(&106));
+            assert_eq!(settings.learning_seen.get(&mac), Some(&107));
         }
     }
 
@@ -2096,6 +2107,8 @@ pub(crate) mod tests {
             account_seen: Box::default(),
             director: DirectorSettings::default(),
             director_seen: Box::default(),
+            learnings: BTreeMap::new(),
+            learning_seen: Box::default(),
         }
     }
 
@@ -6389,6 +6402,205 @@ pub(crate) mod tests {
                     "protocol {protocol}"
                 );
             }
+        }
+    }
+
+    pub(crate) mod director_learnings {
+        use super::*;
+        use crate::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
+
+        pub(crate) fn learning(n: u64) -> Learning {
+            Learning {
+                text: format!("Check the changelog before you answer {n}."),
+            }
+        }
+
+        pub(crate) fn settings_with_learnings() -> SharedSettings {
+            let mut settings = settings_with_director();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            let project = settings.projects[0].id;
+            let key = SettingKey::Learning(project, 1);
+            settings
+                .learnings
+                .entry(project)
+                .or_default()
+                .insert(1, learning(1));
+            settings
+                .stamps
+                .insert(StampKey::Setting(key.clone()), Stamp { seq: 68, by: mac });
+            settings.stamps.insert(
+                StampKey::Overwritten(key.clone()),
+                Stamp { seq: 69, by: mac },
+            );
+            settings.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::Learning(learning(1))),
+                    lost: Some(SettingValue::Learning(Learning {
+                        text: "the other side".into(),
+                    })),
+                    lost_stamp: Stamp { seq: 67, by: vps },
+                },
+            );
+            *settings.learning_seen = [(mac, 69), (vps, 67)].into();
+            settings.seq = 69;
+            settings
+        }
+
+        #[test]
+        fn a_learning_key_is_written_as_text_and_read_back() {
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let key = SettingKey::Learning(project, 12);
+            let text = format!("learning:{project}:12");
+            assert_eq!(key.to_string(), text);
+            assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Learning));
+            assert_eq!(key.since(), LEARNINGS_SINCE);
+            assert!(!key.is_plain());
+            let stamp_key = StampKey::Setting(key.clone());
+            assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+            assert_round_trip(&stamp_key);
+            let item = StampKey::Overwritten(key);
+            assert_eq!(
+                format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+                item
+            );
+            for bad in [
+                "learning".to_owned(),
+                "learning:".to_owned(),
+                format!("learning:{project}"),
+                format!("learning:{project}:"),
+                format!("learning:{project}:x"),
+                format!("learning:{project}:-1"),
+                format!("learning:{project}:1:2"),
+                "learning:nope:1".to_owned(),
+                format!("learnings:{project}:1"),
+            ] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn learnings_are_a_family_of_their_own_named_learning_and_last() {
+            assert_eq!(Family::ALL.last(), Some(&Family::Learning));
+            assert_eq!(Family::ALL.len(), 8);
+            assert_eq!(Family::Learning.name(), "learning");
+            assert_eq!(Family::Learning.since(), LEARNINGS_SINCE);
+            assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
+            assert!(Family::Director.since() < Family::Learning.since());
+        }
+
+        #[test]
+        fn a_learning_is_text_alone_and_the_limit_is_500_characters() {
+            assert_eq!(LEARNING_MAX_CHARS, 500);
+            assert_eq!(
+                serde_json::to_value(learning(1)).unwrap(),
+                serde_json::json!({ "text": "Check the changelog before you answer 1." })
+            );
+            assert_round_trip(&learning(2));
+        }
+
+        #[test]
+        fn each_learning_edit_names_its_setting_and_the_value_it_leaves() {
+            let project = ProjectId(uuid::Uuid::from_u128(7));
+            let text = "Ask for the log.".to_owned();
+            let edits = [
+                (
+                    Edit::AddLearning {
+                        project,
+                        text: text.clone(),
+                    },
+                    StampKey::Setting(SettingKey::Learning(project, 0)),
+                    EditValue::AdjustsHeld,
+                ),
+                (
+                    Edit::SetLearning {
+                        project,
+                        number: 3,
+                        text: text.clone(),
+                    },
+                    StampKey::Setting(SettingKey::Learning(project, 3)),
+                    EditValue::Sets(SettingValue::Learning(Learning { text })),
+                ),
+                (
+                    Edit::RemoveLearning { project, number: 3 },
+                    StampKey::Setting(SettingKey::Learning(project, 3)),
+                    EditValue::Removes,
+                ),
+            ];
+            for (edit, key, value) in edits {
+                assert_eq!(edit.key(), key, "{edit:?}");
+                assert_eq!(edit.value(), value, "{edit:?}");
+                assert_round_trip(&edit);
+            }
+            let add = serde_json::to_value(Edit::AddLearning {
+                project,
+                text: "x".into(),
+            })
+            .unwrap();
+            assert_eq!(add["kind"], "add_learning");
+            assert_eq!(
+                Edit::Dismiss {
+                    setting: SettingKey::Learning(project, 2)
+                }
+                .key(),
+                StampKey::Overwritten(SettingKey::Learning(project, 2))
+            );
+        }
+
+        #[test]
+        fn shared_settings_hold_the_learnings_by_project_and_number_and_read_them_back() {
+            let settings = settings_with_learnings();
+            let project = settings.projects[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["learnings"][project.to_string()]["1"]["text"],
+                "Check the changelog before you answer 1."
+            );
+            assert_eq!(json["stamps"][format!("learning:{project}:1")]["seq"], 68);
+            assert_eq!(
+                json["overwritten"][format!("learning:{project}:1")]["kept"]["setting"],
+                "learning"
+            );
+            let mac = settings.machines[0].id;
+            assert_eq!(json["learning_seen"][mac.to_string()], 69, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn settings_without_learnings_are_written_as_they_were_before_them() {
+            let settings = settings_with_director();
+            assert!(settings.learnings.is_empty() && settings.learning_seen.is_empty());
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["learnings", "learning_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn a_copy_for_a_peer_below_learnings_since_carries_no_learning_key_value_or_stamp() {
+            let settings = settings_with_learnings();
+            let copy = settings.for_protocol(SCHEDULE_CHANGES_SINCE);
+            assert!(copy.learnings.is_empty());
+            assert!(copy.learning_seen.is_empty());
+            assert!(
+                copy.stamps
+                    .keys()
+                    .all(|key| key.setting().family() != Some(Family::Learning))
+            );
+            assert!(
+                copy.overwritten
+                    .keys()
+                    .all(|key| key.family() != Some(Family::Learning))
+            );
+            let json = serde_json::to_string(&copy).unwrap();
+            assert!(!json.contains("learning"), "{json}");
+            assert_eq!(copy.director, settings.director);
+            assert_eq!(settings.for_protocol(LEARNINGS_SINCE), settings);
         }
     }
 

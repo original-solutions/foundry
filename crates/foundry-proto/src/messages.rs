@@ -741,7 +741,16 @@ mod tests {
         #[test]
         fn changing_a_schedule_needs_the_protocol_after_forget_and_this_build_speaks_it() {
             assert_eq!(SCHEDULE_CHANGES_SINCE, FORGET_SINCE + 1);
-            assert_eq!(PROTOCOL, SCHEDULE_CHANGES_SINCE);
+        }
+    }
+
+    mod director_learnings {
+        use super::super::*;
+
+        #[test]
+        fn learnings_need_the_protocol_after_schedule_changes_and_this_build_speaks_it() {
+            assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
+            assert_eq!(PROTOCOL, LEARNINGS_SINCE);
         }
     }
 
