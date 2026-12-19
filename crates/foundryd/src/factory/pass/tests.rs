@@ -12415,14 +12415,25 @@ mod director {
 
         impl Beside {
             fn of(rig: &Rig, hand: &Hand) -> Self {
+                Self::over(rig, hand, rig.store.clone())
+            }
+
+            fn over(rig: &Rig, hand: &Hand, store: Arc<Mutex<Store>>) -> Self {
                 let poster = hand.clone();
                 let gh = Arc::new(Reworded {
                     hub: rig.hub.clone(),
                     clean: AtomicUsize::new(usize::MAX),
                 });
+                let generation = rig.ledger.director_records().generation();
                 Beside {
-                    store: rig.store.clone(),
-                    records: rig.ledger.director_records(),
+                    records: Ledger::new(
+                        store.clone(),
+                        me(),
+                        generation,
+                        crate::factory::ledger::testing::shown(),
+                    )
+                    .director_records(),
+                    store,
                     tracker: Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
                         .with_director_poster(DirectorPosting::new(
                             || Ok(()),
@@ -12508,6 +12519,38 @@ mod director {
             assert_eq!(director_comments(&rig).len(), 1);
             assert_eq!(director_comments(&other).len(), 1);
             assert_eq!(record(&other, &run).unwrap().state, readied());
+        }
+
+        #[test]
+        fn a_second_store_handle_on_the_same_database_holds_back_a_send_in_flight() {
+            let mut rig = Rig::new();
+            let (run, hand) = sendable(&mut rig);
+            let reopened = Arc::new(Mutex::new(
+                Store::open(rig._dir.path().join("foundry.db")).unwrap(),
+            ));
+            let beside = Beside::over(&rig, &hand, reopened.clone());
+            let (told, heard) = std::sync::mpsc::channel();
+            let inner = run.clone();
+            hand.faults().during_post = Some(Box::new(move || {
+                let stored = || reopened.lock().unwrap().director_record(&inner).unwrap();
+                let before = stored();
+                let sent = beside.at(|desk, events| {
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held")
+                });
+                beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
+                told.send((sent, before.clone(), stored())).unwrap();
+            }));
+
+            assert_eq!(send(&rig, &run), Ok(()));
+
+            let (sent, before, after) = heard.recv().unwrap();
+            assert_eq!(sent, Err(BEING_SENT.into()));
+            assert_eq!(after, before);
+            assert_eq!(before.unwrap().record.state, DirectorState::Sending);
+            assert_eq!(director_comments(&rig).len(), 1);
+            assert_eq!(hand.posts(), 1);
+            assert_eq!(record(&rig, &run).unwrap().state, readied());
         }
 
         #[test]
