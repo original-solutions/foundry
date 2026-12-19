@@ -13,7 +13,7 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::messages::Message;
-use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
+use crate::factory::worker::{DirectorCitation, DirectorLearning, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -435,7 +435,37 @@ impl Job {
         })
         .await;
         match checked {
-            Ok(outcome) => result(outcome),
+            Ok(outcome) => {
+                let mut result = result(outcome);
+                if let DirectorResult::Answer {
+                    citations,
+                    learnings,
+                    ..
+                } = &mut result
+                {
+                    for cited in citations.iter() {
+                        let DirectorCitation::Learning(number) = cited else {
+                            continue;
+                        };
+                        if learnings.iter().any(|l| l.number == *number) {
+                            continue;
+                        }
+                        if let Some(given) = self
+                            .start
+                            .request
+                            .learnings
+                            .iter()
+                            .find(|l| l.number == *number)
+                        {
+                            learnings.push(DirectorLearning {
+                                number: given.number,
+                                text: redact(&given.text),
+                            });
+                        }
+                    }
+                }
+                result
+            }
             Err(_) => failed("no-last-message"),
         }
     }

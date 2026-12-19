@@ -1313,7 +1313,19 @@ impl Drafter<'_> {
             other_comments,
             pull_request,
             question: seen.questions.clone().unwrap_or_default(),
-            learnings: Vec::new(),
+            learnings: self
+                .shared
+                .learnings
+                .get(&self.project.id)
+                .into_iter()
+                .flatten()
+                .map(
+                    |(number, learning)| crate::factory::worker::DirectorLearning {
+                        number: *number,
+                        text: learning.text.clone(),
+                    },
+                )
+                .collect(),
         })
     }
 
@@ -1424,14 +1436,22 @@ impl Drafter<'_> {
             Reading::Done { result } => {
                 let (to, reason, draft) = match result {
                     DirectorResult::Answer {
-                        text, citations, ..
+                        text,
+                        citations,
+                        learnings,
                     } => (
                         DirectorState::Drafted,
                         None,
                         Some(DirectorDraft::Answer {
                             text: self.tracker.hide(&text),
                             citations: citations.iter().filter_map(cited).collect(),
-                            learnings: Vec::new(),
+                            learnings: learnings
+                                .into_iter()
+                                .map(|learning| foundry_proto::factory::DirectorLearning {
+                                    number: learning.number,
+                                    text: self.tracker.hide(&learning.text),
+                                })
+                                .collect(),
                         }),
                     ),
                     DirectorResult::Person { reason } => (
