@@ -1652,9 +1652,10 @@ mod tests {
     mod director {
         use super::*;
         use crate::factory::worker::{
-            DirectorCitation, DirectorLearning, DirectorRead, DirectorRequest, DirectorResult,
-            DirectorStart, DirectorState,
+            DirectorCitation, DirectorRead, DirectorRequest, DirectorResult, DirectorStart,
+            DirectorState,
         };
+        use foundry_proto::factory::DirectorLearning;
 
         const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 

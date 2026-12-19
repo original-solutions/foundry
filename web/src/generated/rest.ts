@@ -1,4 +1,4 @@
-import type { Day, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+import type { Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -26,7 +26,7 @@ export type DirectorLearningAdded = { number?: number | null, };
 
 export type DirectorLearningSaved = Record<symbol, never>;
 
-export type DirectorLearnings = { learnings: Array<ProjectLearning>, };
+export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorSaved = { settings: DirectorSettings, };
 
@@ -77,8 +77,6 @@ export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
-
-export type ProjectLearning = { number: number, text: string, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
 

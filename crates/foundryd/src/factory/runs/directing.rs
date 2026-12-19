@@ -1320,7 +1320,7 @@ impl Drafter<'_> {
                 .into_iter()
                 .flatten()
                 .map(
-                    |(number, learning)| crate::factory::worker::DirectorLearning {
+                    |(number, learning)| foundry_proto::factory::DirectorLearning {
                         number: *number,
                         text: learning.text.clone(),
                     },

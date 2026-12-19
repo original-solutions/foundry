@@ -5,6 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use foundry_proto::factory::DirectorLearning;
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
     AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_TEXT_RULE,
@@ -105,15 +106,8 @@ const NUMBER_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub(crate) struct ProjectLearning {
-    number: u64,
-    text: String,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct DirectorLearnings {
-    learnings: Vec<ProjectLearning>,
+    learnings: Vec<DirectorLearning>,
 }
 
 #[derive(Serialize)]
@@ -272,7 +266,7 @@ async fn list_learnings(
         .get(&project)
         .into_iter()
         .flatten()
-        .map(|(number, learning)| ProjectLearning {
+        .map(|(number, learning)| DirectorLearning {
             number: *number,
             text: learning.text.clone(),
         })

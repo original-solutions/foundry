@@ -494,9 +494,8 @@ mod tests {
 
     use super::*;
     use crate::factory::director::{BODY_PATH, TIME_LIMIT};
-    use crate::factory::worker::{
-        DirectorComment, DirectorLearning, DirectorPullRequest, DirectorRequest,
-    };
+    use crate::factory::worker::{DirectorComment, DirectorPullRequest, DirectorRequest};
+    use foundry_proto::factory::DirectorLearning;
 
     const SECRET: &str = "https://bot:pw0123secret@github.com/a/b";
 

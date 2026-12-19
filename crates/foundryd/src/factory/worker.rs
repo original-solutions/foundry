@@ -231,7 +231,27 @@ pub struct DirectorRequest {
     pub other_comments: Vec<DirectorComment>,
     pub pull_request: Option<DirectorPullRequest>,
     pub question: String,
-    pub learnings: Vec<DirectorLearning>,
+    #[serde(deserialize_with = "exact_learnings")]
+    pub learnings: Vec<foundry_proto::factory::DirectorLearning>,
+}
+
+fn exact_learnings<'de, D: serde::Deserializer<'de>>(
+    given: D,
+) -> Result<Vec<foundry_proto::factory::DirectorLearning>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(given)?
+        .into_iter()
+        .map(|value| {
+            let learning: foundry_proto::factory::DirectorLearning =
+                serde_json::from_value(value.clone()).map_err(D::Error::custom)?;
+            if serde_json::to_value(&learning).map_err(D::Error::custom)? != value {
+                return Err(D::Error::custom(
+                    "a learning carries a field a learning does not have",
+                ));
+            }
+            Ok(learning)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,13 +267,6 @@ pub struct DirectorPullRequest {
     pub title: String,
     pub body: String,
     pub paths: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DirectorLearning {
-    pub number: u64,
-    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

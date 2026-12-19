@@ -11310,7 +11310,6 @@ mod director {
 
         mod director_learnings {
             use super::*;
-            use crate::factory::worker::DirectorLearning;
             use foundry_proto::settings::Learning;
 
             fn hold(rig: &mut Rig, number: u64, text: &str) {
