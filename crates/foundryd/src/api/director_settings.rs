@@ -1,19 +1,21 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, Edit, NeedsInfoMode, Stamp, StuckRetryMode,
+    AnswersPerIssue, DirectorSettings, Edit, LEARNING_MAX_CHARS, NeedsInfoMode, SettingKey,
+    SharedSettings, Stamp, StampKey, StuckRetryMode,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
-use crate::coordinator::Coordinator;
+use super::{ApiError, Body, edit_status, on_store, parse_id, unprocessable, unprocessable_field};
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::store::Store;
 
 struct Held {
@@ -24,6 +26,18 @@ struct Held {
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/director/settings", post(save))
+        .route(
+            "/api/director/learnings",
+            get(list_learnings).post(add_learning),
+        )
+        .route(
+            "/api/director/learnings/{project}/{number}",
+            post(change_learning),
+        )
+        .route(
+            "/api/director/learnings/{project}/{number}/remove",
+            post(remove_learning),
+        )
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -87,13 +101,206 @@ async fn save(
     }
 }
 
+const NUMBER_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearning {
+    number: u64,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearnings {
+    learnings: Vec<DirectorLearning>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearningAdded {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorLearningSaved {}
+
+#[derive(Deserialize)]
+struct LearningsOf {
+    project: String,
+}
+
+#[derive(Deserialize)]
+struct LearningAdd {
+    project: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct LearningText {
+    text: String,
+}
+
+async fn held_settings(held: &Held) -> Result<SharedSettings, ApiError> {
+    Ok(on_store(&held.store, |store| store.settings()).await?)
+}
+
+fn known_project(settings: &SharedSettings, text: &str) -> Result<ProjectId, ApiError> {
+    let id = parse_id(text, "project", ProjectId)?;
+    if settings.projects.iter().any(|p| p.id == id) {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no project {text:?} here")))
+    }
+}
+
+fn known_number(
+    settings: &SharedSettings,
+    project: ProjectId,
+    number: u64,
+) -> Result<(), ApiError> {
+    if settings
+        .learnings
+        .get(&project)
+        .is_some_and(|learnings| learnings.contains_key(&number))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!("no learning {number} here")))
+    }
+}
+
+fn learning_text(text: &str) -> Result<(), ApiError> {
+    let chars = text.trim().chars().count();
+    if chars == 0 || chars > LEARNING_MAX_CHARS {
+        return Err(unprocessable_field(
+            format!("a learning is 1 to {LEARNING_MAX_CHARS} characters"),
+            "text",
+        ));
+    }
+    Ok(())
+}
+
+fn learning_refusal(error: CoordinatorError) -> ApiError {
+    if let CoordinatorError::Refused {
+        reason,
+        field: Some(field),
+    } = &error
+    {
+        match field.as_str() {
+            "text" => return unprocessable_field(reason.clone(), "text"),
+            "project" | "number" => return ApiError::NotFound(reason.clone()),
+            _ => {}
+        }
+    }
+    ApiError::Rejected(edit_status(&error), error.to_string())
+}
+
+fn number_of(settings: &SharedSettings, project: ProjectId, stamp: Stamp) -> Option<u64> {
+    settings
+        .learnings
+        .get(&project)?
+        .keys()
+        .copied()
+        .find(|number| {
+            settings
+                .stamps
+                .get(&StampKey::Setting(SettingKey::Learning(project, *number)))
+                == Some(&stamp)
+        })
+}
+
 async fn wait_for_number(
-    _store: &Arc<Mutex<Store>>,
-    _project: ProjectId,
-    _stamp: Stamp,
-    _within: std::time::Duration,
+    store: &Arc<Mutex<Store>>,
+    project: ProjectId,
+    stamp: Stamp,
+    within: Duration,
 ) -> Option<u64> {
-    None
+    let mut changes = store.lock().ok()?.changes();
+    let look = async {
+        loop {
+            let settings = on_store(store, |store| store.settings()).await.ok()?;
+            if let Some(number) = number_of(&settings, project, stamp) {
+                return Some(number);
+            }
+            changes.changed().await.ok()?;
+        }
+    };
+    tokio::time::timeout(within, look).await.ok().flatten()
+}
+
+async fn list_learnings(
+    State(held): State<Arc<Held>>,
+    Query(of): Query<LearningsOf>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &of.project)?;
+    let learnings = settings
+        .learnings
+        .get(&project)
+        .into_iter()
+        .flatten()
+        .map(|(number, learning)| DirectorLearning {
+            number: *number,
+            text: learning.text.clone(),
+        })
+        .collect();
+    Ok(Json(DirectorLearnings { learnings }).into_response())
+}
+
+async fn add_learning(
+    State(held): State<Arc<Held>>,
+    Body(add): Body<LearningAdd>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &add.project)?;
+    learning_text(&add.text)?;
+    let stamp = held
+        .coordinator
+        .edit(Edit::AddLearning {
+            project,
+            text: add.text,
+        })
+        .await
+        .map_err(learning_refusal)?;
+    let number = wait_for_number(&held.store, project, stamp, NUMBER_WAIT).await;
+    Ok(Json(DirectorLearningAdded { number }).into_response())
+}
+
+async fn change_learning(
+    State(held): State<Arc<Held>>,
+    Path((project, number)): Path<(String, u64)>,
+    Body(change): Body<LearningText>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &project)?;
+    known_number(&settings, project, number)?;
+    learning_text(&change.text)?;
+    held.coordinator
+        .edit(Edit::SetLearning {
+            project,
+            number,
+            text: change.text,
+        })
+        .await
+        .map_err(learning_refusal)?;
+    Ok(Json(DirectorLearningSaved {}).into_response())
+}
+
+async fn remove_learning(
+    State(held): State<Arc<Held>>,
+    Path((project, number)): Path<(String, u64)>,
+) -> Result<Response, ApiError> {
+    let settings = held_settings(&held).await?;
+    let project = known_project(&settings, &project)?;
+    known_number(&settings, project, number)?;
+    held.coordinator
+        .edit(Edit::RemoveLearning { project, number })
+        .await
+        .map_err(learning_refusal)?;
+    Ok(Json(DirectorLearningSaved {}).into_response())
 }
 
 fn values(

@@ -22,6 +22,14 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type DirectorLearning = { number: number, text: string, };
+
+export type DirectorLearningAdded = { number?: number | null, };
+
+export type DirectorLearningSaved = Record<symbol, never>;
+
+export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
+
 export type DirectorSaved = { settings: DirectorSettings, };
 
 export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, };
