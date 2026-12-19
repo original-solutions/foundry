@@ -625,6 +625,14 @@ describe("the stored effort", () => {
     expect(efforts(popover)).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
+  it("draws the Effort arrow inside the picker's own box, as Settings does", async () => {
+    const dialog = await openWith(taking(true), "m0");
+    const popover = await picker(dialog);
+    const arrow = effortOf(popover).nextElementSibling;
+    expect(arrow?.tagName.toLowerCase()).toBe("svg");
+    expect((arrow?.getAttribute("class") ?? "").split(" ")).toEqual(expect.arrayContaining(["absolute", "right-2.5", "text-(--set-muted)"]));
+  });
+
   it("sends the effort picked over the stored one", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await openWith(fleet({ defaults: stored }), "m1");

@@ -740,7 +740,7 @@ describe("SettingsFactory", () => {
   describe("known model and effort pickers", () => {
     it("says under Model which runs it drives and where manual sessions start", async () => {
       await show();
-      expect(within(row("Model")).getByText("Factory runs build, review and gate on this model and effort. The Director always uses `fable`, at this effort. Manual sessions and schedules start with Settings → AI accounts → Defaults.")).toBeDefined();
+      expect(within(row("Model")).getByText("Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.")).toBeDefined();
     });
 
     it("picks the model from the known list, fable included, and the effort from a select", async () => {
@@ -751,6 +751,16 @@ describe("SettingsFactory", () => {
       expect(models).toEqual(["opus", "sonnet", "haiku", "fable"]);
       expect(control("Effort").tagName).toBe("SELECT");
       expect([...(control("Effort") as unknown as HTMLSelectElement).options].map((o) => o.value)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    });
+
+    it("draws the Model chevron and the Effort arrow in the theme's muted token, as AI accounts and New session do", async () => {
+      await show();
+      const muted = (el: Element | null) => (el?.getAttribute("class") ?? "").split(" ");
+      expect(muted(control("Model").querySelector("svg"))).toContain("text-(--set-muted)");
+      expect(muted(control("Model").querySelector("svg"))).not.toContain("text-neutral-500");
+      const arrow = control("Effort").nextElementSibling;
+      expect(arrow?.tagName.toLowerCase()).toBe("svg");
+      expect(muted(arrow)).toEqual(expect.arrayContaining(["absolute", "right-2.5", "text-(--set-muted)"]));
     });
 
     it("opens a stored model outside the list as Custom with its name filled in", async () => {

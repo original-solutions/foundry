@@ -47,10 +47,35 @@ describe("EffortPicker", () => {
     expect(onChange).toHaveBeenCalledWith("max");
   });
 
-  it("passes its id, class and disabled to the select", () => {
+  it("passes its id and disabled to the select, and its class to the box around it", () => {
     render(<EffortPicker id="effort-x" className="pick" disabled aria-label="Effort" value="high" onChange={vi.fn()} />);
     expect(select().id).toBe("effort-x");
-    expect(select().className.split(" ")).toContain("pick");
+    expect(select().className.split(" ")).not.toContain("pick");
+    expect(select().parentElement!.className.split(" ")).toContain("pick");
     expect(select().disabled).toBe(true);
+  });
+
+  describe("its own box and arrow", () => {
+    const classes = (el: Element | null | undefined) => (el?.getAttribute("class") ?? "").split(" ");
+
+    it("draws the select bare inside its box, with the muted chevron at the box's right edge", () => {
+      render(<EffortPicker aria-label="Effort" value="high" onChange={vi.fn()} />);
+      const box = select().parentElement!;
+      expect(classes(box)).toEqual(expect.arrayContaining(["relative", "flex", "items-center"]));
+      expect(classes(select())).toEqual(expect.arrayContaining(["appearance-none", "bg-transparent", "w-full", "pr-8"]));
+      const arrow = box.querySelector("svg");
+      expect(arrow).not.toBeNull();
+      expect(arrow!.previousElementSibling).toBe(select());
+      expect(classes(arrow)).toEqual(expect.arrayContaining(["pointer-events-none", "absolute", "right-2.5", "text-(--set-muted)"]));
+    });
+
+    it("dims its box while disabled or while a change is unanswered, and not otherwise", () => {
+      const { rerender } = render(<EffortPicker aria-label="Effort" value="high" onChange={vi.fn()} />);
+      expect(classes(select().parentElement)).not.toContain("opacity-50");
+      rerender(<EffortPicker aria-label="Effort" value="high" disabled onChange={vi.fn()} />);
+      expect(classes(select().parentElement)).toContain("opacity-50");
+      rerender(<EffortPicker aria-label="Effort" value="high" aria-disabled onChange={vi.fn()} />);
+      expect(classes(select().parentElement)).toContain("opacity-50");
+    });
   });
 });
