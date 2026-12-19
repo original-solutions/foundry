@@ -1,8 +1,9 @@
 import { get, post, refused } from "./api";
+import { DIRECTOR_DEFAULTS } from "./generated/limits";
 import type { DirectorLearnings, ProjectLearning } from "./generated/rest";
 import type { DirectorSettings } from "./generated/wire";
 
-export const directorDefaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off" };
+export const directorDefaults: DirectorSettings = DIRECTOR_DEFAULTS;
 
 export async function saveDirector(settings: DirectorSettings, loaded: DirectorSettings): Promise<DirectorSettings> {
   const { status, json } = await post("/api/director/settings", { ...settings, loaded });

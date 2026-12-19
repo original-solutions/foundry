@@ -1,19 +1,38 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type FC } from "react";
+import { useId, useRef, useState, type FC, type ReactNode } from "react";
+import { ChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
-import { factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
+import { EffortPicker } from "./EffortPicker";
+import { defaultText, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
-import { field } from "./Modal";
+import { button, field, fieldLook } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { Page, Row, type PageProps } from "./SettingsRow";
 import { spotOn } from "./settingSpots";
 
+
+export function DefaultHelp({ help, value }: { help: ReactNode; value: string }) {
+  return (
+    <>
+      {help} <span className="whitespace-nowrap">Default: {value}</span>
+    </>
+  );
+}
+
+export function UseDefault({ label, onUse }: { label: string; onUse: () => void }) {
+  return (
+    <button type="button" aria-label={`Use default for ${label}`} className={`${button} mt-1.5`} onClick={onUse}>
+      Use default
+    </button>
+  );
+}
 
 export const SettingsFactory: FC<PageProps> = ({ state, machines }) => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
@@ -96,12 +115,13 @@ function Form({ saved }: { saved: FactorySettings }) {
           const note = refusals.find((r) => r.key === key);
           const isStale = stale.includes(key);
           const shown = def.show ? def.show(now[key]) : now[key];
+          const offDefault = diff(values, { ...values, [key]: factoryDefaults[key] }, [def]).length > 0;
           return (
             <Row
               key={key}
               land={key}
               label={def.label}
-              help={def.help}
+              help={<DefaultHelp help={def.help} value={defaultText(def)} />}
               htmlFor={control}
               changed={changes.some((c) => c.key === key)}
               stale={isStale}
@@ -123,11 +143,25 @@ function Form({ saved }: { saved: FactorySettings }) {
                     </option>
                   ))}
                 </select>
+              ) : def.kind === "model" ? (
+                <ModelPicker
+                  model={values.model}
+                  onModel={(model) => set("model", model)}
+                  trigger={() => (
+                    <button type="button" id={control} className={`${field} flex items-center gap-2 text-left font-mono`} {...name}>
+                      <span className="min-w-0 flex-1 truncate">{values.model}</span>
+                      <ChevronIcon className="shrink-0 text-(--set-muted)" />
+                    </button>
+                  )}
+                />
+              ) : def.kind === "effort" ? (
+                <EffortPicker id={control} value={values.effort} onChange={(effort) => set("effort", effort)} className={`mt-1 w-full rounded ${fieldLook} py-1 font-mono text-sm focus-within:border-neutral-400`} />
               ) : def.numeric ? (
                 <Stepper id={control} name={def.name ?? def.label} value={values[key] as string} saved={now[key] as string} step={def.step ?? 1} reads={def.reads} onChange={(value) => set(key, value)} />
               ) : (
                 <input id={control} autoComplete="off" spellCheck={false} value={values[key] as string} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} {...name} />
               )}
+              {offDefault && <UseDefault label={def.label} onUse={() => set(key, factoryDefaults[key])} />}
             </Row>
           );
         })}

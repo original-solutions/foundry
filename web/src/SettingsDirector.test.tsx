@@ -49,21 +49,19 @@ describe("director", () => {
       expect(bar()).toBeNull();
     });
 
-    it("offers Off and Draft for a run that needs info, and Off only for a stuck run until its draft is built", async () => {
+    it("offers Off and Draft for a run that needs info", async () => {
       await show(undefined);
       const needsInfo = within(kind("Run needs info")).getAllByRole("radio");
       expect(needsInfo.map((o) => o.textContent)).toEqual(["Off", "Draft"]);
       expect(needsInfo.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false"]);
-      const stuck = within(kind("Stuck on a fault that is not the run's")).getAllByRole("radio");
-      expect(stuck.map((o) => o.textContent)).toEqual(["Off"]);
-      expect(stuck[0].getAttribute("aria-checked")).toBe("true");
     });
 
     it("shows Disputed finding with Off and Rule directly after the stuck row, with its help", async () => {
       await show(undefined);
       const answer = screen.getByRole("region", { name: "What it may answer" });
       const groups = within(answer).getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"));
-      expect(groups).toEqual(["Run needs info", "Stuck on a fault that is not the run's", "Disputed finding"]);
+      expect(groups).toEqual(["Run needs info", "Disputed finding"]);
+      expect(row(within(answer).getByText("Stuck on a fault that is not the run's")).nextElementSibling).toBe(row(kind("Disputed finding")));
       expect(within(answer).getByText("Disputed finding")).toBeDefined();
       const help = within(answer).getByText("When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.");
       expect(row(kind("Disputed finding")).contains(help)).toBe(true);
@@ -120,6 +118,47 @@ describe("director", () => {
       await show({ ...defaults, answers_per_issue: 3, paused: true });
       expect(answers().value).toBe("3");
       expect(pause().checked).toBe(true);
+    });
+  });
+
+  describe("a mode with only Off offered", () => {
+    const stuckLabel = "Stuck on a fault that is not the run's";
+    const stuckRow = () => row(screen.getByText(stuckLabel));
+
+    it("shows a stuck run as text, not one-choice buttons, while it is Off", async () => {
+      await show(undefined);
+      expect(screen.queryByRole("radiogroup", { name: stuckLabel })).toBeNull();
+      expect(within(stuckRow()).queryAllByRole("radio")).toHaveLength(0);
+      expect(within(stuckRow()).getByText("Off · not offered yet")).toBeDefined();
+    });
+
+    it("keeps the buttons for a run that needs info, which offers Off and Draft", async () => {
+      await show(undefined);
+      expect(within(kind("Run needs info")).getAllByRole("radio")).toHaveLength(2);
+      expect(within(row(kind("Run needs info"))).queryByText("Off · not offered yet")).toBeNull();
+    });
+
+    it("keeps the buttons for a disputed finding, which offers Off and Rule", async () => {
+      await show(undefined);
+      expect(within(kind("Disputed finding")).getAllByRole("radio")).toHaveLength(2);
+      expect(within(row(kind("Disputed finding"))).queryByText("Off · not offered yet")).toBeNull();
+    });
+
+    it("keeps the buttons for a stuck run stored as something other than Off, showing it, so it can be set back to Off", async () => {
+      const calls = await show({ ...defaults, stuck_retry: "draft" }, json(200, { settings: defaults }));
+      expect(screen.queryByText("Off · not offered yet")).toBeNull();
+      const stuck = within(kind(stuckLabel)).getAllByRole("radio");
+      expect(stuck.map((o) => o.textContent)).toEqual(["Off", "Draft"]);
+      expect(stuck.map((o) => o.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+
+      fireEvent.click(within(kind(stuckLabel)).getByRole("radio", { name: "Off" }));
+      expect(bar()?.textContent).toContain("Stuck on a fault that is not the run's Draft → Off");
+      expect(kind(stuckLabel)).toBeDefined();
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ ...defaults, loaded: { ...defaults, stuck_retry: "draft" } });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(within(stuckRow()).getByText("Off · not offered yet")).toBeDefined();
     });
   });
 
@@ -547,5 +586,57 @@ describe("director", () => {
       expect(screen.getByText("rule 1")).toBeDefined();
       expect(screen.queryByRole("button", { name: "5 more" })).toBeNull();
     });
+  });
+});
+
+describe("director defaults", () => {
+  const useDefault = (label: string) => screen.queryByRole("button", { name: `Use default for ${label}` });
+  const stuckLabel = "Stuck on a fault that is not the run's";
+  const rowOf = (label: string) => row(screen.getAllByText(label).find((el) => el.closest("[data-row]"))!);
+  const helpOf = (label: string) => within(rowOf(label)).getByText(/^Default: /).parentElement!.textContent!.trim();
+
+  it("ends Answers per issue's help with Default: 1 and each mode shown as buttons with Default: Off", async () => {
+    await show(undefined);
+    expect(helpOf("Answers per issue")).toBe("A run that stops again after the Director answered goes to you. Default: 1");
+    expect(helpOf("Run needs info")).toBe("The run asked questions before building. Default: Off");
+    expect(helpOf("Disputed finding").endsWith("Default: Off")).toBe(true);
+  });
+
+  it("shows no default for a mode shown as text, nor for Pause Director", async () => {
+    await show(undefined);
+    expect(within(rowOf(stuckLabel)).queryByText(/Default:/)).toBeNull();
+    expect(useDefault(stuckLabel)).toBeNull();
+    expect(within(row(pause())).queryByText(/Default:/)).toBeNull();
+    expect(within(row(pause())).queryByRole("button", { name: /Use default/ })).toBeNull();
+  });
+
+  it("offers no Use default while every field is at its default, Pause Director included when paused", async () => {
+    await show({ ...defaults, paused: true });
+    expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
+  });
+
+  it("offers Use default beside each field that differs, and pressing it adds one change and sends nothing", async () => {
+    const calls = await show({ ...defaults, needs_info: "draft", answers_per_issue: 3, disputed_finding: "rule" }, json(200, { settings: { ...defaults, needs_info: "draft", disputed_finding: "rule" } }));
+    expect(screen.getAllByRole("button", { name: /^Use default/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Use default for Run needs info", "Use default for Disputed finding", "Use default for Answers per issue"]);
+    expect(useDefault("Answers per issue")?.textContent).toBe("Use default");
+    fireEvent.click(useDefault("Answers per issue")!);
+    expect(bar()?.textContent).toContain("1 change");
+    expect(bar()?.textContent).toContain("Answers per issue 3 → 1");
+    expect(answers().value).toBe("1");
+    expect(useDefault("Answers per issue")).toBeNull();
+    expect(posted(calls)).toHaveLength(0);
+    fireEvent.click(useDefault("Disputed finding")!);
+    expect(bar()?.textContent).toContain("2 changes");
+    expect(bar()?.textContent).toContain("Disputed finding Rule → Off");
+    expect(within(kind("Disputed finding")).getByRole("radio", { name: "Off" }).getAttribute("aria-checked")).toBe("true");
+    expect(posted(calls)).toHaveLength(0);
+  });
+
+  it("shows Default: Off and Use default for a stuck run stored as something other than Off, since it keeps its buttons", async () => {
+    await show({ ...defaults, stuck_retry: "draft" });
+    expect(helpOf(stuckLabel).endsWith("Default: Off")).toBe(true);
+    fireEvent.click(useDefault(stuckLabel)!);
+    expect(bar()?.textContent).toContain("1 change");
+    expect(bar()?.textContent).toContain("Stuck on a fault that is not the run's Draft → Off");
   });
 });

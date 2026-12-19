@@ -5,6 +5,7 @@ import { numberIn } from "./dial";
 import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
 import type { ProjectLearning } from "./generated/rest";
+import { DefaultHelp, UseDefault } from "./SettingsFactory";
 import type { DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
 import { button, dangerButton, field, primaryButton } from "./Modal";
@@ -41,6 +42,8 @@ const fields: Field<DirectorTexts>[] = [
 ];
 
 const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, disputed_finding: s.disputed_finding ?? "off", answers_per_issue: String(s.answers_per_issue) });
+
+const byDefault = texts(directorDefaults);
 
 const answersWithin = (text: string) => {
   const n = numberIn(text);
@@ -128,7 +131,12 @@ function Pause({ saved, send }: { saved: DirectorSettings; send: Send }) {
   );
 }
 
-function Modes<M extends Mode>({ name, offered, value, onChange }: { name: string; offered: M[]; value: M; onChange: (mode: M) => void }) {
+const onlyOff = (offered: Mode[]) => offered.length === 1 && offered[0] === "off";
+
+const asText = (offered: Mode[], value: Mode, stored: Mode) => onlyOff(offered) && value === "off" && stored === "off";
+
+function Modes<M extends Mode>({ name, offered, value, stored, onChange }: { name: string; offered: M[]; value: M; stored: M; onChange: (mode: M) => void }) {
+  if (asText(offered, value, stored)) return <p className="py-1 text-[13px] text-(--set-muted)">Off · not offered yet</p>;
   const shown = offered.includes(value) ? offered : [...offered, value];
   return (
     <div role="radiogroup" aria-label={name} onKeyDown={(event) => rove(event, "[role=radio]", "x")?.click()} className="inline-flex rounded-md border border-(--set-border) bg-(--set-card) p-0.5">
@@ -196,6 +204,24 @@ function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; b
     }
   };
 
+  const offDefault = (key: keyof DirectorTexts) => diff(values, { ...values, [key]: byDefault[key] }, fields.filter((f) => f.key === key)).length > 0;
+
+  const withDefault = (key: keyof DirectorTexts, help: string) => {
+    const def = fields.find((f) => f.key === key)!;
+    return {
+      help: <DefaultHelp help={help} value={def.show?.(byDefault[key]) ?? byDefault[key]} />,
+      reset: offDefault(key) && <UseDefault label={def.label} onUse={() => set(key, byDefault[key])} />,
+    };
+  };
+
+  const mode = <K extends "needs_info" | "stuck_retry" | "disputed_finding">(key: K, help: string, offered: Mode[]) =>
+    asText(offered, values[key], now[key]) ? { help, reset: undefined } : withDefault(key, help);
+
+  const needsInfo = mode("needs_info", "The run asked questions before building.", NEEDS_INFO_OFFERED);
+  const stuckRetry = mode("stuck_retry", "A server error from the model, or a required check that is red on main too. The factory writes the retry itself.", STUCK_RETRY_OFFERED);
+  const disputed = mode("disputed_finding", "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.", DISPUTED_FINDING_OFFERED);
+  const answersLimit = withDefault("answers_per_issue", "A run that stops again after the Director answered goes to you.");
+
   const mark = (key: keyof DirectorTexts) => {
     const note = refusals.find((r) => r.key === key);
     const isStale = stale.includes(key);
@@ -210,20 +236,24 @@ function Form({ saved, send, between }: { saved: DirectorSettings; send: Send; b
   return (
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
-        <Row label="Run needs info" help="The run asked questions before building." {...mark("needs_info")}>
-          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} onChange={(mode) => set("needs_info", mode)} />
+        <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
+          <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} onChange={(mode) => set("needs_info", mode)} />
+          {needsInfo.reset}
         </Row>
-        <Row label="Stuck on a fault that is not the run's" help="A server error from the model, or a required check that is red on main too. The factory writes the retry itself." {...mark("stuck_retry")}>
-          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+        <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} {...mark("stuck_retry")}>
+          <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} onChange={(mode) => set("stuck_retry", mode)} />
+          {stuckRetry.reset}
         </Row>
-        <Row label="Disputed finding" help="When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." {...mark("disputed_finding")}>
-          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
+        <Row label="Disputed finding" help={disputed.help} {...mark("disputed_finding")}>
+          <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} onChange={(mode) => set("disputed_finding", mode)} />
+          {disputed.reset}
         </Row>
       </Section>
       {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
-        <Row label="Answers per issue" help="A run that stops again after the Director answered goes to you." htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
+        <Row label="Answers per issue" help={answersLimit.help} htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
           <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+          {answersLimit.reset}
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />

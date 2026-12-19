@@ -145,7 +145,9 @@ use foundry_proto::factory::{
     VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
+use foundry_proto::settings::{
+    EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1826,7 +1828,7 @@ fn fleet_field_takes(key: &str) -> Option<String> {
             u32::MAX
         )),
         "model" => Some("a model is one word that does not start with \"-\"".to_owned()),
-        "effort" => Some("an effort is one word that does not start with \"-\"".to_owned()),
+        "effort" => Some(known_efforts()),
         "pool" => Some(format!(
             "the pool setting is {}",
             PoolMode::ALL
@@ -1835,6 +1837,11 @@ fn fleet_field_takes(key: &str) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+pub(super) fn known_efforts() -> String {
+    let (last, rest) = EFFORTS.split_last().unwrap_or((&"", &[]));
+    format!("an effort is one of {} or {last}", rest.join(", "))
 }
 
 fn fleet_field_refused(key: &str) -> ApiError {
@@ -1858,10 +1865,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     {
         return Err(fleet_field_refused("pool"));
     }
-    let held_pool = on_store(&view.store, |store| {
-        Ok(store.settings()?.factory.unwrap_or_default().pool)
+    let held = on_store(&view.store, |store| {
+        Ok(store.settings()?.factory.unwrap_or_default())
     })
     .await?;
+    let held_pool = held.pool;
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
     if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
@@ -1888,10 +1896,11 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     }
     let settings: FactorySettings = serde_json::from_value(Value::Object(sent))
         .map_err(|e| unprocessable(format!("the factory settings are not taken: {e}")))?;
-    for (key, text) in [("model", &settings.model), ("effort", &settings.effort)] {
-        if one_word(key, text).is_err() {
-            return Err(fleet_field_refused(key));
-        }
+    if one_word("model", &settings.model).is_err() {
+        return Err(fleet_field_refused("model"));
+    }
+    if settings.effort != held.effort && !is_effort(&settings.effort) {
+        return Err(fleet_field_refused("effort"));
     }
     view.readable().await?;
     view.edit(Edit::SetFactory {
@@ -6620,7 +6629,12 @@ mod view_tests {
             (
                 "effort",
                 json!("two words"),
-                "an effort is one word that does not start with \"-\"".into(),
+                "an effort is one of low, medium, high, xhigh or max".into(),
+            ),
+            (
+                "effort",
+                json!("hihg"),
+                "an effort is one of low, medium, high, xhigh or max".into(),
             ),
         ];
         for (key, value, sentence) in cases {
@@ -6643,6 +6657,76 @@ mod view_tests {
             .await;
         assert_eq!(status, 422, "{answer}");
         assert!(answer.get("field").is_none(), "{answer}");
+    }
+
+    mod effort_on_change {
+        use super::*;
+
+        fn holding_effort(served: &Served, effort: &str) {
+            let mut store = served.store.lock().unwrap();
+            let held = store.settings().unwrap();
+            let next = SharedSettings {
+                seq: held.seq + 1,
+                factory: Some(FactorySettings {
+                    effort: effort.into(),
+                    ..FactorySettings::default()
+                }),
+                ..held
+            };
+            assert!(store.apply_settings(next).unwrap());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_save_changing_only_runs_at_once_over_a_stored_legacy_effort_succeeds() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            holding_effort(alone, "hihg");
+            let body = fleet_body(|body| {
+                body.insert("effort".into(), json!("hihg"));
+                body.insert("max_runs".into(), json!(7));
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 200, "{answer}");
+            until(|| {
+                alone
+                    .settings()
+                    .factory
+                    .is_some_and(|f| f.max_runs == 7 && f.effort == "hihg")
+            })
+            .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_changed_effort_outside_the_list_is_422_naming_the_field_and_the_list() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            holding_effort(alone, "hihg");
+            let body = fleet_body(|body| {
+                body.insert("effort".into(), json!("ultra"));
+            });
+            let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], "effort", "{answer}");
+            assert_eq!(
+                answer["error"], "an effort is one of low, medium, high, xhigh or max",
+                "{answer}"
+            );
+            assert_eq!(alone.settings().factory.unwrap().effort, "hihg");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn each_listed_effort_is_taken_as_a_change() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+            let alone = &fleet[0];
+            for effort in foundry_proto::settings::EFFORTS {
+                let body = fleet_body(|body| {
+                    body.insert("effort".into(), json!(effort));
+                });
+                let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+                assert_eq!(status, 200, "{effort}: {answer}");
+                until(|| alone.settings().factory.is_some_and(|f| f.effort == effort)).await;
+            }
+        }
     }
 
     // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----

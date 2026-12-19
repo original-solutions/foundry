@@ -1002,3 +1002,12 @@ describe("SettingsMachine", () => {
     });
   });
 });
+
+describe("machine limits and defaults", () => {
+  it("keeps Clear limits and shows no default line and no Use default", async () => {
+    await show(OTHER);
+    expect(screen.getByRole("button", { name: "Clear limits" })).toBeDefined();
+    expect(screen.queryByText(/Default:/)).toBeNull();
+    expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
+  });
+});

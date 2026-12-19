@@ -3872,14 +3872,14 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn off_sticks_the_stop_even_with_the_config_key_on() {
                         let mut flow = arbitrated();
                         flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
-                        flow.rig.config.arbiter = true;
+                        flow.rig.config.arbiter_set = true;
                         stuck_as_before_the_arbiter(flow);
                     }
 
                     #[test]
                     fn rule_asks_for_a_ruling_with_the_config_key_off() {
                         let mut flow = arbitrated();
-                        flow.rig.config.arbiter = false;
+                        flow.rig.config.arbiter_set = false;
                         assert_eq!(asked(&mut flow), GateStep::Running);
                         assert!(
                             flow.rig

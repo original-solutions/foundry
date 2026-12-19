@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
@@ -10,28 +10,29 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
-use foundry_proto::settings::{Edit, SessionDefaults};
+use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 
-use super::{Api, ApiError, Body, carry, edit_status, error, parse_id};
+use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id};
 use crate::accounts::SignIns;
 use crate::coordinator::Coordinator;
+use crate::store::Store;
 
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE: &str = "claude";
 
 struct Accounts {
     coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
 }
 
-pub fn router(coordinator: Arc<Coordinator>) -> Router {
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/accounts/order", post(order))
         .route("/api/accounts/disable", post(disable))
         .route("/api/accounts/enable", post(enable))
         .route("/api/accounts/remove", post(remove))
         .route("/api/accounts/defaults", post(defaults))
-        .with_state(Arc::new(Accounts { coordinator }))
+        .with_state(Arc::new(Accounts { coordinator, store }))
 }
 
 #[derive(Deserialize)]
@@ -141,8 +142,14 @@ async fn defaults(
     if wanted.model.trim().is_empty() {
         return Err(bad("the model is empty".to_owned()));
     }
-    if !EFFORTS.contains(&wanted.effort.as_str()) {
-        return Err(bad(format!("the effort is none of {}", EFFORTS.join(", "))));
+    if !is_effort(&wanted.effort) {
+        let held = on_store(&accounts.store, |store| {
+            Ok(store.settings()?.accounts.defaults)
+        })
+        .await?;
+        if held.is_none_or(|held| held.effort != wanted.effort) {
+            return Err(bad(format!("the effort is none of {}", EFFORTS.join(", "))));
+        }
     }
     accounts
         .send(Edit::SetAccountDefaults { defaults: wanted })
@@ -289,7 +296,7 @@ mod tests {
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
-            let app = router(coordinator.clone());
+            let app = router(coordinator.clone(), store.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -702,6 +709,76 @@ mod tests {
 
             assert_eq!(status, 400, "{body}");
             assert_eq!(served.settings(), before);
+        }
+    }
+
+    mod effort_on_change {
+        use super::*;
+
+        fn stored(effort: &str) -> SessionDefaults {
+            SessionDefaults {
+                provider: "claude".into(),
+                model: "opus".into(),
+                effort: effort.into(),
+            }
+        }
+
+        async fn holding(effort: &str) -> Served {
+            let held = stored(effort);
+            Served::new(move |_, settings| settings.accounts.defaults = Some(held)).await
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_sent_back_unchanged_saves_the_new_model() {
+            let served = holding("hihg").await;
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "sonnet", "effort": "hihg" }),
+                )
+                .await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                served.settings().accounts.defaults,
+                Some(SessionDefaults {
+                    model: "sonnet".into(),
+                    ..stored("hihg")
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_changed_effort_outside_the_list_is_400_naming_the_list_over_a_legacy_one() {
+            let served = holding("hihg").await;
+            let before = served.settings();
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "opus", "effort": "ultra" }),
+                )
+                .await;
+
+            assert_eq!(status, 400, "{body}");
+            assert!(body.contains("low, medium, high, xhigh, max"), "{body}");
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_changed_to_a_listed_one_saves() {
+            let served = holding("hihg").await;
+
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &json!({ "provider": "claude", "model": "opus", "effort": "high" }),
+                )
+                .await;
+
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(served.settings().accounts.defaults, Some(stored("high")));
         }
     }
 

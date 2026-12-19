@@ -1,3 +1,4 @@
+import type { DirectorSettings, FactorySettings } from "./wire";
 export const SCROLLBACK_LINES = 10000;
 export const MAX_FILE_BYTES = 26214400;
 export const STUCK_AFTER_SECONDS = 600;
@@ -16,3 +17,7 @@ export const LOGIN_PATTERN = "^[\\-0-9A-Z_a-z]{1,39}$";
 export const LOGIN_RULE = "letters, digits, - and _, at most 39 characters";
 export const NO_RUN_SLOT = "no run slot is free";
 export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e+308;
+export const EFFORTS = ["low","medium","high","xhigh","max"];
+export const KNOWN_MODELS = ["opus","sonnet","haiku","fable"];
+export const FACTORY_DEFAULTS: FactorySettings = {"effort":"high","feedback_seconds":600,"max_gates":2,"max_runs":3,"model":"opus","paused":false,"poll_seconds":30};
+export const DIRECTOR_DEFAULTS: DirectorSettings = {"answers_per_issue":1,"disputed_finding":"off","needs_info":"off","paused":false,"stuck_retry":"off"};
