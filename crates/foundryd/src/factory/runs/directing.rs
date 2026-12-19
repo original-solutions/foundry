@@ -1,22 +1,30 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, FactoryBody,
-    HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, HostKind, RunId,
+    DirectorCitation, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStop,
+    FactoryBody, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry,
+    HostKind, RunEvent, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings};
+use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
 
 use super::RunProject;
 use super::gating::UNSEEN_PASSES;
 use super::progress::Seen;
+use crate::factory::director;
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
-use crate::factory::github::{Commenting, IssueSnapshot, NoPoster};
+use crate::factory::github::{
+    Commenting, DirectorPoster, IssueComment, IssueSnapshot, NoPoster, TrackerError,
+};
+use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::steps::Step;
+use crate::factory::lifecycle::State;
+use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::placing;
 use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
@@ -50,6 +58,19 @@ pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes."
 pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
+pub const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
+pub const RETRY_NOT_BUILT: &str = "Sending a retry draft is not built yet.";
+pub const KIND_OFF: &str = "The Director is off for this kind of stop.";
+pub const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
+pub const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
+pub const TEXT_CHANGED: &str = "The issue's title or body changed after the draft was made.";
+pub const APPROVAL_GONE: &str = "The issue's approval no longer holds.";
+pub const NO_STOP_COMMENT: &str = "The factory's stop comment is not on the issue.";
+pub const NO_RECORD: &str = "This stop has no director draft.";
+pub const WAS_LEFT: &str = "The draft was left.";
+pub const BEING_SENT: &str = "The answer is being sent.";
+pub const SENT: &str = "The answer has already been sent.";
+pub const NOT_YET: &str = "The answer is not drafted yet.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirectingError {
@@ -1238,6 +1259,530 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
         DirectorCitation::Learning { number } => HeldCitation::Learning { number: *number },
         DirectorCitation::Read { path } => HeldCitation::Read { path: path.clone() },
         DirectorCitation::Issue => HeldCitation::Issue,
+    }
+}
+
+pub struct Desk<'a> {
+    pub repo: &'a str,
+    pub guard: &'a dyn Guard,
+    pub tracker: &'a dyn Commenting,
+    pub records: &'a DirectorRecords,
+    pub settings: &'a DirectorSettings,
+    pub refusal: Option<String>,
+    pub instructors: &'a [String],
+    pub bot: Option<&'a str>,
+}
+
+enum Read {
+    Holds,
+    Landed,
+    Dead(&'static str),
+}
+
+static SENDING: Mutex<BTreeSet<RunId>> = Mutex::new(BTreeSet::new());
+
+struct InFlight(RunId);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        SENDING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+fn in_flight(run: &RunId) -> Option<InFlight> {
+    SENDING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(run.clone())
+        .then(|| InFlight(run.clone()))
+}
+
+pub fn stop_label(stop: &DirectorStop) -> State {
+    match stop {
+        DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
+        DirectorStop::StuckRetry { .. } => State::Stuck,
+    }
+}
+
+pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
+    let mut above = None;
+    for event in events.iter().filter(|event| event.event == names::STEP_CHANGED) {
+        let Some(Event::StepChanged { step }) = Event::from_parts(&event.event, &event.data) else {
+            continue;
+        };
+        match (stop, Step::parse(&step)) {
+            (DirectorStop::NeedsInfo { .. }, Step::QuestionsCommenting { above: at }) => {
+                above = match at {
+                    None => Some(0),
+                    Some(at) => at.parse().ok().or(above),
+                };
+            }
+            (DirectorStop::StuckRetry { .. }, Step::StuckCommenting { above: at }) => {
+                above = Some(at.unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+    above.unwrap_or(0)
+}
+
+pub fn not_sendable(record: &DirectorRecord) -> String {
+    match &record.state {
+        DirectorState::Left => WAS_LEFT.into(),
+        DirectorState::Sending => BEING_SENT.into(),
+        DirectorState::Posted | DirectorState::Readied { .. } => SENT.into(),
+        DirectorState::Waiting | DirectorState::NotDrafted | DirectorState::Drafting { .. } => {
+            NOT_YET.into()
+        }
+        state => record
+            .reason
+            .clone()
+            .unwrap_or_else(|| format!("The draft is {}.", state.named().name())),
+    }
+}
+
+impl Desk<'_> {
+    pub fn leave(&self, run: &RunId, machine: MachineId) -> Result<Result<(), String>, LeaseLost> {
+        self.guard.check()?;
+        let record = match self.record(run) {
+            Ok(record) => record,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if record.state != DirectorState::Drafted {
+            return Ok(Err(not_sendable(&record)));
+        }
+        let left = Move {
+            decision: Some(DirectorDecision::Left { machine }),
+            ..Move::to(DirectorState::Left)
+        };
+        Ok(self.decide(run, left)?.map(drop))
+    }
+
+    pub fn send(
+        &self,
+        run: &RunId,
+        events: &[RunEvent],
+        machine: MachineId,
+        name: &str,
+    ) -> Result<Result<(), String>, LeaseLost> {
+        self.guard.check()?;
+        let record = match self.record(run) {
+            Ok(record) => record,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if record.state != DirectorState::Drafted {
+            return Ok(Err(not_sendable(&record)));
+        }
+        let Some(DirectorDraft::Answer {
+            text, learnings, ..
+        }) = &record.draft
+        else {
+            return Ok(Err(RETRY_NOT_BUILT.into()));
+        };
+        let Some(_flight) = in_flight(run) else {
+            return Ok(Err(BEING_SENT.into()));
+        };
+        if let Err(reason) = self.gate(&record.stop) {
+            return Ok(Err(reason));
+        }
+        let sending = Move {
+            decision: Some(DirectorDecision::Sent { machine }),
+            ..Move::to(DirectorState::Sending)
+        };
+        let sending = match self.decide(run, sending)? {
+            Ok(sending) => sending,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let learnings: Vec<director::Learning> = learnings
+            .iter()
+            .map(|learning| director::Learning {
+                number: learning.number,
+                text: learning.text.clone(),
+            })
+            .collect();
+        let body = director::comment(
+            run.issue(),
+            run.attempt(),
+            text,
+            &learnings,
+            &director::Sent::Person { machine: name },
+        );
+        self.post(&sending, events, &body)?;
+        match self.record(run) {
+            Ok(record)
+                if matches!(
+                    record.state,
+                    DirectorState::Drafted | DirectorState::Dead
+                ) =>
+            {
+                Ok(Err(record.reason.clone().unwrap_or_else(|| not_sendable(&record))))
+            }
+            _ => Ok(Ok(())),
+        }
+    }
+
+    pub fn carry_on(&self, run: &RunId, events: &[RunEvent]) -> Result<(), LeaseLost> {
+        let carried = |record: &DirectorRecord| {
+            matches!(
+                record.state,
+                DirectorState::Sending | DirectorState::Posted | DirectorState::Readied { .. }
+            )
+        };
+        if !self.record(run).is_ok_and(|record| carried(&record)) {
+            return Ok(());
+        }
+        let Some(_flight) = in_flight(run) else {
+            return Ok(());
+        };
+        self.guard.check()?;
+        let Ok(record) = self.record(run) else {
+            return Ok(());
+        };
+        match record.state {
+            DirectorState::Sending => {
+                let poster = match self.tracker.director_poster() {
+                    Ok(poster) => poster,
+                    Err(no) => {
+                        let reason = self.no_poster(no);
+                        self.settle(
+                            run,
+                            &record.state,
+                            Move::to(DirectorState::Sending),
+                            Some(reason),
+                        )?;
+                        return Ok(());
+                    }
+                };
+                if let Some(posted) = self.found(&record, &*poster)? {
+                    self.label(&posted, events)?;
+                }
+                Ok(())
+            }
+            DirectorState::Posted | DirectorState::Readied { .. } => self.label(&record, events),
+            _ => Ok(()),
+        }
+    }
+
+    fn post(&self, sending: &DirectorRecord, events: &[RunEvent], body: &str) -> Result<(), LeaseLost> {
+        let run = &sending.run;
+        let from = DirectorState::Sending;
+        let poster = match self.gate(&sending.stop) {
+            Ok(poster) => poster,
+            Err(reason) => {
+                self.settle(run, &from, Move::to(DirectorState::Drafted), Some(reason))?;
+                return Ok(());
+            }
+        };
+        match self.read(sending, events, None) {
+            Ok(Read::Holds | Read::Landed) => {}
+            Ok(Read::Dead(reason)) => {
+                self.settle(
+                    run,
+                    &from,
+                    Move::to(DirectorState::Dead),
+                    Some(reason.into()),
+                )?;
+                return Ok(());
+            }
+            Err(reason) => {
+                self.settle(run, &from, Move::to(DirectorState::Drafted), Some(reason))?;
+                return Ok(());
+            }
+        }
+        self.guard.check()?;
+        let posted = match poster.post_comment(self.repo, run.issue(), body) {
+            Ok(url) => self.settle(
+                run,
+                &from,
+                Move {
+                    comment: Some(url),
+                    ..Move::to(DirectorState::Posted)
+                },
+                None,
+            )?,
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the director's answer was not posted: {}",
+                    self.tracker.hide(&error.to_string())
+                );
+                self.found(sending, &*poster)?
+            }
+        };
+        match posted {
+            Some(posted) => self.label(&posted, events),
+            None => Ok(()),
+        }
+    }
+
+    fn found(
+        &self,
+        sending: &DirectorRecord,
+        poster: &dyn DirectorPoster,
+    ) -> Result<Option<DirectorRecord>, LeaseLost> {
+        let run = &sending.run;
+        let from = DirectorState::Sending;
+        let comments = match poster.issue_comments(self.repo, run.issue()) {
+            Ok(comments) => comments,
+            Err(error) => {
+                let reason = self.tracker.hide(&error.to_string());
+                self.settle(run, &from, Move::to(DirectorState::Sending), Some(reason))?;
+                return Ok(None);
+            }
+        };
+        let login = poster.login();
+        let found = comments.iter().rev().find(|comment| {
+            comment
+                .author
+                .as_deref()
+                .is_some_and(|author| author.eq_ignore_ascii_case(login))
+                && director::read_comment(&comment.body, run.issue(), run.attempt())
+        });
+        match found {
+            Some(comment) => {
+                let url = format!(
+                    "{}#issuecomment-{}",
+                    crate::factory::issue_url(self.repo, run.issue()),
+                    comment.id
+                );
+                let posted = Move {
+                    comment: Some(url),
+                    ..Move::to(DirectorState::Posted)
+                };
+                self.settle(run, &from, posted, None)
+            }
+            None => {
+                self.settle(
+                    run,
+                    &from,
+                    Move::to(DirectorState::Drafted),
+                    Some(NOT_REACHED.into()),
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn label(&self, record: &DirectorRecord, events: &[RunEvent]) -> Result<(), LeaseLost> {
+        let run = &record.run;
+        let from = record.state.clone();
+        let poster = match self.gate(&record.stop) {
+            Ok(poster) => poster,
+            Err(reason) => {
+                self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+                return Ok(());
+            }
+        };
+        match self.read(record, events, Some(poster.login())) {
+            Ok(Read::Holds) => {}
+            Ok(Read::Landed) => {
+                if record.reason.is_some() {
+                    self.settle(run, &from, Move::to(from.clone()), None)?;
+                }
+                return Ok(());
+            }
+            Ok(Read::Dead(reason)) => {
+                self.settle(
+                    run,
+                    &from,
+                    Move::to(DirectorState::Dead),
+                    Some(reason.into()),
+                )?;
+                return Ok(());
+            }
+            Err(reason) => {
+                self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+                return Ok(());
+            }
+        }
+        let readied = DirectorState::Readied {
+            attempt: run.attempt() + 1,
+        };
+        let mut reason = record.reason.clone();
+        if from != readied {
+            if self
+                .settle(run, &from, Move::to(readied.clone()), None)?
+                .is_none()
+            {
+                return Ok(());
+            }
+            reason = None;
+        }
+        self.guard.check()?;
+        match poster.move_label(
+            self.repo,
+            run.issue(),
+            stop_label(&record.stop),
+            State::Ready,
+        ) {
+            Ok(()) => {
+                if reason.is_some() {
+                    self.settle(run, &readied, Move::to(readied.clone()), None)?;
+                }
+            }
+            Err(error) => {
+                let landed = self.tracker.issue(self.repo, run.issue()).is_ok_and(|detail| {
+                    !detail.closed && detail.state == Some(State::Ready)
+                });
+                let reason = (!landed).then(|| self.tracker.hide(&error.to_string()));
+                self.settle(run, &readied, Move::to(readied.clone()), reason)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn gate(&self, stop: &DirectorStop) -> Result<Arc<dyn DirectorPoster>, String> {
+        if self.settings.paused {
+            return Err(PAUSED.into());
+        }
+        let off = match stop {
+            DirectorStop::NeedsInfo { .. } => self.settings.needs_info == NeedsInfoMode::Off,
+            DirectorStop::StuckRetry { .. } => self.settings.stuck_retry == StuckRetryMode::Off,
+        };
+        if off {
+            return Err(KIND_OFF.into());
+        }
+        if let Some(refusal) = &self.refusal {
+            return Err(refusal.clone());
+        }
+        self.tracker
+            .director_poster()
+            .map_err(|no| self.no_poster(no))
+    }
+
+    fn no_poster(&self, no: NoPoster) -> String {
+        match no {
+            NoPoster::Never(reason) => self.tracker.hide(&reason),
+            NoPoster::Later(error) => self.tracker.hide(&error.to_string()),
+        }
+    }
+
+    fn read(
+        &self,
+        record: &DirectorRecord,
+        events: &[RunEvent],
+        own: Option<&str>,
+    ) -> Result<Read, String> {
+        let run = &record.run;
+        let issue = run.issue();
+        let hidden = |error: TrackerError| self.tracker.hide(&error.to_string());
+        let detail = self.tracker.issue(self.repo, issue).map_err(hidden)?;
+        let readied = matches!(record.state, DirectorState::Readied { .. });
+        if readied && !detail.closed && detail.state == Some(State::Ready) {
+            return Ok(Read::Landed);
+        }
+        if detail.closed || detail.state != Some(stop_label(&record.stop)) {
+            return Ok(Read::Dead(LABEL_GONE));
+        }
+        let above = stop_above(events, &record.stop);
+        let comments = self
+            .tracker
+            .issue_comments(self.repo, issue)
+            .map_err(hidden)?;
+        let Some(stop) = comments
+            .iter()
+            .filter(|comment| comment.id > above && is_factory_comment(&comment.body))
+            .map(|comment| comment.id)
+            .min()
+        else {
+            return Ok(Read::Dead(NO_STOP_COMMENT));
+        };
+        let own_comment = |comment: &IssueComment| {
+            own.is_some_and(|login| {
+                comment
+                    .author
+                    .as_deref()
+                    .is_some_and(|author| author.eq_ignore_ascii_case(login))
+                    && director::read_comment(&comment.body, issue, run.attempt())
+            })
+        };
+        if comments
+            .iter()
+            .any(|comment| comment.id > stop && !own_comment(comment))
+        {
+            return Ok(Read::Dead(COMMENTED));
+        }
+        if sha256(&detail.title) != record.title_digest
+            || sha256(&detail.body) != record.body_digest
+        {
+            return Ok(Read::Dead(TEXT_CHANGED));
+        }
+        let check = self
+            .tracker
+            .text_check(
+                self.repo,
+                issue,
+                &record.approved_at,
+                self.instructors,
+                self.bot,
+            )
+            .map_err(hidden)?;
+        match check {
+            TextCheck::Unchanged => Ok(Read::Holds),
+            TextCheck::Changed | TextCheck::Unjudged => Ok(Read::Dead(APPROVAL_GONE)),
+        }
+    }
+
+    fn record(&self, run: &RunId) -> Result<DirectorRecord, String> {
+        match self.records.read(run) {
+            Ok(Some(held)) => Ok(held.record),
+            Ok(None) => Err(NO_RECORD.into()),
+            Err(error) => Err(self.tracker.hide(&error.to_string())),
+        }
+    }
+
+    fn decide(&self, run: &RunId, to: Move) -> Result<Result<DirectorRecord, String>, LeaseLost> {
+        self.guard.check()?;
+        Ok(self
+            .records
+            .move_to(run, DirectorState::Drafted.named(), to)
+            .map_err(|error| match error {
+                DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
+                    match self.record(run) {
+                        Ok(record) => not_sendable(&record),
+                        Err(reason) => reason,
+                    }
+                }
+                error => self.tracker.hide(&error.to_string()),
+            }))
+    }
+
+    fn settle(
+        &self,
+        run: &RunId,
+        from: &DirectorState,
+        to: Move,
+        reason: Option<String>,
+    ) -> Result<Option<DirectorRecord>, LeaseLost> {
+        self.guard.check()?;
+        let to = Move {
+            reason: reason.map(|reason| self.tracker.hide(&reason)),
+            ..to
+        };
+        if to.to == *from
+            && to.comment.is_none()
+            && to.decision.is_none()
+            && let Ok(Some(held)) = self.records.read(run)
+            && held.record.state == *from
+            && held.record.reason == to.reason
+        {
+            return Ok(Some(held.record));
+        }
+        match self.records.move_to(run, from.named(), to) {
+            Ok(record) => Ok(Some(record)),
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the director record was not moved: {error}"
+                );
+                Ok(None)
+            }
+        }
     }
 }
 

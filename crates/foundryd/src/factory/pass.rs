@@ -2722,6 +2722,23 @@ impl<'a, 'w> Pass<'a, 'w> {
             director: self.ledger.director_records(),
             drafts: &self.drafts,
         };
+        let sent = self.ledger.director_records();
+        let desk = directing::Desk {
+            repo: &world.project.repo,
+            guard: world.guard,
+            tracker: world.tracker,
+            records: &sent,
+            settings: &world.shared.director,
+            refusal: config::director_refusal(
+                world.director,
+                &world.project.identity().logins,
+                world.arbiter,
+                &self.config.instructors,
+            )
+            .map(|refusal| refusal.to_string()),
+            instructors: &self.config.instructors,
+            bot: world.project.bot.as_deref(),
+        };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
             (HeldUpKind::Stuck, State::Stuck),
@@ -2771,7 +2788,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     // A finished run's events are read only while a person holds it up. One
                     // that cannot be read names no workspace or session; it is still held up,
                     // and the failed read is logged so a store that keeps failing shows.
-                    let progress = self
+                    let events = self
                         .ledger
                         .read(&done.run.run)
                         .inspect_err(|error| {
@@ -2781,8 +2798,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 "factory: a held-up run's events could not be read, so it names no workspace or session: {error}"
                             );
                         })
-                        .map(|events| read_progress(&events))
                         .ok();
+                    if let Some(events) = &events {
+                        desk.carry_on(&done.run.run, events)
+                            .map_err(|_| Ended::Lost)?;
+                    }
+                    let progress = events.as_deref().map(read_progress);
                     if kind == HeldUpKind::NeedsInfo && progress.is_some() {
                         visited.insert(done.run.run.clone());
                     }
