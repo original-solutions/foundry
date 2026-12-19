@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState } from "./fleet";
-import type { DirectorSettings } from "./generated/wire";
+import type { DirectorSettings, SharedSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
@@ -297,12 +297,12 @@ describe("director", () => {
     const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
     const other = { id: "p2", name: "other", repo: "/tmp/other.git" };
 
-    async function open(projects: { id: string; name: string; repo: string }[], lists: Record<string, Held[]>, over: Parameters<typeof fakeDaemon>[0] = {}) {
+    async function open(projects: { id: string; name: string; repo: string }[], lists: Record<string, Held[]>, over: Parameters<typeof fakeDaemon>[0] = {}, learnings: SharedSettings["learnings"] = {}) {
       const daemon = fakeDaemon({
         "GET /api/director/learnings": (_init, url) => json(200, { learnings: lists[new URL(url, "http://x").searchParams.get("project") ?? ""] ?? [] }),
         ...over,
       });
-      const state = { ...emptyState, synced: true, settings: settings({ projects }) };
+      const state = { ...emptyState, synced: true, settings: settings({ projects, learnings }) };
       await renderApp(<SettingsDirector {...pageProps({ state })} />);
       await screen.findByRole("heading", { name: "Director" });
       return daemon;
@@ -346,6 +346,32 @@ describe("director", () => {
       fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "p2" } });
       await screen.findByText("other rule");
       expect(screen.queryByText("demo rule")).toBeNull();
+    });
+
+    it("lists a removed project that still holds learnings in the select, marked removed, with Discard but no Add or Edit", async () => {
+      const lists: Record<string, Held[]> = { p1: [], gone: [{ number: 2, text: "old rule" }] };
+      const daemon = await open([demo], lists, {
+        "POST /api/director/learnings/:project/:n/remove": () => {
+          lists.gone = [];
+          return json(200, {});
+        },
+      }, { gone: { 2: { text: "old rule" } } });
+      const select = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["demo", "gone (removed)"]);
+      fireEvent.change(select, { target: { value: "gone" } });
+      await screen.findByText("old rule");
+      const [row] = await rows();
+      expect(within(row).queryByRole("button", { name: "Edit" })).toBeNull();
+      expect(within(await section()).queryByRole("button", { name: "Add a learning" })).toBeNull();
+      fireEvent.click(within(row).getByRole("button", { name: "Discard" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Discard learning" })));
+      await waitFor(() => expect(screen.queryByText("old rule")).toBeNull());
+      expect(daemon.reads.find((c) => c.method === "POST")?.url).toBe("/api/director/learnings/gone/2/remove");
+    });
+
+    it("leaves out a removed project whose learnings are all gone", async () => {
+      await open([demo], { p1: [] }, {}, { gone: {} });
+      expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
     });
 
     it("lists each learning with its number and text, highest first, under the count line", async () => {
