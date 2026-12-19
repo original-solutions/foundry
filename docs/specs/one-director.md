@@ -88,6 +88,7 @@ The card and the peek already show a ruling (#1842, on `main`). M10's change of 
 - **The note (SC7, SC8).** M2's sentence shows in SC7's "In effect" block, read from `FactoryConfig.arbiter_set`. `foundryd factory check` prints it as `note: factory.arbiter: …` and exits 0.
 - **Model (SC4, SC5).** Every Director session, a ruling among them, runs on `ARBITER_MODEL` (`fable`) at Settings → Factory's effort.
 - **Machine pause (SC10).** A ruling placed on a machine before it was paused carries on there, a resent start included (M6). No new ruling is placed on a paused machine.
+- **`docs/specs/README.md`.** Both pull requests add rows at the same place in the specs table, and the second to merge conflicts. All three rows are kept: One Director, The Director thread and Settings clarity.
 - **Words.** Where settings-clarity's person-facing text says "arbiter" (SC4, SC10, its acceptance criterion 5 and its Pause test), it says Director.
 - **Shared files.** Cut 2, 3 and 4 here and issue 6 there edit `web/src/SettingsProjects.tsx`. Cut 2 and 3 here and issue 6 there edit `crates/foundryd/src/factory/config.rs`. Cut 2 here and issues 2, 3, 4 and 10 there edit `web/src/SettingsDirector.tsx`. These are chained with blocked-by links, not built side by side.
 
