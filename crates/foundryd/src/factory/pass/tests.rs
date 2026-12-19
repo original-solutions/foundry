@@ -9548,7 +9548,9 @@ mod the_finished_runs_of_the_status {
 
 mod director {
     use super::*;
-    use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, TrackerError};
+    use crate::factory::github::{
+        DirectorPoster, DirectorPosting, IssueComment, NoPoster, TrackerError,
+    };
     use crate::factory::ledger::events::Outcome;
     use foundry_proto::factory::{
         DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
@@ -9595,24 +9597,30 @@ mod director {
         let calls = Arc::new(AtomicUsize::new(0));
         let poster = calls.clone();
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
-            .with_director_poster(Arc::new(move || {
-                Ok(Arc::new(Poster(poster.clone())) as Arc<dyn DirectorPoster>)
-            }));
+            .with_director_poster(DirectorPosting::new(
+                || Ok(()),
+                move || Ok(Arc::new(Poster(poster.clone())) as Arc<dyn DirectorPoster>),
+            ));
         calls
     }
 
     fn not_posting(rig: &mut Rig, never: bool) {
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
-            .with_director_poster(Arc::new(move || {
-                Err(if never {
-                    NoPoster::Never("the App is not installed on the repo".into())
-                } else {
-                    NoPoster::Later(TrackerError::Timeout {
-                        command: "gh api".into(),
-                        seconds: 30,
-                    })
-                })
-            }));
+            .with_director_poster(DirectorPosting::new(
+                move || Err(refused(never)),
+                move || Err(refused(never)),
+            ));
+    }
+
+    fn refused(never: bool) -> NoPoster {
+        if never {
+            NoPoster::Never("the App is not installed on the repo".into())
+        } else {
+            NoPoster::Later(TrackerError::Timeout {
+                command: "gh api".into(),
+                seconds: 30,
+            })
+        }
     }
 
     fn directed(rig: &mut Rig, director: &str) -> PassReport {
@@ -11977,9 +11985,7 @@ mod director {
             rig.hub.clone(),
             Arc::new(|text: &str| text.replace("s3cret", "***")),
         )
-        .with_director_poster(Arc::new(|| {
-            Err(NoPoster::Never("token s3cret refused".into()))
-        }));
+        .with_director_poster(DirectorPosting::never("token s3cret refused".into()));
         rig.hub.issue(5, &["factory:needs-info"]);
         let run = stopped(&rig, 5, 1, Stop::default());
         directed(&mut rig, DIRECTOR);
@@ -11998,20 +12004,28 @@ mod director {
         let mut rig = Rig::new();
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
         let asked = Arc::new(AtomicUsize::new(0));
-        let counted = asked.clone();
+        let built = Arc::new(AtomicUsize::new(0));
+        let (counted, building) = (asked.clone(), built.clone());
         rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
-            .with_director_poster(Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Err(NoPoster::Never(
-                    "the App is not installed on the repo".into(),
-                ))
-            }));
+            .with_director_poster(DirectorPosting::new(
+                move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Err(NoPoster::Never(
+                        "the App is not installed on the repo".into(),
+                    ))
+                },
+                move || {
+                    building.fetch_add(1, Ordering::SeqCst);
+                    Err(NoPoster::Never("the poster was built".into()))
+                },
+            ));
         rig.hub.issue(5, &["factory:needs-info"]);
         rig.hub.issue(6, &["factory:needs-info"]);
         let five = stopped(&rig, 5, 1, Stop::default());
         let six = stopped(&rig, 6, 1, Stop::default());
         directed(&mut rig, DIRECTOR);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(built.load(Ordering::SeqCst), 0);
         for run in [&five, &six] {
             assert_eq!(
                 state_of(&rig, run),

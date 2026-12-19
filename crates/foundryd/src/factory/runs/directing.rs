@@ -349,9 +349,9 @@ impl Director<'_> {
 
     fn never(&self) -> Option<String> {
         self.never
-            .get_or_init(|| match self.tracker.director_poster() {
+            .get_or_init(|| match self.tracker.director_could_post() {
                 Err(NoPoster::Never(reason)) => Some(reason),
-                Ok(_) | Err(NoPoster::Later(_)) => None,
+                Ok(()) | Err(NoPoster::Later(_)) => None,
             })
             .clone()
     }
