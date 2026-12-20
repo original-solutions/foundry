@@ -92,28 +92,107 @@ fn git(dir: &Path, args: &[&str]) -> String {
 struct Remote {
     project: ProjectId,
     bare: PathBuf,
-    src: PathBuf,
+    root: PathBuf,
+    head: Mutex<SourceHead>,
+}
+
+enum SourceHead {
+    Imported { branch: String, commit: String },
+    Cloned,
 }
 
 impl Remote {
-    /// Commits `files` on `branch` of the source clone and pushes it.
+    fn src(&self) -> PathBuf {
+        let mut head = self.head.lock().unwrap();
+        self.cloned(&mut head)
+    }
+
+    fn cloned(&self, head: &mut SourceHead) -> PathBuf {
+        let src = self.root.join("src");
+        if let SourceHead::Imported { branch, commit } = &*head {
+            git(
+                &self.root,
+                &["clone", "-q", "--no-checkout", "remote.git", "src"],
+            );
+            git(&src, &["checkout", "-q", "-B", branch, commit]);
+            *head = SourceHead::Cloned;
+        }
+        src
+    }
+
     fn push(&self, branch: &str, files: &[(&str, &str)]) {
-        let current = git(&self.src, &["branch", "--show-current"]);
+        let mut head = self.head.lock().unwrap();
+        if let SourceHead::Imported { commit, .. } = &*head {
+            let commit = import(&self.bare, branch, Some(commit), files);
+            *head = SourceHead::Imported {
+                branch: branch.to_owned(),
+                commit,
+            };
+            return;
+        }
+        let src = self.cloned(&mut head);
+        let current = git(&src, &["branch", "--show-current"]);
         if current.trim() != branch {
-            git(&self.src, &["checkout", "-q", "-B", branch]);
+            git(&src, &["checkout", "-q", "-B", branch]);
         }
         for (name, text) in files {
-            let path = self.src.join(name);
+            let path = src.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        git(&self.src, &["add", "-A"]);
-        git(
-            &self.src,
-            &["commit", "-q", "--allow-empty", "-m", "change"],
-        );
-        git(&self.src, &["push", "-q", "origin", branch]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "change"]);
+        git(&src, &["push", "-q", "origin", branch]);
     }
+}
+
+fn import(bare: &Path, branch: &str, parent: Option<&str>, files: &[(&str, &str)]) -> String {
+    use std::io::Write as _;
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let who = format!("Foundry Test <test@foundry.invalid> {when} +0000");
+    let mut stream = format!(
+        "commit refs/heads/{branch}\nmark :1\nauthor {who}\ncommitter {who}\ndata 7\nchange\n"
+    )
+    .into_bytes();
+    if let Some(parent) = parent {
+        stream.extend_from_slice(format!("from {parent}\n").as_bytes());
+    }
+    for (name, text) in files {
+        let mut path = String::from("\"");
+        for c in name.chars() {
+            match c {
+                '"' => path.push_str("\\\""),
+                '\\' => path.push_str("\\\\"),
+                '\n' => path.push_str("\\n"),
+                c => path.push(c),
+            }
+        }
+        path.push('"');
+        stream.extend_from_slice(
+            format!("M 100644 inline {path}\ndata {}\n{text}\n", text.len()).as_bytes(),
+        );
+    }
+    stream.extend_from_slice(b"\nget-mark :1\n");
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(bare)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&stream).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "git fast-import of {branch} in {}: {}",
+        bare.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 /// A script in `dir` that stands in for git: it appends to `git-calls.log` there, per call,
@@ -254,12 +333,18 @@ impl Setup {
         let project = ProjectId::random();
         let root = self.remotes.path().join(project.to_string());
         let bare = root.join("remote.git");
-        let src = root.join("src");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "--bare", "remote.git"]);
-        git(&root, &["clone", "-q", "remote.git", "src"]);
-        let remote = Remote { project, bare, src };
-        remote.push("main", files);
+        let commit = import(&bare, "main", None, files);
+        let remote = Remote {
+            project,
+            bare,
+            root,
+            head: Mutex::new(SourceHead::Imported {
+                branch: "main".into(),
+                commit,
+            }),
+        };
 
         let mut store = self.store.lock().unwrap();
         let mut settings = store.settings().unwrap();
@@ -2761,7 +2846,7 @@ async fn a_worktree_with_a_submodule_is_refused_unless_forced() {
     let library = setup.project(&[("lib.txt", "lib\n")]);
     let remote = setup.project(&[("README.md", "hello\n")]);
     git(
-        &remote.src,
+        &remote.src(),
         &[
             "submodule",
             "add",
@@ -2770,8 +2855,8 @@ async fn a_worktree_with_a_submodule_is_refused_unless_forced() {
             "lib",
         ],
     );
-    git(&remote.src, &["commit", "-q", "-m", "add lib"]);
-    git(&remote.src, &["push", "-q", "origin", "main"]);
+    git(&remote.src(), &["commit", "-q", "-m", "add lib"]);
+    git(&remote.src(), &["push", "-q", "origin", "main"]);
     let id = setup.create(&remote, "main", "with lib").await;
     let worktree = setup.worktree(remote.project, "with-lib");
     git(&worktree, &["submodule", "update", "-q", "--init"]);
@@ -6296,8 +6381,8 @@ async fn a_factory_project_with_a_token_is_fetched_through_a_new_repo_each_time_
     let _guard = logs.capture();
 
     // A tag on the remote comes through the fetch repo into the clone.
-    git(&remote.src, &["tag", "v1"]);
-    git(&remote.src, &["push", "-q", "origin", "v1"]);
+    git(&remote.src(), &["tag", "v1"]);
+    git(&remote.src(), &["push", "-q", "origin", "v1"]);
 
     let id = setup.create(&remote, "main", "run").await;
     let worktree = setup.workspaces.worktree(id).await.unwrap();
@@ -11077,8 +11162,8 @@ mod perf_workspace_create {
         factory_create(&setup.workspaces, remote.project, "run-1")
             .await
             .unwrap();
-        git(&remote.src, &["tag", "v1"]);
-        git(&remote.src, &["push", "-q", "origin", "v1"]);
+        git(&remote.src(), &["tag", "v1"]);
+        git(&remote.src(), &["push", "-q", "origin", "v1"]);
 
         factory_create(&setup.workspaces, remote.project, "run-2")
             .await
