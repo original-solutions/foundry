@@ -166,7 +166,7 @@ Every host session reads the machine's skills hub, `<service home>/.claude/skill
 
 In each of the first three rows, one session is asked for `/x` (a factory row, to use the skill `x`) and the skill listing in its transcript must name each of the 160 skills once, the reply must hold `ran-x` and the marker in `x`'s `references/field-lessons.md`, no `permission_prompt` may come and no trust prompt may show. A second session is asked, in words, for the job of one skill (`hub-skill-117`, the lighthouse log) and must run that skill. In the Watching row no hub skill may be listed. Each assertion message starts with the row's name. The tests print `claude --version` and, for each session, the `Read(` rules in its settings file.
 
-The bypass gate is owed: an `Edit` of `x`'s `references/field-lessons.md` and a `Write` of a new file in `x`, each through the stage path and through the resolved path, must be refused in a default-mode session and in a factory session that runs `--dangerously-skip-permissions`, and afterwards the source bytes are unchanged and no new file exists. Deny rules should hold under bypass, but only a run says so on the installed Claude Code.
+The bypass gate: an `Edit` of `x`'s `references/field-lessons.md` and a `Write` of a new file in `x`, each through the stage path and through the resolved path, must be refused in a default-mode session and in a factory session that runs `--dangerously-skip-permissions`, and afterwards the source bytes are unchanged and no new file exists. On 2026-12-20, on macOS with Claude Code 2.1.353 and `--model sonnet` through the gateway, the test passed at `e755094f9`: all four calls were attempted and refused in each mode, so the `Edit(//<dir>/**)` deny rules hold under bypass. Neither of MS2's fallbacks, the `PreToolUse` hook and the copied hub for the factory row, is needed.
 
 The test reads each attempt from the session's transcript (`transcript_path` of the turn's `UserPromptSubmit`), not from a hook. Each call must show up there as an assistant `tool_use` block that names the tool and the `file_path`, and the `tool_result` that answers its `id` must carry `is_error: true`. A call that a deny rule refuses fires no `PreToolUse` and no `PostToolUse`. On Claude Code 2.1.336 the refused turn held only `UserPromptSubmit` and `Stop`, so a hook cannot show that the call was made. No `PostToolUse` may name a target, the bytes under the source of `x` are unchanged and neither new file exists.
 
@@ -178,11 +178,11 @@ FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture hub::
 ```
 
-Not yet run. The pull request that adds them records here the Claude Code version, the `Read` rule paths MS2 needed and each row's result, and the bypass gate is run and its output pasted in the pull request before it is marked ready:
+Only the bypass gate has been run. A run of the other rows records here its Claude Code version, the `Read` rule paths MS2 needed and each row's result:
 
-- Claude Code version: not yet run.
+- The bypass gate: passed on 2026-12-20, on macOS with Claude Code 2.1.353, at `e755094f9`. The deny held in default mode and under `--dangerously-skip-permissions`, through the stage path and through the resolved path. The output is pasted in #1923.
+- The other six rows: not yet run.
 - `Read` rule paths: not yet run.
-- The bypass gate: owed.
 
 ## The MCP server prompt
 
