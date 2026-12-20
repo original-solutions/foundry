@@ -2486,6 +2486,33 @@ mod tests {
         }
 
         #[test]
+        fn a_run_a_gate_and_a_gate_session_go_to_a_newer_machine_when_the_roomier_one_is_older() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.8))
+                .held(mac, running(Some("2.1.300")))
+                .held(vps, running(Some("2.1.400")))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
         fn the_oldest_passing_version_and_newer_ones_are_placed() {
             for version in ["2.1.322", "2.1.400", "2.2.0", "3.0.0", "2.1.1000"] {
                 let (mac, view, settings) = one_machine(running(Some(version)));

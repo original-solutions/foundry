@@ -1304,18 +1304,42 @@ mod tests {
                 .unwrap();
             let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
             let_a_check_run();
-            assert_eq!(version(&rig), None, "no record while the read waits");
+            assert_eq!(
+                version(&rig),
+                None,
+                "no record in the first 5 s while the first read waits"
+            );
 
-            rig.clock.advance(Duration::from_millis(29_900));
+            pass(&rig, CHECK_EVERY).await;
+            let first = version_after(&rig, None).await;
+            assert!(
+                first.is_some(),
+                "a record at 5 s while the read still waits"
+            );
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+            assert!(alive(), "the read still waits at 5 s");
+
+            set_from(
+                &*rig.secrets,
+                "github:octocat",
+                "ghp_held_hang\n".as_bytes(),
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(held(&rig).unwrap().logins, ["octocat"]);
+            assert!(alive(), "the login is written while the read still waits");
+
+            pass(&rig, Duration::from_millis(19_900)).await;
             let_a_check_run();
             assert!(alive(), "still running at 29.9 s");
 
-            rig.clock.advance(Duration::from_millis(100));
+            pass(&rig, Duration::from_millis(100)).await;
             wait_for(|| !alive()).await;
             assert!(!alive(), "stopped at 30 s");
-            version_after(&rig, None)
-                .await
-                .expect("a record after the stop");
             assert_eq!(
                 held(&rig).unwrap().claude,
                 Some(ClaudeCode { version: None })
@@ -1335,12 +1359,202 @@ mod tests {
                 "2.2.0 (Claude Code)\n",
             )
             .unwrap();
-            pass(&rig, CHECK_EVERY).await;
+            for _ in 0..2 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
             assert!(version_after(&rig, first).await > first);
             assert_eq!(
                 held(&rig).unwrap().claude.unwrap().version.as_deref(),
                 Some("2.2.0")
             );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_read_that_fails_after_a_good_one_keeps_the_version_for_a_minute() {
+            let (rig, _lists) = rig_counting();
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            std::fs::write(rig.dir.path().join("claude-version"), "garbage\n").unwrap();
+            for _ in 0..11 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            assert_eq!(
+                version(&rig),
+                first,
+                "no new record in the first minute of failed reads"
+            );
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            for _ in 0..3 {
+                pass(&rig, CHECK_EVERY).await;
+                let_a_check_run();
+            }
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_read_is_logged_with_its_reason_once() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            let path = script(dir.path(), "echo 'not a version'");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            for _ in 0..3 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("Claude Code"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("not a version"), "{warnings:?}");
+        }
+
+        mod reading {
+            use super::*;
+
+            #[test]
+            fn an_empty_command_is_an_error_that_says_so() {
+                let error = read_claude(&[], &FakeClock::new()).unwrap_err();
+                assert!(error.contains("no claude command"), "{error}");
+            }
+
+            #[test]
+            fn output_that_is_no_version_is_an_error_naming_the_output() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo 'not a version'");
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert!(error.contains("not a version"), "{error}");
+            }
+
+            #[test]
+            fn a_long_output_is_cut_in_the_error() {
+                let dir = tempfile::tempdir().unwrap();
+                let long = "x".repeat(5_000);
+                let path = script(dir.path(), &format!("echo '{long}'"));
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert!(error.len() < 300, "{} bytes", error.len());
+            }
+
+            #[test]
+            fn a_non_zero_exit_is_an_error_naming_the_code() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo oops >&2; exit 3");
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert_eq!(error, "claude --version exited with code 3: oops");
+            }
+
+            #[test]
+            fn a_version_is_read() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.330 (Claude Code)'");
+                assert_eq!(
+                    read_claude(&[path.display().to_string()], &FakeClock::new()),
+                    Ok(ClaudeVersion(2, 1, 330))
+                );
+            }
+        }
+
+        mod known {
+            use super::*;
+
+            const SECOND: Duration = Duration::from_secs(1);
+
+            fn version_of(read: &ClaudeRead) -> Option<String> {
+                read.held().version
+            }
+
+            #[test]
+            fn nothing_read_yet_is_unknown() {
+                assert_eq!(version_of(&ClaudeRead::default()), None);
+            }
+
+            #[test]
+            fn a_failure_with_no_version_read_before_is_unknown_at_once() {
+                let mut read = ClaudeRead::default();
+                read.read(Err("claude --version did not start".into()), Duration::ZERO);
+                assert_eq!(version_of(&read), None);
+            }
+
+            #[test]
+            fn failures_keep_the_last_version_until_they_have_lasted_a_minute() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.322"));
+                read.read(Err("failed".into()), 5 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.322"));
+                read.read(Err("failed".into()), 64 * SECOND);
+                assert_eq!(
+                    version_of(&read).as_deref(),
+                    Some("2.1.322"),
+                    "59 s of failures"
+                );
+                read.read(Err("failed".into()), 65 * SECOND);
+                assert_eq!(version_of(&read), None, "a minute of failures");
+                read.read(Ok(ClaudeVersion(2, 1, 330)), 70 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.330"));
+            }
+
+            #[test]
+            fn a_good_read_starts_the_minute_again() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Err("failed".into()), 5 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 30 * SECOND);
+                read.read(Err("failed".into()), 40 * SECOND);
+                read.read(Err("failed".into()), 90 * SECOND);
+                assert_eq!(
+                    version_of(&read).as_deref(),
+                    Some("2.1.322"),
+                    "50 s since 40 s"
+                );
+                read.read(Err("failed".into()), 100 * SECOND);
+                assert_eq!(version_of(&read), None);
+            }
+
+            #[test]
+            fn a_new_version_replaces_the_old_at_once() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Ok(ClaudeVersion(2, 2, 0)), 5 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.2.0"));
+            }
+
+            #[test]
+            fn each_new_reason_is_warned_once_and_a_return_is_noted_once() {
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+                let mut read = ClaudeRead::default();
+                read.read(Err("first reason".into()), Duration::ZERO);
+                read.read(Err("first reason".into()), 5 * SECOND);
+                read.read(Err("second reason".into()), 10 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 15 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 20 * SECOND);
+                let warnings = logged.warnings();
+                assert_eq!(warnings.len(), 2, "{warnings:?}");
+                assert!(warnings[0].contains("first reason"), "{warnings:?}");
+                assert!(warnings[1].contains("second reason"), "{warnings:?}");
+                let text = logged.text();
+                assert_eq!(text.matches("can be read again").count(), 1, "{text}");
+            }
         }
     }
 

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
+    ClaudeCode, FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SkillId, TerminalId};
@@ -797,6 +797,48 @@ fn at_start_the_daemon_writes_the_logins_and_the_skill_this_machine_holds() {
         !fixture.log().contains("ghp_daemon_held"),
         "{}",
         fixture.log()
+    );
+}
+
+#[test]
+fn the_daemon_records_the_version_its_claude_command_prints_in_its_held_record() {
+    let mut fixture = Fixture::new();
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$*\" = --version ]; then echo '2.1.401 (Claude Code)'; exit 0; fi\nexec sleep {SLEEP_CLAUDE}\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    fixture.start();
+    let me = wait_for("a machine sample", || {
+        fixture
+            .state()?
+            .into_iter()
+            .find_map(|record| match record {
+                AnyRecord::MachineSample(sample) => Some(sample.owner),
+                _ => None,
+            })
+    });
+
+    let claude = wait_for("a held record with the version claude printed", || {
+        let held = Store::open(fixture.home.path().join("store.sqlite"))
+            .ok()?
+            .held(me)
+            .ok()??;
+        held.claude.filter(|claude| claude.version.is_some())
+    });
+
+    assert_eq!(
+        claude,
+        ClaudeCode {
+            version: Some("2.1.401".into())
+        }
     );
 }
 
