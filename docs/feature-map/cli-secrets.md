@@ -42,7 +42,7 @@ Preconditions:
 ## Gotchas
 
 - `FOUNDRY_SECRETS=file` only skips the keychain in a debug build; a release build always uses the keychain on macOS. Run the debug binary from `target/debug`.
-- `gateway-management` is deliberately not set here: storing it replaces the fresh app's fleet alert `The gateway cannot be checked: the secret gateway-management is not set` with a different one (the gateway at `gateway.invalid` does not answer), and the CLI cannot unset it. Every other area expects the first text.
+- `gateway-management` is deliberately not set here: the fresh app lists no fleet alert, and storing it raises one within about 10 seconds, `The gateway at http://gateway.invalid:8317 does not answer: …`, which the CLI cannot clear, since it cannot unset the key. Every other area expects no fleet alert.
 - `github-app:<owner>` is unreachable: it needs an App ID and a PKCS#1 RSA private key (`-----BEGIN RSA PRIVATE KEY-----`) that loads. Only its refusal is driven.
 - The command takes the value from stdin; with no stdin attached it stops at once with `no value on stdin`. A trailing `\n` or `\r\n` is dropped; a blank value, a line break or a control character is refused.
 - `github default` stores the login without checking that a token exists for it. With no token the machine page reads `default, no token held`. It takes effect when a project's factory is turned on with a blank login while this machine is coordinator, which needs GitHub and is not driven.

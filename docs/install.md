@@ -39,10 +39,15 @@ With a gateway, set its address in the shell you install from. `install` writes 
 export FOUNDRY_GATEWAY_URL=https://your-gateway.example
 ```
 
-Store the two gateway keys. Each command reads one line from stdin.
+Store the gateway key. The command reads one line from stdin.
 
 ```sh
 ./foundryd secret set gateway
+```
+
+When the gateway is CLIProxyAPI, store its management key the same way, so the daemon can read the health of its accounts. Store it only then. A gateway with no `gateway-management` key, such as a provider's Anthropic-compatible endpoint, shows no health: the daemon sends it no health read and lists no item for it.
+
+```sh
 ./foundryd secret set gateway-management
 ```
 
