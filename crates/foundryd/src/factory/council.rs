@@ -3800,6 +3800,15 @@ mod tests {
         }
 
         #[test]
+        fn diff_facts_is_unreadable_when_the_stream_does_not_end_in_nul() {
+            let mut raw = stream(&[entry("100644", "100644", "M", &["src/a.rs"], "3\t1")]);
+            assert!(diff_facts(&raw).is_ok());
+            raw.pop();
+            raw.push(b'x');
+            assert_eq!(diff_facts(&raw), Err(Unreadable));
+        }
+
+        #[test]
         fn diff_facts_is_unreadable_for_a_path_that_is_not_utf8() {
             let mut raw = b":100644 100644 1111111 2222222 M\0src/".to_vec();
             raw.extend([0xff, 0xfe]);
