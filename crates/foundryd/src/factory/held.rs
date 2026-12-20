@@ -1122,6 +1122,46 @@ mod tests {
             }
         }
     }
+    mod clearing_gateway_keys {
+        use super::*;
+        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
+
+        fn keys_of(secrets: &MemorySecrets) -> (bool, bool) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            let keys = check(
+                &store,
+                MachineId::random(),
+                secrets,
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap()
+            .gateway
+            .unwrap();
+            (keys.key, keys.management)
+        }
+
+        #[test]
+        fn a_cleared_gateway_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+            assert_eq!(keys_of(&secrets), (true, true));
+            secrets.set(GATEWAY, "").unwrap();
+            assert_eq!(keys_of(&secrets), (false, true));
+        }
+
+        #[test]
+        fn a_cleared_management_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
+            assert_eq!(keys_of(&secrets), (true, false));
+        }
+    }
     mod review {
         use std::os::unix::fs::PermissionsExt;
 

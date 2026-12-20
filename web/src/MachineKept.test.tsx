@@ -536,4 +536,79 @@ describe("MachineKept", () => {
       await screen.findByText("Token stored for Work.");
     });
   });
+
+  describe("clearing a gateway key", () => {
+    const both = held({ gateway: { key: true, management: true } });
+
+    it("offers Clear beside Replace on each set gateway key row", async () => {
+      await show({ held: both });
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      expect(within(key).getByRole("button", { name: "Replace gateway key" })).toBeTruthy();
+      expect(within(key).getByRole("button", { name: "Clear gateway key" }).textContent).toBe("Clear");
+      const management = screen.getByRole("group", { name: "Gateway management key" });
+      expect(within(management).getByRole("button", { name: "Replace gateway management key" })).toBeTruthy();
+      expect(within(management).getByRole("button", { name: "Clear gateway management key" }).textContent).toBe("Clear");
+    });
+
+    it("offers no Clear on a gateway key row that is not set or unknown", async () => {
+      const { unmount } = await show({ held: held({ gateway: { key: false, management: false } }) });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+      unmount();
+      await show({ held: held({ gateway: null }) });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    it("offers no Clear on an integration token row, set or not", async () => {
+      await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: { key: false, management: false }, vims: true }) });
+      expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    it("offers no Clear while the section is locked", async () => {
+      await show({ capabilities: {}, held: both });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    it("clears the gateway key through the clear call the gateway URL uses", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      await screen.findByText("Gateway key cleared.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway" } }]);
+    });
+
+    it("clears the gateway management key through the same call", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      await screen.findByText("Gateway management key cleared.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-management" } }]);
+    });
+
+    it("shows a refused clear's own text and not the success line", async () => {
+      mockFetch(json(400, { error: "only gateway-url can be cleared" }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("only gateway-url can be cleared");
+      expect(screen.queryByText("Gateway key cleared.")).toBeNull();
+    });
+
+    it("reports a 504 on Clear as an unconfirmed clear", async () => {
+      mockFetch(json(504, { error: "link dropped" }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+
+    it("sends one clear for two clicks before the answer", async () => {
+      const answer = pending504();
+      await show({ held: both });
+      const clear = screen.getByRole("button", { name: "Clear gateway key" });
+      fireEvent.click(clear);
+      fireEvent.click(clear);
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/secrets/clear"))).toHaveLength(1);
+      await act(async () => answer());
+      await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+  });
 });
