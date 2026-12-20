@@ -123,6 +123,7 @@ struct Log {
     waiting_ms: Option<u64>,
     commenting: Option<(u32, u64)>,
     posted: BTreeSet<u32>,
+    part: BTreeSet<u32>,
 }
 
 pub(crate) const TOKEN_WAIT_LISTED_AFTER_MS: u64 = 30 * 60 * 1000;
@@ -133,6 +134,7 @@ pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
 
 const QUEUED_LABEL: &str = "ruling";
 const ABSENT_LABEL: &str = "out of view";
+const PART_LABEL: &str = "part";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -155,11 +157,9 @@ impl Log {
             if resume_interrupted(event) {
                 log.queued = None;
                 log.waiting = None;
-                if log
-                    .asks
-                    .last()
-                    .is_some_and(|ask| log.saved.contains_key(&ask.k))
-                {
+                if log.asks.last().is_some_and(|ask| {
+                    log.saved.contains_key(&ask.k) && !log.part.contains(&ask.k)
+                }) {
                     log.read_after_ask = true;
                 }
                 continue;
@@ -191,6 +191,9 @@ impl Log {
                     comment,
                     rulings,
                 } => {
+                    if cause_label(event) == Some(PART_LABEL) {
+                        log.part.insert(k);
+                    }
                     log.saved.insert(k, (comment, rulings));
                     log.queued = None;
                     log.waiting = None;
@@ -314,6 +317,10 @@ impl Log {
             .any(|ask| self.found_for(ask).is_some_and(|(found, _)| found.k == k))
     }
 
+    fn part_of_a_turn(&self, k: u32) -> bool {
+        self.part.contains(&k) || self.joined_later(k)
+    }
+
     fn unsaved_arbiter_ask(&self) -> Option<&Ask> {
         self.owned()
             .filter(|ask| ask.machine != FOUND && !self.saved.contains_key(&ask.k))
@@ -394,7 +401,7 @@ pub(super) fn saved_of(events: &[RunEvent], at: usize) -> Option<(u32, bool)> {
     let Step::RulingSaved { k, .. } = step_of(events.get(at)?)? else {
         return None;
     };
-    if Log::read(events).joined_later(k) {
+    if Log::read(events).part_of_a_turn(k) {
         return None;
     }
     let whole = Log::read(&events[..=at]).saved_whole(k)?;
@@ -406,7 +413,7 @@ pub(super) fn saved_of(events: &[RunEvent], at: usize) -> Option<(u32, bool)> {
 
 pub(super) fn ruled_wrong(events: &[RunEvent], k: u32) -> bool {
     let log = Log::read(events);
-    if log.joined_later(k) {
+    if log.part_of_a_turn(k) {
         return false;
     }
     log.saved_whole(k).is_some_and(|whole| {
@@ -784,7 +791,7 @@ impl Arbiter<'_, '_> {
         {
             let found = match reusing {
                 Some(found) => found.clone(),
-                None => self.found(log, &pull.head_sha, comment, rulings)?,
+                None => self.found(log, &pull.head_sha, comment, rulings, false)?,
             };
             return self.ends(log, &found, Some(comment), rulings);
         }
@@ -834,7 +841,7 @@ impl Arbiter<'_, '_> {
         if let Some((comment, rulings)) = &earlier
             && reusing.is_none()
         {
-            self.found(log, &pull.head_sha, comment, rulings)?;
+            self.found(log, &pull.head_sha, comment, rulings, true)?;
         }
         self.ctx.write_step(
             self.run,
@@ -899,6 +906,7 @@ impl Arbiter<'_, '_> {
         head: &str,
         comment: &str,
         rulings: &[arbiter::Ruling],
+        part: bool,
     ) -> Result<Ask, RunError> {
         let found = Ask {
             k: log.next_k(),
@@ -920,13 +928,15 @@ impl Arbiter<'_, '_> {
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
-        self.write(
+        let cause = self.cause("ruling-saved");
+        self.ctx.write_step(
+            self.run,
             &Step::RulingSaved {
                 k: found.k,
                 comment: Some(comment.to_owned()),
                 rulings: rulings.iter().map(to_step).collect(),
             },
-            "ruling-saved",
+            &if part { cause.label(PART_LABEL) } else { cause },
         )?;
         Ok(found)
     }

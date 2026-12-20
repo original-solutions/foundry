@@ -4513,12 +4513,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             flow.rig.steps(&flow.run)
                         );
                         assert!(ruling::owns(&events(&flow)));
-                        let step = stops(&mut flow, BOTH);
-                        let BuildStep::Ruling(ruled) = step else {
-                            panic!("the stop did not go to the arbiter: {step:?}");
-                        };
+                        fleet(&mut flow, 2, &[], None);
+                        says(&flow, BOTH);
                         flow.rig.worker.on_create(Ok(arb_ws(2)));
-                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        assert_eq!(rule_on(&flow, &Ruling::InFlight), GateStep::Running);
                         assert_eq!(
                             requested(&flow),
                             [
