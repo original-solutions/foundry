@@ -1567,15 +1567,17 @@ mod tests {
 
     const STUB: &str = r#"#!/bin/sh
 d='@STUB@'
-n=$(ls "$d/calls" | grep -c argv)
+n=0
+while [ -e "$d/calls/$n.argv" ]; do n=$((n + 1)); done
+trap ': > "$d/calls/$n.done"' EXIT
 printf '%s\0' "$@" > "$d/calls/$n.argv"
 printf '%s' "$PYTHONPATH" > "$d/calls/$n.pythonpath"
 printf '%s' "${GITHUB_TOKEN-unset}" > "$d/calls/$n.token"
 printf '%s' "${GH_TOKEN-unset}" > "$d/calls/$n.ghtoken"
-env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
+[ -e "$d/record-gitenv" ] && env | grep -E '^GIT_' | sort > "$d/calls/$n.gitenv"
 echo $$ > "$d/calls/$n.pid"
 pwd -P > "$d/calls/$n.pwd"
-[ -e .factory/review-result.txt ] && touch "$d/calls/$n.result-present"
+[ -e .factory/review-result.txt ] && : > "$d/calls/$n.result-present"
 prev=
 out=
 state=
@@ -1588,20 +1590,21 @@ for a in "$@"; do
   [ "$prev" = --head ] && head=$a
   prev=$a
 done
+word() { word=; { IFS= read -r word || :; } < "$1"; }
 [ "$4" = review ] && [ -f "$d/review.diff" ] && git diff "$base...$head" > "$d/calls/$n.diff" 2>&1
-[ "$4" = review ] && git remote get-url origin > "$d/calls/$n.origin" 2>/dev/null
-[ -n "$state" ] && [ -f "$state" ] && touch "$d/calls/$n.state-exists"
+[ "$4" = review ] && [ -e "$d/record-origin" ] && git remote get-url origin > "$d/calls/$n.origin" 2>/dev/null
+[ -n "$state" ] && [ -f "$state" ] && : > "$d/calls/$n.state-exists"
 [ -n "$state" ] && cat "$state" > "$d/calls/$n.state"
 [ -f "$d/$4.orphan" ] && { sleep 60 & echo $! > "$d/calls/$n.orphan"; }
 [ -f "$d/$4.quiet" ] && { sleep 60 >/dev/null 2>&1 & echo $! > "$d/calls/$n.quiet"; }
-[ -f "$d/$4.sleep" ] && sleep "$(cat "$d/$4.sleep")"
+[ -f "$d/$4.sleep" ] && word "$d/$4.sleep" && sleep "$word"
 [ -f "$d/$4.out" ] && cat "$d/$4.out"
 [ -f "$d/$4.err" ] && cat "$d/$4.err" >&2
 [ "$4" = review ] && [ -f "$d/verdict.json" ] && cp "$d/verdict.json" "$out/verdict.json"
-[ "$4" = review ] && [ -f "$d/review.write" ] && echo written > "$out/$(cat "$d/review.write")"
+[ "$4" = review ] && [ -f "$d/review.write" ] && word "$d/review.write" && echo written > "$out/$word"
 [ "$4" = review ] && for next in "$d"/next.*; do [ -f "$next" ] && mv "$next" "$d/${next##*/next.}"; done
-[ -f "$d/$4.touch" ] && touch "$(cat "$d/$4.touch")"
-if [ -f "$d/$4.code" ]; then exit "$(cat "$d/$4.code")"; fi
+[ -f "$d/$4.touch" ] && word "$d/$4.touch" && touch "$word"
+if [ -f "$d/$4.code" ]; then word "$d/$4.code"; exit "$word"; fi
 [ "$4" = review ] && exit 1
 exit 0
 "#;
@@ -1661,26 +1664,32 @@ exit 0
         git(&ws, &["commit", "-q", "-m", "head"]);
         let head = git(&ws, &["rev-parse", "HEAD"]);
         git(&ws, &["checkout", "-q", "--detach"]);
-        let stub = root.path().join("stub");
-        fs::create_dir_all(stub.join("calls")).unwrap();
-        fs::create_dir_all(stub.join("bin")).unwrap();
-        let python = stub.join("bin").join("python3");
-        fs::write(&python, STUB.replace("@STUB@", stub.to_str().unwrap())).unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
-        let checkout = root.path().join("checkout");
-        fs::create_dir_all(&checkout).unwrap();
-        Fixture {
-            _root: root,
-            ws,
-            stub,
-            python,
-            checkout,
-            head,
-        }
+        Fixture::around(root, head)
+    }
+
+    thread_local! {
+        static PLAIN: std::cell::OnceCell<Fixture> = const { std::cell::OnceCell::new() };
     }
 
     fn fixture() -> Fixture {
-        fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap())
+        PLAIN.with(|plain| {
+            plain
+                .get_or_init(|| fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap()))
+                .copy()
+        })
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).unwrap();
+            }
+        }
     }
 
     fn common_dir(f: &Fixture) -> PathBuf {
@@ -1702,6 +1711,32 @@ exit 0
     }
 
     impl Fixture {
+        fn around(root: tempfile::TempDir, head: String) -> Fixture {
+            let ws = root.path().join("ws");
+            let stub = root.path().join("stub");
+            fs::create_dir_all(stub.join("calls")).unwrap();
+            fs::create_dir_all(stub.join("bin")).unwrap();
+            let python = stub.join("bin").join("python3");
+            fs::write(&python, STUB.replace("@STUB@", stub.to_str().unwrap())).unwrap();
+            fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+            let checkout = root.path().join("checkout");
+            fs::create_dir_all(&checkout).unwrap();
+            Fixture {
+                _root: root,
+                ws,
+                stub,
+                python,
+                checkout,
+                head,
+            }
+        }
+
+        fn copy(&self) -> Fixture {
+            let root = tempfile::tempdir().unwrap();
+            copy_tree(&self.ws, &root.path().join("ws"));
+            Fixture::around(root, self.head.clone())
+        }
+
         fn request(&self) -> serde_json::Value {
             json!({
                 "repo": "o/r",
@@ -1852,12 +1887,23 @@ exit 0
         jumps: Vec<(usize, Duration)>,
     }
 
+    const JUMP_AFTER: Duration = Duration::from_millis(50);
+
+    impl Jumps {
+        fn jumped(&self, n: usize) -> bool {
+            self.calls.join(format!("{n}.done")).exists()
+                || fs::metadata(self.calls.join(format!("{n}.argv")))
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= JUMP_AFTER))
+        }
+    }
+
     impl Clock for Jumps {
         fn now(&self) -> Duration {
             let jumped: Duration = self
                 .jumps
                 .iter()
-                .filter(|(n, _)| self.calls.join(format!("{n}.argv")).exists())
+                .filter(|(n, _)| self.jumped(*n))
                 .map(|(_, jump)| *jump)
                 .sum();
             clock::SystemClock.now() + jumped
@@ -2523,6 +2569,7 @@ exit 0
         fn git_runs_with_no_token_no_hook_and_the_hardened_config_and_the_cli_with_hooks_off() {
             let f = fixture();
             f.done();
+            f.canned("record-gitenv", "");
             let real = real_git();
             let log = f.stub.join("git.log");
             let wrapper = f.stub.join("bin").join("git");
@@ -2758,10 +2805,11 @@ exit 0
         fn the_limit_counts_the_whole_round_not_each_program() {
             let f = fixture();
             f.done();
-            f.canned("pr-state.sleep", "4");
-            f.canned("review.sleep", "5");
-            let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(8);
+            f.canned("review.sleep", "0.3");
+            let tools = f.jumping(
+                POST_TIME + REREAD_TIME + Duration::from_secs(8),
+                &[(0, Duration::from_secs(4)), (1, Duration::from_secs(5))],
+            );
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(
@@ -3145,10 +3193,12 @@ exit 0
         fn post_keeps_its_time_after_the_programs_before_it() {
             let f = fixture();
             f.done();
-            f.canned("review.sleep", "6");
-            f.canned("post.sleep", "5");
-            let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(10);
+            f.canned("review.sleep", "0.3");
+            f.canned("post.sleep", "0.3");
+            let tools = f.jumping(
+                POST_TIME + REREAD_TIME + Duration::from_secs(10),
+                &[(1, Duration::from_secs(6)), (3, Duration::from_secs(5))],
+            );
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
             assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
@@ -5229,6 +5279,7 @@ exit 0
          {
             let f = fixture();
             f.done();
+            f.canned("record-origin", "");
             let tree = tree(&f);
             let base = base(&f);
             let (code, _) = whole(&f, &base);
