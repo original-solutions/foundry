@@ -27,6 +27,7 @@ The spec's conclusion: "So an account is signed in on each machine through the v
 
 - `crates/foundryd/src/accounts.rs`: `SignIns`, `sweep`
 - `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`
-- `crates/foundryd/src/sessions/claude.rs`: `CONFIG_DIR_VAR`, `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`
+- `crates/foundryd/src/claude_auth.rs`: `CONFIG_DIR_VAR`
+- `crates/foundryd/src/sessions/claude.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`
 - `crates/foundryd/src/sessions/hooks.rs`: `RATE_LIMIT`, `limit_by`
 - `web/src/MachineGateway.tsx`: `WARNING`
