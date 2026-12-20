@@ -766,8 +766,12 @@ struct CommitText {
     message: String,
 }
 
+const MAX_LISTED_COMMITS: usize = 250;
+
+const TRUNCATED_NOTE: &str = "GitHub lists at most 250 of a pull request's commits, so any commits after these are not listed.";
+
 fn squash_body<'a>(messages: impl IntoIterator<Item = &'a str>) -> String {
-    messages
+    let mut items: Vec<String> = messages
         .into_iter()
         .map(|message| {
             let mut lines: Vec<&str> = message
@@ -779,8 +783,11 @@ fn squash_body<'a>(messages: impl IntoIterator<Item = &'a str>) -> String {
             }
             format!("* {}", lines.join("\n"))
         })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .collect();
+    if items.len() >= MAX_LISTED_COMMITS {
+        items.push(TRUNCATED_NOTE.to_owned());
+    }
+    items.join("\n\n")
 }
 
 fn is_co_author_line(line: &str) -> bool {
