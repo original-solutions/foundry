@@ -85,9 +85,9 @@ async fn save(
         words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
-    if settings.stuck_retry != StuckRetryMode::Off && settings.stuck_retry != kept.stuck_retry {
+    if settings.stuck_retry == StuckRetryMode::Send && settings.stuck_retry != kept.stuck_retry {
         return Err(unprocessable_field(
-            "The retry draft is not built yet.".to_owned(),
+            "Sending retries with no person is not built yet.".to_owned(),
             "stuck_retry",
         ));
     }
@@ -859,16 +859,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_retry_draft_or_send_is_422_because_the_retry_draft_is_not_built_yet() {
-            let served = Served::new().await;
-            for mode in ["draft", "send"] {
-                let (error, named) = served.refused(whole("stuck_retry", mode.into())).await;
-                assert_eq!(named, "stuck_retry", "{mode}");
-                assert_eq!(error, "The retry draft is not built yet.", "{mode}");
-            }
-        }
-
-        #[tokio::test]
         async fn a_mode_already_held_is_kept_so_pause_still_saves_beside_it() {
             let served = Served::new().await;
             let held = DirectorSettings::new(
@@ -891,14 +881,21 @@ mod tests {
             body["stuck_retry"] = "send".into();
             let (error, named) = served.refused(body.clone()).await;
             assert_eq!(named, "stuck_retry");
-            assert_eq!(error, "The retry draft is not built yet.");
+            assert_eq!(error, "Sending retries with no person is not built yet.");
 
-            let mut turned_on = whole("needs_info", "draft".into());
-            turned_on["stuck_retry"] = "draft".into();
-            served.hold(DirectorSettings::default());
-            let (error, named) = served.refused(turned_on).await;
-            assert_eq!(named, "stuck_retry");
-            assert_eq!(error, "The retry draft is not built yet.");
+            let held_send = DirectorSettings::new(
+                NeedsInfoMode::Off,
+                StuckRetryMode::Send,
+                AnswersPerIssue::default(),
+                false,
+                DisputedFindingMode::Off,
+            );
+            served.hold(held_send.clone());
+            let mut kept_send = whole("paused", Value::Bool(true));
+            kept_send["stuck_retry"] = "send".into();
+            let (status, answer) = served.post(&kept_send).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().director.stuck_retry, StuckRetryMode::Send);
         }
 
         #[tokio::test]
@@ -1584,6 +1581,48 @@ mod tests {
             let (error, named) = served.refused(body).await;
             assert_eq!(named, "disputed_finding", "{error}");
             assert!(error.starts_with("disputed_finding is missing"), "{error}");
+        }
+    }
+
+    mod director_retry_draft {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_retry_draft_saves_and_can_be_set_back_to_off() {
+            let served = Served::new().await;
+            let (status, answer) = served.post(&whole("stuck_retry", "draft".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["stuck_retry"], "draft", "{answer}");
+            assert_eq!(
+                served.settings().director.stuck_retry,
+                StuckRetryMode::Draft
+            );
+
+            let (status, answer) = served.post(&whole("stuck_retry", "off".into())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().director.stuck_retry, StuckRetryMode::Off);
+        }
+
+        #[tokio::test]
+        async fn sending_retries_is_422_naming_stuck_retry_and_leaves_the_settings_as_they_were() {
+            let served = Served::new().await;
+            for from in [StuckRetryMode::Off, StuckRetryMode::Draft] {
+                let held = DirectorSettings::new(
+                    NeedsInfoMode::Off,
+                    from,
+                    AnswersPerIssue::default(),
+                    false,
+                    DisputedFindingMode::Off,
+                );
+                served.hold(held.clone());
+                let (error, named) = served.refused(whole("stuck_retry", "send".into())).await;
+                assert_eq!(named, "stuck_retry", "{from:?}");
+                assert_eq!(
+                    error, "Sending retries with no person is not built yet.",
+                    "{from:?}"
+                );
+                assert_eq!(served.settings().director, held, "{from:?}");
+            }
         }
     }
 

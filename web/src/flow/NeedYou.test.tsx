@@ -1070,6 +1070,18 @@ describe("director on the need you card", () => {
   const blockOf = (card: HTMLElement) => card.querySelector("[data-director]") as HTMLElement | null;
   const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
 
+  it("still shows a drafted answer with not sent, and no Send answer or Leave, on a card whose run_needs_info item has not arrived", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldCard(heldUp({ run: RUN, kind: "needs_info", reason: "Seeded bills exceed advised funding", draft: drafted() }), []));
+    const block = blockOf(card)!;
+    expect(block.getAttribute("data-director")).toBe("drafted");
+    expect(block.textContent).toContain("DIRECTOR · DRAFT ANSWER");
+    expect(block.textContent).toContain(ANSWER);
+    expect(block.textContent).toContain("not sent");
+    expect(within(card).queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Leave" })).toBeNull();
+  });
+
   it("shows a drafted answer under the reason, headed DIRECTOR · DRAFT ANSWER, with the learnings it cites and not sent", async () => {
     fakeDaemon({});
     const card = await showCard(asked(drafted()));
@@ -1369,10 +1381,211 @@ describe("director on the need you card", () => {
     expect(actionsOf(card)).toEqual(["Changes"]);
   });
 
-  it("a stuck run's retry draft is not this card's block", async () => {
-    fakeDaemon({});
-    const card = await showCard(heldCard(heldUp({ run: RUN, kind: "stuck", draft: { kind: "stuck_retry", state: "drafted" } }), [item("run_stuck", { retryable: true })]));
-    expect(blockOf(card)).toBeNull();
+  describe("the retry draft", () => {
+    const STUCK = "Stuck: CI check test (6) failed on a test this pull request does not touch";
+    const REASON = "test (6) is failing on main too, at 1ab261f. Not this run's fault.";
+    const RETRY_NAME = "Retry, and post the Director's reason";
+    const retryDraft = (extra: Partial<Draft> = {}): Draft => ({
+      kind: "stuck_retry",
+      state: "drafted",
+      retry: { reason: REASON, checks: ["test (6)"], commit: "1ab261f" },
+      ...extra,
+    });
+    const stuck = (draft: Draft | undefined, retryable = true) =>
+      heldCard(
+        heldUp({
+          run: RUN,
+          kind: "stuck",
+          reason: STUCK,
+          retryable,
+          ...(draft && { draft }),
+        }),
+        [
+          item("run_stuck", {
+            id: "r1",
+            retryable,
+            issue_url: "https://github.com/o/r/issues/42",
+          }),
+        ],
+      );
+    const posts = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((c) => c.method === "POST" && c.url.startsWith("/api/attention/")).map((c) => c.url);
+
+    it("shows the retry reason under the stuck reason, headed DIRECTOR · RETRY DRAFT", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft()));
+      const block = blockOf(card)!;
+      expect(block.getAttribute("data-director")).toBe("drafted");
+      expect(block.textContent).toContain("DIRECTOR · RETRY DRAFT");
+      expect(block.textContent).toContain(REASON);
+      expect(block.textContent).not.toContain("not sent");
+      expect(reasonOf(card)!.textContent).toContain(STUCK);
+      expect(reasonOf(card)!.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("tells a screen reader it is the Director's retry draft before the reason", async () => {
+      fakeDaemon({});
+      const block = blockOf(await showCard(stuck(retryDraft())))!;
+      expect(block.querySelector(".sr-only")?.textContent).toBe("Director's retry draft");
+      expect(block.textContent!.indexOf("Director's retry draft")).toBeLessThan(block.textContent!.indexOf(REASON));
+    });
+
+    it("shows the record's reason in err when a post did not land", async () => {
+      fakeDaemon({});
+      const block = blockOf(await showCard(stuck(retryDraft({ reason: "GitHub answered 502" }))))!;
+      const line = within(block).getByText("GitHub answered 502");
+      expect(line.className).toContain("--flow-err");
+    });
+
+    it("offers Retry as the primary button, then Changes, then Leave", async () => {
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft()));
+      expect(actionsOf(card)).toEqual(["Retry", "Changes", "Leave"]);
+      expect(primary(within(card).getByRole("button", { name: RETRY_NAME }))).toBe(true);
+      expect(secondary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
+      expect(secondary(within(card).getByRole("button", { name: "Leave" }))).toBe(true);
+    });
+
+    it("offers no Changes when the card has none today", async () => {
+      fakeDaemon({});
+      const card = await showCard(
+        heldCard(
+          heldUp({
+            run: RUN,
+            kind: "stuck",
+            reason: STUCK,
+            retryable: true,
+            draft: retryDraft(),
+          }),
+          [item("run_stuck", { id: "r1", retryable: true })],
+          [],
+        ),
+      );
+      expect(actionsOf(card)).toEqual(["Retry", "Leave"]);
+    });
+
+    it("Retry posts the item's send, not its retry", async () => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/send": ok,
+        "POST /api/attention/:id/retry": ok,
+      });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: RETRY_NAME }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/send")).toBe(true));
+      expect(posts(daemon)).toEqual(["/api/attention/r1/send"]);
+    });
+
+    it("says the retry was sent once Retry succeeds", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: RETRY_NAME }));
+      expect((await within(card).findByRole("status")).textContent).toBe("Retry sent. The Director posts the reason on the issue and sets factory:ready.");
+    });
+
+    it("Leave posts the item's leave", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/leave")).toBe(true));
+      expect(posts(daemon)).toEqual(["/api/attention/r1/leave"]);
+    });
+
+    it("after Leave, the block is gone and the card's Retry is today's button with today's call", async () => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/leave": ok,
+        "POST /api/attention/:id/retry": ok,
+      });
+      const card = await showCard(stuck(retryDraft()));
+      fireEvent.click(within(card).getByRole("button", { name: "Leave" }));
+      await waitFor(() => expect(blockOf(card)).toBeNull());
+      expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+      expect(within(card).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(card).queryByRole("status")).toBeNull();
+      const retry = within(card).getByRole("button", {
+        name: "Retry",
+      }) as HTMLButtonElement;
+      expect(retry.disabled).toBe(false);
+      fireEvent.click(retry);
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/retry")).toBe(true));
+      expect(posts(daemon)).toEqual(["/api/attention/r1/leave", "/api/attention/r1/retry"]);
+    });
+
+    it("a left retry draft shows the card as it is today", async () => {
+      const before = await stuckToday();
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft({ state: "left" })));
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+    });
+
+    it("marks the pressed button busy and disables Retry and Leave while the call runs", async () => {
+      let answer: (r: Response) => void = () => {};
+      fakeDaemon({
+        "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)),
+      });
+      const card = await showCard(stuck(retryDraft()));
+      const retry = within(card).getByRole("button", {
+        name: RETRY_NAME,
+      }) as HTMLButtonElement;
+      const leave = within(card).getByRole("button", {
+        name: "Leave",
+      }) as HTMLButtonElement;
+      fireEvent.click(retry);
+      await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
+      expect(leave.disabled).toBe(true);
+      act(() => answer(json(409, { error: "already sent" })));
+      expect((await within(card).findByRole("alert")).textContent).toBe("already sent");
+    });
+
+    async function stuckToday(retryable = true) {
+      fakeDaemon({});
+      const card = await showCard(stuck(undefined, retryable));
+      const shown = { html: htmlOf(card), actions: actionsOf(card) };
+      cleanup();
+      return shown;
+    }
+
+    it("a stuck card with no draft keeps today's Retry and its call", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showCard(stuck(undefined));
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/retry")).toBe(true));
+      expect(posts(daemon)).toEqual(["/api/attention/r1/retry"]);
+    });
+
+    it.each(["left", "not_drafted", "held", "something_new"])("a %s retry draft leaves the stuck card exactly as it is today", async (state) => {
+      const before = await stuckToday();
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft({ state, reason: "left alone" })));
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+    });
+
+    it.each(STATES)("a %s retry draft shows its block headed %s and keeps today's Retry and its call", async (state, head) => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showCard(stuck(retryDraft({ state, reason: `the ${state} reason` })));
+      const blocks = card.querySelectorAll("[data-director]");
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0].textContent).toContain(head);
+      expect(blocks[0].textContent).toContain(`the ${state} reason`);
+      expect(blocks[0].textContent).not.toContain(REASON);
+      expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
+      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/retry")).toBe(true));
+    });
+
+    it("a drafted retry on a run the factory does not mark retryable leaves the stuck card exactly as it is today, with no Retry", async () => {
+      const before = await stuckToday(false);
+      fakeDaemon({});
+      const card = await showCard(stuck(retryDraft(), false));
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+      expect(within(card).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(card).queryByRole("button", { name: "Retry" })).toBeNull();
+    });
   });
 
   describe("the Up next line", () => {

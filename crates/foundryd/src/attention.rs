@@ -1577,6 +1577,14 @@ impl Attention {
                     .to_owned(),
             ));
         };
+        if act == Act::Send && item.kind == Kind::RunStuck && !item.retryable {
+            return Err(Refusal::Conflict(format!(
+                "the factory does not mark the run of {} retryable, so its retry draft is not \
+                 sent and nothing was changed: review the issue text, then apply factory:ready \
+                 on GitHub",
+                issue(&run)
+            )));
+        }
         let acting = self
             .coordinator
             .acting()
@@ -3713,6 +3721,54 @@ mod tests {
                 for (route, _) in acts() {
                     let (status, body) = served.call("POST", &path(&id, route)).await;
                     assert_eq!(status, 503, "{route}: {body}");
+                }
+            }
+
+            mod stuck_retry_send {
+                use super::*;
+
+                #[tokio::test]
+                async fn sending_a_retry_draft_for_a_run_the_factory_does_not_mark_retryable_is_409_and_never_reaches_the_desk()
+                 {
+                    for held in [
+                        not_retryable(12, HeldUpKind::Stuck),
+                        HeldUp {
+                            approved_at: None,
+                            ..held_up(12, HeldUpKind::Stuck, "no")
+                        },
+                    ] {
+                        let desk = desk(None);
+                        let (served, id) = served_desking(
+                            None,
+                            Some(desk.clone() as Arc<dyn Desking>),
+                            Arc::new(NoDial),
+                            held,
+                            |_, _| {},
+                        )
+                        .await;
+                        let (status, body) = served.call("POST", &path(&id, "send")).await;
+                        assert_eq!(status, 409, "{body}");
+                        assert!(body.contains("does not mark the run"), "{body}");
+                        assert!(body.contains("nothing was changed"), "{body}");
+                        assert!(desk.acts.lock().unwrap().is_empty());
+                    }
+                }
+
+                #[tokio::test]
+                async fn leaving_a_retry_draft_for_a_run_the_factory_does_not_mark_retryable_still_reaches_the_desk()
+                 {
+                    let desk = desk(None);
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone() as Arc<dyn Desking>),
+                        Arc::new(NoDial),
+                        not_retryable(12, HeldUpKind::Stuck),
+                        |_, _| {},
+                    )
+                    .await;
+                    let (status, body) = served.call("POST", &path(&id, "leave")).await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(desk.acts.lock().unwrap().len(), 1);
                 }
             }
         }

@@ -1445,6 +1445,14 @@ describe("flow peek director", () => {
     expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
   });
 
+  it("still shows the drafted answer on a card whose run_needs_info item has not arrived", async () => {
+    const drawer = await peekAs({ ...card(drafted()), items: [] });
+    const part = partOf(drawer)!;
+    expect(part.getAttribute("data-director-peek")).toBe("drafted");
+    expect(part.textContent).toContain("DRAFT ANSWER");
+    expect(part.textContent).toContain(ANSWER);
+  });
+
   it("leaves out Sends as when the project names no director login", async () => {
     const drawer = await peekAs(card(drafted()), null);
     expect(partOf(drawer)!.textContent).not.toContain("Sends as");
@@ -1630,6 +1638,173 @@ describe("flow peek director", () => {
     fakeDaemon({});
     const drawer = await peekAs(card({ kind: "needs_info", state: "left" }));
     expect(partOf(drawer)).toBeNull();
+  });
+
+  describe("a retry draft", () => {
+    const REASON = "test (6) is failing on main too, at 1ab261f. Not this run's fault.";
+    const RETRY_NAME = "Retry, and post the Director's reason";
+    const retryDraft = (extra: Partial<Draft> = {}): Draft => ({
+      kind: "stuck_retry",
+      state: "drafted",
+      retry: {
+        reason: REASON,
+        checks: ["test (6)", "lint"],
+        commit: "1ab261f",
+      },
+      ...extra,
+    });
+    const stuckItem: AttentionItem = {
+      ...notice,
+      id: "r1",
+      kind: "run_stuck",
+      what: "Run stuck: o/r#42",
+      todo: "retry",
+      retryable: true,
+    };
+    const stuckCard = (draft: Draft | undefined, retryable = true): Placed => {
+      const up = heldUp({
+        run: "o__r__42__1",
+        kind: "stuck",
+        reason: "Stuck: CI check test (6) failed on a test this pull request does not touch",
+        retryable,
+        ...(draft && { draft }),
+      });
+      return placed({
+        key: up.run,
+        kind: "run",
+        column: "need",
+        issue: 42,
+        issueUrl: "https://github.com/o/r/issues/42",
+        title: "Demo seed",
+        run: { item: up, held: up.kind },
+        items: [{ ...stuckItem, retryable }],
+        terminals: [],
+        lead: undefined,
+      });
+    };
+    const rowsOf = (part: HTMLElement) => [...part.querySelectorAll("dl > div")].map((r) => [r.querySelector("dt")!.textContent, r.querySelector("dd")!.textContent]);
+
+    it("shows the Director line, RETRY DRAFT with the reason, then each failing check with the default branch commit, Sends as and Then, in that order", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft()));
+      const part = partOf(drawer)!;
+      expect(part.getAttribute("data-director-peek")).toBe("drafted");
+      const text = part.textContent!;
+      const order = ["Director", "drafted", "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+      let at = -1;
+      for (const piece of order) {
+        const next = text.indexOf(piece, at + 1);
+        expect(next, piece).toBeGreaterThan(at);
+        at = next;
+      }
+      expect(rowsOf(part)).toEqual([
+        ["test (6)", "failing on the default branch at 1ab261f"],
+        ["lint", "failing on the default branch at 1ab261f"],
+        ["Sends as", "foundry-director"],
+        ["Then", "comments on #42, sets factory:ready"],
+      ]);
+      expect(text).not.toContain("DRAFT ANSWER");
+      expect(text).not.toContain("THE RUN ASKED");
+    });
+
+    it("shows no DRAFT ANSWER even when the retry draft carries an answer", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ answer: { text: "stray answer", citations: [{ kind: "issue" }], learnings: [] } })));
+      const text = partOf(drawer)!.textContent!;
+      expect(text).toContain("RETRY DRAFT");
+      expect(text).not.toContain("DRAFT ANSWER");
+      expect(text).not.toContain("stray answer");
+    });
+
+    it("puts the Director part under the stuck reason", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft()));
+      expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
+    });
+
+    it("shows no check rows when the draft does not rest on failing checks", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(
+        stuckCard(
+          retryDraft({
+            retry: { reason: "The model request failed with a server error." },
+          }),
+        ),
+      );
+      expect(rowsOf(partOf(drawer)!)).toEqual([
+        ["Sends as", "foundry-director"],
+        ["Then", "comments on #42, sets factory:ready"],
+      ]);
+    });
+
+    it("has Retry and Leave in the foot, once each in the drawer, and no Edit", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft()));
+      const foot = footOf(drawer);
+      expect(within(foot).getByRole("button", { name: RETRY_NAME })).toBeDefined();
+      expect(within(foot).getByRole("button", { name: "Leave" })).toBeDefined();
+      expect(within(drawer).getAllByRole("button", { name: /^Retry/ })).toHaveLength(1);
+      expect(within(drawer).getAllByRole("button", { name: "Leave" })).toHaveLength(1);
+      expect(within(drawer).queryByRole("button", { name: "Edit" })).toBeNull();
+    });
+
+    it("Retry in the foot posts the item's send, not its retry", async () => {
+      const daemon = fakeDaemon({
+        "POST /api/attention/:id/send": ok,
+        "POST /api/attention/:id/retry": ok,
+      });
+      const drawer = await peekAs(stuckCard(retryDraft()));
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: RETRY_NAME }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/send")).toBe(true));
+      expect(posted(daemon, "/api/attention/r1/retry")).toBe(false);
+    });
+
+    it("Leave in the foot posts the item's leave and the Director part goes", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+      const drawer = await peekAs(stuckCard(retryDraft()));
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Leave" }));
+      await waitFor(() => expect(posted(daemon, "/api/attention/r1/leave")).toBe(true));
+      await waitFor(() => expect(partOf(drawer)).toBeNull());
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it("shows no Director part and no Retry or Leave in the foot for a drafted retry on a run the factory does not mark retryable", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft(), false));
+      expect(partOf(drawer)).toBeNull();
+      expect(within(drawer).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: /^Retry/ })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it.each(["waiting", "drafting", "sending", "posted", "readied", "dead", "refused", "left_for_person"])("a %s retry draft shows the Director line and its reason, with no RETRY DRAFT, no rows and no Retry or Leave in the foot", async (state) => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ state, reason: `the ${state} reason` })));
+      const part = partOf(drawer)!;
+      expect(part.getAttribute("data-director-peek")).toBe(state);
+      const text = part.textContent!;
+      expect(text).toContain("Director");
+      expect(text).toContain(`the ${state} reason`);
+      expect(text).not.toContain("RETRY DRAFT");
+      expect(text).not.toContain(REASON);
+      expect(text).not.toContain("DRAFT ANSWER");
+      expect(rowsOf(part)).toEqual([]);
+      expect(within(drawer).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it.each(["left", "not_drafted"])("shows no Director part for a %s retry draft", async (state) => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ state })));
+      expect(partOf(drawer)).toBeNull();
+    });
+
+    it("shows no Director part and no Retry in the foot for a stuck card with no draft", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(undefined));
+      expect(partOf(drawer)).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: /^Retry/ })).toBeNull();
+    });
   });
 });
 

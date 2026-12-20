@@ -38,7 +38,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { DRAFT_HEAD, DraftFoot, NeedActions, needOf, needsInfoDraft, TONE } from "./NeedYou";
+import { DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -333,12 +333,14 @@ function citationsOf(draft: HeldDraft): { key: string; title: string; text?: str
 
 function DirectorPeek({ card }: { card: Placed }) {
   const login = useProjectFactory()?.[card.project ?? ""]?.director;
-  const draft = needsInfoDraft(card);
-  if (!draft || !DRAFT_HEAD[draft.state]) return null;
+  const draft = useShownDraft(card);
+  const kind = draftKind(draft);
+  if (!draft || !kind || !draftHead(draft)) return null;
   const drafted = draft.state === "drafted";
-  const answer = drafted ? draft.answer?.text : undefined;
+  const body = drafted ? kind.body(draft) : undefined;
+  const rests = drafted ? kind.rests(draft) : undefined;
   const row = (term: string, value: string) => (
-    <div className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
+    <div key={term} className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
       <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">{term}</dt>
       <dd className="font-flow-mono text-[11px] break-all text-(--flow-text)">{value}</dd>
     </div>
@@ -351,18 +353,18 @@ function DirectorPeek({ card }: { card: Placed }) {
         <span className="font-flow-mono text-[11px] text-(--flow-muted)">{draft.state.replaceAll("_", " ")}</span>
       </p>
       {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${drafted ? TONE.err : "text-(--flow-muted)"}`}>{draft.reason}</p>}
-      {draft.questions && (
+      {kind.asks && draft.questions && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>THE RUN ASKED</h3>
           <p className="rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2 font-flow-mono text-[11px] leading-[16px] break-words whitespace-pre-wrap text-(--flow-text)">{draft.questions}</p>
           <p className="text-[11px] text-(--flow-dim)">unverified text from the build session</p>
         </section>
       )}
-      {answer && (
+      {body && (
         <section className="flex flex-col gap-1">
-          <h3 className={PEEK_HEAD}>DRAFT ANSWER</h3>
-          <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{answer}</p>
-          {citationsOf(draft).map((c) => (
+          <h3 className={PEEK_HEAD}>{kind.head}</h3>
+          <p className="text-xs leading-[17px] break-words whitespace-pre-wrap text-(--flow-text)">{body}</p>
+          {kind.cites && citationsOf(draft).map((c) => (
             <p key={c.key} className="flex gap-1.5 text-[11px] leading-[16px]">
               <span className="shrink-0 font-flow-mono text-(--flow-accent-text)">{c.title}</span>
               {c.text && <span className="text-(--flow-muted)">{c.text}</span>}
@@ -372,6 +374,7 @@ function DirectorPeek({ card }: { card: Placed }) {
       )}
       {drafted && (
         <dl>
+          {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
           {login && row("Sends as", login)}
           {row("Then", `comments on #${card.issue}, sets factory:ready`)}
         </dl>
