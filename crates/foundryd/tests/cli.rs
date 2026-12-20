@@ -692,7 +692,7 @@ mod gateway_url_clear {
 
     #[test]
     fn secret_clear_of_any_other_name_exits_1_and_clears_nothing() {
-        for name in ["gateway", "gateway-management", "vims", "github:octocat"] {
+        for name in ["vims", "github:octocat", "gateway-url2"] {
             let home = tempfile::tempdir().unwrap();
             store(&home, name, "sk-kept");
 
@@ -703,7 +703,7 @@ mod gateway_url_clear {
             assert_eq!(out.status.code(), Some(1), "{name}: {:?}", out.status);
             assert_eq!(
                 String::from_utf8_lossy(&out.stderr),
-                "foundryd secret clear: only gateway-url can be cleared\n",
+                "foundryd secret clear: only gateway, gateway-management and gateway-url can be cleared\n",
                 "{name}"
             );
             assert_eq!(held(&home, name).as_deref(), Some("sk-kept"), "{name}");
@@ -719,6 +719,65 @@ mod gateway_url_clear {
         let out = foundryd(&["secret", "clear", "--help"]);
         assert!(out.status.success(), "exit: {:?}", out.status);
         assert!(words(&out.stdout).contains("gateway-url"));
+    }
+
+    mod clearing_gateway_keys {
+        use super::*;
+
+        #[test]
+        fn secret_clear_empties_either_gateway_key_keeps_the_rest_and_never_prints_it() {
+            for (name, other) in [
+                ("gateway", "gateway-management"),
+                ("gateway-management", "gateway"),
+            ] {
+                let home = tempfile::tempdir().unwrap();
+                store(&home, name, "sk-cleared-value");
+                store(&home, other, "sk-kept");
+
+                let out = isolated(&["secret", "clear", name], &home)
+                    .output()
+                    .expect("foundryd runs");
+
+                assert_eq!(out.status.code(), Some(0), "{name}: {:?}", out.status);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !stdout.contains("sk-cleared-value") && !stderr.contains("sk-cleared-value"),
+                    "{name}"
+                );
+                assert!(
+                    stdout.starts_with(&format!("foundryd secret clear {name}: cleared")),
+                    "{name}: {stdout}"
+                );
+                assert_eq!(held(&home, name).as_deref(), Some(""), "{name}");
+                assert_eq!(held(&home, other).as_deref(), Some("sk-kept"), "{name}");
+            }
+        }
+
+        #[test]
+        fn secret_clear_of_a_gateway_key_that_is_not_set_exits_0() {
+            for name in ["gateway", "gateway-management"] {
+                let home = tempfile::tempdir().unwrap();
+                store(&home, "vims", "sk-kept");
+
+                let out = isolated(&["secret", "clear", name], &home)
+                    .output()
+                    .expect("foundryd runs");
+
+                assert_eq!(out.status.code(), Some(0), "{name}: {:?}", out.status);
+                assert_eq!(held(&home, "vims").as_deref(), Some("sk-kept"), "{name}");
+            }
+        }
+
+        #[test]
+        fn secret_clear_help_names_all_three() {
+            let out = foundryd(&["secret", "clear", "--help"]);
+            assert!(out.status.success(), "exit: {:?}", out.status);
+            let help = words(&out.stdout);
+            for name in ["`gateway`", "`gateway-management`", "`gateway-url`"] {
+                assert!(help.contains(name), "{name}: {help}");
+            }
+        }
     }
 
     #[test]
