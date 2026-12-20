@@ -1,6 +1,7 @@
 use foundry_proto::factory::{RunActivity, RunEvent, RunRuling, RunRulingFinding};
 
 use super::progress::step_text;
+use super::ruling;
 use crate::factory::ledger::steps::{Ruled, Step};
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
@@ -21,65 +22,43 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
 }
 
 pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
-    let steps: Vec<(&RunEvent, Step)> = events
-        .iter()
-        .filter_map(|event| Some((event, Step::parse(&step_text(event)?))))
-        .collect();
-    let (at, (event, k, machine, ids)) =
-        steps
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(at, (event, step))| match step {
-                Step::RulingRequested {
-                    k, machine, ids, ..
-                } => Some((at, (*event, *k, machine, ids))),
-                _ => None,
-            })?;
-    let login = steps.iter().rev().find_map(|(_, step)| match step {
-        Step::RulingLogin { k: at, login } if *at == k => Some(login.clone()),
-        _ => None,
-    });
-    let (findings, comment) = steps
-        .iter()
-        .rev()
-        .find_map(|(_, step)| match step {
-            Step::RulingSaved {
-                k: at,
-                comment,
-                rulings,
-            } if *at == k => Some((rulings, comment.clone())),
-            _ => None,
+    let card = ruling::card(events)?;
+    let (at, event) = events.iter().enumerate().rev().find(|(_, event)| {
+        step_text(event)
+            .is_some_and(|text| matches!(Step::parse(&text), Step::RulingRequested { .. }))
+    })?;
+    let findings: Vec<RunRulingFinding> = card
+        .rulings
+        .unwrap_or_default()
+        .into_iter()
+        .map(|ruling| RunRulingFinding {
+            id: ruling.id,
+            ruling: ruled_text(ruling.ruling).to_owned(),
+            reason: ruling.reason,
         })
-        .map_or((Vec::new(), None), |(rulings, comment)| {
-            let findings = rulings
-                .iter()
-                .map(|ruling| RunRulingFinding {
-                    id: ruling.id.clone(),
-                    ruling: ruled_text(ruling.ruling).to_owned(),
-                    reason: ruling.reason.clone(),
-                })
-                .collect();
-            (
-                findings,
-                comment.filter(|url| crate::git_auth::github_page(url)),
-            )
-        });
+        .collect();
     let could_not_rule = findings.is_empty()
-        && steps[at..].iter().any(|(_, step)| {
+        && events[at..].iter().filter_map(step_text).any(|text| {
             matches!(
-                step,
+                Step::parse(&text),
                 Step::StuckCommenting { .. } | Step::StuckStop { .. } | Step::StuckDetail { .. }
             )
         });
+    let (machine, workspace) = match card.machine {
+        Some(machine) => (
+            machine,
+            crate::factory::gate::arbiter_name(&event.run, card.k),
+        ),
+        None => (String::new(), String::new()),
+    };
     Some(RunRuling {
-        k,
-        ids: ids.clone(),
-        machine: machine.clone(),
-        workspace: crate::factory::gate::arbiter_name(&event.run, k),
-        login,
+        k: card.k,
+        ids: card.ids,
+        machine,
+        workspace,
+        login: card.login,
         findings,
-        comment,
+        comment: card.comment.filter(|url| crate::git_auth::github_page(url)),
         could_not_rule,
     })
 }
@@ -797,6 +776,102 @@ mod arbiter_ruling {
                 activity_now(&events),
                 (Some(RunActivity::WaitingForDirectorToken), Some(10))
             );
+        }
+    }
+
+    mod a_found_ruling {
+        use super::*;
+
+        fn found(k: u32, ids: &[&str]) -> Step {
+            Step::RulingRequested {
+                k,
+                head: HEAD.into(),
+                machine: crate::factory::runs::ruling::FOUND.into(),
+                ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            }
+        }
+
+        fn saved_one(k: u32, id: &str, ruling: Ruled, comment: Option<&str>) -> Step {
+            Step::RulingSaved {
+                k,
+                comment: comment.map(str::to_owned),
+                rulings: vec![Ruling {
+                    id: id.into(),
+                    ruling,
+                    reason: format!("{id} reason"),
+                }],
+            }
+        }
+
+        fn finding(id: &str, ruling: &str) -> RunRulingFinding {
+            RunRulingFinding {
+                id: id.into(),
+                ruling: ruling.into(),
+                reason: format!("{id} reason"),
+            }
+        }
+
+        const EARLIER: &str = "https://github.com/o/foundry/pull/9#issuecomment-1";
+        const FRESH: &str = "https://github.com/o/foundry/pull/9#issuecomment-2";
+
+        #[test]
+        fn a_ruling_found_whole_names_no_session_or_machine() {
+            let events = [
+                step(10, &found(1, &["f1"])),
+                step(20, &saved_one(1, "f1", Ruled::Wrong, Some(EARLIER))),
+            ];
+            let want = RunRuling {
+                machine: String::new(),
+                workspace: String::new(),
+                findings: vec![finding("f1", "wrong")],
+                comment: Some(EARLIER.into()),
+                ..base(1, &["f1"])
+            };
+            assert_eq!(ruling_now(&events), Some(want));
+        }
+
+        #[test]
+        fn a_fresh_half_in_progress_names_the_found_ids_with_its_own() {
+            let events = [
+                step(10, &found(1, &["f1"])),
+                step(20, &saved_one(1, "f1", Ruled::Stands, Some(EARLIER))),
+                step(30, &requested(2, &["f2"])),
+            ];
+            assert_eq!(ruling_now(&events), Some(base(2, &["f1", "f2"])));
+        }
+
+        #[test]
+        fn a_saved_fresh_half_gives_the_found_findings_before_its_own_and_its_comment() {
+            let events = [
+                step(10, &found(1, &["f1"])),
+                step(20, &saved_one(1, "f1", Ruled::Stands, Some(EARLIER))),
+                step(30, &requested(2, &["f2"])),
+                step(40, &saved_one(2, "f2", Ruled::Wrong, Some(FRESH))),
+            ];
+            let want = RunRuling {
+                findings: vec![finding("f1", "stands"), finding("f2", "wrong")],
+                comment: Some(FRESH.into()),
+                ..base(2, &["f1", "f2"])
+            };
+            assert_eq!(ruling_now(&events), Some(want));
+        }
+
+        #[test]
+        fn a_found_ruling_on_another_head_is_not_joined() {
+            let events = [
+                step(
+                    10,
+                    &Step::RulingRequested {
+                        k: 1,
+                        head: "0".repeat(40),
+                        machine: crate::factory::runs::ruling::FOUND.into(),
+                        ids: vec!["f1".into()],
+                    },
+                ),
+                step(20, &saved_one(1, "f1", Ruled::Stands, None)),
+                step(30, &requested(2, &["f2"])),
+            ];
+            assert_eq!(ruling_now(&events), Some(base(2, &["f2"])));
         }
     }
 
