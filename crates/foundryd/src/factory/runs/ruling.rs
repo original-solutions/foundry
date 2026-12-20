@@ -28,12 +28,11 @@ use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-const NOT_ON_RECORD: &str =
-    "The factory arbiter could not rule: the disputed findings are not on record.";
+const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
 const UNSURE_REASON: &str =
-    "The factory arbiter could not settle every disputed finding, so nothing was settled.";
+    "The Director could not settle every disputed finding, so nothing was settled.";
 const RULED_AGAIN_REASON: &str =
-    "The build session disputed a finding the factory arbiter already ruled on in this run.";
+    "The build session disputed a finding the Director already ruled on in this run.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
@@ -883,7 +882,7 @@ impl Arbiter<'_, '_> {
                 let line = self.queue(log, room, true)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
-                        "waiting for room, {} of {} in the gate queue; no machine can take the arbiter: {}",
+                        "waiting for room, {} of {} in the gate queue; no machine can take the Director: {}",
                         line.place,
                         line.of,
                         refused.reasons.join("; ")
@@ -1783,5 +1782,26 @@ mod refused_start {
         assert_eq!(log.absent.get(&1), None);
         assert_eq!(log.absent.get(&2), Some(&1));
         assert!(log.unseen.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod director_words {
+    use super::{NOT_ON_RECORD, RULED_AGAIN_REASON, UNSURE_REASON};
+
+    #[test]
+    fn the_stuck_reasons_say_the_director() {
+        assert_eq!(
+            NOT_ON_RECORD,
+            "The Director could not rule: the disputed findings are not on record."
+        );
+        assert_eq!(
+            UNSURE_REASON,
+            "The Director could not settle every disputed finding, so nothing was settled."
+        );
+        assert_eq!(
+            RULED_AGAIN_REASON,
+            "The build session disputed a finding the Director already ruled on in this run."
+        );
     }
 }

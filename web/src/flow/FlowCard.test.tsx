@@ -1806,25 +1806,25 @@ describe("flow card arbiter ruling", () => {
   const arbiterCard = (rule: RunRuling | undefined, activity: RunActivity | undefined = "ruling") =>
     runCard(liveRun({ step: "pr-open", ...(activity && { activity }), activity_since: NOW - 4 * MIN, pr_url: "https://github.com/o/r/pull/7", ...(rule && { ruling: rule }) }), "gate", { terminals: [sessionRow("idle")] });
 
-  it("reads Arbiter ruling on disputed findings for the ruling activity", () => {
+  it("reads Director ruling on disputed findings for the ruling activity", () => {
     const row = within(show(arbiterCard(ruling()))).getByRole("status");
-    expect(row.textContent).toContain("Arbiter ruling on disputed findings");
+    expect(row.textContent).toContain("Director ruling on disputed findings");
   });
 
   it("counts each kind in order and leaves out a kind whose count is 0", () => {
     const rule = ruling({ findings: [finding("a", "wrong"), finding("b", "unsure"), finding("c", "wrong")] });
     const card = show(arbiterCard(rule));
-    expect(within(card).getByText("Arbiter: 2 wrong · 1 unsure")).toBeDefined();
+    expect(within(card).getByText("Director: 2 wrong · 1 unsure")).toBeDefined();
   });
 
   it("counts all three kinds", () => {
     const rule = ruling({ findings: [finding("a", "wrong"), finding("b", "wrong"), finding("c", "stands"), finding("d", "unsure")] });
-    expect(within(show(arbiterCard(rule, undefined))).getByText("Arbiter: 2 wrong · 1 stands · 1 unsure")).toBeDefined();
+    expect(within(show(arbiterCard(rule, undefined))).getByText("Director: 2 wrong · 1 stands · 1 unsure")).toBeDefined();
   });
 
   it.each([["a ruling with no findings", ruling()], ["no ruling", undefined]])("shows no count line for %s", (_, rule) => {
     const card = show(arbiterCard(rule, undefined));
-    expect(within(card).queryByText(/^Arbiter:/)).toBeNull();
+    expect(within(card).queryByText(/^Director:/)).toBeNull();
   });
 
   it("shows no activity text for a ruling activity a page reads from before, as for unknown", () => {

@@ -2,7 +2,16 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft, version 2, 2026-12-20. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Not yet reviewed.
+Status: approved by Tom 2026-12-20, version 3. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Version 3 folds in what filing its Phase 0 and 1 issues (#1928 to #1938) settled. Not reviewed by the council.
+
+Version 3 changes:
+
+- OP2 also covers the placement reason a new machine meets first, and quotes the new wording of all three reasons.
+- OP3 also names the web's SSH placeholders, which no issue covers yet.
+- OP5 takes `--login` and `--gate`; OP6 and OP-T6 say what the hand-run contract pins; OP7 keeps a URL with no key at `Pool::Unknown` and removes the fresh app's gateway alert.
+- OP-T1 waits for OP-T2; OP-T2's pointer to the auth stubs is corrected and it no longer waits for #1904 or #1908; OP-T4 adds one three-daemon run, no new harness.
+- Tom's runbook stays outside this public repo.
+- Each Phase 0 and 1 item names its issue.
 
 ## Why
 
@@ -72,7 +81,7 @@ Eight public journeys cover every public value of every choice at least once, no
 
 J6 and J7 cover manual sessions only until the Codex spec allows factory work (OP-Q2).
 
-**Tom's runbook, not a public journey.** PA on a Mac and a Linux machine, the gateway on CLIProxyAPI, local builds with Overflow to Vims, review on, the Director on, web. It covers Tom's own fleet. It is not published as a journey: routing a Claude subscription through a gateway service is what Anthropic's Usage Policy prohibits ([ai-accounts.md](ai-accounts.md), A12), and Vims is not offered outside Trilogy (OP-Q4).
+**Tom's runbook, not a public journey.** PA on a Mac and a Linux machine, the gateway on CLIProxyAPI, local builds with Overflow to Vims, review on, the Director on, web. It covers Tom's own fleet and lives outside this repo, which is public. It is not published as a journey: routing a Claude subscription through a gateway service is what Anthropic's Usage Policy prohibits ([ai-accounts.md](ai-accounts.md), A12), and Vims is not offered outside Trilogy (OP-Q4).
 
 ## What every journey proves
 
@@ -82,7 +91,7 @@ J6 and J7 cover manual sessions only until the Codex spec allows factory work (O
 | C2 | Sign-in | the AI account shows Ready, or the screen says the one next step |
 | C3 | Project | an `https://github.com/` project is added from the first-run screen |
 | C4 | Manual session | a session finishes a prompt and shows Done from its hooks |
-| C5 | Factory | `foundryd factory init` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate |
+| C5 | Factory | `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate |
 | C6 | Schedule | a schedule fires on time and carries its effort (#1877) |
 | C7 | Director | when on: a question gets an answer under the Director login, a dedicated second GitHub login whose token is on every machine that can coordinate (OP-Q3); a missing token shows the `director_token_missing` card ([one-director.md](one-director.md), M6; built in #1916) |
 | C8 | Pause | on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875) |
@@ -94,15 +103,15 @@ Tier B also records time to first pull request and every dead end met.
 
 ### Tier A: free, in CI
 
-- **OP-T1.** A fresh-start mode for `web/e2e/global-setup.ts` that adds no project and no gateway, so the first-run screen and the gateway-off path are tested. The same change goes into `docs/feature-map/launch.sh` (AGENTS.md: one mirrors the other). Each test uses a clean browser context, so #1913's warm start does not leak between personas.
-- **OP-T2.** The fake agent (`crates/foundry-fake-agent`) answers `auth login` and `auth status` from its script, so sign-in can be tested. This waits for #1904 and #1908, which edit the same file. The shell-script stub in `crates/foundryd/src/daemon.rs:1901` may be enough for status alone.
-- **OP-T3.** A persona is the set of fake CLIs on `PATH` and an empty `HOME` with no `~/.claude/skills`. Tests assert what the web and alerts say at each step. A journey that reaches C5 first gets a fake skills hub holding a `factory-build` stub, since a machine with none takes no factory run ([machine-skills.md](machine-skills.md), MS3).
-- **OP-T4.** The existing fleet factory test that runs claim → build → gate → pull request with the fake `gh` (`crates/foundryd/tests/fleet/factory/`) is parameterised over persona. No new three-daemon test: macOS is already the slowest CI job (#1905, #1906).
+- **OP-T1** (#1935). A fresh-start mode for `web/e2e/global-setup.ts` that adds no project and no gateway, with Claude Code's default login signed out, so the first-run screen and the gateway-off path are tested. It waits for OP-T2, since with no gateway the daemon runs `claude auth status` at start. The same change goes into `docs/feature-map/launch.sh` (AGENTS.md: one mirrors the other). Each test uses a clean browser context, so #1913's warm start does not leak between personas.
+- **OP-T2** (#1931). The fake agent (`crates/foundry-fake-agent`) answers `auth login` and `auth status --json` from a status file in its config directory and a `login` object in its script, so sign-in can be tested. It copies the shell stubs in the tests of `crates/foundryd/src/accounts.rs`, `sessions/tests.rs` and `sessions/factory.rs`, which stay. It waits for nothing: #1904 is closed and #1908 does not touch the fake agent.
+- **OP-T3** (#1936). A persona is the set of fake CLIs on `PATH` and an empty `HOME` with no `~/.claude/skills`. Tests assert what the web and alerts say at each step. A journey that reaches C5 first gets a fake skills hub holding a `factory-build` stub, since a machine with none takes no factory run ([machine-skills.md](machine-skills.md), MS3).
+- **OP-T4** (#1937). The existing fleet factory test that runs claim → build → gate → pull request with the fake `gh` (`crates/foundryd/tests/fleet/factory/`) runs once per Phase 1 persona's sign-in (PA, PB), with no gateway. No new test harness and no new journey test: the change adds one three-daemon run to the existing test, since macOS is already the slowest CI job (#1905, #1906).
 
 ### Tier B: real credentials, by hand
 
-- **OP-T5.** One runbook per journey under `docs/runbooks/onboarding/`, run on a fresh macOS user account or a fresh VPS with that persona's real credential only. A run is walked with the `onboarding-friction-loop` skill, before each release that touches install, sign-in, projects or the factory.
-- **OP-T6.** Contract tests (`#[ignore]`, run by hand) for: a Console login's `auth status` carries `email` and `orgId` (PB); Claude Code against a provider endpoint as gateway finishes a turn and fires its hooks (PC).
+- **OP-T5** (#1938, J1 to J3). One runbook per public journey under `docs/runbooks/onboarding/`, run on a fresh macOS user account or a fresh VPS with that persona's real credential only. A run is walked with the `onboarding-friction-loop` skill, before each release that touches install, sign-in, projects or the factory.
+- **OP-T6.** Contract tests (`#[ignore]`, run by hand, owed per AGENTS.md) for: a Console login's `auth status` carries `email` and `orgId` (PB, #1932); Claude Code against a provider endpoint as gateway finishes a turn and fires its hooks, with the model taken from `FOUNDRY_CONTRACT_MODEL` (PC, #1933). If a Console login has no `email` or `orgId`, PB cannot be an identity as ai-accounts A3 defines it, and this spec comes back to Tom.
 
 ## Phases
 
@@ -110,17 +119,17 @@ Tier B also records time to first pull request and every dead end met.
 
 | ID | Change | Notes |
 |----|--------|-------|
-| OP1 | `docs/install.md` installs `factory-build` from the public `rawphp/skills`: clone it, then run `AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh` from the clone's `factory-build/` folder, as the user the service runs as (on Linux, the service user), and keep the clone in place, since the hub links to it | Foundry keeps no copy of any skill (`machine-skills.md`, MS3) |
-| OP2 | The "no `factory-build`" reasons name that install command | amends the quoted reasons in machine-skills MS3 ("this machine's skills hub has no factory-build") and MS8 ("the skills hub did not reach the Vims workspace") to end with it; the web copy matches the spec word for word (AGENTS.md); after #1908 merges |
-| OP3 | `docs/guide/getting-started.md` uses an HTTPS example | the factory refuses SSH URLs (`docs/guide/factory.md:40`) |
-| OP4 | `docs/install.md:8` says `gh` is logged in to any account | the repo is public |
-| OP5 | `foundryd factory init` prints a starter `.dw/config.yml` to stdout, next to `factory export` and `factory check` | CLI only: Foundry never commits to a person's repo. Its output passes `factory check` (`settings-clarity.md`, SC8) |
-| OP6 | PB signs in through Add account's `claude auth login`, choosing the Console login | Foundry holds no key (ADR 0112); contract test OP-T6 |
-| OP7 | G6 amendment: a gateway with a URL and no `gateway-management` key is taken as one that is not CLIProxyAPI; it reads no health and raises no standing item | `optional-gateway.md` G6; matches scoped-session-credentials SK8. With no pool reading, pool pressure's `defer_bulk` holds nothing for it |
+| OP1 (#1928) | `docs/install.md` installs `factory-build` from the public `rawphp/skills`: clone it, then run `AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh` from the clone's `factory-build/` folder, as the user the service runs as (on Linux, the service user), and keep the clone in place, since the hub links to it | Foundry keeps no copy of any skill (`machine-skills.md`, MS3) |
+| OP2 (#1934) | The "no `factory-build`" reasons name the next step. One constant, `FACTORY_BUILD_INSTALL` in `crates/foundryd/src/skills/hub.rs`, holds the command: `git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh`. MS3's stuck reason reads `this machine's skills hub has no factory-build; to install it, run this as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. MS8's reads `the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. The placement reason a new machine meets first (`crates/foundryd/src/factory/placing.rs`, today `no factory-build skill`) reads `no factory-build skill; see docs/install.md`, short because it is joined per machine | amends the quoted reasons in machine-skills MS3 and MS8; the daemon writes each reason, so there is no separate web copy; after #1908 and #1909 merge |
+| OP3 (#1928) | `docs/guide/getting-started.md` uses an HTTPS example, `https://github.com/you/shop`. The web's placeholders do the same: `web/src/FirstRepo.tsx` (`git@github.com:you/repo.git`) and `web/src/SettingsProjects.tsx` | the factory refuses SSH URLs (`docs/guide/factory.md:40`). The web placeholders are not filed yet: #1928 is docs only |
+| OP4 (#1928) | `docs/install.md:8` says `gh` is logged in to any account | the repo is public |
+| OP5 (#1929) | `foundryd factory init --login <login> --gate <command> [--gate …] [--base <branch>]` prints a starter `.dw/config.yml` to stdout, next to `factory export` and `factory check`: the login as the only instructor, the gates in order, base `main` unless given, no provision, `gate_retries: 2`, `autonomy: pr` | CLI only: Foundry never commits to a person's repo. Its output passes `factory check` (`settings-clarity.md`, SC8). Login and gate are required, since a placeholder readies nothing or tests nothing |
+| OP6 (#1932) | PB signs in through Add account's `claude auth login`, choosing the Console login, and the guide says so | no code: `read_auth_status` needs only `loggedIn`, `email` and `orgId`. Foundry holds no key (ADR 0112); contract test OP-T6 |
+| OP7 (#1930) | G6 amendment: a gateway with a URL and no `gateway-management` key is taken as one that is not CLIProxyAPI; it reads no health and raises no standing item, so the fresh app no longer shows "The gateway cannot be checked" | `optional-gateway.md` G6; matches scoped-session-credentials SK8. Its pool stays `Pool::Unknown`, not "no gateway" (pool-pressure PP2, PP5), so `defer_bulk` holds nothing for it. The feature-map files that describe the fresh app's alert change with it |
 
 ### Phase 1: the persona tests
 
-OP-T1 to OP-T6, then J1 to J3 pass in Tier A and once in Tier B, and Tom's runbook passes once.
+OP-T1 to OP-T6, then J1 to J3 pass in Tier A and once in Tier B. Tom's runbook passes once; it is kept outside this repo, which is public, wherever Tom keeps his own runbooks.
 
 ### Phase 2: the open-source key
 
@@ -159,8 +168,10 @@ J8 passes.
 
 | Item | Waits for |
 |------|-----------|
-| OP2 | #1908 |
-| OP-T2 | #1904, #1908 |
+| OP2 | #1908, #1909, OP1 |
+| OP-T1, OP-T3, OP-T4 | OP-T2 |
+| OP-T3 | #1908 |
+| OP-T5 | OP1, OP5, OP6, #1875, #1876, #1877, #1878 |
 | OP9 | #1864 |
 | Phase 3 | `session-permissions.md` approved |
 | Phase 4 | phase 3, a needs-a-person hook in the CLI |

@@ -1496,7 +1496,7 @@ impl Machine {
             sessions.login().hold(
                 me,
                 store.clone(),
-                sessions::claude::default_location(None, Some(home.path().into())),
+                foundryd::claude_auth::default_location(None, Some(home.path().into())),
             );
             persona.sign_in(me, &store, home.path());
         }

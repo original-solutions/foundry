@@ -6,6 +6,7 @@ pub mod accounts;
 pub mod api;
 pub mod attention;
 pub mod base64;
+pub mod claude_auth;
 pub mod clock;
 pub mod coordinator;
 pub mod daemon;

@@ -2331,7 +2331,7 @@ mod optional_gateway {
 mod claude_logged_out {
     use super::optional_gateway::{own_login, refused};
     use super::*;
-    use crate::sessions::claude::LoggedOut;
+    use crate::claude_auth::LoggedOut;
 
     #[tokio::test]
     async fn a_start_whose_check_passes_clears_a_logged_out_answer() {

@@ -24,6 +24,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::api::{self, Api, BindError};
 use crate::attention::{Attention, Marks, Retrier};
+use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::status::Freshness;
@@ -345,7 +346,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
     let claude_json = sessions::claude::claude_json(
-        std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
+        std::env::var_os(claude_auth::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
     )
     .ok_or(DaemonError::NoClaudeState)?;
@@ -515,9 +516,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         me,
         store.clone(),
         match &seams.user_home {
-            Some(home) => sessions::claude::default_location(None, Some(home.clone().into())),
-            None => sessions::claude::default_location(
-                std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
+            Some(home) => claude_auth::default_location(None, Some(home.clone().into())),
+            None => claude_auth::default_location(
+                std::env::var_os(claude_auth::CONFIG_DIR_VAR),
                 std::env::var_os("HOME"),
             ),
         },
@@ -1930,8 +1931,8 @@ mod tests {
             assert!(marked.removed);
             assert_eq!(
                 node.sessions.login().default_dir(),
-                sessions::claude::default_location(
-                    std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
+                claude_auth::default_location(
+                    std::env::var_os(claude_auth::CONFIG_DIR_VAR),
                     std::env::var_os("HOME"),
                 )
             );
