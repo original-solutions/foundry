@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = EDITED_SEND_SINCE;
+pub const PROTOCOL: u16 = RULING_STOP_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -81,6 +81,7 @@ pub const FORGET_SINCE: u16 = 32;
 pub const SCHEDULE_CHANGES_SINCE: u16 = 33;
 pub const LEARNINGS_SINCE: u16 = 34;
 pub const EDITED_SEND_SINCE: u16 = 35;
+pub const RULING_STOP_SINCE: u16 = 36;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -746,6 +747,16 @@ mod tests {
         }
     }
 
+    mod ruling_stop {
+        use super::super::*;
+
+        #[test]
+        fn a_ruling_stop_needs_the_protocol_after_edited_send_and_this_build_speaks_it() {
+            assert_eq!(RULING_STOP_SINCE, EDITED_SEND_SINCE + 1);
+            assert_eq!(PROTOCOL, RULING_STOP_SINCE);
+        }
+    }
+
     mod director_learnings {
         use super::super::*;
 
@@ -789,7 +800,7 @@ mod tests {
         #[test]
         fn an_edited_send_needs_the_protocol_after_learnings_and_this_build_speaks_it() {
             assert_eq!(EDITED_SEND_SINCE, LEARNINGS_SINCE + 1);
-            assert_eq!(PROTOCOL, EDITED_SEND_SINCE);
+            const { assert!(PROTOCOL >= EDITED_SEND_SINCE) };
         }
     }
 
