@@ -53,6 +53,8 @@ When the gateway is CLIProxyAPI, store its management key the same way, so the d
 
 Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
 
+To clear either key, run `./foundryd secret clear gateway` or `./foundryd secret clear gateway-management`. Clearing stores an empty value, which the daemon takes as not set, and clearing a key that is not set succeeds. A running `foundryd` takes a key cleared from the command line at its next restart, as it takes `secret set`. **Clear** beside the key on the machine's page in **Settings → Machines**, under **Keys**, reaches the running daemon at once. Either way only the machine's secrets file changes: a Mac that once ran a keychain-era release still holds old copies in its login keychain under service `foundry`, which you delete by hand.
+
 To use a Vims host, store its access token the same way with `foundryd secret set vims`. No restart is needed. It can also be stored from the machine's page in **Settings → Machines**, under **Integration tokens**.
 
 `install` keeps `FOUNDRY_GATEWAY_URL` from the existing service file when your shell does not set it. To take a machine off its gateway, unset it in your shell, remove `FOUNDRY_GATEWAY_URL` from that file, and run `install` again as [Change a setting](#change-a-setting) says, so the service restarts without it. A `gateway` key left in the secret store is then not used.

@@ -276,10 +276,21 @@ fn check(
         skill: skill.is_some_and(|path| path.exists()),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
-        gateway: names.as_ref().map(|names| GatewayKeys {
-            key: names.iter().any(|name| name == secrets::GATEWAY),
-            management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
-            url,
+        gateway: names.as_ref().and_then(|names| {
+            let set = |key: &str| {
+                if !names.iter().any(|name| name == key) {
+                    return Some(false);
+                }
+                secrets
+                    .get(key)
+                    .ok()
+                    .map(|value| value.is_some_and(|value| !value.is_empty()))
+            };
+            Some(GatewayKeys {
+                key: set(secrets::GATEWAY)?,
+                management: set(secrets::GATEWAY_MANAGEMENT)?,
+                url,
+            })
         }),
         vims: names.as_ref().map(|names| {
             names

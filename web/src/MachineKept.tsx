@@ -4,7 +4,7 @@ import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
-import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
+import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { button, field, fieldLook, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
@@ -18,14 +18,14 @@ type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 function useSend(name: string) {
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Result>(null);
-  async function run(clear: () => void, call: () => Promise<string>) {
+  async function run(clear: () => void, call: () => Promise<string>, verb: "save" | "clear" = "save") {
     setPending(true);
     setResult(null);
     clear();
     try {
       setResult({ text: await call(), tone: "ok" });
     } catch (error) {
-      setResult(failure(error, name, "save"));
+      setResult(failure(error, name, verb));
     } finally {
       setPending(false);
     }
@@ -218,8 +218,8 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
   return (
     <Sub title="Keys">
       <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} />
-        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} />
+        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable />
+        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable />
       </div>
     </Sub>
   );
@@ -257,7 +257,7 @@ function Older({ machine }: { machine: MachineView }) {
   );
 }
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean }) {
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean }) {
   const [value, setValue] = useState("");
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
@@ -301,6 +301,26 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
           <button type="submit" className={button} aria-label={`${verb} ${lower}`} disabled={!value || send.pending}>
             {verb}
           </button>
+          {clearable && flag && (
+            <button
+              type="button"
+              className={button}
+              aria-label={`Clear ${lower}`}
+              disabled={send.pending}
+              onClick={() => {
+                void send.run(
+                  () => setValue(""),
+                  async () => {
+                    await clearSecret(machine.id, name);
+                    return `${title} cleared.`;
+                  },
+                  "clear",
+                );
+              }}
+            >
+              Clear
+            </button>
+          )}
         </div>
       )}
       {lock}

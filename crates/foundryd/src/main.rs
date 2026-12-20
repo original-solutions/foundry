@@ -75,10 +75,10 @@ enum SecretCommand {
         name: String,
     },
     #[command(
-        about = "Clear the stored gateway URL (`gateway-url`), so sessions on this machine use FOUNDRY_GATEWAY_URL when it is set and Claude Code's own login when it is not"
+        about = "Clear the stored gateway key (`gateway`), gateway management key (`gateway-management`) or gateway URL (`gateway-url`); with no gateway URL stored, sessions on this machine use FOUNDRY_GATEWAY_URL when it is set and Claude Code's own login when it is not"
     )]
     Clear {
-        #[arg(help = "The secret's name: only `gateway-url` can be cleared")]
+        #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
         name: String,
     },
 }

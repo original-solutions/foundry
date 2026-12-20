@@ -177,7 +177,7 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 }
 
 fn clearable(name: &str) -> bool {
-    name == GATEWAY_URL
+    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
 /// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
@@ -1178,7 +1178,7 @@ pub enum StoreError {
     Control,
     #[error("the gateway URL must be an http or https URL with a host, on one line")]
     NotUrl,
-    #[error("only {GATEWAY_URL} can be cleared")]
+    #[error("only {GATEWAY}, {GATEWAY_MANAGEMENT} and {GATEWAY_URL} can be cleared")]
     NotClearable,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
