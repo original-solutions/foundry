@@ -806,7 +806,7 @@ describe("flow peek and card share their actions", () => {
     fakeDaemon({ ...CHANGES, "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (refuse = done)) });
     const { board, drawer } = await both(stuck());
     fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect((within(board).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((within(board).getByRole("button", { name: "Retrying…" }) as HTMLButtonElement).disabled).toBe(true));
     act(() => refuse(json(409, { error: "the run already moved on" })));
     expect((await within(board).findByRole("alert")).textContent).toBe("the run already moved on");
     expect(within(drawer).getByRole("alert").textContent).toBe("the run already moved on");
@@ -858,7 +858,7 @@ describe("flow peek and card share their actions", () => {
     const otherCard = placed({ key: "o__r__43__1", kind: "run", column: "need", issue: 43, title: "Fix the logout", run: { item: heldUp({ run: "o__r__43__1", kind: "stuck" }), held: "stuck" }, items: [otherItem], workspaces: [], terminals: [], lead: undefined });
     const { drawer, other } = await twoCards(stuck(), otherCard);
     fireEvent.click(within(drawer).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    await waitFor(() => expect((within(drawer).getByRole("button", { name: "Retrying…" }) as HTMLButtonElement).disabled).toBe(true));
     expect((within(other).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     act(() => refuse(json(409, { error: "the run already moved on" })));
     await within(drawer).findByRole("alert");

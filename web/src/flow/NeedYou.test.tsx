@@ -478,6 +478,22 @@ describe("need you actions", () => {
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
   });
 
+  it("Retry reads Retrying… and dims while the call runs, then Retried and stays off until the item leaves", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    const retry = within(card).getByRole("button", { name: "Retry" });
+    expect(retry.className).toContain("disabled:opacity-60");
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    answer(ok());
+    await waitFor(() => expect(retry.textContent).toBe("Retried"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBeNull();
+  });
+
   describe("retry sent", () => {
     const SENT = "Retry sent. The factory takes the issue up on its next pass.";
     const REASON = "Gate failed twice: 2 blockers in the review";
@@ -560,7 +576,7 @@ describe("need you actions", () => {
       fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retrying…" }) as HTMLButtonElement).disabled).toBe(true));
       expect(sentLine(card())).toBeNull();
       act(() => answer(ok()));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());

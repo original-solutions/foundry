@@ -399,7 +399,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const draft = useDraftAnswer(card);
   const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
-  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
+  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY, id: (m.state.variables as AttentionItem | undefined)?.id }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
   const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
@@ -429,16 +429,20 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
                   Open
                 </Link>
               );
-            case "retry":
+            case "retry": {
+              const mine = rows.at(-1)?.retry === true && rows.at(-1)?.id === act.item.id;
+              const doing = mine && last?.status === "pending";
+              const done = mine && sent;
               return (
-                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+                <button key={act.key} type="button" disabled={busy || done} aria-busy={doing || undefined} onClick={(event) => {
                     pressed.current = event.currentTarget;
                     forgetSent();
                     retrying.mutate(act.item);
-                  }} className={className} data-primary={primary || undefined}>
-                  Retry
+                  }} className={`${className} disabled:opacity-60`} data-primary={primary || undefined}>
+                  {done ? "Retried" : doing ? "Retrying…" : "Retry"}
                 </button>
               );
+            }
             case "changes":
               return (
                 <button key={act.key} type="button" onClick={() => {
