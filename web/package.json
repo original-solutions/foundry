@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "e2e": "playwright test && playwright test -c playwright.fresh.config.ts",
+    "e2e": "sh -c 'p=; [ $# -eq 0 ] || p=--pass-with-no-tests; playwright test $p \"$@\" && playwright test -c playwright.fresh.config.ts $p \"$@\"' e2e",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && eslint . && vitest run"
   },
   "dependencies": {
