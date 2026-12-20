@@ -256,6 +256,28 @@ describe("a copy written before the warm start was trimmed", () => {
     const unnamed = (list: typeof now.sessions) => list.map((s) => ({ ...s, name: "" }));
     expect(unnamed(then.sessions)).toEqual(unnamed(now.sessions.filter((s) => !sessionEnded(s.state))));
   });
+
+  it("keeps a running terminal that only a deleted session names, as the whole fleet paints it a shell", () => {
+    const shared = settings();
+    const whole = [
+      sample(ME, 3),
+      workspace(ME, "w1", "deleted session, shell still running"),
+      terminal(ME, "t1", "w1", "running", { version: 1 }),
+      session(ME, "s1", "w1", "t1", "finished", { deleted: true }),
+      terminal(ME, "t2", "w1", "running", { version: 2 }),
+      workspace(ME, "w2", "deleted live session, shell exited"),
+      terminal(ME, "t3", "w2", "exited", { exit_code: 0, version: 3 }),
+      session(ME, "s3", "w2", "t3", "working", { deleted: true }),
+    ];
+    const painted = (list: AnyRecord[]) => fleet(list, shared, {}, undefined, undefined, { now: 1_765_000_000_000 });
+    keep(synced(whole, shared), 1);
+    const back = recall()!.records;
+    expect(back.map((r) => (r.kind === "workspace" || r.kind === "terminal" || r.kind === "session" ? r.body.id : r.kind))).toEqual(["machine_sample", "w1", "t1", "t2", "w2", "s3"]);
+    const [then] = painted(back)[0].workspaces;
+    const [now] = painted(whole)[0].workspaces;
+    expect(then.shells).toEqual(now.shells);
+    expect(then.shells.map((t) => t.id)).toEqual(["t1", "t2"]);
+  });
 });
 
 function telemetryOf() {
