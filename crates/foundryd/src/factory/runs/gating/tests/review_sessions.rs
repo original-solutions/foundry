@@ -6464,6 +6464,65 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
+                        fn a_ruling_queued_before_its_token_went_missing_leaves_the_queue_and_queues_again_once_it_is_found()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let full = |flow: &Flow| {
+                                ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &shared(),
+                                    &mut Slots {
+                                        runs_free: 1,
+                                        gates_free: 0,
+                                    },
+                                    &Alone,
+                                    &ruled,
+                                )
+                                .unwrap()
+                            };
+                            let queues =
+                                |flow: &Flow| step_count(&flow.rig, &flow.run, "gate-queued ");
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(queues(&flow), 1);
+                            assert!(ruling::queued(&flow.rig.events(&flow.run), None).is_some());
+
+                            missing(&mut flow);
+                            assert_eq!(full(&flow), GateStep::NotReady);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            let events = flow.rig.events(&flow.run);
+                            assert_eq!(
+                                ruling::queued(
+                                    &events,
+                                    crate::factory::runs::gating::queued(&events)
+                                ),
+                                None
+                            );
+
+                            let flow = arbitrated_on(flow);
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(helds(&flow), 1);
+                            assert_eq!(queues(&flow), 2);
+                            let steps = flow.rig.steps(&flow.run);
+                            let held = steps
+                                .iter()
+                                .position(|step| step.starts_with("ruling-secret-held "))
+                                .unwrap();
+                            let queue = steps
+                                .iter()
+                                .rposition(|step| step.starts_with("gate-queued "))
+                                .unwrap();
+                            assert!(held < queue, "{steps:?}");
+                            assert_eq!(activity(&flow), Some(RunActivity::GateSlot));
+                            assert!(ruling::queued(&flow.rig.events(&flow.run), None).is_some());
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            still_building(&flow);
+                        }
+
+                        #[test]
                         fn a_resend_whose_token_is_found_but_whose_machine_is_unreachable_no_longer_reads_as_the_wait()
                          {
                             let mut flow = arbitrated();
