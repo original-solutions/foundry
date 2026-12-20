@@ -64,8 +64,14 @@ use foundryd::store::Store;
 use foundryd::terminals::Terminals;
 use serde_json::Value;
 
+#[path = "contract_model.rs"]
+mod contract_model;
+
 /// The model the session runs, as `sessions` passes one.
-const MODEL: &str = "sonnet";
+fn model() -> String {
+    contract_model::model_from(std::env::var("FOUNDRY_CONTRACT_MODEL").ok())
+}
+
 /// How long Claude Code may take to start and post `SessionStart`.
 const STARTUP: Duration = Duration::from_secs(60);
 /// How long one turn may take to post the hook a step waits for.
@@ -76,7 +82,7 @@ const WATCH: Duration = Duration::from_secs(15);
 const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
 
 #[test]
-#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored, and FOUNDRY_CONTRACT_MODEL to pick a model other than sonnet"]
 fn claude_code_posts_the_hooks_sessions_reads() {
     if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
         eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
@@ -774,7 +780,7 @@ impl FactoryRun {
         let start = FactoryStart {
             project: ProjectId::random(),
             login: LOGIN.into(),
-            model: MODEL.into(),
+            model: model(),
             effort: EFFORT.into(),
         };
         let id = h
@@ -1431,7 +1437,7 @@ impl Session {
                 "--settings",
                 &settings.to_string_lossy(),
                 "--model",
-                MODEL,
+                &model(),
             ]
             .map(OsString::from),
         );
@@ -1689,7 +1695,7 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
     eprintln!("permission mode: default");
 
     let id = sessions
-        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(&prompt))
+        .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(&prompt))
         .await
         .unwrap_or_else(|error| panic!("the start failed: {error}"));
     let terminal = terminal_of(&h.store, h.me, id);
@@ -1837,7 +1843,7 @@ async fn a_delivered_skill_runs_by_name_and_by_description_and_reads_its_referen
         let from = h.posted.len();
         let id = h
             .sessions
-            .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(prompt))
+            .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(prompt))
             .await
             .unwrap_or_else(|error| panic!("the start failed: {error}"));
         let terminal = terminal_of(&h.store, h.me, id);
@@ -1908,7 +1914,7 @@ async fn lessons_session(h: &Harness, prompt: &str) -> (TerminalId, usize, PathB
     let from = h.posted.len();
     let id = h
         .sessions
-        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(prompt))
+        .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(prompt))
         .await
         .unwrap_or_else(|error| panic!("the start failed: {error}"));
     let terminal = terminal_of(&h.store, h.me, id);
