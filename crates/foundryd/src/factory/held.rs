@@ -1435,19 +1435,49 @@ mod tests {
             );
         }
 
+        fn calls(dir: &Path) -> usize {
+            std::fs::read_to_string(dir.join("calls")).map_or(0, |calls| calls.lines().count())
+        }
+
+        fn counted(dir: &Path, prints: &str) -> PathBuf {
+            script(
+                dir,
+                &format!(
+                    "echo x >> '{}'\necho '{prints}'",
+                    dir.join("calls").display()
+                ),
+            )
+        }
+
         #[tokio::test(start_paused = true)]
-        async fn the_version_is_read_again_at_each_check() {
-            let (rig, _lists) = rig_counting();
+        async fn a_healthy_claude_is_started_again_only_after_an_hour() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.330 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            for _ in 0..12 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            assert_eq!(calls(rig.dir.path()), 1, "one read in the first minute");
+
+            pass(&rig, CLAUDE_READ_EVERY).await;
+            wait_for(|| calls(rig.dir.path()) == 2).await;
+            assert_eq!(calls(rig.dir.path()), 2, "read again after an hour");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_new_claude_binary_is_read_at_the_next_check() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.322 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
             let first = version_after(&rig, None).await;
             assert_eq!(
                 held(&rig).unwrap().claude.unwrap().version.as_deref(),
                 Some("2.1.322")
             );
-            std::fs::write(
-                rig.dir.path().join("claude-version"),
-                "2.2.0 (Claude Code)\n",
-            )
-            .unwrap();
+            counted(rig.dir.path(), "2.2.0 (Claude Code) upgraded");
             for _ in 0..2 {
                 let_a_check_run();
                 pass(&rig, CHECK_EVERY).await;
@@ -1457,35 +1487,40 @@ mod tests {
                 held(&rig).unwrap().claude.unwrap().version.as_deref(),
                 Some("2.2.0")
             );
+            assert_eq!(calls(rig.dir.path()), 2);
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_read_that_fails_after_a_good_one_keeps_the_version_for_a_minute() {
-            let (rig, _lists) = rig_counting();
+        async fn a_failed_read_keeps_the_version_and_is_tried_again_a_minute_later() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.322 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
             let first = version_after(&rig, None).await;
-            assert_eq!(
-                held(&rig).unwrap().claude.unwrap().version.as_deref(),
-                Some("2.1.322")
-            );
-            std::fs::write(rig.dir.path().join("claude-version"), "garbage\n").unwrap();
-            for _ in 0..11 {
+            counted(rig.dir.path(), "garbage");
+            for _ in 0..13 {
                 let_a_check_run();
                 pass(&rig, CHECK_EVERY).await;
             }
             let_a_check_run();
             assert_eq!(
+                calls(rig.dir.path()),
+                2,
+                "the changed binary is read once and its failure is not retried within a minute"
+            );
+            assert_eq!(
                 version(&rig),
                 first,
-                "no new record in the first minute of failed reads"
+                "the version is kept after one failed read"
             );
             assert_eq!(
                 held(&rig).unwrap().claude.unwrap().version.as_deref(),
                 Some("2.1.322")
             );
-            for _ in 0..3 {
-                pass(&rig, CHECK_EVERY).await;
-                let_a_check_run();
-            }
+
+            pass(&rig, CHECK_EVERY).await;
+            wait_for(|| calls(rig.dir.path()) == 3).await;
+            let_a_check_run();
+            pass(&rig, CHECK_EVERY).await;
             assert!(version_after(&rig, first).await > first);
             assert_eq!(
                 held(&rig).unwrap().claude,
@@ -1562,6 +1597,89 @@ mod tests {
             }
         }
 
+        mod binary {
+            use std::ffi::OsStr;
+
+            use super::*;
+
+            fn executable(path: &Path, body: &str) {
+                std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            #[test]
+            fn a_path_names_its_own_file() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "true");
+                let found = claude_binary(&[path.display().to_string()], None).unwrap();
+                assert_eq!(found.path, std::fs::canonicalize(&path).unwrap());
+            }
+
+            #[test]
+            fn a_bare_name_is_found_on_the_path_skipping_files_that_are_not_executable() {
+                let dir = tempfile::tempdir().unwrap();
+                let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+                std::fs::create_dir_all(&first).unwrap();
+                std::fs::create_dir_all(&second).unwrap();
+                std::fs::write(first.join("claude"), "not executable").unwrap();
+                executable(&second.join("claude"), "true");
+                let path = std::env::join_paths([
+                    dir.path().join("missing"),
+                    first.clone(),
+                    second.clone(),
+                ])
+                .unwrap();
+                let found = claude_binary(&["claude".into()], Some(&path)).unwrap();
+                assert_eq!(
+                    found.path,
+                    std::fs::canonicalize(second.join("claude")).unwrap()
+                );
+            }
+
+            #[test]
+            fn rewriting_the_file_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.322 (Claude Code)'");
+                let command = [path.display().to_string()];
+                let before = claude_binary(&command, None);
+                assert_eq!(claude_binary(&command, None), before);
+                script(dir.path(), "echo '2.2.0 (Claude Code)' upgraded");
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_link_pointed_at_another_version_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let (old, new) = (dir.path().join("2.1.322"), dir.path().join("2.2.000"));
+                executable(&old, "echo same");
+                executable(&new, "echo same");
+                let link = dir.path().join("claude");
+                std::os::unix::fs::symlink(&old, &link).unwrap();
+                let command = [link.display().to_string()];
+                let before = claude_binary(&command, None);
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&new, &link).unwrap();
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_missing_program_and_an_empty_command_find_nothing() {
+                let dir = tempfile::tempdir().unwrap();
+                assert_eq!(claude_binary(&[], None), None);
+                assert_eq!(
+                    claude_binary(
+                        &["no-such-claude".into()],
+                        Some(OsStr::new(dir.path().as_os_str()))
+                    ),
+                    None
+                );
+                assert_eq!(
+                    claude_binary(&[dir.path().join("gone").display().to_string()], None),
+                    None
+                );
+            }
+        }
+
         mod known {
             use super::*;
 
@@ -1625,6 +1743,45 @@ mod tests {
                 read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
                 read.read(Ok(ClaudeVersion(2, 2, 0)), 5 * SECOND);
                 assert_eq!(version_of(&read).as_deref(), Some("2.2.0"));
+            }
+
+            #[test]
+            fn a_read_is_due_when_none_has_finished() {
+                assert!(ClaudeRead::default().due(Duration::ZERO, &None));
+            }
+
+            #[test]
+            fn after_a_good_read_the_next_is_due_an_hour_later() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 10 * SECOND);
+                assert!(!read.due(10 * SECOND + CLAUDE_READ_EVERY - SECOND, &None));
+                assert!(read.due(10 * SECOND + CLAUDE_READ_EVERY, &None));
+            }
+
+            #[test]
+            fn after_a_failed_read_the_next_is_due_a_minute_later() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Err("failed".into()), 10 * SECOND);
+                assert!(!read.due(69 * SECOND, &None));
+                assert!(read.due(70 * SECOND, &None));
+            }
+
+            #[test]
+            fn a_changed_binary_is_due_at_once() {
+                let found = |len| {
+                    Some(Binary {
+                        path: PathBuf::from("/usr/local/bin/claude"),
+                        modified: None,
+                        len,
+                    })
+                };
+                let mut read = ClaudeRead::default();
+                read.begun(found(1));
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                assert!(!read.due(5 * SECOND, &found(1)));
+                assert!(read.due(5 * SECOND, &found(2)));
+                assert!(read.due(5 * SECOND, &None));
             }
 
             #[test]
