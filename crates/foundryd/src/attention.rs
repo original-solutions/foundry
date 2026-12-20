@@ -575,6 +575,10 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
         };
+        let text = |value: Option<&SettingValue>| match (key, value) {
+            (SettingKey::Paused(_), None) => "unpaused".to_owned(),
+            _ => value_text(fleet, value),
+        };
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
@@ -582,8 +586,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             format!("Two sides of a split both edited {setting}"),
             format!(
                 "kept {}; replaced {}, the edit made on {}",
-                value_text(fleet, overwritten.kept.as_ref()),
-                value_text(fleet, overwritten.lost.as_ref()),
+                text(overwritten.kept.as_ref()),
+                text(overwritten.lost.as_ref()),
                 fleet.name(machine)
             ),
             "Check it holds what you want, then dismiss this".to_owned(),
@@ -1018,7 +1022,7 @@ fn idle(
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
-        Some(SettingValue::Paused(_)) => "paused".to_owned(),
+        Some(SettingValue::Paused) => "paused".to_owned(),
         Some(SettingValue::Machine(machine)) => format!("{} ({})", machine.name, machine.address),
         Some(SettingValue::Priority(order)) => order
             .iter()

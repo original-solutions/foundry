@@ -1001,10 +1001,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .and_then(|held| held.get(n))
             .cloned()
             .map(SettingValue::Learning),
-        SettingKey::Paused(id) => settings
-            .paused
-            .contains(id)
-            .then_some(SettingValue::Paused(true)),
+        SettingKey::Paused(id) => settings.paused.contains(id).then_some(SettingValue::Paused),
     };
     value.map(Value::Setting)
 }
@@ -1147,7 +1144,7 @@ pub(super) fn put(
             }
         },
         StampKey::Setting(SettingKey::Paused(id)) => match value {
-            Some(Value::Setting(SettingValue::Paused(true))) => {
+            Some(Value::Setting(SettingValue::Paused)) => {
                 settings.paused.insert(*id);
             }
             _ => {

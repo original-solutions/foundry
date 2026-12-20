@@ -1180,7 +1180,7 @@ pub enum SettingValue {
     AccountDefaults(SessionDefaults),
     Director(DirectorSettings),
     Learning(Learning),
-    Paused(bool),
+    Paused,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1425,7 +1425,7 @@ impl Edit {
             Self::SetLearning { text, .. } => {
                 EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
             }
-            Self::SetPaused { paused: true, .. } => EditValue::Sets(SettingValue::Paused(true)),
+            Self::SetPaused { paused: true, .. } => EditValue::Sets(SettingValue::Paused),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
