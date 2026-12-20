@@ -287,6 +287,30 @@ describe("SettingsIntegrations setting access", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses Save of a draft made before the acting coordinator turned too old, and sends nothing", async () => {
+    const calls = mockFetch();
+    let lower: () => void = () => {};
+    function Shifting() {
+      const [coordinator, setCoordinator] = useState(HOSTS_SINCE);
+      useEffect(() => {
+        lower = () => setCoordinator(HOSTS_SINCE - 1);
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings({ host: { vims: vims() } }), protocol: 33, protocols: { [PEER]: coordinator } };
+      return <SettingsIntegrations {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} integration="vims" />;
+    }
+    await renderApp(<Shifting />);
+    type("vCPU limit", "12");
+    expect(bar()).not.toBeNull();
+    act(() => lower());
+    expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).disabled).toBe(true);
+    save();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(screen.getAllByRole("alert").some((a) => a.textContent === reason)).toBe(true);
+  });
+
   it("leaves the Vims fields editable when the acting coordinator speaks the host protocol", async () => {
     await behind(HOSTS_SINCE);
     expect((screen.getByLabelText("Login") as HTMLInputElement).disabled).toBe(false);

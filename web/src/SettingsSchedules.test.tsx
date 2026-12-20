@@ -593,7 +593,7 @@ describe("SettingsSchedules setting access", () => {
     expect(screen.queryByText(reason)).toBeNull();
   });
 
-  it("refuses Save in an open Edit and turns off Remove schedule in an open confirm once the acting coordinator turns too old, and a click sends nothing", async () => {
+  it("turns off Save in an open Edit and Remove schedule in an open confirm once the acting coordinator turns too old, and a click sends nothing", async () => {
     let lower: () => void = () => {};
     function Shifting() {
       const [coordinator, setCoordinator] = useState(SCHEDULES_SINCE);
@@ -615,7 +615,7 @@ describe("SettingsSchedules setting access", () => {
     act(() => lower());
     expect(within(on).getByText(reason)).toBeDefined();
     const save = within(on).getByRole("button", { name: "Save" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(false);
+    expect(save.disabled).toBe(true);
     fireEvent.click(save);
     const confirm = within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
