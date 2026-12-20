@@ -6135,6 +6135,73 @@ mod resume_on_its_account {
         assert!(seen.contains("CLAUDE_CONFIG_DIR unset"), "{seen}");
     }
 
+    mod skills_hub {
+        use super::super::skills_hub::{args, hub_in, rules, stage_of, trusted};
+        use super::*;
+
+        fn hub_at_home(f: &Fixture) -> (tempfile::TempDir, PathBuf) {
+            let home = tempfile::tempdir().unwrap();
+            let hub = hub_in(home.path());
+            f.sessions
+                .inner
+                .git_home
+                .set(home.path().to_path_buf())
+                .unwrap();
+            (home, hub)
+        }
+
+        #[tokio::test]
+        async fn a_resume_on_another_account_gets_the_stage_trusted_there_and_the_hub_rules() {
+            let mut f = Fixture::new(SCRIPT).await;
+            held_login(&mut f, None);
+            let record = account(&f, "a@example.com", AccountStatus::Ready);
+            let (_home, hub) = hub_at_home(&f);
+            let old = settled(&f, bound(&record.identity, &record.directory));
+
+            let outcome = resumed(&f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(&f, old).unwrap().body.id;
+            let args = args(&seen(&f, new).await);
+            let at = args.iter().position(|a| a == "--add-dir").unwrap();
+            let stage = stage_of(&f);
+            assert_eq!(args[at + 1], stage.to_string_lossy(), "{args:?}");
+            assert!(trusted(
+                &Path::new(&record.directory).join(".claude.json"),
+                &stage
+            ));
+            assert!(
+                rules(&f, new, "deny").contains(&format!("Edit(/{}/**)", hub.display())),
+                "{:?}",
+                rules(&f, new, "deny")
+            );
+            assert!(rules(&f, new, "allow").contains(&format!("Read(/{}/**)", stage.display())));
+        }
+
+        #[tokio::test]
+        async fn a_resume_on_the_default_account_gets_no_stage_but_keeps_the_hub_rules() {
+            let mut f = Fixture::new(SCRIPT).await;
+            let held = held_login(&mut f, None);
+            std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
+            let identity = IdentityKey::new(ORG, "d@example.com");
+            let (_home, hub) = hub_at_home(&f);
+            let old = settled(&f, bound(&identity, &held.default.display().to_string()));
+
+            let outcome = resumed(&f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacement(&f, old).unwrap().body.id;
+            let seen = seen(&f, new).await;
+            assert!(!args(&seen).iter().any(|a| a == "--add-dir"), "{seen}");
+            assert!(!trusted(&f.claude_json(), &stage_of(&f)));
+            assert!(
+                rules(&f, new, "deny").contains(&format!("Edit(/{}/**)", hub.display())),
+                "{:?}",
+                rules(&f, new, "deny")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_resume_whose_directory_is_gone_is_refused_naming_the_email_and_machine() {
         let mut f = Fixture::new(SCRIPT).await;
@@ -6916,20 +6983,20 @@ mod skills_hub {
     use super::start_on_an_account::{SCRIPT, account, chosen, held_login, seen, signed_in};
     use super::*;
 
-    fn hub_in(home: &Path) -> PathBuf {
+    pub(super) fn hub_in(home: &Path) -> PathBuf {
         let skill = home.join(".claude/skills/one");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# one").unwrap();
         home.join(".claude/skills")
     }
 
-    fn args(seen: &str) -> Vec<String> {
+    pub(super) fn args(seen: &str) -> Vec<String> {
         seen.lines()
             .filter_map(|l| l.trim_end().strip_prefix("ARG=").map(str::to_owned))
             .collect()
     }
 
-    fn rules(f: &Fixture, id: SessionId, key: &str) -> Vec<String> {
+    pub(super) fn rules(f: &Fixture, id: SessionId, key: &str) -> Vec<String> {
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         settings["permissions"][key]
@@ -6938,7 +7005,7 @@ mod skills_hub {
             .unwrap_or_default()
     }
 
-    fn trusted(json: &Path, path: &Path) -> bool {
+    pub(super) fn trusted(json: &Path, path: &Path) -> bool {
         let Ok(text) = std::fs::read_to_string(json) else {
             return false;
         };
@@ -6946,7 +7013,7 @@ mod skills_hub {
         state["projects"][path.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
     }
 
-    fn stage_of(f: &Fixture) -> PathBuf {
+    pub(super) fn stage_of(f: &Fixture) -> PathBuf {
         std::fs::canonicalize(f.data.path())
             .unwrap()
             .join("hub-stage")
