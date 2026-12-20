@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
+import { type LiveRun, mergeRun, type Project, resolveConflictsRun, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
 import { gateWorkspace, inReview, prNumber } from "../factory";
@@ -10,7 +10,7 @@ import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
-import { GithubMark, LucideFactory, LucideGitMerge, LucideLoader } from "./icons";
+import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
@@ -165,7 +165,16 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
       left = [where, wait].filter(Boolean).join(" · ");
     } else {
       const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
-      left = [where, step].filter(Boolean).join(" · ");
+      const text = [where, step].filter(Boolean).join(" · ");
+      left =
+        card.column === "merge" && live.conflict === true ? (
+          <>
+            {text}
+            <span className="text-(--flow-err)"> · conflicts</span>
+          </>
+        ) : (
+          text
+        );
     }
     right = ageText(live.minutes_used * 60_000);
   } else {
@@ -279,11 +288,23 @@ export function MergeActions({ card }: { card: Placed }) {
   const last = states.at(-1);
   const merged = states.some((s) => s.status === "success");
   const pending = last?.status === "pending";
-  const failed = last?.status === "error" ? last.error : null;
+  const resolveKey = ["flow-resolve-conflicts", live?.run ?? card.key];
+  const resolve = useMutation({ mutationKey: resolveKey, mutationFn: resolveConflictsRun });
+  useForgetRefused(resolveKey);
+  const resolveStates = useMutationState({ filters: { mutationKey: resolveKey }, select: (m) => m.state });
+  const resolveLast = resolveStates.at(-1);
+  const asked = resolveStates.some((s) => s.status === "success");
+  const resolving = resolveLast?.status === "pending";
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  const conflict = live.conflict === true;
+  const failed = conflict ? (resolveLast?.status === "error" ? resolveLast.error : null) : last?.status === "error" ? last.error : null;
   const title = titleOf(card);
+  const forgetRefused = (key: string[]) => {
+    const cache = client.getMutationCache();
+    for (const m of cache.findAll({ mutationKey: key, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+  };
   const confirm = () => {
     setAsking(false);
     merge.mutate(live.run);
@@ -291,20 +312,35 @@ export function MergeActions({ card }: { card: Placed }) {
   return (
     <div className="flex flex-col gap-1 pt-1">
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
-        <button
-          type="button"
-          disabled={merged || pending}
-          onClick={() => {
-            const cache = client.getMutationCache();
-            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
-            merge.reset();
-            setAsking(true);
-          }}
-          className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
-        >
-          <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
-          {merged ? "Merged" : pending ? "Merging…" : "Merge"}
-        </button>
+        {conflict ? (
+          <button
+            type="button"
+            disabled={asked || resolving}
+            onClick={() => {
+              forgetRefused(resolveKey);
+              resolve.reset();
+              resolve.mutate(live.run);
+            }}
+            className={`${BUTTON} gap-1.5 bg-(--flow-accent) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
+          >
+            <LucideGitPullRequestArrow className="size-3.5 shrink-0 max-md:size-4" />
+            {asked ? "Session asked" : resolving ? "Resolving…" : "Resolve conflicts"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={merged || pending}
+            onClick={() => {
+              forgetRefused(mutationKey);
+              merge.reset();
+              setAsking(true);
+            }}
+            className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}
+          >
+            <LucideGitMerge className="size-3.5 shrink-0 max-md:size-4" />
+            {merged ? "Merged" : pending ? "Merging…" : "Merge"}
+          </button>
+        )}
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
