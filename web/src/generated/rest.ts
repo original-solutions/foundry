@@ -36,7 +36,7 @@ export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorSaved = { settings: DirectorSettings, };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 
