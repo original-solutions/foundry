@@ -6718,6 +6718,43 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
+                        fn a_held_secret_in_the_refusal_is_hidden_in_the_reason() {
+                            const SECRET: &str = "ghp_heldsecretvalue";
+                            let mut flow = arbitrated();
+                            flow.rig.tracker = Hiding::new(
+                                flow.hub.clone(),
+                                Arc::new(|text: &str| text.replace(SECRET, "***")),
+                            )
+                            .with_poster(Arc::new(|| {
+                                Ok(Poster {
+                                    login: BOT.into(),
+                                    token: TOKEN.into(),
+                                })
+                            }))
+                            .with_arbiter_poster(Arc::new(|| {
+                                Ok(Poster {
+                                    login: ARB.into(),
+                                    token: ARB_TOKEN.into(),
+                                })
+                            }));
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(format!(
+                                    "{SAID} {SECRET}"
+                                ))));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            let GateStep::Stuck { reason } = &step else {
+                                panic!("expected a stuck run, got {step:?}");
+                            };
+                            for text in [reason, &comment] {
+                                assert!(text.contains(&format!("{SAID} ***")), "{text}");
+                                assert!(!text.contains(SECRET), "{text}");
+                            }
+                        }
+
+                        #[test]
                         fn a_workspace_the_machine_does_not_know_is_named_and_not_a_worker_restart()
                         {
                             let mut flow = arbitrated();
