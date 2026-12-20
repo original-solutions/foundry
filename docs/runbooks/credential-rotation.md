@@ -21,7 +21,7 @@ Record: date, epoch before, machines and their modes, sessions running.
    Record: the time.
 2. **Watch the machines move.** Each machine reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Its page shows the epoch of that read, so a machine with no sessions moves too. Its sessions take keys under the new epoch at their next helper call (step 3).
    Record: the time the last online machine showed the new epoch. Target: under 2 minutes from step 1.
-3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. Model calls between the raise and the session's next helper call are refused, for at most the time its machine takes to see the new epoch (up to 60 seconds) plus the helper's 5 minutes, unless a `401` makes Claude Code run the helper at once (the spec's third contract test records which). Claude Code reports each refusal, and the call after the next helper run carries the new key.
+3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. Model calls between the raise and the session's next helper call are refused, for at most the time its machine takes to see the new epoch (up to 60 seconds) plus the helper's 5 minutes; a machine that cannot read the pool takes up to 10 minutes. A review round running during the raise ends as could-not-run, which spends no review round (P2b R10); to avoid that, raise the epoch with no round running. Claude Code reports each refusal, and the call after the next helper run carries the new key.
    Record: any session that stopped, or needed a person, and why.
 4. **Check the gateway's refusals.** Compare the refusal count by machine with the baseline. A spike should end within the helper's 5 minutes of each machine's move.
    Record: refusals per machine during the drill.
@@ -41,18 +41,19 @@ Record: how long it took, and how many sessions had to be restarted across all t
 
 ## One machine is suspected of a leak
 
-1. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and, while the acting coordinator is on `issued` or `issued or static`, raises "Removed machine not revoked at the gateway". A coordinator on the static key raises nothing, so don't wait for the item.
+1. Remove the machine from the fleet (**Settings → Machines**). Foundry closes its peer links and, on every machine on `issued` or `issued or static`, raises "Removed machine not revoked at the gateway". A machine on the static key raises nothing, so on a fleet with none reading the pool, don't wait for the item.
 2. Revoke the machine on the gateway. Only the operator can: no fleet machine can revoke another. The item clears at the next pool reading, which no longer lists the machine as enrolled.
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
 5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
+   If the machine was on **issued or static** or **static key**, it holds the static `gateway` key itself, and revoking it on the gateway does not stop that key: also run "A machine on the static key".
 6. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## Retiring the old secrets
 
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
-1. On each machine, delete `gateway` and `gateway-management`: `foundryd secret delete gateway` and `foundryd secret delete gateway-management`, or **Remove** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
+1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or **Clear** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
 2. Check each machine's page shows both rows as "not used", and that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
