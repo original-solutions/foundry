@@ -1079,13 +1079,18 @@ impl Arbiter<'_, '_> {
                 self.write(&Step::RulingStarted { k }, "ruling-started")?;
                 Ok(GateStep::Running)
             }
-            Err(WorkerError::Unreachable(_)) => self.unanswered(target),
+            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => self.unanswered(target),
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
                 self.write(&Step::RulingRefused { k }, "ruling-refused")?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
-            Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
+            Err(error) => self.could_not_rule(
+                &Failure::Refused {
+                    said: self.ctx.hide(&error.into_reason()),
+                },
+                None,
+            ),
         }
     }
 
