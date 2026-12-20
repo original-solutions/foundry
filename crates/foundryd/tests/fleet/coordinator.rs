@@ -3144,6 +3144,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
         typical_minutes: None,
         unreadable: vec![],
         gate_infra_detail: vec![],
+        director_token_missing: vec![],
     }
 }
 

@@ -178,7 +178,9 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingStarted { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingSecretHeld { .. } => Some(RunActivity::Ruling),
-        Step::RulingSecretWaiting { .. } => Some(RunActivity::WaitingForDirectorToken),
+        Step::RulingSecretWaiting { .. }
+        | Step::RulingSecretCommenting { .. }
+        | Step::RulingSecretPosted { .. } => Some(RunActivity::WaitingForDirectorToken),
         Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
             Some(RunActivity::SendingBack)
         }
@@ -775,6 +777,24 @@ mod arbiter_ruling {
                 step(20, &Step::RulingSecretHeld { k: 1 }),
             ];
             assert_eq!(activity_now(&events), (Some(RunActivity::Ruling), Some(20)));
+        }
+    }
+
+    mod director_token_missing {
+        use super::*;
+        use crate::factory::runs::activity::activity_now;
+
+        #[test]
+        fn the_comment_on_a_long_wait_keeps_the_wait_and_its_start() {
+            let events = [
+                step(10, &Step::RulingSecretWaiting { k: 1 }),
+                step(1_800_010, &Step::RulingSecretCommenting { above: 4012 }),
+                step(1_800_020, &Step::RulingSecretPosted { k: 1 }),
+            ];
+            assert_eq!(
+                activity_now(&events),
+                (Some(RunActivity::WaitingForDirectorToken), Some(10))
+            );
         }
     }
 

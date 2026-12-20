@@ -235,7 +235,7 @@ function readyCards(input: FlowInput): Draft[] {
   return [...claim((c) => !c.blocked), ...claim((c) => c.blocked)];
 }
 
-const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra"];
+const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra", "director_token_missing"];
 
 function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSession[]): Draft[] {
   const byTerminal = new Map(cards.flatMap((c) => c.terminals.map((t): [string, Draft] => [t.terminal, c])));

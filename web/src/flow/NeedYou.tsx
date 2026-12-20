@@ -21,7 +21,7 @@ interface Need {
   tone: Tone;
 }
 
-type Goes = "factory" | "machine" | "fleet" | "machines";
+type Goes = "factory" | "machine" | "fleet" | "machines" | "settings_machines";
 
 interface Row {
   tone: Tone;
@@ -42,6 +42,7 @@ const NEED: Record<AttentionKind, Row> = {
   factory_idle: { tone: "err", word: "project", goes: "factory" },
   gate_infra: { tone: "err", word: "project", opens: "lead" },
   foreign_claim: { tone: "err", word: "project", goes: "factory" },
+  director_token_missing: { tone: "warn", word: "project", goes: "settings_machines" },
   machine_offline: { tone: "err", word: "machine", goes: "machine" },
   disk_low: { tone: "warn", word: "machine", goes: "machine" },
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
@@ -252,6 +253,12 @@ function GoesLink({ goes, machine, project, className, primary, onClick }: { goe
   if (goes === "machine")
     return (
       <Link to="/settings/machines/$machine" params={{ machine }} onClick={onClick} className={className} data-primary={mark}>
+        Open Settings
+      </Link>
+    );
+  if (goes === "settings_machines")
+    return (
+      <Link to="/settings/$category" params={{ category: "machines" }} onClick={onClick} className={className} data-primary={mark}>
         Open Settings
       </Link>
     );

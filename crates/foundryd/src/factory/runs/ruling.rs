@@ -108,6 +108,15 @@ struct Log {
     queued: Option<(u32, u64)>,
     last_queued: Option<(u32, u64)>,
     waiting: Option<u32>,
+    waiting_ms: Option<u64>,
+    commenting: Option<(u32, u64)>,
+    posted: BTreeSet<u32>,
+}
+
+pub(crate) const TOKEN_WAIT_LISTED_AFTER_MS: u64 = 30 * 60 * 1000;
+
+pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
+    Log::read(events).token_wait_listed(now_ms)
 }
 
 const QUEUED_LABEL: &str = "ruling";
@@ -186,7 +195,16 @@ impl Log {
                 }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
+                    log.waiting_ms = Some(event.ms);
                     log.queued = None;
+                }
+                Step::RulingSecretCommenting { above } => {
+                    if let Some(k) = log.waiting {
+                        log.commenting = Some((k, above));
+                    }
+                }
+                Step::RulingSecretPosted { k } => {
+                    log.posted.insert(k);
                 }
                 Step::RulingSecretHeld { .. } => log.waiting = None,
                 Step::RulingLogin { k, login } => {
@@ -218,6 +236,19 @@ impl Log {
 
     fn next_k(&self) -> u32 {
         self.asks.iter().map(|ask| ask.k).max().unwrap_or(0) + 1
+    }
+
+    fn token_wait_since(&self) -> Option<u64> {
+        let k = self.waiting?;
+        if self.asks.iter().any(|ask| ask.k == k) {
+            return None;
+        }
+        self.waiting_ms
+    }
+
+    fn token_wait_listed(&self, now_ms: u64) -> bool {
+        self.token_wait_since()
+            .is_some_and(|since| now_ms.saturating_sub(since) >= TOKEN_WAIT_LISTED_AFTER_MS)
     }
 
     fn rulings(&self) -> Vec<arbiter::Ruling> {
@@ -621,8 +652,13 @@ impl Arbiter<'_, '_> {
         if let Some(why) = refusal(self.ctx) {
             return self.refused(&why);
         }
-        if let Err(step) = self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
-            return Ok(step);
+        match self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
+            Ok(_) => {}
+            Err(GateStep::NotReady) => {
+                self.tell_waiting(log)?;
+                return Ok(GateStep::NotReady);
+            }
+            Err(step) => return Ok(step),
         }
         if slots.gates_free == 0 {
             self.queue(log, room, false)?;
@@ -765,6 +801,48 @@ impl Arbiter<'_, '_> {
             );
         }
         Ok(GateStep::Running)
+    }
+
+    fn tell_waiting(&self, log: &Log) -> Result<(), RunError> {
+        let k = log.next_k();
+        if !log.token_wait_listed(self.ctx.ledger.now_ms())
+            || log.waiting != Some(k)
+            || log.posted.contains(&k)
+        {
+            return Ok(());
+        }
+        let cause = self
+            .cause("ruling-secret-posted")
+            .label(&format!("turn {}", self.turn));
+        let intended = log
+            .commenting
+            .filter(|(at, _)| *at == k)
+            .map(|(_, above)| above);
+        let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
+        let body = messages::director_token_waiting_comment(&machine);
+        match intended {
+            Some(above) => {
+                if !super::newest_comment_starts_with(
+                    self.ctx,
+                    self.run.issue(),
+                    messages::DIRECTOR_TOKEN_WAITING,
+                    above,
+                )? {
+                    self.ctx.post_comment(self.run.issue(), &body)?;
+                }
+            }
+            None => super::post_once(
+                self.ctx,
+                self.run,
+                self.run.issue(),
+                |above| Step::RulingSecretCommenting { above },
+                None,
+                &body,
+                &cause,
+            )?,
+        }
+        self.ctx
+            .write_step(self.run, &Step::RulingSecretPosted { k }, &cause)
     }
 
     fn poster(
@@ -1109,4 +1187,108 @@ fn wrote(read: &RulingRead, head: &str) -> bool {
         })
         .collect();
     receipt::gate_session_wrote(committed, &status)
+}
+
+#[cfg(test)]
+mod director_token_missing {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{Log, TOKEN_WAIT_LISTED_AFTER_MS, token_wait_listed};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn token_wait_since(events: &[RunEvent]) -> Option<u64> {
+        Log::read(events).token_wait_since()
+    }
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn requested(k: u32) -> Step {
+        Step::RulingRequested {
+            k,
+            head: HEAD.into(),
+            machine: "2adbf5e7-c151-48fb-a4c4-476578179f16".into(),
+            ids: vec!["f1".into()],
+        }
+    }
+
+    #[test]
+    fn the_list_waits_thirty_minutes() {
+        assert_eq!(TOKEN_WAIT_LISTED_AFTER_MS, 30 * 60 * 1000);
+    }
+
+    #[test]
+    fn a_wait_is_listed_from_thirty_minutes_after_its_own_step() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert!(!token_wait_listed(
+            &events,
+            10 + TOKEN_WAIT_LISTED_AFTER_MS - 1
+        ));
+        assert!(token_wait_listed(&events, 10 + TOKEN_WAIT_LISTED_AFTER_MS));
+    }
+
+    #[test]
+    fn a_first_ask_waiting_for_the_token_gives_the_waits_own_time() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn the_comment_does_not_move_the_waits_time() {
+        let events = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(1_800_010, &Step::RulingSecretCommenting { above: 4012 }),
+            step(1_800_020, &Step::RulingSecretPosted { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn a_wait_that_ended_gives_nothing() {
+        let held = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&held), None);
+        let asked = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+            step(30, &requested(1)),
+        ];
+        assert_eq!(token_wait_since(&asked), None);
+    }
+
+    #[test]
+    fn a_waiting_resend_is_not_listed() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), None);
+    }
+
+    #[test]
+    fn a_wait_for_the_next_ask_after_a_ruling_gives_its_own_time() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 2 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(20));
+    }
 }
