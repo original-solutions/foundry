@@ -2840,10 +2840,11 @@ exit 0
         fn the_limit_counts_the_whole_round_not_each_program() {
             let f = fixture();
             f.done();
-            f.canned("pr-state.sleep", "4");
-            f.canned("review.sleep", "5");
-            let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(8);
+            f.canned("review.sleep", "0.3");
+            let tools = f.jumping(
+                POST_TIME + REREAD_TIME + Duration::from_secs(8),
+                &[(0, Duration::from_secs(4)), (1, Duration::from_secs(5))],
+            );
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert_eq!(
@@ -3227,10 +3228,12 @@ exit 0
         fn post_keeps_its_time_after_the_programs_before_it() {
             let f = fixture();
             f.done();
-            f.canned("review.sleep", "6");
-            f.canned("post.sleep", "5");
-            let mut tools = f.tools();
-            tools.limit = POST_TIME + REREAD_TIME + Duration::from_secs(10);
+            f.canned("review.sleep", "0.3");
+            f.canned("post.sleep", "0.3");
+            let tools = f.jumping(
+                POST_TIME + REREAD_TIME + Duration::from_secs(10),
+                &[(1, Duration::from_secs(6)), (3, Duration::from_secs(5))],
+            );
             let (code, printed) = f.run_with(f.request(), &tools);
             assert_eq!(code, 0);
             assert_eq!(f.subs(), ["pr-state", "review", "pr-state", "post"]);
