@@ -6,6 +6,7 @@ import { offlineCount, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
+import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
@@ -31,7 +32,7 @@ export interface NavEntry {
   category: Category;
   label: string;
   summary?: string;
-  machines?: { id: string; name: string; chip?: "offline" | "update ready" | "coordinator" }[];
+  machines?: { id: string; name: string; chip?: "offline" | "paused" | "update ready" | "coordinator" }[];
   integrations?: { id: string; name: string; summary: string }[];
 }
 
@@ -60,6 +61,7 @@ export function categoryOf(name: string | undefined): Category {
 
 function chip(machine: MachineView): NonNullable<NavEntry["machines"]>[number]["chip"] {
   if (machine.status === "offline") return "offline";
+  if (isPaused(machine)) return "paused";
   if (machine.sample?.update_ready) return "update ready";
   if (machine.acting) return "coordinator";
   return undefined;

@@ -40,7 +40,7 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines** and **Pause Director**. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, **Pause Director** and a machine's **Pause this machine** switch. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -260,13 +260,13 @@ The machine's card then shows the limits that are set, such as `At most 3 sessio
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0 and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, turn on **Pause this machine**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Turn it off and it reads **Taking work**.
 
-A pause does not stop gates. A gate starts no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
+A paused machine gets no new factory run, no task you let Foundry choose a machine for, and no gate, review or Director session. A task you start on the machine by name still starts, and work already on the machine carries on. A pause is a wait, not a failure: work no other machine can take waits until a machine is free. The pause leaves the machine's limits as they are, so it takes work with the same limits once you turn the switch off.
 
-The machine's card and its page say **Paused** while its session limit is 0.
+The machine's card on the machines board says **Paused**, Side by side marks it `paused`, and its entry under **Machines** in Settings shows a `paused` chip.
 
-To resume, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before the pause, so note it first.
+Max sessions 0 still stops new sessions on the machine, and its page says **Paused (Max sessions 0)** beside its limits, whatever the switch says. To resume such a machine, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before, so the switch is the better way to pause.
 
 ### What a machine keeps
 
