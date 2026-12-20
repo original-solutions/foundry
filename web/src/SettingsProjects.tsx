@@ -18,6 +18,8 @@ import { localTimes } from "./localTimes";
 import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { actingCoordinator, settingAccess } from "./settingAccess";
+import { LockedReason } from "./SettingsFactory";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
@@ -196,7 +198,7 @@ function CoverageParts({ login, machines, holding, missing, unknown, acting }: {
   );
 }
 
-export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
+export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const projects = state.settings.projects;
   const context = useProjectFactory();
   const drafts = useComposerDrafts();
@@ -233,12 +235,17 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
       }
     >
       {projects.length === 0 && <p className="text-neutral-500">No projects yet.</p>}
-      <Blocks projects={projects} context={context} state={state} machines={machines} />
+      <Blocks projects={projects} context={context} state={state} machines={machines} here={here} />
     </Page>
   );
 };
 
-function Blocks({ projects, context, state, machines }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[] }) {
+function Blocks({ projects, context, state, machines, here }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[]; here: string | undefined }) {
+  const acting = actingCoordinator(machines, here);
+  const factoryAccess = settingAccess("factory", acting, state.protocols, state.protocol);
+  const hostAccess = settingAccess("host", acting, state.protocols, state.protocol);
+  const factoryReason = factoryAccess.editable ? undefined : factoryAccess.reason;
+  const hostReason = hostAccess.editable ? undefined : hostAccess.reason;
   const client = useQueryClient();
   const id = useId();
   const [refused, setRefused] = useState<Record<string, ProjectRefusal>>({});
@@ -293,6 +300,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   useLeaveGuard(changes.length > 0);
 
   const set = (projectId: string, key: string, value: boolean | string) => {
+    if (!factoryAccess.editable && [keyOn(projectId), keyLogins(projectId), keyPriority(projectId)].includes(key)) return;
+    if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
     draft.set({ [key]: value });
   };
@@ -489,6 +498,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
                           {p.repo}
                         </p>
+                        {saved && <LockedReason reason={factoryReason} />}
                         <RemoveRefusal project={p} removal={removal} />
                         {note && note.key === undefined && !note.vimsLogin && (
                           <p role="alert" className="mt-1 text-xs text-red-400">
@@ -500,7 +510,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                         <>
                           {cell(
                             keyOn(p.id),
-                            <Switch id={`${id}-${p.id}-on`} label={`Factory for ${p.name}`} checked={on} onChange={(next) => set(p.id, keyOn(p.id), next)} />,
+                            <Switch id={`${id}-${p.id}-on`} label={`Factory for ${p.name}`} checked={on} disabled={!factoryAccess.editable} onChange={(next) => set(p.id, keyOn(p.id), next)} />,
                           )}
                           {cell(
                             keyPriority(p.id),
@@ -508,6 +518,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               id={`${id}-${p.id}-priority`}
                               aria-label={`Priority for ${p.name}`}
                               value={String(values[keyPriority(p.id)])}
+                              disabled={!factoryAccess.editable}
                               onChange={(e) => set(p.id, keyPriority(p.id), e.target.value)}
                               className={`${inlineField} font-sans text-xs`}
                             >
@@ -527,6 +538,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                               spellCheck={false}
                               placeholder="default login"
                               value={String(values[keyLogins(p.id)])}
+                              disabled={!factoryAccess.editable}
                               onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
                             />,
@@ -582,29 +594,44 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                                   {finishing > 0 && <p className="mt-1 text-xs text-neutral-400">{finishing === 1 ? "1 run still finishing on Vims" : `${finishing} runs still finishing on Vims`}</p>}
                                   {noteFor(keyVims(p.id))}
                                   {listRuns && <UnendedRuns runs={unended} />}
+                                  <LockedReason reason={hostReason} />
                                 </>
                               }
                             >
-                              <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} onChange={(next) => set(p.id, keyVims(p.id), next)} />
+                              <Switch id={`${id}-${p.id}-vims`} label={`Overflow to Vims for ${p.name}`} checked={overflow} disabled={!hostAccess.editable} onChange={(next) => set(p.id, keyVims(p.id), next)} />
                             </Row>
-                                <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={noteFor(keyTemplate(p.id))}>
+                                <Row label="Vims template" help="The Vims template a run's workspace is made from. Overflow to Vims needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={
+                                    <>
+                                      {noteFor(keyTemplate(p.id))}
+                                      <LockedReason reason={hostReason} />
+                                    </>
+                                  }
+                                >
                                   <input
                                     id={`${id}-${p.id}-template`}
                                     aria-label={`Vims template for ${p.name}`}
                                     autoComplete="off"
                                     spellCheck={false}
                                     value={String(values[keyTemplate(p.id)])}
+                                    disabled={!hostAccess.editable}
                                     onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
                                     className={`${field} font-mono`}
                                   />
                                 </Row>
-                                <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={noteFor(keyGate(p.id))}>
+                                <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={
+                                    <>
+                                      {noteFor(keyGate(p.id))}
+                                      <LockedReason reason={hostReason} />
+                                    </>
+                                  }
+                                >
                                   <input
                                     id={`${id}-${p.id}-gate`}
                                     aria-label={`Vims gate template for ${p.name}`}
                                     autoComplete="off"
                                     spellCheck={false}
                                     value={String(values[keyGate(p.id)])}
+                                    disabled={!hostAccess.editable}
                                     onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
                                     className={`${field} font-mono`}
                                   />

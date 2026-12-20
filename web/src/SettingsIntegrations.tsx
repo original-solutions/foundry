@@ -7,6 +7,8 @@ import { useLanding } from "./landing";
 import { field } from "./Modal";
 import { diff, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { actingCoordinator, settingAccess } from "./settingAccess";
+import { LockedReason } from "./SettingsFactory";
 import { Page, Row, type PageProps } from "./SettingsRow";
 import { spotOn } from "./settingSpots";
 
@@ -20,7 +22,7 @@ export function refusalKey(field: string | undefined): keyof VimsTexts | undefin
   return field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
-export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, machines, integration }) => {
+export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, machines, here, integration }) => {
   if (integration === undefined) {
     return (
       <Page title="Integrations" intro="The hosts runs can build on besides the fleet.">
@@ -49,12 +51,14 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
   const Form = pages[found.id as IntegrationId];
   return (
     <Page title={found.label} intro={found.intro}>
-      <Form state={state} machines={machines} />
+      <Form state={state} machines={machines} here={here} />
     </Page>
   );
 };
 
-function VimsForm({ state, machines }: { state: PageProps["state"]; machines: MachineView[] }) {
+function VimsForm({ state, machines, here }: FormProps) {
+  const access = settingAccess("host", actingCoordinator(machines, here), state.protocols, state.protocol);
+  const reason = access.editable ? undefined : access.reason;
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "vims", spotOn("vims"));
@@ -70,6 +74,7 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
   useLeaveGuard(changes.length > 0);
 
   const set = <K extends keyof VimsTexts>(key: K, value: VimsTexts[K]) => {
+    if (!access.editable) return;
     setRefusals((r) => r.filter((x) => x.key !== key && x.key !== undefined));
     draft.set({ [key]: value } as Partial<VimsTexts>);
   };
@@ -124,15 +129,18 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
               changed={changes.some((c) => c.key === key)}
               stale={isStale}
               note={
-                (note || isStale) && (
-                  <p role={note ? "alert" : undefined} className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>
-                    {note ? note.message : `This changed elsewhere, to ${def.show ? def.show(now[key]) : String(now[key])}, since you edited it.`}
-                  </p>
-                )
+                <>
+                  {(note || isStale) && (
+                    <p role={note ? "alert" : undefined} className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>
+                      {note ? note.message : `This changed elsewhere, to ${def.show ? def.show(now[key]) : String(now[key])}, since you edited it.`}
+                    </p>
+                  )}
+                  <LockedReason reason={reason} />
+                </>
               }
             >
               {def.kind === "switch" ? (
-                <input id={control} type="checkbox" checked={values.relay} onChange={(e) => set("relay", e.target.checked)} />
+                <input id={control} type="checkbox" checked={values.relay} disabled={!access.editable} onChange={(e) => set("relay", e.target.checked)} />
               ) : (
                 <input
                   id={control}
@@ -140,6 +148,7 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
                   spellCheck={false}
                   {...(def.numeric ? { type: "number", inputMode: "numeric" as const } : {})}
                   value={values[key as TextKey]}
+                  disabled={!access.editable}
                   onChange={(e) => set(key as TextKey, e.target.value)}
                   className={`${field}${def.numeric ? "" : " font-mono"}`}
                 />
@@ -170,4 +179,6 @@ function VimsForm({ state, machines }: { state: PageProps["state"]; machines: Ma
   );
 }
 
-const pages: Record<IntegrationId, FC<{ state: PageProps["state"]; machines: MachineView[] }>> = { vims: VimsForm };
+type FormProps = { state: PageProps["state"]; machines: MachineView[]; here: string | undefined };
+
+const pages: Record<IntegrationId, FC<FormProps>> = { vims: VimsForm };
