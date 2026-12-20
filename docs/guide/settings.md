@@ -260,15 +260,15 @@ The machine's card then shows the limits that are set, such as `At most 3 sessio
 
 ### Pause a machine
 
-Placement does not act on the pause switch yet: a machine you pause with it still gets new factory runs and gates, and the switch's row says so. Until it does, the switch only marks the machine, so to keep work off a machine, use its limits.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, turn on **Pause this machine**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Placement then sends the machine no new factory run, gate, review-gate round, Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and work already on the machine carries on. The switch leaves the machine's limits as they are.
 
-When runs placed on a machine keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more, set **Max sessions** to 0 and save. Placement then starts no new runs there, no Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on. The machine's page says **Paused (Max sessions 0)** beside its limits, whatever the switch says.
+When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-Max sessions 0 keeps the gates of a project with `review_gate: true` in its `.dw/config.yml` off the machine, because each of them runs as a gate session. It does not stop any other project's gates. Such a gate starts no session, so the factory still sends it to the machine, and since the machine is often the idlest, the gate may well go there. If those gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
+The machine's card on the machines board then says **Paused**, Side by side marks it `paused`, and its entry under **Machines** in Settings shows a `paused` chip.
 
-To resume a machine paused with its limits, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before the pause, so note it first.
+To resume, turn the switch off. It reads **Taking work**.
 
-The switch is at the top of the machine's page: **Pause this machine**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Turn it off and it reads **Taking work**. The machine's card on the machines board then says **Paused**, Side by side marks it `paused`, and its entry under **Machines** in Settings shows a `paused` chip. The switch leaves the machine's limits as they are. Each of these marks also shows for a machine whose Max sessions is 0. Until placement acts on the switch, a **Paused** mark alone does not mean the machine takes no work: open its page and check for **Paused (Max sessions 0)**.
+**Max sessions** 0 also stops new runs, review-gate rounds, Director sessions and rulings on the machine, and tasks you let Foundry choose a machine for, but every project's gates still come. To keep gates off too, turn on the switch. The marks above also show for a machine whose Max sessions is 0, and its page says **Paused (Max sessions 0)** beside its limits, whatever the switch says. To resume such a machine, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before, so note it first.
 
 ### What a machine keeps
 
