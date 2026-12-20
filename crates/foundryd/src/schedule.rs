@@ -378,7 +378,7 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> 
             model: s.model.clone(),
             prompt: prompt.clone(),
             when: s.when,
-            effort: s.effort.clone(),
+            effort: None,
         };
         match here.change(edit).await {
             Ok(()) => s.prompt = prompt,

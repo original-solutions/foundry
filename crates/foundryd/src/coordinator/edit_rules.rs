@@ -36,7 +36,7 @@ pub(super) fn breaks(
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
-            keep_schedule_effort(held, &mut kept, speaks);
+            keep_schedule_effort(&mut kept, speaks);
             Some(kept)
         }
         None => None,
@@ -263,7 +263,10 @@ pub(super) fn held_back_for_schedule_change(edit: &Edit, speaks: u16) -> bool {
 pub(super) fn changes_schedule_effort(edit: &Edit, held: Held) -> bool {
     match edit {
         Edit::CreateSchedule { schedule } => schedule.effort.is_some(),
-        Edit::ChangeSchedule { effort, .. } => effort.as_deref() != held.schedule_effort,
+        Edit::ChangeSchedule {
+            effort: Some(asked),
+            ..
+        } => Some(asked.as_str()).filter(|asked| !asked.is_empty()) != held.schedule_effort,
         _ => false,
     }
 }
@@ -272,15 +275,12 @@ pub(super) fn held_back_for_schedule_effort(edit: &Edit, speaks: u16, held: Held
     changes_schedule_effort(edit, held) && speaks < SCHEDULE_EFFORT_SINCE
 }
 
-pub(super) fn keep_schedule_effort(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
+pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     if speaks >= SCHEDULE_EFFORT_SINCE {
         return;
     }
-    if let Edit::ChangeSchedule { id, effort, .. } = edit {
-        *effort = held
-            .schedules
-            .get(id)
-            .and_then(|schedule| schedule.effort.clone());
+    if let Edit::ChangeSchedule { effort, .. } = edit {
+        *effort = None;
     }
 }
 
@@ -464,7 +464,11 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 prompt: prompt.clone(),
                 when: *when,
                 armed,
-                effort: effort.clone(),
+                effort: match effort.as_deref() {
+                    None => held.effort.clone(),
+                    Some("") => None,
+                    Some(asked) => Some(asked.to_owned()),
+                },
                 ..held.clone()
             })
         }

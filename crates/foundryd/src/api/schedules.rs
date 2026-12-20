@@ -1,4 +1,4 @@
-//! Creates, lists, pauses and removes scheduled tasks, through the acting coordinator as every
+//! Creates, lists, changes, pauses and removes scheduled tasks, through the acting coordinator as every
 //! shared-settings change goes, so a schedule made on one machine shows on every machine. Nothing
 //! here fires a schedule; the timing is [`crate::schedule`].
 //!
@@ -6,16 +6,20 @@
 //!   Each entry has the schedule's fields and `next`, in milliseconds, or `null` when the
 //!   schedule is paused, its project is gone or its zone does not load. Entries are sorted by
 //!   name, then id.
-//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone}`: `201 {id, next}`.
-//!   `422` for a project this machine does not hold, a prompt that is blank, holds a NUL or is
-//!   too long, a model that is not one word, a base that is not blank once trimmed and that
-//!   [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`] is over
-//!   [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23 or a
-//!   minute over 59; the message names the field. A name that folds to another schedule's
+//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone, effort?}`:
+//!   `201 {id, next}`. `422` for a project this machine does not hold, a prompt that is blank,
+//!   holds a NUL or is too long, a model that is not one word, a base that is not blank once
+//!   trimmed and that [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`]
+//!   is over [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, an hour over 23
+//!   or a minute over 59, and an effort that is not blank and not one of
+//!   [`foundry_proto::settings::EFFORTS`]; the message names the field. A name that folds to another schedule's
 //!   in the same project is `409`. `base` is trimmed and the name stored is
 //!   `safe_branch(name.trim())`. `next` comes from the schedule in this machine's copy when it
 //!   has arrived, and otherwise from the request, armed at this machine's clock: on a machine
 //!   that is not acting, the stamp can arrive before the copy.
+//! - `POST /api/schedules/{id}/change` `{model, prompt, when, effort?}`: `204`. A missing
+//!   `effort` keeps the one the acting coordinator holds, `""` clears it, and an effort that is
+//!   not one of `EFFORTS` is `422` only when it differs from this machine's stored one.
 //! - `POST /api/schedules/{id}/pause` `{"paused": bool}`: `204`.
 //! - `POST /api/schedules/{id}/remove`: `204`.
 //!
@@ -36,8 +40,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use super::actions::unprocessable_field;
-use super::factory::known_efforts;
+use super::actions::check_effort;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
@@ -66,7 +69,6 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
         .with_state(Arc::new(Schedules { coordinator, store }))
 }
 
-/// A schedule as `GET /api/schedules` lists it.
 #[derive(Serialize)]
 struct Entry {
     #[serde(flatten)]
@@ -137,9 +139,7 @@ async fn create(
     }
     task(&create.model, &create.prompt)?;
     let effort = create.effort.filter(|e| !e.is_empty());
-    if let Some(effort) = &effort {
-        checked_effort(effort)?;
-    }
+    check_effort(effort.as_deref())?;
     let base = create.base.trim();
     if !base.is_empty() && branch_refused(base) {
         return Err(unprocessable(format!(
@@ -251,18 +251,16 @@ async fn change(
 ) -> Result<Response, ApiError> {
     let id = known(&schedules, &id).await?;
     task(&change.model, &change.prompt)?;
-    let settings = on_store(&schedules.store, |store| store.settings()).await?;
-    let stored = settings.schedules.get(&id).and_then(|s| s.effort.clone());
-    let effort = match change.effort {
-        None => stored,
-        Some(asked) if asked.is_empty() => None,
-        Some(asked) => {
-            if stored.as_deref() != Some(asked.as_str()) {
-                checked_effort(&asked)?;
-            }
-            Some(asked)
+    if let Some(asked) = change.effort.as_deref().filter(|asked| !asked.is_empty()) {
+        let settings = on_store(&schedules.store, |store| store.settings()).await?;
+        let stored = settings
+            .schedules
+            .get(&id)
+            .and_then(|s| s.effort.as_deref());
+        if stored != Some(asked) {
+            check_effort(Some(asked))?;
         }
-    };
+    }
     let when = checked_when(change.when)?;
     edit(
         &schedules,
@@ -271,7 +269,7 @@ async fn change(
             model: change.model,
             prompt: change.prompt,
             when,
-            effort,
+            effort: change.effort,
         },
     )
     .await?;
@@ -284,14 +282,6 @@ fn task(model: &str, prompt: &str) -> Result<(), ApiError> {
     }
     check_prompt(Some(prompt))?;
     one_word("model", model)
-}
-
-fn checked_effort(effort: &str) -> Result<(), ApiError> {
-    if foundry_proto::settings::is_effort(effort) {
-        Ok(())
-    } else {
-        Err(unprocessable_field(known_efforts(), "effort"))
-    }
 }
 
 fn checked_when(asked: AskedWhen) -> Result<When, ApiError> {
@@ -391,7 +381,6 @@ mod tests {
         }
     }
 
-    /// The schedule routes of one machine, served on a loopback port.
     struct Served {
         _data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
@@ -402,7 +391,6 @@ mod tests {
     }
 
     impl Served {
-        /// A machine that acts alone, holding the settings `settings` makes.
         async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
@@ -431,7 +419,6 @@ mod tests {
             }
         }
 
-        /// `(status, body)` of `method path`, with `body` as JSON when there is one.
         async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let body = body.map(|b| b.to_string()).unwrap_or_default();

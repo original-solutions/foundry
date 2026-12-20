@@ -811,7 +811,7 @@ impl Coordinator {
                 Ok(look) => {
                     read_logged = None;
                     let edit = self.pool_kept(from, &look.held, edit.clone());
-                    let edit = self.schedule_effort_kept(from, &look.held, edit);
+                    let edit = self.schedule_effort_kept(from, edit);
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
@@ -1287,14 +1287,9 @@ impl Coordinator {
         edit
     }
 
-    fn schedule_effort_kept(
-        &self,
-        from: Option<MachineId>,
-        held: &SharedSettings,
-        mut edit: Edit,
-    ) -> Edit {
+    fn schedule_effort_kept(&self, from: Option<MachineId>, mut edit: Edit) -> Edit {
         if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
-            keep_schedule_effort(held, &mut edit, speaks);
+            keep_schedule_effort(&mut edit, speaks);
         }
         edit
     }

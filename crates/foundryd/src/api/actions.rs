@@ -116,8 +116,8 @@ pub(super) async fn create_workspace(
     }
     if !takes_session && create.effort.is_some() {
         return Err(unprocessable_field(
-            "only a create with \"machine\": \"choose\" or \"vims\" takes an effort; the \
-             caller of any other starts its session itself"
+            "only a create with \"machine\": \"choose\" takes an effort, and a \"vims\" \
+             create ignores it; the caller of any other starts its session itself"
                 .to_owned(),
             "effort",
         ));
@@ -670,7 +670,7 @@ pub(crate) struct Start {
     effort: Option<String>,
 }
 
-fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
+pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
     if let Some(effort) = effort
         && !foundry_proto::settings::is_effort(effort)
     {
