@@ -14045,11 +14045,16 @@ mod director {
                 fn an_edited_send_posts_the_text_with_known_secrets_hidden() {
                     const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
                     let mut rig = Rig::new();
-                    let (run, _hand) = sendable(&mut rig);
+                    let (run, hand) = sendable(&mut rig);
+                    let poster = hand.clone();
                     rig.tracker = Hiding::new(
                         rig.hub.clone(),
                         Arc::new(|text: &str| text.replace(SECRET, "[hidden]")),
-                    );
+                    )
+                    .with_director_poster(DirectorPosting::new(
+                        || Ok(()),
+                        move || Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                    ));
 
                     let text = format!("Log in with {SECRET} first.");
                     assert_eq!(send_edited(&rig, &run, &text), Ok(()));

@@ -80,6 +80,7 @@ use foundry_proto::factory::{
     ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
     Day, DirectorSettings, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp,
@@ -92,6 +93,7 @@ use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
+use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
@@ -1421,7 +1423,10 @@ pub enum Refusal {
     NoAnswer(String),
     Upstream(String),
     Failed(String),
-    Unprocessable(String),
+    Unprocessable {
+        message: String,
+        field: &'static str,
+    },
     Edit(CoordinatorError),
 }
 
@@ -1434,7 +1439,7 @@ impl fmt::Display for Refusal {
             | Refusal::NoAnswer(message)
             | Refusal::Upstream(message)
             | Refusal::Failed(message)
-            | Refusal::Unprocessable(message) => f.write_str(message),
+            | Refusal::Unprocessable { message, .. } => f.write_str(message),
             Refusal::Edit(error) => write!(f, "{error}"),
         }
     }
@@ -1581,9 +1586,10 @@ impl Attention {
             ));
         };
         if matches!(act, Act::Edited(_)) && item.kind == Kind::RunStuck {
-            return Err(Refusal::Unprocessable(
-                "a retry has no text to edit, so nothing was sent".to_owned(),
-            ));
+            return Err(Refusal::Unprocessable {
+                message: NO_TEXT_TO_EDIT.to_owned(),
+                field: "text",
+            });
         }
         if matches!(act, Act::Send | Act::Edited(_))
             && item.kind == Kind::RunStuck
@@ -1603,7 +1609,25 @@ impl Attention {
             .map_err(|e| Refusal::Failed(e.to_string()))?;
         match acting_for(acting, self.me, carried) {
             Acting::Here => {}
-            Acting::Carry(acting) => return Ok(Acted::Carry(acting)),
+            Acting::Carry(acting) => {
+                if matches!(act, Act::Edited(_))
+                    && self
+                        .peers
+                        .protocols()
+                        .get(&acting)
+                        .is_some_and(|speaks| *speaks < EDITED_SEND_SINCE)
+                {
+                    let name = on_store(&self.store, |store| store.settings())
+                        .await
+                        .map_err(|e| Refusal::Failed(e.to_string()))?
+                        .machine_name(acting);
+                    return Err(Refusal::Unavailable(format!(
+                        "{name} runs an older Foundry, which cannot send an edited answer, so \
+                         nothing was sent: send the draft as it stands, or update {name}"
+                    )));
+                }
+                return Ok(Acted::Carry(acting));
+            }
             Acting::NoLonger => {
                 return Err(Refusal::Unavailable(
                     "this machine no longer acts as coordinator, so nothing was changed; try again"

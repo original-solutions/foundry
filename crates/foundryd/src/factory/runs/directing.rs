@@ -71,7 +71,21 @@ pub const NO_STOP_COMMENT: &str = "The factory's stop comment is not on the issu
 pub const NO_RECORD: &str = "This stop has no director draft.";
 pub const WAS_LEFT: &str = "The draft was left.";
 pub const BEING_SENT: &str = "The answer is being sent.";
-const NO_TEXT_TO_EDIT: &str = "a retry has no text to edit, so nothing was sent";
+pub const NO_TEXT_TO_EDIT: &str = "a retry has no text to edit, so nothing was sent";
+
+pub fn edit_length() -> String {
+    format!(
+        "text must be 1 to {} characters after trimming, so nothing was sent",
+        director::ANSWER_LIMIT
+    )
+}
+
+pub fn trimmed_edit(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (1..=director::ANSWER_LIMIT)
+        .contains(&text.chars().count())
+        .then_some(text)
+}
 pub const SENT: &str = "The answer has already been sent.";
 pub const NOT_YET: &str = "The answer is not drafted yet.";
 pub const POST_UNKNOWN: &str =
@@ -1806,7 +1820,10 @@ impl Desk<'_> {
             (Some(text), DirectorDraft::Answer { text: drafted, .. }) if text == drafted.trim() => {
                 None
             }
-            (Some(text), DirectorDraft::Answer { .. }) => Some(text.to_owned()),
+            (Some(text), DirectorDraft::Answer { .. }) => match trimmed_edit(text) {
+                Some(text) => Some(text.to_owned()),
+                None => return Ok(Err(edit_length())),
+            },
             (Some(_), DirectorDraft::Retry { .. }) => {
                 return Ok(Err(NO_TEXT_TO_EDIT.into()));
             }
@@ -1837,7 +1854,7 @@ impl Desk<'_> {
             (Some(text), _) => director::comment(
                 run.issue(),
                 run.attempt(),
-                text,
+                &self.tracker.hide(text),
                 &[],
                 &director::Sent::EditedByPerson { machine: name },
             ),
