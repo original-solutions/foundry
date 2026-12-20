@@ -42,7 +42,6 @@ use tokio::time::Instant;
 use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, Secrets};
-use crate::skills::fetch::Fetcher;
 #[cfg(test)]
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
@@ -205,7 +204,6 @@ struct Inner {
     data: PathBuf,
     /// Where a factory start reads its token from. Set once, by [`Sessions::with_secrets`].
     secrets: OnceLock<Arc<dyn Secrets>>,
-    skills: OnceLock<Arc<Fetcher>>,
     lessons: OnceLock<crate::lessons::Sender>,
     #[cfg(test)]
     probe: Arc<turns::HarvestProbe>,
@@ -285,7 +283,6 @@ impl Sessions {
                 dir: data_dir.join("sessions"),
                 data: data_dir.to_path_buf(),
                 secrets: OnceLock::new(),
-                skills: OnceLock::new(),
                 lessons: OnceLock::new(),
                 #[cfg(test)]
                 probe: Arc::default(),
@@ -329,10 +326,6 @@ impl Sessions {
 
     pub fn login(&self) -> Arc<claude::Login> {
         self.inner.login.clone()
-    }
-
-    pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
-        let _ = self.inner.skills.set(fetcher);
     }
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
