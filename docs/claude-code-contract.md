@@ -265,3 +265,27 @@ FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_ACCOUNT_A=<dir> cargo test -p foundryd --tes
 To sign the directory in, run `CLAUDE_CONFIG_DIR=<dir> claude auth login` and choose the Console login. The run counts only when its output has the line `claude_contract: FOUNDRY_CONTRACT_ACCOUNT_A is signed in as ***@<domain>`. The test also reports `ok` when it does not run, with `FOUNDRY_CONTRACT` not `1` or `FOUNDRY_CONTRACT_ACCOUNT_A` unset or empty: a `claude_contract: skipped` line means it checked nothing. If the test finds no `email` or no `orgId`, a Console login is not an identity as A3 defines it, and PB cannot use Foundry until the spec says otherwise: say so on #1932 rather than changing the identity rule.
 
 This run has not been made yet. A build machine has no Console login, so the pull request that added this section uses `Refs #1932`, not `Closes`. A person runs it, records here the version, the result and the field names `auth status --json` printed (values masked), and closes #1932. `CLAUDE_CONFIG_DIR=<dir> claude auth status --json | jq -r 'keys[]'` prints the names with no values.
+
+## `apiKeyHelper` (scoped-session-credentials)
+
+`docs/specs/scoped-session-credentials.md` gives a session a key from `apiKeyHelper` in `issued` key mode, with `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` set empty over the daemon's own. Task 1 of `docs/specs/scoped-session-credentials-plan.md` measures that Claude Code works that way before any other task is readied. The four tests are in `mod api_key_helper` of `crates/foundryd/tests/claude_contract.rs`:
+
+```text
+cargo build -p foundry-holder
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract api_key_helper -- --ignored --nocapture --test-threads=1
+```
+
+They spend model calls: eight short turns of `sonnet` in all, through the real gateway. A run takes about 5 minutes, 4 of them in the fourth test. Each test runs again as a child of the test binary with `ANTHROPIC_API_KEY` set beside the gateway's `ANTHROPIC_AUTH_TOKEN`, so the holder's own environment has both credential variables. The session gets both set empty and `ANTHROPIC_BASE_URL` set to a local stub. The stub records each request's `Authorization` and `X-Api-Key` and forwards it to the gateway with the gateway's token. The helper is a shell script that prints a fake key and appends a line to a file each time it runs. Each test also checks that no request carried a credential from the holder's environment. The output masks every header value but the test's own fake keys.
+
+Run with **Claude Code 2.1.332** on Linux, on 2026-12-20, with the `sonnet` model through the gateway:
+
+| Behaviour | Test | Result |
+|---|---|---|
+| The helper's key reaches the gateway as `Authorization: Bearer` on the first model call, with both credential variables set empty | `the_helpers_key_reaches_the_gateway_as_a_bearer_token_with_both_credential_variables_set_empty` | Passed. Every `/v1/messages` call carried the helper's key, as both `Authorization: Bearer` and `X-Api-Key`. The helper ran once. The `/api/hello` call before them carried no credential. |
+| With `CLAUDE_CODE_API_KEY_HELPER_TTL_MS=20000` in the session's environment, a turn 30 seconds after the first runs the helper again | `the_helper_runs_again_for_a_turn_after_the_ttl_in_the_childs_environment` | Passed. The helper had run once after the first turn and twice after the second, and the second turn's calls carried its key. |
+| After a model call answered `401`, the helper runs again before the next call | `whether_a_401_runs_the_helper_again_before_the_next_call` | Yes. About 1 second after the `401`, Claude Code ran the helper again and sent the refused request again, with the same body and the helper's key, in the same turn, which ended with `Stop`. A different call that was already under way arrived 2 ms after the `401`, before the helper ran. The test tells the resent request by its body. |
+| `--settings` with `--setting-sources project,local` keeps the host, the key and the TTL Foundry sets, over a project and a local settings file that set their own | `project_and_local_settings_move_neither_the_host_the_key_nor_the_helpers_ttl` | Passed. Turns at about 0, 60, 150 and 240 seconds sent every model call to the first stub with the Foundry helper's key. The second stub saw nothing. The Foundry helper ran once, and neither file's helper ran. |
+
+In the fourth test, `.claude/settings.json` and `.claude/settings.local.json` in the session's folder each set `env.ANTHROPIC_BASE_URL` to a second stub, both credential variables, `CLAUDE_CODE_API_KEY_HELPER_TTL_MS=20000` and an `apiKeyHelper` of their own. Foundry's `--settings` file sets the helper, `env.ANTHROPIC_BASE_URL` to the first stub, both credential variables empty and the TTL `300000`. The session's argv has `--setting-sources ""` from the harness and `--setting-sources project,local` after it. Each file also has a `SessionStart` command hook that writes the file's name, and both ran, so Claude Code read both files. The test stops if either did not.
+
+A variable that only those two files' `env` set, and Foundry's file did not, did not reach the helper's process. A variable in Foundry's `--settings` `env` did.
