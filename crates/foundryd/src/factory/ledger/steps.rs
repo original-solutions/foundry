@@ -4799,6 +4799,7 @@ pub(crate) mod director_forms {
     }
 }
 
+#[cfg(test)]
 pub(crate) mod council_forms {
     pub(crate) const NAMES: &[&str] = &["CouncilFinding", "CouncilSaved"];
 

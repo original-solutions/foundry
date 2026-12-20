@@ -363,6 +363,7 @@ pub fn number(turns: &[Verdict], next_free: u64) -> (Vec<Verdict>, u64) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    Pending,
     Open,
     Closed,
     Settled,
@@ -456,7 +457,7 @@ impl Record {
                         id: id.clone(),
                         text: text.clone(),
                         site: site_of(site.as_ref()),
-                        state: State::Open,
+                        state: State::Pending,
                         head: head.clone(),
                         raised_ms: ms,
                     });
@@ -630,9 +631,9 @@ pub fn settles(
                 continue;
             };
             let reason = reason.trim();
-            let settles = record
-                .get(id)
-                .is_some_and(|held| held.state != State::Settled && held.raised_ms < comment.at_ms);
+            let settles = record.get(id).is_some_and(|held| {
+                matches!(held.state, State::Open | State::Closed) && held.raised_ms < comment.at_ms
+            });
             if settles && !reason.is_empty() && !found.iter().any(|settle| settle.id == id) {
                 found.push(Settle {
                     id: id.to_owned(),
