@@ -1508,16 +1508,23 @@ describe("SettingsProjects setting access", () => {
     expect(posts(calls)).toEqual([]);
   });
 
-  it("disables the factory switch, priority and logins with the reason on the project's row, and leaves the Director login editable", async () => {
-    await behind(MIN_PROTOCOL - 1);
+  it("disables the factory switch, priority, logins and the Director login with the reason on the project's row, and an edit sends nothing", async () => {
+    const calls = await behind(MIN_PROTOCOL - 1);
     const demo = within(block("demo"));
     expect((demo.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).disabled).toBe(true);
     expect((demo.getByLabelText("Priority for demo") as HTMLSelectElement).disabled).toBe(true);
     expect(input("GitHub logins for demo").disabled).toBe(true);
+    expect(input("Director login for demo").disabled).toBe(true);
     expect(demo.getByText(factoryReason)).toBeDefined();
     flip("demo");
     type("GitHub logins for demo", "other");
+    type("Director login for demo", "director-bot");
     expect(bar()).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("leaves the Director login editable while the factory family is, so its own protocol gate stays a refusal at Save", async () => {
+    await behind(HOSTS_SINCE - 1);
     expect(input("Director login for demo").disabled).toBe(false);
     type("Director login for demo", "director-bot");
     expect(bar()).not.toBeNull();
