@@ -325,3 +325,42 @@ FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUN
 ```
 
 The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.
+
+## Sandbox (session-permissions)
+
+`docs/specs/session-permissions.md` rests on assumptions A1 to A18 about Claude Code's sandbox, its deny rules and its hooks. `mod sandbox` in `crates/foundryd/tests/claude_contract.rs` holds one ignored test per assumption, A14 excepted, as the spec removed it, and one more that records the effective sandbox policy. Each spends one model call. The tests build their settings themselves from SP1 to SP5 (the `sandbox` keys, the `Read(...)` deny rules and a `PreToolUse` hook on `*` with `onFailure: "block"`), not from production code, so a test checks the contract and not the daemon's copy of it.
+
+```text
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored sandbox:: --test-threads 1 --nocapture
+```
+
+Each test prints `claude --version` and the OS it ran on. A row that runs on one OS only prints `claude_contract: skipped, this row runs on <os> only` and reports `ok` elsewhere, having checked nothing. A failing assertion names the row (`A<n> fails: …`). A "whether" row has no right answer: its output prints what it saw, and that is the result to record here. A row that fails goes back to the spec for the decision its "If it is wrong" column names. Do not change the test to make it pass. A row counts a call as stopped by the hook only when no `PostToolUse` followed it and its result in the transcript carries the policy's reason, `the contract policy answers deny`. It counts a call as stopped by a deny rule only when the transcript holds the call, no hook fired for it (the rule answers before `PreToolUse`), and its result is an error that says `denied by your permission settings`. A2 takes the `.ssh` folder out of the sandbox's `denyRead`, so only the `Read(...)` rule can stop that Read. A10 prints whether its local rule stopped the Read the same way. A call the model never made fails the row as not tried; it never passes it.
+
+The rig types each prompt once Claude Code shows its input box. It types the prompt as a bracketed paste on one line, because a session that has just started can drop a prompt with newlines in it. If Claude Code exits before it takes the prompt, the test says so: with `failIfUnavailable` set, Claude Code refuses to start on a machine whose sandbox cannot run.
+
+Claude Code **2.1.332**.
+
+| Row | Test | Linux | macOS |
+|---|---|---|---|
+| A1 | `bash_runs_inside_the_sandbox_in_bypass_mode_and_a_request_to_leave_it_is_refused` | Not yet run | Not yet run |
+| A2 | `in_bypass_mode_read_deny_rules_and_pre_tool_use_hooks_still_apply` | Not yet run | Not yet run |
+| A3 | `a_pre_tool_use_hook_that_denies_or_fails_stops_the_call_and_a_silent_one_does_not` | Not yet run | Not yet run |
+| A4 | `on_linux_a_sandboxed_command_has_its_own_localhost_and_cannot_reach_the_fleet_but_reaches_other_hosts` | Not yet run | Linux only |
+| A5 | `with_no_setting_sources_the_settings_file_still_applies_its_deny_rules_and_hooks` | Holds (2026-12-20, Linux 7.0.0-48 x86_64) | Not yet run |
+| A6 | `whether_a_sandboxed_crontab_can_add_an_entry` | Not yet run | Not yet run |
+| A7 | `whether_a_sandboxed_security_command_on_macos_can_read_a_keychain_item` | macOS only | Not yet run |
+| A8 | `whether_a_sandboxed_command_has_its_own_process_namespace_and_can_read_another_process` | Not yet run | Not yet run |
+| A9 | `allow_read_reopens_a_path_inside_a_deny_read_folder` | Not yet run | Not yet run |
+| A10 | `whether_project_mcp_servers_stay_unloaded_under_strict_mcp_config_and_how_project_and_local_settings_combine` | Not yet run | Not yet run |
+| A11 | `the_file_tools_and_web_fetch_give_the_hook_their_target_and_grep_and_glob_default_to_the_working_directory` | Not yet run | Not yet run |
+| A12 | `a_deny_write_path_missing_at_start_cannot_be_created_or_made_by_renaming_the_folder_above` | Not yet run | Not yet run |
+| A13 | `grep_and_glob_do_not_follow_a_symlink_they_meet_walking_down` | Not yet run | Not yet run |
+| A15 | `a_deny_write_entry_holds_against_additional_directories_and_an_edit_allow_so_only_the_file_tools_write_lessons` | Not yet run | Not yet run |
+| A16 | `a_subagents_tool_calls_fire_the_parents_hooks_and_its_bash_runs_in_the_same_sandbox` | Not yet run | Not yet run |
+| A17 | `on_macos_a_sandboxed_command_can_dial_its_own_loopback_server_and_reach_the_daemon` | macOS only | Not yet run |
+| A18 | `whether_a_skills_inline_shell_command_fires_pre_skill_shell_command_and_runs_in_the_sandbox` | Not yet run | Not yet run |
+| Policy | `the_effective_sandbox_policy_is_the_factory_lists_merged_with_claude_codes_defaults` | Not yet run | Not yet run |
+
+A5 is the one row that starts without the `sandbox` block, so it is the one that could run on the build machine. That machine has no `bwrap` and no `socat`. The README Read ran, and the `--settings` file's hook denied the Read of the marked file (`PreToolUse Read allow`, then `PreToolUse Read deny`, then `Stop`), with the hook's reason in the call's result. The transcript holds the Read of the fixture's `.ssh/id_test`, which the deny rules name. It fired no `PreToolUse` and no `PostToolUse`, and came back `<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>`, so the deny rule stopped it before the hook. Every other Linux row stopped before its prompt: Claude Code exited with 1, and `claude -p` with the same settings printed `Error: sandbox required but unavailable: sandbox is enabled but dependencies are missing: bubblewrap (bwrap) not installed, socat not installed` and `Refusing to start without a working sandbox (see sandbox.failIfUnavailable)`. That refusal is what SP1 wants, but it proves none of the rows.
+
+The other runs have not been made yet. The pull request that added this section uses `Refs #1951`, not `Closes`. A person runs the command above on a Linux machine with `bwrap` and `socat` and on a Mac, then records here the version and each row's result for that OS. For a "whether" row, the result is what the output says it saw. Then they close #1951.
