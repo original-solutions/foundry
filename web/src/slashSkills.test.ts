@@ -51,8 +51,8 @@ describe("skillMatches", () => {
     expect(names("/zzz")).toEqual([]);
   });
 
-  it("lists a name held by two hub skills once", () => {
-    expect(names("/wee", [skill("weekly-deps", "old"), skill("weekly-deps", "new")])).toEqual(["weekly-deps"]);
+  it("lists a name held by two hub skills once, as the first one", () => {
+    expect(skillMatches("/wee", [skill("weekly-deps", "old"), skill("weekly-deps", "new")])).toEqual([skill("weekly-deps", "old")]);
   });
 });
 
