@@ -95,6 +95,125 @@ impl Limits {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Review {
+    Off,
+    ReviewGate,
+    Council,
+    Shadow,
+}
+
+impl Review {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Review::Off => "off",
+            Review::ReviewGate => "review-gate",
+            Review::Council => "council",
+            Review::Shadow => "shadow",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Autonomy {
+    Pr,
+    Merge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeConfig {
+    pub max_lines: u64,
+    pub protected: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeNote {
+    pub field: String,
+    pub reason: String,
+}
+
+impl fmt::Display for MergeNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {}; the factory will not merge.",
+            self.field, self.reason
+        )
+    }
+}
+
+const DEFAULT_MERGE_MAX_LINES: u64 = 400;
+
+fn merge_note(field: &str, reason: &str) -> MergeNote {
+    MergeNote {
+        field: field.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+fn protected_prefix(item: &str) -> Result<String, &'static str> {
+    if item.is_empty() {
+        return Err("is empty");
+    }
+    if item.starts_with('/') {
+        return Err("starts with /");
+    }
+    let kept = item.strip_suffix('/').unwrap_or(item);
+    let mut segments = kept.split('/');
+    if segments
+        .clone()
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err("has a . or .. segment");
+    }
+    if segments.any(str::is_empty) {
+        return Err("has an empty segment");
+    }
+    Ok(kept.to_string())
+}
+
+fn read_merge(value: &Value) -> (MergeConfig, Vec<MergeNote>) {
+    let mut config = MergeConfig {
+        max_lines: DEFAULT_MERGE_MAX_LINES,
+        protected: Vec::new(),
+    };
+    let mut notes = Vec::new();
+    let Some(block) = value.as_mapping() else {
+        notes.push(merge_note("factory.merge", "must be a mapping"));
+        return (config, notes);
+    };
+    if let Some(found) = get(block, "max_lines") {
+        match found.as_u64().filter(|lines| *lines >= 1) {
+            Some(lines) => config.max_lines = lines,
+            None => notes.push(merge_note(
+                "factory.merge.max_lines",
+                "must be an integer of at least 1",
+            )),
+        }
+    }
+    if let Some(found) = get(block, "protected") {
+        match found.as_sequence() {
+            None => notes.push(merge_note(
+                "factory.merge.protected",
+                "must be a list of strings",
+            )),
+            Some(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    let field = format!("factory.merge.protected[{i}]");
+                    match item.as_str() {
+                        None => notes.push(merge_note(&field, "must be a string")),
+                        Some(text) => match protected_prefix(text) {
+                            Ok(prefix) => config.protected.push(prefix),
+                            Err(reason) => notes.push(merge_note(&field, reason)),
+                        },
+                    }
+                }
+            }
+        }
+    }
+    (config, notes)
+}
+
 /// The `factory` block of a project's `.dw/config.yml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectConfig {
@@ -109,6 +228,10 @@ pub struct ProjectConfig {
     /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub review_gate: bool,
+    pub review: Review,
+    pub autonomy: Autonomy,
+    pub merge: MergeConfig,
+    pub merge_notes: Vec<MergeNote>,
     pub arbiter_set: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
@@ -253,19 +376,55 @@ impl Checker {
         (self.errors.len() == before).then_some(out)
     }
 
-    fn autonomy(&mut self, value: Option<&Value>, path: &str) -> Option<()> {
+    fn autonomy(&mut self, value: Option<&Value>, path: &str) -> Option<bool> {
         let value = value?;
         match value.as_str() {
-            Some("pr") => Some(()),
+            Some("pr") => Some(false),
+            Some("merge") => Some(true),
             Some(other) => {
                 self.err(
                     path,
-                    &format!("unsupported value `{other}`; only `pr` is accepted in phase 1"),
+                    &format!("unsupported value `{other}`; it must be `pr` or `merge`"),
                 );
                 None
             }
             None => {
                 self.err(path, "must be a string, `pr` or `merge`");
+                None
+            }
+        }
+    }
+
+    fn review(
+        &mut self,
+        factory: Option<&Mapping>,
+        path: &str,
+        review_gate: Option<bool>,
+    ) -> Option<Review> {
+        let factory = factory?;
+        let Some(value) = get(factory, "review") else {
+            return review_gate.map(|on| if on { Review::ReviewGate } else { Review::Off });
+        };
+        let field = join(path, "review");
+        match value.as_str() {
+            Some("off") => Some(Review::Off),
+            Some("review-gate") => Some(Review::ReviewGate),
+            Some("council") => Some(Review::Council),
+            Some("shadow") => Some(Review::Shadow),
+            Some(other) => {
+                self.err(
+                    &field,
+                    &format!(
+                        "unsupported value `{other}`; it must be `off`, `review-gate`, `council` or `shadow`"
+                    ),
+                );
+                None
+            }
+            None => {
+                self.err(
+                    &field,
+                    "must be a string: `off`, `review-gate`, `council` or `shadow`",
+                );
                 None
             }
         }
@@ -353,6 +512,7 @@ impl Checker {
         }
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
+        let review = self.review(factory, "factory", review_gate);
         let arbiter_set = factory.map(|f| get(f, "arbiter").is_some());
 
         let found = self.child(factory, "factory", "limits");
@@ -362,6 +522,11 @@ impl Checker {
         let found = self.child(factory, "factory", "autonomy");
         let autonomy = self.autonomy(found, "factory.autonomy");
 
+        let (merge, block_notes) = match factory.and_then(|f| get(f, "merge")) {
+            Some(value) => read_merge(value),
+            None => read_merge(&Value::Mapping(Mapping::new())),
+        };
+
         let owner_set = match factory {
             None => None,
             Some(f) => match get(f, "owner") {
@@ -370,7 +535,22 @@ impl Checker {
             },
         };
 
-        autonomy?;
+        review_gate?;
+        let wants_merge = autonomy?;
+        let review = review?;
+        let mut merge_notes = Vec::new();
+        if wants_merge && review != Review::Council {
+            merge_notes.push(merge_note(
+                "factory.autonomy",
+                "merge needs factory.review: council",
+            ));
+        }
+        let autonomy = if wants_merge && review == Review::Council && block_notes.is_empty() {
+            Autonomy::Merge
+        } else {
+            Autonomy::Pr
+        };
+        merge_notes.extend(block_notes);
         Some(ProjectConfig {
             instructors: instructors?,
             base: base?,
@@ -378,7 +558,11 @@ impl Checker {
             gate: gate?,
             required_checks: required_checks?,
             gate_in_ci: gate_in_ci?,
-            review_gate: review_gate?,
+            review_gate: review != Review::Off,
+            review,
+            autonomy,
+            merge,
+            merge_notes,
             arbiter_set: arbiter_set?,
             limits: limits?,
             owner_set: owner_set?,
@@ -1210,10 +1394,20 @@ factory:
 
             #[test]
             fn review_gate_is_true_exactly_when_the_effective_review_is_not_off() {
-                for review in [None, Some("off"), Some("review-gate"), Some("council"), Some("shadow")] {
+                for review in [
+                    None,
+                    Some("off"),
+                    Some("review-gate"),
+                    Some("council"),
+                    Some("shadow"),
+                ] {
                     for flag in [None, Some("true"), Some("false")] {
                         let c = with(review, flag);
-                        assert_eq!(c.review_gate, c.review != Review::Off, "{review:?} {flag:?}");
+                        assert_eq!(
+                            c.review_gate,
+                            c.review != Review::Off,
+                            "{review:?} {flag:?}"
+                        );
                     }
                 }
             }
@@ -1395,7 +1589,9 @@ factory:
                     ("\"a//\"", "has an empty segment"),
                 ];
                 for (item, reason) in cases {
-                    let c = council_with_merge_yaml(&format!("{{ protected: [good, {item}, \"fine/\"] }}"));
+                    let c = council_with_merge_yaml(&format!(
+                        "{{ protected: [good, {item}, \"fine/\"] }}"
+                    ));
                     assert_eq!(c.autonomy, Autonomy::Pr, "{item}");
                     assert_eq!(
                         c.merge_notes,
@@ -1418,7 +1614,10 @@ factory:
                     c.merge_notes,
                     vec![
                         autonomy_note(),
-                        note("factory.merge.max_lines", "must be an integer of at least 1"),
+                        note(
+                            "factory.merge.max_lines",
+                            "must be an integer of at least 1"
+                        ),
                         note("factory.merge.protected[0]", "is empty"),
                         note("factory.merge.protected[2]", "starts with /"),
                     ]
@@ -1927,10 +2126,7 @@ factory:
             fn project_autonomy_not_a_string() {
                 let errs = project_err(&edit(PROJECT, |tree| set(tree, "factory.autonomy", "7")));
                 assert_one(&errs, "factory.autonomy");
-                assert_eq!(
-                    errs[0].message,
-                    "must be a string, `pr` or `merge`"
-                );
+                assert_eq!(errs[0].message, "must be a string, `pr` or `merge`");
             }
             #[test]
             fn project_key_present_with_null_is_a_type_error_not_absent() {

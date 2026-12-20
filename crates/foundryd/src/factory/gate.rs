@@ -380,7 +380,7 @@ pub fn ci_results_comment(checks: &[CheckStatus], attempt: u32, head_sha: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factory::config::Limits;
+    use crate::factory::config::{Autonomy, Limits, MergeConfig, Review};
     use crate::factory::github::CheckState;
 
     const SOME_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -421,6 +421,13 @@ mod tests {
             required_checks: Vec::new(),
             gate_in_ci: false,
             review_gate: false,
+            review: Review::Off,
+            autonomy: Autonomy::Pr,
+            merge: MergeConfig {
+                max_lines: 400,
+                protected: vec![],
+            },
+            merge_notes: vec![],
             arbiter_set: false,
             limits: Limits {
                 minutes: 180,

@@ -209,6 +209,9 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<Vec<ConfigLimit>>"))]
     limits: Vec<ConfigLimit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    merge_notes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -434,17 +437,19 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 branch,
                 arbiter_set: false,
                 limits: Vec::new(),
+                merge_notes: Vec::new(),
             });
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set, limits) = match config::parse_with_set_limits(&text) {
+    let (errors, arbiter_set, limits, merge_notes) = match config::parse_with_set_limits(&text) {
         Ok((config, set)) => (
             Vec::new(),
             config.arbiter_set,
             limits_in_effect(&config.limits, &set),
+            config.merge_notes.iter().map(ToString::to_string).collect(),
         ),
-        Err(refused) => (problems(&refused), false, Vec::new()),
+        Err(refused) => (problems(&refused), false, Vec::new(), Vec::new()),
     };
     Ok(FactoryConfig {
         text,
@@ -453,6 +458,7 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
         errors,
         arbiter_set,
         limits,
+        merge_notes,
     })
 }
 
