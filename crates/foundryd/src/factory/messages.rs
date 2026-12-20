@@ -4124,17 +4124,17 @@ mod tests {
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
                 )
             );
         }
 
         #[test]
-        fn it_says_the_verified_path_is_one_file_never_a_folder() {
+        fn it_says_the_verified_path_is_one_file_never_a_folder_after_the_sentence_on_ignored_tests() {
             let body = body();
             assert!(
                 body.contains(
-                    "A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder."
+                    "A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder."
                 ),
                 "{body}"
             );
@@ -4148,6 +4148,71 @@ mod tests {
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
                 ),
                 "{body}"
+            );
+        }
+    }
+
+    mod a_criterion_that_asks_for_ignored_tests {
+        use super::*;
+
+        #[test]
+        fn the_first_message_says_it_is_one_the_suite_does_not_run_so_it_uses_test_verified() {
+            let body = gate_session_first(".factory/issue.md", &["Tests first.".to_owned()])
+                .body
+                .expect("the first message has a body");
+            assert!(
+                body.contains(
+                    "A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn an_ignored_rejection_says_to_write_the_criterion_as_test_verified_with_that_path() {
+            let text = receipt_failure_text(
+                &[Rejection {
+                    criterion: Some("Contract tests are ignored.".into()),
+                    block: None,
+                    reason: Reason::Ignored("crates/foundryd/tests/claude_contract.rs".into()),
+                }],
+                &[],
+            );
+            assert_eq!(
+                text,
+                "criterion: Contract tests are ignored.\nrejected: crates/foundryd/tests/claude_contract.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified crates/foundryd/tests/claude_contract.rs`."
+            );
+        }
+
+        #[test]
+        fn the_path_in_the_ignored_rejection_is_cleaned_like_the_rest_of_the_line() {
+            let text = receipt_failure_text(
+                &[Rejection {
+                    criterion: None,
+                    block: None,
+                    reason: Reason::Ignored("a\u{1b}[31mb.rs".into()),
+                }],
+                &[],
+            );
+            assert_eq!(
+                text,
+                "rejected: a [31mb.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified a [31mb.rs`."
+            );
+        }
+
+        #[test]
+        fn a_rejection_for_a_test_the_suite_did_not_execute_says_nothing_about_verified() {
+            let text = receipt_failure_text(
+                &[Rejection {
+                    criterion: None,
+                    block: None,
+                    reason: Reason::NotExecuted("crates/a/tests/b.rs".into()),
+                }],
+                &[],
+            );
+            assert_eq!(
+                text,
+                "rejected: crates/a/tests/b.rs was not executed by the suite"
             );
         }
     }
