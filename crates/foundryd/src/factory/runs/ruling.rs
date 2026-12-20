@@ -1174,7 +1174,14 @@ impl Arbiter<'_, '_> {
                 let rulings: Vec<arbiter::Ruling> = rulings.iter().map(to_ruling).collect();
                 self.ends(log, found, comment.as_deref(), &rulings)
             }
-            _ => self.ask(seen, log, shared, slots, room, &disputed),
+            _ => match ended(self.ctx) {
+                Some(why) => {
+                    let said = self.said()?;
+                    let stop = ended_stop(result_line::SAID_STUCK, why, said.as_deref());
+                    self.stuck(StuckCode::SessionStuck, stop)
+                }
+                None => self.ask(seen, log, shared, slots, room, &disputed),
+            },
         }
     }
 
