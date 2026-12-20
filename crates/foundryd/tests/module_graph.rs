@@ -44,7 +44,6 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
             "lessons",
             "sessions",
             "skills",
-            "workspaces",
         ],
         "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
     ),
@@ -139,6 +138,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "sessions",
         "gateway",
         "the gateway owns where its URL comes from, and sessions read it there, so the gateway reads its URL without naming sessions",
+    ),
+    (
+        "sessions",
+        "workspaces",
+        "sessions are tidy's Running port, so tidy asks which sessions run and settles them without naming sessions",
     ),
     (
         "workspaces",

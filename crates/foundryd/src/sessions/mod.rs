@@ -161,6 +161,22 @@ fn first_prompt(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+impl crate::workspaces::tidy::Running for Sessions {
+    fn factory_sessions(&self) -> Vec<SessionId> {
+        self.all_factory_sessions()
+    }
+
+    fn at_rest(&self, session: SessionId) -> bool {
+        Sessions::at_rest(self, session)
+    }
+
+    fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            Sessions::expire_settled(self).await;
+        })
+    }
+}
+
 /// How sessions start Claude Code.
 #[derive(Clone, Debug)]
 pub struct Config {

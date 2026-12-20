@@ -9,7 +9,6 @@ use super::tidy::QuietArchive;
 use super::{
     Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
 };
-use crate::sessions::factory::runs_in;
 use crate::terminals::TerminalError;
 
 impl Inner {
@@ -129,7 +128,7 @@ impl Inner {
                 let mut here = Vec::new();
                 for session in running {
                     if let Some(record) = store.session(session)?
-                        && runs_in(&record, me, id)
+                        && record.runs_in(me, id)
                     {
                         here.push(session);
                     }
