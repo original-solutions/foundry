@@ -2728,6 +2728,7 @@ mod api_key_helper {
     #[derive(Clone, Debug)]
     struct Call {
         path: String,
+        authorization: Option<String>,
         bearer: Option<String>,
         api_key: Option<String>,
         runs: usize,
@@ -2797,14 +2798,22 @@ mod api_key_helper {
             eprintln!("{name}: {} calls", calls.len());
             for call in &calls {
                 eprintln!(
-                    "  {} Authorization: Bearer {} X-Api-Key: {} helper runs before it: {}{}",
+                    "  {} Authorization: {} X-Api-Key: {} helper runs before it: {}{}",
                     call.path,
-                    shown(call.bearer.as_deref()),
+                    authorization_shown(call),
                     shown(call.api_key.as_deref()),
                     call.runs,
                     if call.refused { " answered 401" } else { "" }
                 );
             }
+        }
+    }
+
+    fn authorization_shown(call: &Call) -> String {
+        match (&call.authorization, &call.bearer) {
+            (None, _) => "(none)".to_owned(),
+            (Some(_), Some(key)) => format!("Bearer {}", shown(Some(key))),
+            (Some(raw), None) => format!("{} (not Bearer)", shown(Some(raw))),
         }
     }
 
@@ -2831,8 +2840,11 @@ mod api_key_helper {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
         };
-        let bearer = header("authorization")
-            .map(|value| value.strip_prefix("Bearer ").unwrap_or(&value).to_owned());
+        let authorization = header("authorization");
+        let bearer = authorization
+            .as_deref()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_owned);
         let path = parts.uri.path().to_owned();
         let model = path.starts_with("/v1/messages");
         let refused = model
@@ -2842,6 +2854,7 @@ mod api_key_helper {
                 .is_ok();
         stub.calls.lock().unwrap().push(Call {
             path,
+            authorization,
             bearer,
             api_key: header("x-api-key"),
             runs: lines_of(&stub.runs).len(),
@@ -3006,7 +3019,10 @@ mod api_key_helper {
         fn none_from_the_holder(&self) {
             let real = std::env::var("ANTHROPIC_AUTH_TOKEN").unwrap();
             for call in self.stub.calls() {
-                for sent in [&call.bearer, &call.api_key].into_iter().flatten() {
+                for sent in [&call.authorization, &call.bearer, &call.api_key]
+                    .into_iter()
+                    .flatten()
+                {
                     assert!(
                         sent != HOLDER_API_KEY && *sent != real,
                         "{} carried a credential from the holder's own environment",
@@ -3050,6 +3066,41 @@ mod api_key_helper {
         calls.iter().map(|c| shown(c.bearer.as_deref())).collect()
     }
 
+    fn sent_to_the_stub(authorization: &str) -> Call {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Stub::answering_nothing(&dir.path().join("none.runs"));
+        let url = runtime.block_on(stub.serve());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .post(format!("{url}/v1/messages"))
+            .header("authorization", authorization)
+            .send("{}")
+            .unwrap();
+        stub.calls().into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn the_stub_reads_a_key_without_the_bearer_scheme_as_no_bearer_token() {
+        let call = sent_to_the_stub(HELPER_KEY);
+        assert_eq!(call.bearer, None);
+        assert_eq!(shown(call.bearer.as_deref()), "(none)");
+        assert_eq!(
+            authorization_shown(&call),
+            format!("{HELPER_KEY} (not Bearer)")
+        );
+    }
+
+    #[test]
+    fn the_stub_reads_a_key_with_the_bearer_scheme_as_a_bearer_token() {
+        let call = sent_to_the_stub(&format!("Bearer {HELPER_KEY}"));
+        assert_eq!(shown(call.bearer.as_deref()), HELPER_KEY);
+        assert_eq!(authorization_shown(&call), format!("Bearer {HELPER_KEY}"));
+    }
+
     #[test]
     #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
     fn the_helpers_key_reaches_the_gateway_as_a_bearer_token_with_both_credential_variables_set_empty()
@@ -3083,7 +3134,8 @@ mod api_key_helper {
         assert_eq!(
             shown(first.bearer.as_deref()),
             HELPER_KEY,
-            "the first model call's Authorization is not the helper's key as Bearer"
+            "the first model call's Authorization is not the helper's key as Bearer: {}",
+            authorization_shown(&first)
         );
         assert!(trial.helper.count() >= 1, "the helper never ran");
         trial.none_from_the_holder();
@@ -3153,20 +3205,16 @@ mod api_key_helper {
             session: &session,
         };
         run.wait_for(0, "SessionStart", STARTUP);
-        let after_refusal = |calls: &[Call]| {
+        let after_refusal = |calls: &[Call]| -> Option<(Call, Call, Option<Call>)> {
             let refused = calls.iter().find(|c| c.refused)?;
-            let later: Vec<&Call> = calls
+            let mut later = calls
                 .iter()
                 .skip_while(|c| !c.refused)
                 .skip(1)
-                .filter(|c| c.to_model())
-                .collect();
-            later
-                .iter()
-                .find(|c| c.body == refused.body)
-                .map(|c| (*c, true))
-                .or_else(|| later.first().map(|c| (*c, false)))
-                .map(|(c, retry)| (c.clone(), retry))
+                .filter(|c| c.to_model());
+            let first = later.clone().next()?;
+            let resend = later.find(|c| c.body == refused.body);
+            Some((refused.clone(), first.clone(), resend.cloned()))
         };
         let mut turns = Vec::new();
         for _ in 0..2 {
@@ -3175,39 +3223,59 @@ mod api_key_helper {
             let end = ended(&trial.posted, mark, TURN);
             run.report("a turn", mark);
             turns.push(end);
-            if after_refusal(&trial.stub.calls()).is_some() {
+            if after_refusal(&trial.stub.calls()).is_some_and(|(_, _, resend)| resend.is_some()) {
                 break;
             }
         }
         trial.stub.report("the stub");
         let calls = trial.stub.calls();
-        let refused = calls
-            .iter()
-            .find(|c| c.refused)
-            .cloned()
-            .expect("the stub refused no model call");
-        let (next, retry) = after_refusal(&calls).unwrap_or_else(|| {
+        assert!(
+            calls.iter().any(|c| c.refused),
+            "the stub refused no model call"
+        );
+        let (refused, first, resend) = after_refusal(&calls).unwrap_or_else(|| {
             panic!(
                 "no model call came after the 401, in {} turns ended {turns:?}\nscreen:\n{}",
                 turns.len(),
                 session.tail()
             )
         });
-        let again = next.runs > refused.runs;
+        let ran_before = |call: &Call| {
+            format!(
+                "{} (runs at the 401: {}, at this call: {}, {:?} after the 401), sent {}",
+                if call.runs > refused.runs {
+                    "yes"
+                } else {
+                    "no"
+                },
+                refused.runs,
+                call.runs,
+                call.at - refused.at,
+                authorization_shown(call)
+            )
+        };
         eprintln!(
-            "claude_contract: after a 401 the helper ran again before the next call: {} (the next call is {}; runs at the 401: {}, at the next call: {}, {:?} later, in turn {} of {turns:?}); the next call sent {}",
-            if again { "yes" } else { "no" },
-            if retry {
-                "the refused request sent again"
-            } else {
-                "a different request, as none was sent again"
-            },
-            refused.runs,
-            next.runs,
-            next.at - refused.at,
-            turns.len(),
-            shown(next.bearer.as_deref())
+            "claude_contract: after a 401 the helper ran again before the first model call after it: {}",
+            ran_before(&first)
         );
+        match &resend {
+            Some(resend) => eprintln!(
+                "claude_contract: after a 401 the helper ran again before the refused request was sent again: {}",
+                ran_before(resend)
+            ),
+            None => eprintln!(
+                "claude_contract: after a 401 the refused request was not sent again, in {} turns ended {turns:?}",
+                turns.len()
+            ),
+        }
+        for call in std::iter::once(&first).chain(resend.as_ref()) {
+            assert_eq!(
+                shown(call.bearer.as_deref()),
+                HELPER_KEY,
+                "a model call after the 401 did not carry the helper's key as Bearer: {}",
+                authorization_shown(call)
+            );
+        }
         trial.none_from_the_holder();
     }
 
