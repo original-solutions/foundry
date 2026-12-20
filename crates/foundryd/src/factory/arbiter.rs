@@ -1,4 +1,5 @@
 use super::gate::MACHINE_GONE_AFTER;
+use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
 use super::text::{sanitize, short_sha};
 use foundry_proto::factory::RunId;
@@ -100,6 +101,7 @@ pub enum Failure {
     StateUnreadable,
     WorkerLost,
     CommentRefused,
+    Refused { said: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -435,6 +437,7 @@ fn failure_words(failure: &Failure) -> String {
         }
         Failure::WorkerLost => "the worker restarted and lost the Director's ruling".to_string(),
         Failure::CommentRefused => "GitHub refused the Director's comment".to_string(),
+        Failure::Refused { said } => output_reason("the machine refused to start it", said),
     }
 }
 
@@ -1071,6 +1074,12 @@ mod tests {
                 (Failure::StateUnreadable, "6 passes"),
                 (Failure::WorkerLost, "worker restarted"),
                 (Failure::CommentRefused, "GitHub refused"),
+                (
+                    Failure::Refused {
+                        said: "token for foundry-arbiter is missing".to_string(),
+                    },
+                    "the machine refused to start it: `token for foundry-arbiter is missing`",
+                ),
             ];
             let mut seen = Vec::new();
             for (failure, words) in failures {

@@ -730,6 +730,7 @@ mod tests {
             limits_minutes: Some(180),
             stop_requested: true,
             gate_machine: Some(machine),
+            conflict: false,
         }];
         let held_up = vec![HeldUp {
             draft: None,

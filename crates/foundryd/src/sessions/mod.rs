@@ -42,8 +42,6 @@ use tokio::time::Instant;
 use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, Secrets};
-use crate::skills::Delivery;
-use crate::skills::fetch::Fetcher;
 #[cfg(test)]
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
@@ -206,7 +204,6 @@ struct Inner {
     data: PathBuf,
     /// Where a factory start reads its token from. Set once, by [`Sessions::with_secrets`].
     secrets: OnceLock<Arc<dyn Secrets>>,
-    skills: OnceLock<Arc<Fetcher>>,
     lessons: OnceLock<crate::lessons::Sender>,
     #[cfg(test)]
     probe: Arc<turns::HarvestProbe>,
@@ -286,7 +283,6 @@ impl Sessions {
                 dir: data_dir.join("sessions"),
                 data: data_dir.to_path_buf(),
                 secrets: OnceLock::new(),
-                skills: OnceLock::new(),
                 lessons: OnceLock::new(),
                 #[cfg(test)]
                 probe: Arc::default(),
@@ -330,10 +326,6 @@ impl Sessions {
 
     pub fn login(&self) -> Arc<claude::Login> {
         self.inner.login.clone()
-    }
-
-    pub fn set_skills(&self, fetcher: Arc<Fetcher>) {
-        let _ = self.inner.skills.set(fetcher);
     }
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
@@ -629,17 +621,13 @@ impl Inner {
             }
             text => (text.map(str::to_owned), None),
         };
-        let delivery = match self.deliver(id, factory.is_none()).await {
-            Ok(delivery) => delivery,
+        let shared = match self.on_store(|store| store.settings_shared()).await {
+            Ok(shared) => shared,
             Err(error) => {
                 self.discard(id).await;
                 return Err(error);
             }
         };
-        let plugin = delivery.as_ref().map(Delivery::plugin);
-        let lessons_prompt = delivery
-            .as_ref()
-            .map(|delivery| crate::lessons::lessons_prompt(&delivery.folder));
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
@@ -661,14 +649,11 @@ impl Inner {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
             let data = self.data.clone();
-            let skills_folder = delivery.map(|delivery| delivery.folder);
-            let skill_file = factory.and_then(|_| {
-                crate::factory::held::skill_file(
-                    self.git_home()
-                        .map(Into::into)
-                        .or_else(|| std::env::var_os("HOME")),
-                )
-            });
+            let skills_folder = crate::skills::folder(&self.data, id);
+            let sees_hub = claude::sees_hub(factory.map(|f| f.args));
+            let listed = factory.and_then(|f| f.hub.clone());
+            let hub_home = self.hub_home();
+            let worktree = worktree.to_path_buf();
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -687,9 +672,25 @@ impl Inner {
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);
                 }
-                if let Some(folder) = &skills_folder {
-                    claude::allow_skills(&mut json, folder);
-                    claude::allow_lessons(&mut json, folder);
+                let seen = if sees_hub {
+                    let listed = listed.or_else(|| crate::skills::hub::find(hub_home));
+                    claude::hub_seen(&data, listed)?
+                } else {
+                    None
+                };
+                let mut lessons_prompt = None;
+                if let Some(seen) = &seen {
+                    claude::hub_permissions(&mut json, seen, &worktree);
+                    crate::lessons::prepare_hub(&skills_folder, &seen.skills, &shared).map_err(
+                        |source| SessionError::Io {
+                            what: format!("{}: prepare the lessons files", skills_folder.display()),
+                            source,
+                        },
+                    )?;
+                    let resolved =
+                        std::fs::canonicalize(&skills_folder).unwrap_or(skills_folder.clone());
+                    claude::allow_lessons(&mut json, &resolved);
+                    lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
@@ -698,6 +699,7 @@ impl Inner {
                 if let Some((path, body)) = &prompt_body {
                     claude::write_new_private(path, body.as_bytes())?;
                 }
+                let stage = seen.map(|seen| seen.stage);
                 match marked {
                     Some((folder, project, body, hider)) => {
                         let body_path = factory::write_files(
@@ -708,15 +710,14 @@ impl Inner {
                             &hider,
                             gate,
                         )?;
-                        let stage = claude::stage_factory_skill(&data, skill_file.as_deref())?;
-                        Ok((body_path, stage))
+                        Ok((body_path, stage, lessons_prompt))
                     }
-                    None => Ok((None, None)),
+                    None => Ok((None, stage, lessons_prompt)),
                 }
             })
             .await
         };
-        let (body_path, skill_stage) = match written.and_then(|r| r) {
+        let (body_path, hub_stage, lessons_prompt) = match written.and_then(|r| r) {
             Ok(paths) => paths,
             Err(error) => {
                 self.discard(id).await;
@@ -736,7 +737,10 @@ impl Inner {
                 || self.config.claude_json.clone(),
                 |dir| dir.join(".claude.json"),
             );
-            let (me, worktree, stage) = (self.clone(), worktree.to_path_buf(), skill_stage.clone());
+            let stage = hub_stage
+                .clone()
+                .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some()));
+            let (me, worktree) = (self.clone(), worktree.to_path_buf());
             blocking(move || {
                 claude::mark_trusted_locked(&me.trust, &json, &worktree)?;
                 if let Some(stage) = &stage {
@@ -825,9 +829,10 @@ impl Inner {
                 model,
                 gateway.as_ref(),
                 factory,
-                plugin.as_deref(),
                 lessons_prompt,
-                skill_stage.as_deref(),
+                hub_stage
+                    .as_deref()
+                    .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some())),
                 resume.map(|resume| resume.conversation.as_str()),
                 account.as_deref(),
                 choice.effort.as_deref(),
@@ -902,6 +907,7 @@ impl Inner {
     /// session left out would be refused and counted for the daemon's whole run. Any other
     /// failure would fail the same way every time, and the daemon must still start.
     async fn adopt(self: &Arc<Self>) {
+        self.stage_hub().await;
         // Before the store is read, so a store that fails still leaves the marks known.
         if self.adopt_marks().await {
             self.ensure_sweeper();
@@ -1298,7 +1304,6 @@ impl Inner {
         model: &str,
         gateway: Option<&Gateway>,
         factory: Option<&FactoryLaunch>,
-        plugin: Option<&Path>,
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
         resume: Option<&str>,
@@ -1318,9 +1323,6 @@ impl Inner {
             "--model".into(),
             model.to_string(),
         ]);
-        if let Some(plugin) = plugin {
-            argv.extend(["--plugin-dir".into(), plugin.to_string_lossy().into_owned()]);
-        }
         if let Some(prompt) = lessons_prompt {
             argv.extend(["--append-system-prompt".into(), prompt]);
         }
@@ -1339,19 +1341,35 @@ impl Inner {
         }
         if let Some(factory) = factory {
             argv.extend(match factory.args {
-                factory::FactoryArgs::Local => {
-                    claude::local_factory_args(&factory.effort, skill_stage)
-                }
+                factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
                 factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
                 factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
             });
             env.extend(factory.env.iter().cloned());
+        }
+        if let Some(stage) = skill_stage {
+            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
         }
         let terminal = self
             .terminals
             .start(workspace, worktree, &argv, &env)
             .await?;
         Ok((terminal, floor))
+    }
+
+    fn hub_home(&self) -> Option<std::ffi::OsString> {
+        self.git_home()
+            .map(Into::into)
+            .or_else(|| std::env::var_os("HOME"))
+    }
+
+    async fn stage_hub(&self) {
+        let (data, home) = (self.data.clone(), self.hub_home());
+        let staged =
+            blocking(move || claude::hub_seen(&data, crate::skills::hub::find(home))).await;
+        if let Err(error) = staged.and_then(|staged| staged) {
+            tracing::warn!(%error, "the skills hub was not staged at start");
+        }
     }
 
     fn live(&self, id: SessionId) -> Option<Arc<Live>> {
@@ -1551,27 +1569,6 @@ impl Inner {
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
-    }
-
-    async fn deliver(&self, id: SessionId, wait: bool) -> Result<Option<Delivery>, SessionError> {
-        let settings = self.on_store(|store| store.settings_shared()).await?;
-        let (data, into) = (self.data.clone(), crate::skills::folder(&self.data, id));
-        let fetcher = self.skills.get().cloned();
-        let failed = {
-            let what = format!("{}: deliver the skills", into.display());
-            move |source| SessionError::Io { what, source }
-        };
-        let wait_for = wait.then_some(crate::skills::deliver::WAIT);
-        crate::skills::deliver::deliver_prepared(
-            &data,
-            &into,
-            settings,
-            fetcher,
-            wait_for,
-            crate::lessons::PREPARE,
-        )
-        .await
-        .map_err(failed)
     }
 
     fn harvest(

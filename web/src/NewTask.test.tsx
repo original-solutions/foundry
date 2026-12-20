@@ -2,11 +2,11 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
-import { fleet } from "./fleet";
+import { emptyState, fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask, useNewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
-import { fakeDaemon, json, mockFetch, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, renderApp, withFleet, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -122,8 +122,8 @@ describe("NewTask", () => {
 
   it("hides its skill list on the first Escape and closes on the next", async () => {
     mockFetch();
-    const skills = { k1: { id: "k1", name: "weekly-deps", description: "Bump every dependency", digest: "a".repeat(64), size: 10, files: 1 } };
-    await renderApp(<Harness settings={settings({ projects, skills })} />);
+    const held = { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, hub: [{ name: "weekly-deps", description: "Bump every dependency" }] } };
+    await renderApp(withFleet(<Harness />, { state: { ...emptyState, synced: true, held } }));
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "/wee" } });
     expect(within(dialog).getByRole("listbox", { name: "Skills" })).toBeDefined();

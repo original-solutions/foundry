@@ -165,6 +165,7 @@ use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
+use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
@@ -1212,6 +1213,10 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}", get(run_events))
         .route("/api/factory/runs/{id}/stop", post(stop_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
+        .route(
+            "/api/factory/runs/{id}/resolve-conflicts",
+            post(resolve_conflicts_run),
+        )
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
@@ -1785,6 +1790,66 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         Some(Err(e)) => Err(ApiError::Rejected(
             super::projects::status_of(&e),
             view.hide(e.to_string()).await,
+        )),
+    }
+}
+
+async fn resolve_conflicts_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let held = view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(_, leased): (ProjectId, Leased)| leased.holding());
+    if let Some((guard, generation)) = held {
+        view.readable().await?;
+        return resolve_conflicts_here(&view, run, guard, generation).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        &run,
+        "resolve-conflicts",
+        "the request to resolve the conflicts was not written",
+        "writes it",
+    )
+    .await
+}
+
+async fn resolve_conflicts_here(
+    view: &View,
+    run: RunId,
+    guard: Arc<dyn Guard>,
+    generation: u64,
+) -> Result<Response, ApiError> {
+    let secrets = view.secrets.clone();
+    let hide: crate::factory::ledger::Hide =
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let asked = blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run)).await?;
+    match asked {
+        Ok(ConflictsAsk::Recorded | ConflictsAsk::Already) => {
+            view.answer_made(serde_json::json!({ "asked": true })).await
+        }
+        Ok(ConflictsAsk::NotWaiting) => {
+            Err(conflict("this run is not waiting for merge".to_owned()))
+        }
+        Err(RunError::LeaseLost(lost)) => Err(conflict(
+            view.hide(format!(
+                "the lease was lost before the request to resolve the conflicts was written, \
+                 so it was not: {lost}"
+            ))
+            .await,
+        )),
+        Err(e) => Err(ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            view.hide(format!(
+                "the request to resolve the conflicts could not be recorded: {e}"
+            ))
+            .await,
         )),
     }
 }
@@ -7162,6 +7227,8 @@ mod view_tests {
                             gateway: None,
                             review: false,
                             claude: None,
+                            hub: None,
+                            skipped: Vec::new(),
                         }),
                     },
                     coordinator.me,
@@ -8219,6 +8286,145 @@ mod view_tests {
             assert_eq!(first.hub.calls(), []);
             assert_eq!(second.hub.calls(), [], "the carried merge went no further");
             assert!(!merged(second));
+        }
+
+        mod resolve_conflicts {
+            use super::*;
+
+            fn path() -> String {
+                format!("/api/factory/runs/{}/resolve-conflicts", run_id())
+            }
+
+            fn waiting_run(machine: &Served, generation: u64) {
+                building_run(machine, generation);
+                write(
+                    machine,
+                    generation,
+                    Event::SessionLaunched {
+                        thread_id: "00000000-0000-0000-0000-0000000005e6".into(),
+                        worktree: Some("/tmp/fac-8-1".into()),
+                        branch: Some("fac/8-1".into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: None,
+                        base: Some("main".into()),
+                        title: None,
+                    },
+                    Cause::new(CauseStep::Pass, "launched"),
+                );
+                passed(machine, generation, HEAD);
+                pr_opened(machine, generation);
+                made_ready(machine, generation);
+            }
+
+            fn asks(machine: &Served) -> usize {
+                machine
+                    .store
+                    .lock()
+                    .unwrap()
+                    .run_events(&run_id())
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event.data["step"] == "resolve-conflicts-asked")
+                    .count()
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_request_on_the_holder_writes_one_step_and_a_second_writes_nothing() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                waiting_run(holder, 3);
+                let before = lines(holder);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["asked"], json!(true), "{answer}");
+                assert_eq!(lines(holder), before + 1);
+                assert_eq!(asks(holder), 1);
+                let events = holder.store.lock().unwrap().run_events(&run_id()).unwrap();
+                let asked = events.last().unwrap();
+                assert_eq!(asked.event, "step_changed");
+                assert_eq!(asked.generation, 3);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["asked"], json!(true), "{answer}");
+                assert_eq!(lines(holder), before + 1);
+                assert_eq!(holder.hub.calls(), [], "GitHub is not called");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_request_for_a_run_not_at_pr_open_or_finished_is_409_and_writes_nothing() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 409, "no ledger: {answer}");
+                assert_eq!(error_of(&answer), "this run is not waiting for merge");
+                building_run(holder, 3);
+                let before = lines(holder);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), "this run is not waiting for merge");
+                assert_eq!(lines(holder), before);
+                pr_opened(holder, 3);
+                made_ready(holder, 3);
+                finished(holder, 3);
+                let before = lines(holder);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), "this run is not waiting for merge");
+                assert_eq!(lines(holder), before);
+                assert_eq!(asks(holder), 0);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_request_sent_to_a_machine_that_is_not_the_holder_is_written_by_the_holder() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (holder, other) = (&fleet[0], &fleet[1]);
+                held(holder, 3);
+                holder.write_status(holding(3, 4));
+                waiting_run(holder, 3);
+                until(|| other.statuses().len() == 1).await;
+                let (status, answer) = other.post(&path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["asked"], json!(true), "{answer}");
+                let events = holder.store.lock().unwrap().run_events(&run_id()).unwrap();
+                let asked = events.last().unwrap();
+                assert_eq!(asked.data["step"], "resolve-conflicts-asked");
+                assert_eq!(asked.generation, 3, "written at the holder's generation");
+                let written_by_other = other
+                    .store
+                    .lock()
+                    .unwrap()
+                    .run_events_by(&run_id(), other.me, None)
+                    .unwrap()
+                    .len();
+                assert_eq!(
+                    written_by_other, 0,
+                    "the machine asked writes nothing itself"
+                );
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_request_already_carried_or_with_no_holder_is_refused() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (first, second) = (&fleet[0], &fleet[1]);
+                let (status, answer) = second.post(&path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert!(
+                    error_of(&answer).contains("no machine is known to hold the lease"),
+                    "{answer}"
+                );
+                held(second, 1);
+                second.write_status(holding(1, 1));
+                waiting_run(second, 1);
+                until(|| first.statuses().len() == 1).await;
+                let (status, body) = first.send("POST", &path(), None, &[(CARRIED, "1")]).await;
+                assert_eq!(status, 409, "{body}");
+                assert!(body.contains("lease"), "{body}");
+                assert_eq!(asks(second), 0, "the carried request went no further");
+            }
         }
     }
 

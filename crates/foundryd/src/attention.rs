@@ -5661,6 +5661,7 @@ mod tests {
             limits_minutes: None,
             stop_requested: false,
             gate_machine: None,
+            conflict: false,
         });
         status
     }
@@ -6341,6 +6342,7 @@ mod tests {
             limits_minutes: None,
             stop_requested: false,
             gate_machine: None,
+            conflict: false,
         });
         let record = FactoryRecord {
             owner: served.me,

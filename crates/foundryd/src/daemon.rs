@@ -535,7 +535,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         store.clone(),
         Arc::new(peers.clone()),
     ));
-    sessions.set_skills(fetcher.clone());
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::wall::WallClock> = Arc::new(crate::wall::SystemWall);
     let coordinator = Arc::new(

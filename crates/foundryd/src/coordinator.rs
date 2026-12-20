@@ -1713,6 +1713,10 @@ impl Fires for Coordinator {
                 .map_err(NotFired::from)
         })
     }
+
+    fn change(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotFired>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map_err(NotFired::from) })
+    }
 }
 
 impl From<CoordinatorError> for NotFired {
@@ -1762,7 +1766,10 @@ impl From<CoordinatorError> for NotAdded {
             CoordinatorError::NoAnswer { .. }
             | CoordinatorError::NotLinked(_)
             | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
-            CoordinatorError::Conflict { reason, .. } if reason.contains(LESSON_ROLLOUT) => {
+            CoordinatorError::Conflict { reason, .. }
+                if reason.contains(LESSON_ROLLOUT)
+                    || reason.contains("holds no skill with that name") =>
+            {
                 Self::Again(error.to_string())
             }
             CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
@@ -4290,6 +4297,8 @@ mod tests {
                         gateway: None,
                         review: false,
                         claude: None,
+                        hub: None,
+                        skipped: Vec::new(),
                     }),
                 },
                 me,
@@ -7139,6 +7148,25 @@ mod tests {
                  speaks protocol {speaks}: a schedule change needs protocol \
                  {SCHEDULE_CHANGES_SINCE}"
             )
+        }
+
+        mod skills_hub {
+            use super::*;
+
+            #[test]
+            fn the_rewrite_of_a_plugin_prompt_is_accepted_with_only_its_prompt_changed() {
+                let mut held = sched(1);
+                held.prompt = "/foundry:weekly-deps now".into();
+                let edit = change(1, "opus", "/weekly-deps now", at(9));
+                let out = made(&holding(std::slice::from_ref(&held)), &edit);
+                assert_eq!(
+                    out,
+                    Schedule {
+                        prompt: "/weekly-deps now".into(),
+                        ..held
+                    }
+                );
+            }
         }
 
         #[test]
@@ -11429,7 +11457,6 @@ mod tests {
         fn refused(held: &SharedSettings, edit: &Edit) -> Refusal {
             let refusal = judged(held, edit, &all_on_13()).unwrap_err();
             assert_eq!(refusal.field, Some("lesson"), "{refusal:?}");
-            assert!(refusal.why.contains("lesson"), "{refusal:?}");
             refusal
         }
 
@@ -11480,18 +11507,41 @@ mod tests {
         }
 
         #[test]
-        fn an_add_for_a_skill_this_copy_does_not_hold_is_refused() {
+        fn an_add_for_a_skill_whose_name_does_not_fit_is_refused() {
             let held = holding(&[]);
-            refused(&held, &add(of_skill(1, "absent")));
             refused(&held, &add(of_skill(1, "Weekly-Deps")));
             refused(&held, &add(of_skill(1, "")));
-            let none = with_skills(&[]);
-            refused(&none, &add(lesson(1)));
-            let mut removed = holding(&[]);
-            removed.skills.clear();
-            assert!(!removed.stamps.is_empty());
-            refused(&removed, &add(lesson(1)));
+            refused(&held, &add(of_skill(1, "Bad_Name")));
             assert!(judged(&held, &add(of_skill(1, "other")), &all_on_13()).is_ok());
+        }
+
+        mod lessons_for_any_skill {
+            use super::*;
+
+            #[test]
+            fn an_add_for_a_skill_no_setting_holds_is_accepted_when_the_name_fits() {
+                let held = holding(&[]);
+                assert!(judged(&held, &add(of_skill(1, "absent")), &all_on_13()).is_ok());
+                assert!(judged(&with_skills(&[]), &add(lesson(1)), &all_on_13()).is_ok());
+                let mut removed = holding(&[]);
+                removed.skills.clear();
+                assert!(judged(&removed, &add(lesson(1)), &all_on_13()).is_ok());
+            }
+
+            #[test]
+            fn an_add_with_a_bad_name_is_refused_with_the_name_text() {
+                let refusal = refused(&holding(&[]), &add(of_skill(1, "Bad_Name")));
+                assert_eq!(
+                    refusal.why,
+                    "the skill name is not 1 to 64 lowercase letters, digits and hyphens"
+                );
+            }
+
+            #[test]
+            fn the_cap_of_50_applies_to_a_skill_no_setting_holds() {
+                let held = holding(&fifty("absent", 1));
+                refused(&held, &add(of_skill(200, "absent")));
+            }
         }
 
         #[test]
@@ -11985,7 +12035,7 @@ mod tests {
                 add(lesson(1)),
                 remove(1),
                 export(1),
-                add(of_skill(3, "absent")),
+                add(of_skill(3, "Bad_Name")),
             ] {
                 let why = lesson_refusal(coordinator.edit(edit).await).unwrap();
                 assert!(!why.contains("- lesson"), "{why}");
@@ -15401,6 +15451,20 @@ mod lessons_edits {
                 "{acting} cannot add a lesson while the protocol of machine {machine} is not known"
             ),
         ] {
+            let sorted = NotAdded::from(conflict(reason.clone()));
+            assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
+        }
+    }
+
+    mod lessons_for_any_skill {
+        use super::*;
+
+        #[test]
+        fn an_older_acting_coordinators_no_skill_refusal_is_waited_out() {
+            let reason = format!(
+                "{} holds no skill with that name to add a lesson to",
+                MachineId::random()
+            );
             let sorted = NotAdded::from(conflict(reason.clone()));
             assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
         }

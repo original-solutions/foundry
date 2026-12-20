@@ -133,3 +133,4 @@
 - [131. Tab in the palette lists what is under the picked row, and only there](0131-tab-in-the-palette-lists-what-is-under-the-picked-row.md)
 - [132. The workspaces fixture imports its remotes, and the product keeps its own git work on macOS](0132-the-workspaces-fixture-imports-its-remotes.md)
 - [133. The review tests start few processes and wait on a jumping clock, and the round keeps its own git work on macOS](0133-the-review-tests-start-few-processes-and-wait-on-a-jumping-clock.md)
+- [134. Every host session reads the machine's skills hub, live](0134-sessions-read-the-machine-skills-hub.md)

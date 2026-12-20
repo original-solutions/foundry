@@ -1,11 +1,16 @@
 import { act, renderHook } from "@testing-library/react";
 import type { KeyboardEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SharedSettings, Skill } from "./api";
-import { skillCommand, skillMatches, useSkillSuggest } from "./slashSkills";
+import type { MachineHeld } from "./api";
+import type { HubSkill } from "./generated/wire";
+import { hubSkills, skillCommand, skillMatches, useSkillSuggest } from "./slashSkills";
 
-function skill(name: string, description = `${name} does its job`, id = name): Skill {
-  return { id, name, description, digest: "a".repeat(64), size: 10, files: 1 };
+function skill(name: string, description = `${name} does its job`): HubSkill {
+  return { name, description };
+}
+
+function held(hub?: HubSkill[]): MachineHeld {
+  return { logins: [], skill: false, default: null, gateway: null, vims: null, hub };
 }
 
 const library = [skill("weekly-deps"), skill("release-notes"), skill("triage-bugs"), skill("deps-audit")];
@@ -26,9 +31,9 @@ describe("skillMatches", () => {
     expect(names("/WEE")).toEqual(["weekly-deps"]);
   });
 
-  it("reads the plugin form the same as the bare one", () => {
-    expect(names("/foundry:dep")).toEqual(["deps-audit", "weekly-deps"]);
-    expect(names("/foundry:")).toEqual(names("/"));
+  it("offers nothing for the old plugin form", () => {
+    expect(names("/foundry:dep")).toEqual([]);
+    expect(names("/foundry:")).toEqual([]);
   });
 
   it("offers nothing once the command is followed by anything", () => {
@@ -46,37 +51,37 @@ describe("skillMatches", () => {
     expect(names("/zzz")).toEqual([]);
   });
 
-  it("lists a name held by two skills once, as the one with the newer stamp", () => {
-    const twins = [skill("weekly-deps", "old", "a"), skill("weekly-deps", "new", "b"), skill("weekly-deps", "tied", "c")];
-    const described = (stamps: SharedSettings["stamps"]) => skillMatches("/wee", twins, stamps).map((s) => s.description);
-    expect(described({})).toEqual(["old"]);
-    expect(described({ "skill:a": { seq: 3, by: "m1" }, "skill:b": { seq: 5, by: "m2" } })).toEqual(["new"]);
-    expect(described({ "skill:a": { seq: 5, by: "m1" }, "skill:b": { seq: 3, by: "m2" } })).toEqual(["old"]);
-    expect(described({ "skill:a": { seq: 5, by: "m2" }, "skill:c": { seq: 5, by: "m1" } })).toEqual(["tied"]);
+  it("lists a name held by two hub skills once, as the first one", () => {
+    expect(skillMatches("/wee", [skill("weekly-deps", "old"), skill("weekly-deps", "new")])).toEqual([skill("weekly-deps", "old")]);
+  });
+});
+
+describe("hubSkills", () => {
+  it("is the union of every machine's hub names, a name on both once, the first non-empty description in machine order", () => {
+    const all = hubSkills({
+      m2: held([skill("weekly-deps", "from m2"), skill("only-m2")]),
+      m1: held([skill("weekly-deps", ""), skill("shared", "m1 shared")]),
+      m3: held([skill("shared", "m3 shared")]),
+    });
+    expect(all.map((s) => s.name).sort()).toEqual(["only-m2", "shared", "weekly-deps"]);
+    expect(all.find((s) => s.name === "weekly-deps")?.description).toBe("from m2");
+    expect(all.find((s) => s.name === "shared")?.description).toBe("m1 shared");
+  });
+
+  it("adds nothing for a machine with no hub", () => {
+    expect(hubSkills({ m1: held(), m2: held([]), m3: held([skill("a")]) }).map((s) => s.name)).toEqual(["a"]);
+    expect(hubSkills({})).toEqual([]);
   });
 });
 
 describe("skillCommand", () => {
-  it("names the skill by Foundry's plugin, then a space for its arguments", () => {
-    expect(skillCommand("weekly-deps")).toBe("/foundry:weekly-deps ");
+  it("names the skill bare, then a space for its arguments", () => {
+    expect(skillCommand("weekly-deps")).toBe("/weekly-deps ");
   });
 });
 
 describe("useSkillSuggest", () => {
   const pair = [skill("weekly-deps"), skill("weed")];
-  const shared: SharedSettings = {
-    seq: 0,
-    machines: [],
-    priority: [],
-    projects: [],
-    limits: {},
-    stamps: {},
-    seen: {},
-    overwritten: {},
-    numbered: {},
-    skills: Object.fromEntries(pair.map((s) => [s.id, s])),
-  };
-
   function key(name: string, held: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; isComposing?: boolean } = {}) {
     const preventDefault = vi.fn();
     const event = {
@@ -95,7 +100,7 @@ describe("useSkillSuggest", () => {
     const setTask = vi.fn();
     const focus = vi.fn();
     const box = { current: { focus } as unknown as HTMLTextAreaElement };
-    const view = renderHook((props: { task: string }) => useSkillSuggest({ id: "task", task: props.task, setTask, settings: shared, box }), { initialProps: { task } });
+    const view = renderHook((props: { task: string }) => useSkillSuggest({ id: "task", task: props.task, setTask, hub: pair, box }), { initialProps: { task } });
     const press = (name: string, held?: Parameters<typeof key>[1]) => {
       const { event, preventDefault } = key(name, held);
       let handled = false;

@@ -1370,6 +1370,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1818,6 +1821,12 @@ pub struct MachineHeld {
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<HubSkill>>"))]
+    pub hub: Option<Vec<HubSkill>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub claude: Option<ClaudeCode>,
 }
@@ -1828,6 +1837,16 @@ pub struct ClaudeCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HubSkill {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub alias: Option<String>,
 }
 
 impl MachineHeld {
@@ -2484,6 +2503,7 @@ pub(crate) mod tests {
                 limits_minutes: None,
                 stop_requested: false,
                 gate_machine: None,
+                conflict: false,
             }],
             held_up: vec![
                 HeldUp {
@@ -2790,6 +2810,8 @@ pub(crate) mod tests {
             }),
             review: true,
             claude: None,
+            hub: None,
+            skipped: Vec::new(),
         }
     }
 
@@ -3253,6 +3275,8 @@ pub(crate) mod tests {
                 gateway: None,
                 review: false,
                 claude: None,
+                hub: None,
+                skipped: Vec::new(),
             }
         );
     }
@@ -3365,6 +3389,58 @@ pub(crate) mod tests {
                     version: Some("2.2.0".into())
                 })
             );
+        }
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_the_hub_parses_with_none_and_no_skipped() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.hub, None);
+            assert!(held.skipped.is_empty());
+        }
+
+        #[test]
+        fn the_hub_and_skipped_are_left_out_when_empty_and_round_trip_when_set() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("hub").is_none(), "{json}");
+            assert!(json.get("skipped").is_none(), "{json}");
+            let held = MachineHeld {
+                hub: Some(vec![
+                    HubSkill {
+                        name: "a".into(),
+                        description: "does a".into(),
+                        alias: None,
+                    },
+                    HubSkill {
+                        name: "b".into(),
+                        description: String::new(),
+                        alias: Some("other".into()),
+                    },
+                ]),
+                skipped: vec!["Bad_Name".into()],
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json["hub"][0].get("alias").is_none(), "{json}");
+            assert_eq!(json["hub"][1]["alias"], "other");
+            assert_eq!(json["skipped"][0], "Bad_Name");
+        }
+
+        #[test]
+        fn an_empty_hub_is_kept_distinct_from_no_hub() {
+            let held = MachineHeld {
+                hub: Some(Vec::new()),
+                ..MachineHeld::default()
+            };
+            assert_eq!(
+                serde_json::to_value(&held).unwrap()["hub"],
+                serde_json::json!([])
+            );
+            assert_round_trip(&held);
         }
     }
 
@@ -5636,6 +5712,7 @@ pub(crate) mod tests {
             assert_eq!(read.limits_minutes, None);
             assert!(!read.stop_requested);
             assert_eq!(read.gate_machine, None);
+            assert!(!read.conflict);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -5653,7 +5730,13 @@ pub(crate) mod tests {
         #[test]
         fn values_whose_new_fields_are_empty_write_none_of_their_keys() {
             let run = serde_json::to_value(bare_run()).unwrap();
-            for key in ["note", "limits_minutes", "stop_requested", "gate_machine"] {
+            for key in [
+                "note",
+                "limits_minutes",
+                "stop_requested",
+                "gate_machine",
+                "conflict",
+            ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
             let status = serde_json::to_value(bare_status()).unwrap();
@@ -5671,6 +5754,7 @@ pub(crate) mod tests {
                 limits_minutes: Some(180),
                 stop_requested: true,
                 gate_machine: Some(machine),
+                conflict: true,
                 ..bare_run()
             };
             assert_round_trip(&run);
@@ -5679,6 +5763,7 @@ pub(crate) mod tests {
             assert_eq!(json["limits_minutes"], 180, "{json}");
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");
+            assert_eq!(json["conflict"], true, "{json}");
         }
 
         #[test]

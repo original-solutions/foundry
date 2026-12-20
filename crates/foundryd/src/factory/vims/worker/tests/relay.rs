@@ -863,7 +863,7 @@ mod lessons_in_launch {
         let args = launch_args(&relayed);
         let folder = crate::factory::vims::relay::scripts::session_dir(session());
         let prompt =
-            crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills")));
+            crate::lessons::bundle_prompt(std::path::Path::new(&format!("{folder}/skills")));
         let at = args
             .iter()
             .position(|arg| arg == "--append-system-prompt")

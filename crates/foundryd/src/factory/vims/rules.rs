@@ -402,7 +402,7 @@ pub(super) fn usable_template(
 }
 
 /// The skill the Vims profile must hold.
-pub const SKILL: &str = "factory-build";
+pub const SKILL: &str = crate::skills::hub::FACTORY_BUILD;
 
 /// Why the profile does not serve a build: what a turn-on and every claim check alike.
 #[derive(Debug)]
