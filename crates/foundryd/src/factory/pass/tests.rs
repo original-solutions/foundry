@@ -21640,6 +21640,28 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
     }
 
     #[test]
+    fn a_post_whose_answer_was_lost_is_found_on_the_issue_and_not_posted_again() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(
+            count(&w.rig, &w.run, "ruling-secret-posted 1"),
+            1,
+            "{report:?}"
+        );
+    }
+
+    #[test]
     fn the_item_goes_once_the_ruling_is_asked() {
         let mut w = waiting();
         pass_at(&mut w, 30);
