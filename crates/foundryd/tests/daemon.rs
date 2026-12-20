@@ -1858,8 +1858,25 @@ fn a_session_whose_curl_config_lost_its_token_is_still_followed_to_its_end() {
 }
 
 #[test]
-fn a_daemon_with_no_gateway_url_lists_no_gateway_item_and_one_with_a_url_and_no_key_does() {
+fn a_daemon_with_no_gateway_url_or_no_management_key_lists_no_gateway_item_and_one_with_a_key_does()
+{
     let mut fixture = Fixture::new();
+    fixture.gateway_url = Some("http://gw.invalid:8317".into());
+    fixture.start();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        let items = attention(&fixture);
+        assert!(
+            items.iter().all(|item| item["kind"] != "gateway_unhealthy"),
+            "{items:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let mut fixture = Fixture::new();
+    FileSecrets::new(fixture.home.path().join("secrets.json"))
+        .set("gateway-management", "mgmt-test-stored-0123456789")
+        .unwrap();
     fixture.gateway_url = Some("http://gw.invalid:8317".into());
     fixture.start();
     let item = wait_for("a gateway item", || {
@@ -1868,8 +1885,8 @@ fn a_daemon_with_no_gateway_url_lists_no_gateway_item_and_one_with_a_url_and_no_
             .find(|item| item["kind"] == "gateway_unhealthy")
     });
     let what = item["what"].as_str().unwrap();
-    assert!(what.contains("gateway-management"), "{what}");
-    assert!(!what.contains("FOUNDRY_GATEWAY_URL"), "{what}");
+    assert!(what.contains("does not answer"), "{what}");
+    assert!(!what.contains("mgmt-test-stored"), "{what}");
 
     let mut fixture = Fixture::new();
     fixture.start();
