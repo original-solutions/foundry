@@ -7161,6 +7161,7 @@ mod view_tests {
                             default: None,
                             gateway: None,
                             review: false,
+                            session_keys: None,
                         }),
                     },
                     coordinator.me,

@@ -23,9 +23,10 @@ const UNIT_NAME: &str = "foundryd.service";
 /// Where `sudo` puts the unit.
 const UNIT_PATH: &str = "/etc/systemd/system/foundryd.service";
 
-const FROM_SHELL: [&str; 4] = [
+const FROM_SHELL: [&str; 5] = [
     "PATH",
     "FOUNDRY_GATEWAY_URL",
+    "FOUNDRY_GATEWAY_KEYS",
     "FOUNDRY_PORT",
     crate::sessions::claude::CONFIG_DIR_VAR,
 ];
@@ -1726,10 +1727,7 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
             let dir = tempfile::tempdir().unwrap();
             for (name, read, render) in kinds() {
                 let path = dir.path().join(name);
-                let old = env(&[
-                    ("FOUNDRY_HOME", "/old"),
-                    ("FOUNDRY_GATEWAY_KEYS", "static"),
-                ]);
+                let old = env(&[("FOUNDRY_HOME", "/old"), ("FOUNDRY_GATEWAY_KEYS", "static")]);
                 fs::write(&path, render(&old).unwrap()).unwrap();
 
                 let (text, note) = from_file(

@@ -239,6 +239,7 @@ impl Daemon {
             holder,
             claude_json: home.path().join(".claude.json"),
             gateway_url: gateway_url.map(str::to_owned),
+            gateway_keys: foundry_proto::factory::KeysMode::Static,
             clock: crate::clock::system(),
             seams: crate::daemon::Seams {
                 claude: Some(vec![
@@ -911,6 +912,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        session_keys: None,
     }
 }
 

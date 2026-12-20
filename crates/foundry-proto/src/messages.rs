@@ -1242,6 +1242,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                session_keys: None,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

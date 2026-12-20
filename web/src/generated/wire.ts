@@ -80,6 +80,8 @@ export type IssueRef = { repo?: string, number: number, };
 
 export type Keyboard = { "holder": "factory" } | { "holder": "person" } | { "holder": "handing_back", target: number, };
 
+export type KeysMode = "issued" | "issued_or_static" | "static";
+
 export type Learning = { text: string, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
@@ -92,7 +94,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, session_keys?: SessionKeys, };
 
 export type MachineId = string;
 
@@ -171,6 +173,8 @@ export type SessionAccount = { identity: IdentityKey, directory: string, };
 export type SessionDefaults = { provider: string, model: string, effort: string, };
 
 export type SessionId = string;
+
+export type SessionKeys = { mode: KeysMode, epoch?: number, refused?: string, };
 
 export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
 

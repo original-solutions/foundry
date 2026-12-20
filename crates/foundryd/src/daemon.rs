@@ -44,6 +44,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
+use foundry_proto::factory::KeysMode;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -94,6 +95,29 @@ pub(crate) enum DaemonError {
     Task(#[from] tokio::task::JoinError),
     #[error("{0} stopped on its own")]
     Ended(&'static str),
+    #[error(
+        "{KEYS_VAR} is not issued, issued-or-static or static: set it to one of the three, or leave it unset for static"
+    )]
+    KeysMode,
+}
+
+const KEYS_VAR: &str = "FOUNDRY_GATEWAY_KEYS";
+
+fn keys_mode(value: Option<OsString>) -> Result<KeysMode, DaemonError> {
+    match value.as_deref().map(std::ffi::OsStr::to_str) {
+        None | Some(Some("" | "static")) => Ok(KeysMode::Static),
+        Some(Some("issued")) => Ok(KeysMode::Issued),
+        Some(Some("issued-or-static")) => Ok(KeysMode::IssuedOrStatic),
+        Some(_) => Err(DaemonError::KeysMode),
+    }
+}
+
+fn keys_spelling(keys: KeysMode) -> &'static str {
+    match keys {
+        KeysMode::Issued => "issued",
+        KeysMode::IssuedOrStatic => "issued-or-static",
+        KeysMode::Static => "static",
+    }
 }
 
 /// Labels an I/O error with what was being done.
@@ -260,7 +284,7 @@ fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
 
 fn start_said(
     url: Result<Option<String>, SecretsError>,
-    key: Result<Option<String>, SecretsError>,
+    key: Option<Result<Option<String>, SecretsError>>,
 ) -> Option<(tracing::Level, String)> {
     let url = match url {
         Ok(url) => url,
@@ -272,6 +296,15 @@ fn start_said(
                 ),
             ));
         }
+    };
+    let Some(key) = key else {
+        return crate::gateway::gateway_url(url).is_none().then(|| {
+            (
+                tracing::Level::INFO,
+                "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
+                    .to_owned(),
+            )
+        });
     };
     let key = key.map(crate::gateway::gateway_key);
     let key_set = matches!(key, Ok(Some(_)));
@@ -299,6 +332,7 @@ pub(crate) struct NodeConfig {
     pub holder: PathBuf,
     pub claude_json: PathBuf,
     pub gateway_url: Option<String>,
+    pub gateway_keys: KeysMode,
     pub clock: Arc<dyn Clock>,
     pub seams: Seams,
 }
@@ -344,6 +378,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
+    let gateway_keys = keys_mode(std::env::var_os(KEYS_VAR))?;
     let claude_json = sessions::claude::claude_json(
         std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
@@ -369,6 +404,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         holder,
         claude_json,
         gateway_url,
+        gateway_keys,
         clock: daemon_clock(),
         seams: Seams::default(),
     })
@@ -441,9 +477,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         holder,
         claude_json,
         gateway_url,
+        gateway_keys,
         clock,
         seams,
     } = config;
+    tracing::info!(
+        "gateway key mode: {} ({KEYS_VAR})",
+        keys_spelling(gateway_keys)
+    );
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     let keys = {
         let secrets = secrets.clone();
@@ -453,7 +494,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         let (secrets, install) = (secrets.clone(), gateway_url.clone());
         tokio::task::spawn_blocking(move || {
             (
-                secrets.get(GATEWAY),
+                (gateway_keys != KeysMode::Issued).then(|| secrets.get(GATEWAY)),
                 gateway::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
             )
         })
@@ -716,6 +757,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
+                gateway_keys,
             )),
         ),
         (
@@ -1772,7 +1814,6 @@ mod tests {
     }
 
     mod gateway_keys {
-        use std::ffi::OsString;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use foundry_proto::factory::KeysMode;
@@ -1843,7 +1884,10 @@ mod tests {
         #[test]
         fn each_of_the_three_values_names_its_mode() {
             assert_eq!(mode_of("issued").unwrap(), KeysMode::Issued);
-            assert_eq!(mode_of("issued-or-static").unwrap(), KeysMode::IssuedOrStatic);
+            assert_eq!(
+                mode_of("issued-or-static").unwrap(),
+                KeysMode::IssuedOrStatic
+            );
             assert_eq!(mode_of("static").unwrap(), KeysMode::Static);
         }
 
@@ -1857,7 +1901,12 @@ mod tests {
         fn a_typo_stops_the_start_with_a_line_naming_the_variable_and_the_three_values() {
             for typo in ["isued", "issued_or_static", "Issued", " static"] {
                 let error = mode_of(typo).expect_err(typo).to_string();
-                for named in ["FOUNDRY_GATEWAY_KEYS", "issued", "issued-or-static", "static"] {
+                for named in [
+                    "FOUNDRY_GATEWAY_KEYS",
+                    "issued",
+                    "issued-or-static",
+                    "static",
+                ] {
                     assert!(error.contains(named), "{typo}: {error}");
                 }
             }
@@ -1891,7 +1940,9 @@ mod tests {
                 assert!(node.is_ok(), "{:?}", node.err());
                 assert!(reads > 0, "{keys:?}");
                 assert!(
-                    text.contains(&format!("sessions cannot start: the secret {GATEWAY} cannot be read")),
+                    text.contains(&format!(
+                        "sessions cannot start: the secret {GATEWAY} cannot be read"
+                    )),
                     "{keys:?}: {text}"
                 );
             }

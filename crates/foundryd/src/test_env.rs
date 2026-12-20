@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 /// it), and the variables a daemon's environment may carry, which its sessions inherit:
 /// `FOUNDRY_HOME`, those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`.
 /// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 15] = [
+const VARS: [&str; 16] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -30,6 +30,7 @@ const VARS: [&str; 15] = [
     "GIT_CONFIG_PARAMETERS",
     "FOUNDRY_HOME",
     "FOUNDRY_GATEWAY_URL",
+    "FOUNDRY_GATEWAY_KEYS",
     "FOUNDRY_PORT",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",

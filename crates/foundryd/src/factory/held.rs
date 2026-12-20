@@ -19,7 +19,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld};
+use foundry_proto::factory::{
+    FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, SessionKeys,
+};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
@@ -78,6 +80,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    keys: KeysMode,
 ) {
     let home = std::env::var_os("HOME");
     let skill = skill_file(home.clone());
@@ -90,6 +93,7 @@ pub async fn run(
         me,
         secrets,
         install,
+        keys,
         skill,
         review,
         crate::clock::system(),
@@ -119,11 +123,13 @@ fn passwd_home() -> Option<PathBuf> {
 }
 
 /// [`run`] with the skill file and the clock given.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_with(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    keys: KeysMode,
     skill: Option<PathBuf>,
     review: Option<ReviewCheck>,
     clock: Arc<dyn Clock>,
@@ -188,6 +194,7 @@ pub(crate) async fn run_with(
                 skill,
                 review_ok(&review),
                 install.as_deref(),
+                keys,
                 last,
             );
             (review, held)
@@ -257,6 +264,7 @@ fn note_failure(failing: &mut Option<String>, error: String) {
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
 /// what the record holds.
+#[allow(clippy::too_many_arguments)]
 fn check(
     store: &Mutex<Store>,
     me: MachineId,
@@ -264,11 +272,17 @@ fn check(
     skill: Option<PathBuf>,
     review: bool,
     install: Option<&str>,
+    keys: KeysMode,
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
         .map_or(GatewayUrlSource::None, |(_, source)| source);
+    let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
+        mode: keys,
+        epoch: None,
+        refused: None,
+    });
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let held = MachineHeld {
@@ -287,6 +301,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        session_keys,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -459,6 +474,7 @@ mod tests {
             me,
             counting,
             None,
+            KeysMode::Static,
             Some(skill.clone()),
             review,
             clock.clone(),
@@ -526,6 +542,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                session_keys: None,
             })
         );
     }
@@ -740,10 +757,30 @@ mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        )
+        .unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
-        let again = check(&store, me, &secrets, None, false, None, Some(first.clone())).unwrap();
+        let again = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            Some(first.clone()),
+        )
+        .unwrap();
         assert_eq!(again, first);
         assert_eq!(version_of(&store, me), version);
     }
@@ -784,7 +821,17 @@ mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let held = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -823,7 +870,17 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let held = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -834,7 +891,17 @@ mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        )
+        .unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
@@ -849,6 +916,7 @@ mod tests {
                 None,
                 false,
                 None,
+                KeysMode::Static,
                 Some(first.clone())
             )
             .is_err()
@@ -865,7 +933,19 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check(&store, me, &secrets, None, false, None, None).is_err());
+        assert!(
+            check(
+                &store,
+                me,
+                &secrets,
+                None,
+                false,
+                None,
+                KeysMode::Static,
+                None
+            )
+            .is_err()
+        );
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -873,13 +953,33 @@ mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        )
+        .unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
         let path = dir.path().join("secrets.json");
         std::fs::write(&path, "{}").unwrap();
-        let second = check(&store, me, &secrets, None, false, None, Some(first)).unwrap();
+        let second = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            Some(first),
+        )
+        .unwrap();
         assert!(second.logins.is_empty());
         assert!(version_of(&store, me) > version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(second));
@@ -967,6 +1067,7 @@ mod tests {
                 lists: lists.clone(),
             }),
             None,
+            KeysMode::Static,
             None,
             None,
             clock.clone(),
@@ -1045,7 +1146,16 @@ mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(&store, me, &secrets, None, false, None, None);
+        let result = check(
+            &store,
+            me,
+            &secrets,
+            None,
+            false,
+            None,
+            KeysMode::Static,
+            None,
+        );
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
@@ -1068,6 +1178,7 @@ mod tests {
                 None,
                 false,
                 install,
+                KeysMode::Static,
                 None,
             )
             .unwrap()
@@ -1114,6 +1225,7 @@ mod tests {
                     None,
                     false,
                     install,
+                    KeysMode::Static,
                     None,
                 )
                 .unwrap();

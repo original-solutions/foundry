@@ -1817,6 +1817,38 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_session_keys"
+    )]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub session_keys: Option<SessionKeys>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KeysMode {
+    Issued,
+    IssuedOrStatic,
+    Static,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SessionKeys {
+    pub mode: KeysMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub refused: Option<String>,
+}
+
+fn known_session_keys<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SessionKeys>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.and_then(|keys| serde_json::from_value(keys).ok()))
 }
 
 impl MachineHeld {
@@ -2778,6 +2810,7 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            session_keys: None,
         }
     }
 
@@ -3240,6 +3273,7 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                session_keys: None,
             }
         );
     }
