@@ -839,6 +839,9 @@ mod firing {
         /// sleep-counting clock with it.
         slow_edit: AtomicBool,
         sleep: Arc<SleepClock>,
+        hubs: Mutex<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>>,
+        changes: Mutex<Vec<foundry_proto::settings::Edit>>,
+        order: Mutex<Vec<&'static str>>,
     }
 
     impl Here for Arc<Switched> {
@@ -872,7 +875,20 @@ mod firing {
             settings
         }
 
+        async fn helds(
+            &self,
+        ) -> Result<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>, StoreError> {
+            Ok(self.hubs.lock().unwrap().clone())
+        }
+
+        async fn change(&self, edit: foundry_proto::settings::Edit) -> Result<(), NotFired> {
+            self.order.lock().unwrap().push("change");
+            self.changes.lock().unwrap().push(edit);
+            Ok(())
+        }
+
         async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
+            self.order.lock().unwrap().push("fired");
             self.sent.lock().unwrap().push(id);
             if self.slow_edit.swap(false, Ordering::SeqCst) {
                 let slow = Duration::from_secs(40);
@@ -962,6 +978,9 @@ mod firing {
                 sent: Mutex::new(Vec::new()),
                 slow_edit: AtomicBool::new(false),
                 sleep: Arc::clone(&sleep),
+                hubs: Mutex::new(BTreeMap::new()),
+                changes: Mutex::new(Vec::new()),
+                order: Mutex::new(Vec::new()),
             });
             let looping = tokio::spawn(run_with(
                 Arc::clone(&here),
@@ -1047,6 +1066,166 @@ mod firing {
         assert_eq!(GAP, Duration::from_secs(30));
     }
 
+    mod skills_hub {
+        use foundry_proto::factory::{HubSkill, MachineHeld};
+        use foundry_proto::settings::Edit;
+
+        use super::*;
+
+        fn hub(name: &str, alias: Option<&str>) -> HubSkill {
+            HubSkill {
+                name: name.into(),
+                description: String::new(),
+                alias: alias.map(Into::into),
+            }
+        }
+
+        fn mapped(prompt: &str, skills: &[HubSkill]) -> Option<String> {
+            let all: Vec<&HubSkill> = skills.iter().collect();
+            rewritten(prompt, &all)
+        }
+
+        #[test]
+        fn a_prompt_naming_a_hub_folder_loses_the_plugin_prefix() {
+            let skills = [hub("weekly-deps", None)];
+            assert_eq!(
+                mapped("/foundry:weekly-deps now", &skills).as_deref(),
+                Some("/weekly-deps now")
+            );
+            assert_eq!(
+                mapped("/foundry:weekly-deps", &skills).as_deref(),
+                Some("/weekly-deps")
+            );
+            assert_eq!(
+                mapped("/foundry:weekly-deps\nline two  ", &skills).as_deref(),
+                Some("/weekly-deps\nline two  ")
+            );
+        }
+
+        #[test]
+        fn a_prompt_naming_an_alias_gets_the_folder_that_says_it() {
+            let skills = [hub("factory-build", Some("build"))];
+            assert_eq!(
+                mapped("/foundry:build go", &skills).as_deref(),
+                Some("/factory-build go")
+            );
+        }
+
+        #[test]
+        fn a_folder_name_wins_over_an_alias_of_another_skill() {
+            let skills = [hub("other", Some("build")), hub("build", None)];
+            assert_eq!(
+                mapped("/foundry:build go", &skills).as_deref(),
+                Some("/build go")
+            );
+        }
+
+        #[test]
+        fn a_prompt_that_is_not_the_plugin_form_or_matches_nothing_stays() {
+            let skills = [hub("weekly-deps", None), hub("factory-build", Some("build"))];
+            assert_eq!(mapped("/weekly-deps now", &skills), None);
+            assert_eq!(mapped("/Users/x", &skills), None);
+            assert_eq!(mapped("run /foundry:weekly-deps", &skills), None);
+            assert_eq!(mapped("/foundry:nothing x", &skills), None);
+            assert_eq!(mapped("/foundry:weekly-depsx", &skills), None);
+            assert_eq!(mapped("/foundry:", &skills), None);
+        }
+
+        fn held(skills: Vec<HubSkill>) -> MachineHeld {
+            MachineHeld {
+                hub: Some(skills),
+                ..MachineHeld::default()
+            }
+        }
+
+        fn with_prompt(n: u128, prompt: &str) -> Schedule {
+            let mut s = daily(n, 1, &format!("job-{n}"));
+            s.prompt = prompt.into();
+            s
+        }
+
+        fn changed(edit: &Edit) -> (ScheduleId, &str, &str) {
+            let Edit::ChangeSchedule {
+                id, model, prompt, ..
+            } = edit
+            else {
+                panic!("not a schedule change: {edit:?}");
+            };
+            (*id, model, prompt)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_first_pass_past_the_hold_rewrites_each_plugin_schedule_before_anything_fires() {
+            let mut mapped = with_prompt(1, "/foundry:weekly-deps now");
+            mapped.model = "sonnet".into();
+            let rig = Rig::start(
+                &[
+                    mapped.clone(),
+                    with_prompt(2, "/foundry:nothing at all"),
+                    with_prompt(3, "/weekly-deps now"),
+                ],
+                ms(SLOT) + 30_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            pass(PAST_THE_HOLD).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changed(&changes[0]), (mapped.id, "sonnet", "/weekly-deps now"));
+            let Edit::ChangeSchedule { when, .. } = &changes[0] else {
+                unreachable!()
+            };
+            assert_eq!(*when, mapped.when);
+            let order = rig.here.order.lock().unwrap();
+            assert_eq!(order[0], "change");
+            assert!(order.contains(&"fired"));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_later_pass_sends_nothing_more() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            pass(PAST_THE_HOLD + TICK * 6).await;
+            assert_eq!(rig.here.changes.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_is_not_acting_sends_nothing() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            *rig.here.acting.lock().unwrap() = Some(Ok(MachineId::random()));
+            pass(PAST_THE_HOLD + TICK * 6).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_schedule_matching_no_hub_skill_gets_no_edit() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            pass(PAST_THE_HOLD + TICK * 6).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_due_schedule_is_placed_once_and_a_later_tick_in_its_slot_places_nothing() {
         let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
@@ -1077,6 +1256,15 @@ mod firing {
             }
             async fn settings(&self) -> Result<SharedSettings, StoreError> {
                 self.inner.settings().await
+            }
+            async fn helds(
+                &self,
+            ) -> Result<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>, StoreError>
+            {
+                self.inner.helds().await
+            }
+            async fn change(&self, edit: foundry_proto::settings::Edit) -> Result<(), NotFired> {
+                self.inner.change(edit).await
             }
             async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
                 self.inner.fired(id, slot).await
