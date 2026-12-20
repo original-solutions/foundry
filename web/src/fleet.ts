@@ -260,6 +260,7 @@ export interface MachineView {
   listed: boolean;
   address?: string;
   limits?: Limits;
+  paused?: boolean;
   rank?: number;
   acting?: boolean;
   status: MachineStatus;
@@ -450,6 +451,7 @@ export function fleet(
     listed: machineNames.has(id),
     address: machineAddresses.get(id),
     limits: settings.limits[id],
+    paused: settings.paused?.includes(id) || undefined,
     rank: ranks.get(id),
     acting: acting === undefined ? undefined : id === acting,
     status: daemon.status?.[id] ?? (onlineSet ? (onlineSet.has(id) ? "online" : "offline") : "unknown"),

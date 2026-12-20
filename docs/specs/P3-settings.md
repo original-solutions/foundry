@@ -159,6 +159,8 @@ The daemon checks the ranges: the page sends the values, and a refusal shows bes
 
 Browser settings (notifications, appearance) save the moment they change, in this browser's storage, as today.
 
+Two shared settings save the moment they change and never join the review bar, because a pause is wanted now: Pause Director, and a machine's pause, which sends `POST /api/machines/{id}/pause` with `{"paused": true}` or `false` ([settings-clarity.md](settings-clarity.md), SC11). A refusal shows beside the switch, and the switch goes back to the saved value.
+
 Values kept on one machine, and one-off actions (store a token, make a login the default, replace a key, install an update, add or remove a machine, add or remove a project, move a machine in the priority order), send right away from their own button. They never join the review bar, because a secret has no old value to show and an action has no undo.
 
 ## Machine states

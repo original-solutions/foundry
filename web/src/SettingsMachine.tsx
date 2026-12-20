@@ -6,12 +6,15 @@ import type { MachineView } from "./fleet";
 import { useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
-import { isPaused, limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
+import { limitsText, pauseMachine, removeMachine, renameMachine, sendLimits, sessionsPaused } from "./machineApi";
 import { limitFields, limitKeys, limitTexts, savedTexts } from "./machineLimits";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
+import { Locked } from "./SettingsFactory";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
+import { Switch } from "./Switch";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
@@ -29,6 +32,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   return (
     <Page title={machine.name} intro={`${machine.name}'s name and limits are fleet settings. Its logins and keys are kept on ${machine.name} itself.`}>
       <div key={machine.id} ref={root} className="flex flex-col gap-8">
+        <Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
         <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
@@ -36,6 +40,52 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>
     </Page>
+  );
+}
+
+function Pause({ machine, seq, access }: { machine: MachineView; seq: number; access: Access }) {
+  const id = useId();
+  const saved = machine.paused === true;
+  const [pressed, setPressed] = useState<boolean>();
+  const [sent, setSent] = useState<{ value: boolean; seq: number }>();
+  const [error, setError] = useState<string>();
+  const shown = pressed ?? (sent?.seq === seq ? sent.value : saved);
+  const press = async (paused: boolean) => {
+    setPressed(paused);
+    setError(undefined);
+    try {
+      await pauseMachine({ id: machine.id, paused });
+      setSent({ value: paused, seq });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Pause was not saved.");
+    } finally {
+      setPressed(undefined);
+    }
+  };
+  return (
+    <Section id={id} title="Pause" land="pause" className="pb-[0.5px]">
+      <Row
+        label="Pause this machine"
+        help={`A paused ${machine.name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`}
+        note={
+          error && (
+            <p role="alert" className="mt-1 text-xs text-red-400">
+              {error}
+            </p>
+          )
+        }
+      >
+        <Locked access={access}>
+          <span className="inline-flex items-center gap-3">
+            <Switch id={`${id}-pause`} label="Pause this machine" checked={shown} disabled={pressed !== undefined || !access.editable || !machine.listed} tone="warn" onChange={(paused) => void press(paused)} />
+            <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${shown ? "text-(--set-warn)" : "text-(--set-text)"}`}>
+              {!shown && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
+              {shown ? "Paused" : "Taking work"}
+            </span>
+          </span>
+        </Locked>
+      </Row>
+    </Section>
   );
 }
 
@@ -156,10 +206,10 @@ function Shared({ machine }: { machine: MachineView }) {
   return (
     <Section id={id} title="In the shared settings">
       {!listed && <p className="mt-1 text-xs text-neutral-500">The fleet's machine list does not hold this machine yet, so its name and limits cannot be set.</p>}
-      {isPaused(machine.limits) && (
+      {sessionsPaused(machine.limits) && (
         <p className="mt-1 text-xs text-amber-300">
-          <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused</span>
-          Placement starts no new runs here, but gates still come. To resume, set Max sessions back to what it was, or clear the limits.
+          <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused (Max sessions 0)</span>
+          Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.
         </p>
       )}
       <div className="mt-2">

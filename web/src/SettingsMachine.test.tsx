@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Capabilities, MachineHeld, MachineSample, SharedSettings } from "./api";
 import { emptyState, fleet } from "./fleet";
-import { NO_MAX_LOAD_PER_CORE } from "./generated/limits";
+import { MACHINE_PAUSE_SINCE, NO_MAX_LOAD_PER_CORE } from "./generated/limits";
 import { SettingsMachine } from "./SettingsMachine";
 import { settingsToFind } from "./settingSpots";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
@@ -43,10 +43,10 @@ const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const row = (label: string) => field(label).closest("[data-row]") as HTMLElement;
 
 describe("SettingsMachine", () => {
-  it("shows its sections in order: the update, the shared settings, then Remove", async () => {
+  it("shows its sections in order: the pause, the update, the shared settings, then Remove", async () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
+    expect(headings).toEqual(["Pause", "Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
   });
 
   it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
@@ -113,12 +113,14 @@ describe("SettingsMachine", () => {
     expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
   });
 
-  it("says Paused, that gates still come, and how to resume, for a machine whose session limit is 0", async () => {
+  it("says Paused (Max sessions 0) beside the limits, that every gate still comes and the switch stops it, and how to resume, for a machine whose session limit is 0", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     const shared = screen.getByRole("region", { name: "In the shared settings" });
-    expect(within(shared).getByText("Paused")).toBeDefined();
-    expect(shared.textContent).toContain("Placement starts no new runs here, but gates still come.");
-    expect(shared.textContent).toContain("To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
+    expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.");
+    const note = within(shared).getByText("Paused (Max sessions 0)").parentElement?.textContent;
+    expect(note).not.toContain("review_gate on");
+    expect(note).not.toContain("Max load per core");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
@@ -179,7 +181,7 @@ describe("SettingsMachine", () => {
       expect(field(label).value).toBe("");
       expect(field(label).placeholder).toBe("No limit");
     }
-    expect(screen.getByText("Paused")).toBeDefined();
+    expect(screen.getByText("Paused (Max sessions 0)")).toBeDefined();
     expect(bar()).toBeNull();
   });
 
@@ -1009,5 +1011,178 @@ describe("machine limits and defaults", () => {
     expect(screen.getByRole("button", { name: "Clear limits" })).toBeDefined();
     expect(screen.queryByText(/Default:/)).toBeNull();
     expect(screen.queryAllByRole("button", { name: /Use default/ })).toHaveLength(0);
+  });
+});
+
+describe("machine pause", () => {
+  const pause = () => screen.getByRole<HTMLInputElement>("switch", { name: "Pause this machine" });
+  const section = () => screen.getByRole("region", { name: "Pause" });
+  const paused = { ...limited, paused: [OTHER] };
+
+  it("puts the pause switch at the top of the page, before Update", async () => {
+    await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(headings.slice(0, 2)).toEqual(["Pause", "Update"]);
+    expect(section().contains(pause())).toBe(true);
+  });
+
+  it("reads Taking work for a machine that is not paused", async () => {
+    await show(OTHER);
+    expect(pause().checked).toBe(false);
+    expect(within(section()).getByText("Taking work")).toBeDefined();
+    expect(within(section()).queryByText("Paused")).toBeNull();
+  });
+
+  it("reads an amber Paused for a paused machine, and leaves its limits as they are", async () => {
+    await show(OTHER, { given: paused });
+    expect(pause().checked).toBe(true);
+    const word = within(section()).getByText("Paused");
+    expect(word.className).toContain("text-(--set-warn)");
+    expect(within(section()).queryByText("Taking work")).toBeNull();
+    expect(field("Max sessions").value).toBe("4");
+    expect(screen.queryByText("Paused (Max sessions 0)")).toBeNull();
+  });
+
+  it("reflects only the pause: Max sessions 0 leaves the switch at Taking work and says Paused (Max sessions 0) beside the limits", async () => {
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
+    expect(pause().checked).toBe(false);
+    expect(within(section()).getByText("Taking work")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
+  });
+
+  it("says Paused (Max sessions 0) beside the limits whatever the switch says", async () => {
+    await show(OTHER, { given: { ...paused, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
+    expect(pause().checked).toBe(true);
+    expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
+  });
+
+  it("saves the pause the moment the switch changes, with no review bar, and reads Paused once it is taken", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER);
+    fireEvent.click(pause());
+    expect(bar()).toBeNull();
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/pause`, method: "POST", body: { paused: true } }]));
+    await waitFor(() => expect(pause().disabled).toBe(false));
+    expect(pause().checked).toBe(true);
+    expect(within(section()).getByText("Paused")).toBeDefined();
+    expect(bar()).toBeNull();
+  });
+
+  it("unpauses a paused machine the moment the switch changes", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER, { given: paused });
+    fireEvent.click(pause());
+    await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/pause`, method: "POST", body: { paused: false } }]));
+    await waitFor(() => expect(within(section()).getByText("Taking work")).toBeDefined());
+  });
+
+  it("keeps a pause out of a review bar that holds a limit edit", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER);
+    type("Max sessions", "6");
+    fireEvent.click(pause());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(bar()?.textContent).toContain("1 change");
+    expect(bar()?.textContent).not.toContain("Pause");
+  });
+
+  it("shows the daemon's refusal on the pause row and goes back to what was saved", async () => {
+    mockFetch(json(503, { error: "the acting coordinator cannot be reached" }));
+    await show(OTHER);
+    fireEvent.click(pause());
+    const alert = await within(section()).findByRole("alert");
+    expect(alert.textContent).toBe("the acting coordinator cannot be reached");
+    expect(pause().checked).toBe(false);
+    expect(within(section()).getByText("Taking work")).toBeDefined();
+  });
+
+  it("says on the pause row what a paused machine takes and keeps", async () => {
+    await show(OTHER);
+    const text = section().textContent;
+    expect(text).toContain("A paused laptop takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.");
+    expect(text).not.toContain("does not act");
+    expect(text).not.toContain("Max load per core");
+  });
+
+  describe("after a press", () => {
+    async function live() {
+      let change: (next: SharedSettings) => void = () => {};
+      function Live() {
+        const [given, setGiven] = useState(limited);
+        change = setGiven;
+        const machines = fleet([at(ME, 1), at(OTHER, 1)], given, {}, [ME, OTHER]);
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: given, protocol: MACHINE_PAUSE_SINCE }, machines, here: ME })} machineId={OTHER} />;
+      }
+      await renderApp(<Live />);
+      return (seq: number, next: Partial<SharedSettings>) => act(() => change({ ...limited, seq, ...next }));
+    }
+
+    async function pressed() {
+      mockFetch(new Response(null, { status: 204 }));
+      const change = await live();
+      fireEvent.click(pause());
+      await waitFor(() => expect(pause().disabled).toBe(false));
+      expect(pause().checked).toBe(true);
+      return change;
+    }
+
+    it("follows the shared settings once they take the pause, and reads Taking work when another browser unpauses it", async () => {
+      const change = await pressed();
+      change(2, { paused: [OTHER] });
+      expect(pause().checked).toBe(true);
+      change(3, { paused: [] });
+      expect(pause().checked).toBe(false);
+      expect(within(section()).getByText("Taking work")).toBeDefined();
+    });
+
+    it("reads the shared settings once a newer copy arrives, even one that does not hold the pause", async () => {
+      const change = await pressed();
+      change(2, { paused: [ME] });
+      expect(pause().checked).toBe(false);
+      expect(within(section()).getByText("Taking work")).toBeDefined();
+    });
+
+    it("keeps showing the pause it sent while the shared settings are the copy it was pressed on", async () => {
+      const change = await pressed();
+      change(limited.seq, {});
+      expect(pause().checked).toBe(true);
+      expect(within(section()).getByText("Paused")).toBeDefined();
+    });
+  });
+
+  it("disables the switch for a machine the fleet's list does not hold", async () => {
+    const calls = mockFetch();
+    await show(OTHER, { given: { ...limited, machines: [{ id: ME, name: "studio", address: "", key: "" }] } });
+    expect(pause().disabled).toBe(true);
+    fireEvent.click(pause());
+    await act(async () => {});
+    expect(calls).toEqual([]);
+  });
+
+  describe("when the acting coordinator is too old", () => {
+    const reason = `A machine pause can be edited once the acting coordinator speaks protocol ${MACHINE_PAUSE_SINCE}`;
+
+    async function behind(coordinator: number) {
+      const calls = mockFetch();
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]).map((m) => ({ ...m, acting: m.id === OTHER }));
+      const state = { ...emptyState, synced: true, settings: limited, capabilities: {}, held: {}, protocol: MACHINE_PAUSE_SINCE, protocols: { [OTHER]: coordinator } };
+      await renderApp(<SettingsMachine {...pageProps({ state, machines, here: ME })} machineId={OTHER} />);
+      return calls;
+    }
+
+    it("disables the switch and says why, and a click sends nothing", async () => {
+      const calls = await behind(MACHINE_PAUSE_SINCE - 1);
+      expect(pause().disabled).toBe(true);
+      expect(within(section()).getByText(reason)).toBeDefined();
+      fireEvent.click(pause());
+      await act(async () => {});
+      expect(calls).toEqual([]);
+    });
+
+    it("leaves the switch editable when the acting coordinator speaks the pause's protocol", async () => {
+      await behind(MACHINE_PAUSE_SINCE);
+      expect(pause().disabled).toBe(false);
+      expect(screen.queryByText(reason)).toBeNull();
+    });
   });
 });
