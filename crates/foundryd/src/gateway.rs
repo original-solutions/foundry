@@ -689,10 +689,16 @@ mod tests {
 
     /// A gateway that answers `files` to a read with the right key, and 401 to any other.
     async fn gateway(files: serde_json::Value) -> String {
+        changing(files).await.0
+    }
+
+    async fn changing(files: serde_json::Value) -> (String, Arc<Mutex<serde_json::Value>>) {
+        let answer = Arc::new(Mutex::new(files));
+        let served = answer.clone();
         let app = Router::new().route(
             "/v0/management/auth-files",
             get(move |headers: HeaderMap| {
-                let files = files.clone();
+                let files = served.lock().unwrap().clone();
                 async move {
                     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                     if auth != Some(&format!("Bearer {KEY}")) {
@@ -707,7 +713,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+        (format!("http://{addr}"), answer)
     }
 
     /// An address nothing listens on.
@@ -808,18 +814,22 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_answers_with_an_account_free_clears_gateway_unhealthy() {
         let machine = Machine::new(None);
-        let url = gateway(serde_json::json!([
-            cooling(600),
-            account(serde_json::json!([])),
-            account(serde_json::Value::Null),
-        ]))
-        .await;
+        let (url, files) = changing(serde_json::json!([cooling(600), cooling(90)])).await;
         let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()));
         reader.read_once().await;
         assert!(reader.items(&machine.fleet()).is_empty());
 
-        // The same reader, once the key is set: the gateway answers with accounts free.
         machine.secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+        reader.read_once().await;
+        let items = reader.items(&machine.fleet());
+        let item = one(&items);
+        assert!(item.what.contains("cooling down"), "{}", item.what);
+
+        *files.lock().unwrap() = serde_json::json!([
+            cooling(600),
+            account(serde_json::json!([])),
+            account(serde_json::Value::Null),
+        ]);
         reader.read_once().await;
         assert_eq!(reader.health(), Some(Health::Healthy));
         assert!(reader.items(&machine.fleet()).is_empty());
