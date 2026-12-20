@@ -1299,7 +1299,7 @@ pub fn clear_command(name: &str) -> ExitCode {
     };
     match cleared {
         Ok(()) => {
-            println!("foundryd secret clear {name}: cleared; no restart is needed");
+            println!("{}", cleared_message(name));
             ExitCode::SUCCESS
         }
         Err(StoreError::Store(why)) => {
@@ -1310,6 +1310,17 @@ pub fn clear_command(name: &str) -> ExitCode {
             eprintln!("foundryd secret clear: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn cleared_message(name: &str) -> String {
+    if name == GATEWAY_MANAGEMENT {
+        format!(
+            "foundryd secret clear {name}: cleared; a running foundryd keeps checking the gateway \
+             with a management key it already holds until its next restart"
+        )
+    } else {
+        format!("foundryd secret clear {name}: cleared; no restart is needed")
     }
 }
 
