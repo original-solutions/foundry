@@ -1172,6 +1172,58 @@ mod tests {
             secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
             assert_eq!(keys_of(&secrets), (true, false));
         }
+
+        struct KeyUnreadable {
+            inner: MemorySecrets,
+            key: &'static str,
+        }
+
+        impl Secrets for KeyUnreadable {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == self.key {
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("secrets.json"),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.inner.names()
+            }
+        }
+
+        #[test]
+        fn a_gateway_key_that_cannot_be_read_leaves_both_keys_unknown() {
+            for key in [GATEWAY, GATEWAY_MANAGEMENT] {
+                let inner = MemorySecrets::default();
+                inner.set(GATEWAY, "sk-1").unwrap();
+                inner.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+                let secrets = KeyUnreadable { inner, key };
+                let dir = tempfile::tempdir().unwrap();
+                let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+                let held = check(
+                    &store,
+                    MachineId::random(),
+                    &secrets,
+                    None,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(held.gateway, None, "{key}");
+            }
+        }
     }
     mod review {
         use std::os::unix::fs::PermissionsExt;
