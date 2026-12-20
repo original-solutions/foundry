@@ -278,7 +278,12 @@ fn target(path: &str) -> Option<Target> {
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
         }
-        ["factory", "runs", run, "stop" | "merge"] => {
+        [
+            "factory",
+            "runs",
+            run,
+            "stop" | "merge" | "resolve-conflicts",
+        ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }
@@ -848,6 +853,7 @@ mod tests {
         for path in [
             "/api/factory/runs/rawphp__softfac__8__1/stop".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1/merge".to_owned(),
+            "/api/factory/runs/rawphp__softfac__8__1/resolve-conflicts".to_owned(),
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
             "/api/factory/room".to_owned(),
@@ -859,6 +865,7 @@ mod tests {
         for path in [
             "/api/factory/runs/not-a-run/stop".to_owned(),
             "/api/factory/runs/not-a-run/merge".to_owned(),
+            "/api/factory/runs/not-a-run/resolve-conflicts".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1".to_owned(),
             "/api/projects/not-an-id/factory".to_owned(),
             "/api/projects/not-an-id/host".to_owned(),

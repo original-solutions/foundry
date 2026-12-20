@@ -6608,7 +6608,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         assert_eq!(rig.claimed_issues(), vec![6]);
     }
 
-    struct Reviewed(Arc<Hub>);
+    struct Reviewed(Arc<Hub>, bool);
 
     impl Reviewed {
         fn hub(&self) -> &Hub {
@@ -6645,6 +6645,9 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
         {
             use crate::factory::github::read::{Feedback, FeedbackKind};
+            if !self.1 {
+                return Ok(vec![]);
+            }
             Ok(vec![Feedback {
                 id: "review:11".into(),
                 author: "tom".into(),
@@ -6739,7 +6742,11 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
-        let tracker = Reviewed(rig.hub.clone());
+        pass_with(rig, true)
+    }
+
+    fn pass_with(rig: &mut Rig, reviewed: bool) -> PassReport {
+        let tracker = Reviewed(rig.hub.clone(), reviewed);
         let world = World {
             director: "",
             credential: None,
@@ -6760,6 +6767,143 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             zone: &rig.zone,
         };
         run(&world, &mut rig.memo)
+    }
+
+    #[test]
+    fn a_pr_open_run_whose_pull_request_conflicts_with_its_base_is_flagged_in_its_status() {
+        for (mergeable, flagged) in [
+            ("CONFLICTING", true),
+            ("MERGEABLE", false),
+            ("UNKNOWN", false),
+        ] {
+            let mut rig = Rig::new();
+            let run = reviewed_pr_open(&mut rig, 8);
+            rig.hub.lock().mergeable.insert(12, mergeable.into());
+            rig.pass();
+            let views = rig
+                .hub
+                .lock()
+                .calls
+                .iter()
+                .filter(|call| call.first().map(String::as_str) == Some("pr"))
+                .filter(|call| call.get(1).map(String::as_str) == Some("view"))
+                .count();
+            assert_eq!(views, 1, "one read of the pull request: {mergeable}");
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "pr-open", "{mergeable}");
+            assert_eq!(live.conflict, flagged, "{mergeable}: {live:?}");
+            let json = serde_json::to_value(live).unwrap();
+            assert_eq!(
+                json.get("conflict").is_some(),
+                flagged,
+                "{mergeable}: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_conflicting_run_sent_back_by_a_round_is_not_flagged_while_building_or_back_at_pr_open() {
+        let mut rig = Rig::new();
+        let run = reviewed_pr_open(&mut rig, 8);
+        rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
+        let report = pass_reviewed(&mut rig);
+        assert!(
+            said(&report, &run)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "the round starts: {report:?}"
+        );
+        let status = rig.status();
+        let live = status.runs.iter().find(|r| r.run == run);
+        let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+        assert!(!live.conflict, "{live:?}");
+        let write = |event: Event| {
+            rig.ledger
+                .write(&run, &event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap();
+        };
+        write(Event::SessionLaunched {
+            thread_id: uuid::Uuid::from_u128(0x5e6).to_string(),
+            worktree: Some(uuid::Uuid::from_u128(0xa1).to_string()),
+            branch: Some("fac/8-1".into()),
+            model_instance: None,
+            model: Some("opus".into()),
+            model_options: None,
+            resumed_from: None,
+            base: Some("main".into()),
+            title: None,
+        });
+        write(Event::StateChanged {
+            from: State::Building,
+            to: State::PrOpen,
+        });
+        rig.hub.lock().mergeable.insert(12, "MERGEABLE".into());
+        pass_with(&mut rig, false);
+        let status = rig.status();
+        let live = status.runs.iter().find(|r| r.run == run);
+        let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+        assert_eq!(live.step, "pr-open", "{live:?}");
+        assert!(!live.conflict, "back at pr-open: {live:?}");
+    }
+
+    fn pr_views(rig: &Rig) -> usize {
+        rig.hub
+            .lock()
+            .calls
+            .iter()
+            .filter(|call| call.first().map(String::as_str) == Some("pr"))
+            .filter(|call| call.get(1).map(String::as_str) == Some("view"))
+            .count()
+    }
+
+    #[test]
+    fn a_request_to_resolve_conflicts_starts_a_round_through_the_pass_with_only_the_merge_item() {
+        use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+        let mut reviewed = Rig::new();
+        let alone = reviewed_pr_open(&mut reviewed, 8);
+        reviewed
+            .hub
+            .lock()
+            .mergeable
+            .insert(12, "CONFLICTING".into());
+        let report = pass_reviewed(&mut reviewed);
+        assert!(
+            said(&report, &alone)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "a review round starts: {report:?}"
+        );
+        let reads = pr_views(&reviewed);
+
+        let mut rig = Rig::new();
+        let run = reviewed_pr_open(&mut rig, 8);
+        rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
+        assert_eq!(
+            ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), &run).unwrap(),
+            ConflictsAsk::Recorded
+        );
+        let report = pass_with(&mut rig, false);
+        assert!(
+            said(&report, &run)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "the round starts: {report:?}"
+        );
+        let decided: Vec<_> = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event == "feedback_relaunching")
+            .map(|event| event.data)
+            .collect();
+        assert!(!decided.is_empty());
+        for round in &decided {
+            assert_eq!(round["items"], serde_json::json!(["resolve-conflicts"]));
+        }
+        assert_eq!(pr_views(&rig), reads, "no read beyond a review round's");
     }
 
     #[test]
