@@ -190,3 +190,9 @@ Made by the build issues, not by this spec:
 3. **The daemon's API (H8).** Should a follow-up spec make the API ask local callers who they are, so that no session can drive the fleet through it on any OS? This spec leaves that out.
 4. **Shared caches (H1).** Is a writable shared package cache right, with the planted-package escape it leaves, or should each factory session get its own `CARGO_HOME`, npm cache and `XDG_CACHE_HOME` in its own folder, at the cost of a full download each run? This spec keeps the shared caches.
 5. **Project and local settings (H11).** Should factory build and gate sessions start with `--setting-sources ""`, as the review, arbiter and Director sessions do? That closes H11's escape: no committed hook, `statusLine` or `apiKeyHelper` runs outside the sandbox. But a repo's own project settings and skills stop applying in factory sessions. This spec keeps `project,local` and accepts the escape (H11).
+
+## Found in review, not yet resolved
+
+Raised by the last review round of the pull request that drafted this spec. Tom decides each at approval.
+
+- **SP2 makes all of macOS `~/Library/Caches` writable, which holds code the person later runs.** Suggested fix: drop `~/Library/Caches` as a write root and point the package tools that use it at `<home>/cache` through `factory_env` (`GOCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`, `POETRY_CACHE_DIR` and the like), as `XDG_CACHE_HOME` already is; or list only named subfolders and widen H1's accepted harm to say so.
