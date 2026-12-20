@@ -53,6 +53,15 @@ function git(cwd: string, ...args: string[]) {
   );
 }
 
+const fresh = process.env.FOUNDRY_E2E_FRESH === "1";
+
+const sessionSteps = ["- hook: {event: SessionStart}", '- print: "fake agent ready"', "- wait_prompt", "- hook: {event: Stop}", ...Array(50).fill("- wait_input")];
+
+const firstRunLogin = { loggedIn: true, authMethod: "claude.ai", email: "first-run@example.com", orgId: "4c1f0e1a-0000-4000-8000-0000000000e2", subscriptionType: "pro" };
+
+const agentScript = () =>
+  (fresh ? [`login: ${JSON.stringify(firstRunLogin)}`, "steps:", ...sessionSteps.map((step) => `  ${step}`)] : sessionSteps).join("\n") + "\n";
+
 const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
 function exited(child: ChildProcess): Promise<void> {
@@ -99,10 +108,7 @@ export default async function globalSetup() {
     const binDir = path.join(home, "bin");
     mkdirSync(binDir);
     const script = path.join(home, "agent.yaml");
-    writeFileSync(
-      script,
-      ["- hook: {event: SessionStart}", '- print: "fake agent ready"', "- wait_prompt", "- hook: {event: Stop}", ...Array(50).fill("- wait_input")].join("\n") + "\n",
-    );
+    writeFileSync(script, agentScript());
     writeFileSync(path.join(binDir, "claude"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} --script ${script} "$@"\n`);
     chmodSync(path.join(binDir, "claude"), 0o755);
     const tailscale = path.join(home, "tailscale");
@@ -124,8 +130,9 @@ export default async function globalSetup() {
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
     };
     delete env.CLAUDE_CONFIG_DIR;
+    if (fresh) delete env.FOUNDRY_GATEWAY_URL;
 
-    execFileSync(bin("foundryd"), ["secret", "set", "gateway"], { env, input: "sk-e2e-not-a-real-key\n", stdio: ["pipe", "pipe", "pipe"] });
+    if (!fresh) execFileSync(bin("foundryd"), ["secret", "set", "gateway"], { env, input: "sk-e2e-not-a-real-key\n", stdio: ["pipe", "pipe", "pipe"] });
 
     const remote = path.join(home, "remote");
     mkdirSync(remote);
@@ -153,12 +160,14 @@ export default async function globalSetup() {
       return machines.some((m) => m.id === me);
     });
 
-    const added = await fetch(`http://127.0.0.1:${apiPort}/api/projects`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "demo", repo: path.join(remote, "remote.git") }),
-    });
-    if (added.status !== 201) throw new Error(`adding the project answered ${added.status}: ${await added.text()}`);
+    if (!fresh) {
+      const added = await fetch(`http://127.0.0.1:${apiPort}/api/projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "demo", repo: path.join(remote, "remote.git") }),
+      });
+      if (added.status !== 201) throw new Error(`adding the project answered ${added.status}: ${await added.text()}`);
+    }
 
     const uiPort = await freePort();
     const preview = spawn(path.join(web, "node_modules/.bin/vite"), ["preview", "--port", String(uiPort), "--strictPort"], {

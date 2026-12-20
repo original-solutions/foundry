@@ -9,6 +9,7 @@ ROOT="$(cd "$ROOT" && pwd)"
 mkdir -p "$RUN"
 RUN="$(cd "$RUN" && pwd)"
 BIN="$ROOT/target/debug"
+FRESH="${FOUNDRY_E2E_FRESH:-}"
 HOMEDIR="$RUN/home"
 
 READY=0
@@ -68,13 +69,24 @@ rm -rf "$HOMEDIR"
 mkdir -p "$HOMEDIR/bin"
 MADE_HOME=1
 
-cat > "$HOMEDIR/agent.yaml" <<'YAML'
+session_steps() {
+  cat <<'YAML'
 - hook: {event: SessionStart}
 - print: "fake agent ready"
 - wait_prompt
 - hook: {event: Stop}
 YAML
-for _ in $(seq 50); do echo "- wait_input" >> "$HOMEDIR/agent.yaml"; done
+  for _ in $(seq 50); do echo "- wait_input"; done
+}
+if [ "$FRESH" = 1 ]; then
+  {
+    echo 'login: {"loggedIn": true, "authMethod": "claude.ai", "email": "first-run@example.com", "orgId": "4c1f0e1a-0000-4000-8000-0000000000e2", "subscriptionType": "pro"}'
+    echo 'steps:'
+    session_steps | sed 's/^/  /'
+  } > "$HOMEDIR/agent.yaml"
+else
+  session_steps > "$HOMEDIR/agent.yaml"
+fi
 
 printf '#!/bin/sh\nexec %s --script %s "$@"\n' "$BIN/foundry-fake-agent" "$HOMEDIR/agent.yaml" > "$HOMEDIR/bin/claude"
 cat > "$HOMEDIR/tailscale" <<'SH'
@@ -90,14 +102,20 @@ chmod 755 "$HOMEDIR/bin/claude" "$HOMEDIR/tailscale"
 API_PORT="$(free_port)"
 UI_PORT="$(free_port)"
 
+if [ "$FRESH" = 1 ]; then
+  GATEWAY=(-u FOUNDRY_GATEWAY_URL)
+else
+  GATEWAY=(FOUNDRY_GATEWAY_URL="http://gateway.invalid:8317")
+fi
+
 run_env() {
-  exec env -u CLAUDE_CONFIG_DIR \
+  exec env -u CLAUDE_CONFIG_DIR "${GATEWAY[@]}" \
     FOUNDRY_HOME="$DATA" FOUNDRY_PORT="$API_PORT" FOUNDRY_SECRETS=file \
-    FOUNDRY_TAILSCALE="$HOMEDIR/tailscale" FOUNDRY_GATEWAY_URL="http://gateway.invalid:8317" \
+    FOUNDRY_TAILSCALE="$HOMEDIR/tailscale" \
     HOME="$HOMEDIR" SHELL=/bin/sh PATH="$HOMEDIR/bin:$PATH" "$@"
 }
 
-printf 'sk-fm-not-a-real-key\n' | (run_env "$BIN/foundryd" secret set gateway) >/dev/null
+[ "$FRESH" = 1 ] || printf 'sk-fm-not-a-real-key\n' | (run_env "$BIN/foundryd" secret set gateway) >/dev/null
 
 REMOTE="$HOMEDIR/remote"
 mkdir -p "$REMOTE"
@@ -122,9 +140,11 @@ machine_listed() {
 wait_for "the daemon to answer" "$RUN/daemon.log" "$DAEMON_PID" daemon_answers
 wait_for "this machine in the machine list" "$RUN/daemon.log" "$DAEMON_PID" machine_listed
 
-ADDED="$(curl -sS -o "$RUN/project.out" -w '%{http_code}' -X POST -H 'content-type: application/json' \
-  -d "{\"name\":\"demo\",\"repo\":\"$REMOTE/remote.git\"}" "$API/api/projects")" || ADDED=000
-[ "$ADDED" = 201 ] || fail "adding the project answered $ADDED: $(cat "$RUN/project.out" 2>/dev/null)" "$RUN/daemon.log"
+if [ "$FRESH" != 1 ]; then
+  ADDED="$(curl -sS -o "$RUN/project.out" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d "{\"name\":\"demo\",\"repo\":\"$REMOTE/remote.git\"}" "$API/api/projects")" || ADDED=000
+  [ "$ADDED" = 201 ] || fail "adding the project answered $ADDED: $(cat "$RUN/project.out" 2>/dev/null)" "$RUN/daemon.log"
+fi
 
 (cd "$ROOT/web" && FOUNDRY_API="http://127.0.0.1:$API_PORT" exec node_modules/.bin/vite preview --port "$UI_PORT" --strictPort) > "$RUN/ui.log" 2>&1 < /dev/null &
 UI_PID=$!
