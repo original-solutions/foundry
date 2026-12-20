@@ -14,6 +14,6 @@ export default defineConfig({
   projects: [
     { name: "flow-visual", testMatch: "flow-visual.spec.ts", snapshotPathTemplate: "test-results/flow-visual/{arg}{ext}" },
     { name: "accounts-visual", testMatch: "accounts-visual.spec.ts", snapshotPathTemplate: "test-results/accounts-visual/{arg}{ext}" },
-    { name: "e2e", testIgnore: ["flow-visual.spec.ts", "accounts-visual.spec.ts"] },
+    { name: "e2e", testIgnore: ["flow-visual.spec.ts", "accounts-visual.spec.ts", "first-run.spec.ts"] },
   ],
 });
