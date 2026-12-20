@@ -64,7 +64,7 @@ function Pause({ machine, access }: { machine: MachineView; access: Access }) {
     }
   };
   return (
-    <Section id={id} title="Pause" land="pause">
+    <Section id={id} title="Pause" land="pause" className="pb-[0.5px]">
       <Row
         label="Pause this machine"
         help={`${machine.name} starts no new factory run, gate, review or Director session. Work already on it carries on, and its limits stay as they are.`}
