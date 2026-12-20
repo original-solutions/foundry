@@ -101,6 +101,7 @@ struct Log {
     asks: Vec<Ask>,
     saved: BTreeMap<u32, (Option<String>, Vec<StepRuling>)>,
     unseen: BTreeMap<u32, u32>,
+    absent: BTreeMap<u32, u32>,
     started: BTreeSet<u32>,
     read_after_ask: bool,
     review: Option<Review>,
@@ -112,6 +113,7 @@ struct Log {
 }
 
 const QUEUED_LABEL: &str = "ruling";
+const ABSENT_LABEL: &str = "out of view";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -180,9 +182,13 @@ impl Log {
                     log.queued = Some((attempt, ms));
                     log.last_queued = Some((attempt, ms));
                 }
+                Step::RulingUnseen { k } if cause_label(event) == Some(ABSENT_LABEL) => {
+                    *log.absent.entry(k).or_default() += 1;
+                }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                    log.absent.remove(&k);
                     log.waiting = None;
                 }
                 Step::RulingSecretWaiting { k } => {
@@ -950,9 +956,13 @@ impl Arbiter<'_, '_> {
         if self.ctx.view.unreachable_for(target) > Duration::ZERO {
             return self.gone(log, ask, target, why);
         }
-        self.write(&Step::RulingUnseen { k: ask.k }, "ruling-unseen")?;
-        let unseen = log.unseen.get(&ask.k).copied().unwrap_or(0) + 1;
-        if unseen < UNSEEN_PASSES {
+        self.ctx.write_step(
+            self.run,
+            &Step::RulingUnseen { k: ask.k },
+            &self.cause("ruling-unseen").label(ABSENT_LABEL),
+        )?;
+        let absent = log.absent.get(&ask.k).copied().unwrap_or(0) + 1;
+        if absent < UNSEEN_PASSES {
             return Ok(GateStep::Running);
         }
         self.unposted(log, ask, why)

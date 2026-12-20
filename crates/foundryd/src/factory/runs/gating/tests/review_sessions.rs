@@ -6551,6 +6551,71 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
                     }
 
+                    mod unseen_budgets {
+                        use super::*;
+
+                        fn posting_and_unreadable(flow: &Flow) {
+                            stops_with(flow, Ok(RulingStop::Posting));
+                            flow.arbiter
+                                .on_arbiter_read(Err(WorkerError::Failed("no state".into())));
+                        }
+
+                        #[test]
+                        fn passes_out_of_view_leave_the_state_read_budget_whole() {
+                            let mut flow = arbitrated();
+                            assert_eq!(asked(&mut flow), GateStep::Running);
+                            no_workspace(&mut flow, None);
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            speaking(&mut flow, None);
+                            for _ in 1..UNSEEN_PASSES {
+                                posting_and_unreadable(&flow);
+                                assert_eq!(pass(&flow), GateStep::Running);
+                                assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                            }
+                            posting_and_unreadable(&flow);
+                            let step = pass(&flow);
+                            stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        }
+
+                        #[test]
+                        fn state_reads_that_err_leave_the_out_of_view_budget_whole() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            for _ in 1..UNSEEN_PASSES {
+                                posting_and_unreadable(&flow);
+                                assert_eq!(pass(&flow), GateStep::Running);
+                            }
+                            no_workspace(&mut flow, None);
+                            waits_the_unseen_passes(&flow);
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                        }
+
+                        #[test]
+                        fn a_ruling_made_again_after_a_refused_start_waits_out_of_view_afresh() {
+                            let mut flow = arbitrated();
+                            start_unanswered(&mut flow);
+                            no_workspace(&mut flow, None);
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            flow.rig.settings.director.paused = false;
+                            speaking(&mut flow, None);
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            no_workspace(&mut flow, None);
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                        }
+                    }
+
                     #[test]
                     fn a_ruling_that_failed_for_another_cause_during_a_pause_could_not_rule() {
                         let mut flow = arbitrated();
