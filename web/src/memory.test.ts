@@ -189,7 +189,7 @@ describe("a copy written before the warm start was trimmed", () => {
         address: m.address,
         rank: m.rank,
         sample: m.sample,
-        running: m.workspaces.flatMap((w) => w.sessions.filter((s) => !sessionEnded(s.state)).map((s) => ({ workspace: w.name, ...s }))),
+        running: m.workspaces.flatMap((w) => w.sessions.filter((s) => !sessionEnded(s.state)).map(({ id, model, state, terminal, title, since }) => ({ workspace: w.name, id, model, state, terminal, title, since }))),
         workspaces: m.workspaces.map((w) => w.name),
       }));
     keep(synced(whole, shared), 1);
