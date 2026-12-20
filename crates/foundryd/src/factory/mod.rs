@@ -54,6 +54,7 @@
 
 pub mod arbiter;
 pub mod config;
+pub mod council;
 pub mod receipt;
 
 mod credential;

@@ -2083,18 +2083,18 @@ describe("flow peek arbiter ruling", () => {
 
   it("shows the part in progress with its heading, rows and no Rules as without a login", async () => {
     const { drawer } = await arbiterPeek(ruling());
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
-    expect(within(part).getByText("ARBITER")).toBeDefined();
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
+    expect(within(part).getByText("DIRECTOR · RULING")).toBeDefined();
     const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
     expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2", Session: "fac/42-1-a2 · forge" });
     expect(within(part).getByText("Ruling in progress")).toBeDefined();
-    expect(within(part).queryByText("unverified text from the arbiter session")).toBeNull();
+    expect(within(part).queryByText("unverified text from the Director's session")).toBeNull();
     expect(within(part).queryByRole("link")).toBeNull();
   });
 
   it("shows Rules as when the login is known", async () => {
     const { drawer } = await arbiterPeek(ruling({ login: "arb-bot" }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     expect(within(part).getByText("Rules as").nextElementSibling?.textContent).toBe("arb-bot");
   });
 
@@ -2105,9 +2105,9 @@ describe("flow peek arbiter ruling", () => {
       { id: "f3", ruling: "unsure", reason: "cannot tell" },
     ];
     const { drawer } = await arbiterPeek(ruling({ findings, comment: "https://github.com/o/r/pull/7#issuecomment-9" }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     expect(within(part).queryByText("Ruling in progress")).toBeNull();
-    expect(within(part).getByText("unverified text from the arbiter session")).toBeDefined();
+    expect(within(part).getByText("unverified text from the Director's session")).toBeDefined();
     const items = within(part).getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(items[0].textContent).toContain("f1");
@@ -2122,16 +2122,16 @@ describe("flow peek arbiter ruling", () => {
     expect(link.querySelector('[data-icon="external-link"]')).not.toBeNull();
   });
 
-  it("says the arbiter could not rule, and not that it is ruling, when it could not", async () => {
+  it("says the Director could not rule, and not that it is ruling, when it could not", async () => {
     const { drawer } = await arbiterPeek(ruling({ could_not_rule: true }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
-    expect(within(part).getByText("Arbiter could not rule")).toBeDefined();
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
+    expect(within(part).getByText("The Director could not rule")).toBeDefined();
     expect(within(part).queryByText("Ruling in progress")).toBeNull();
   });
 
   it("shows no Session row for a ruling found on an earlier attempt's comment", async () => {
     const { drawer } = await arbiterPeek(ruling({ machine: "", workspace: "", findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
     expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2" });
   });
@@ -2143,8 +2143,8 @@ describe("flow peek arbiter ruling", () => {
 
   it("shows no part for a card with no ruling", async () => {
     const { drawer } = await arbiterPeek(undefined);
-    expect(within(drawer).queryByRole("region", { name: "Arbiter ruling" })).toBeNull();
-    expect(within(drawer).queryByText("ARBITER")).toBeNull();
+    expect(within(drawer).queryByRole("region", { name: "Director ruling" })).toBeNull();
+    expect(within(drawer).queryByText("DIRECTOR · RULING")).toBeNull();
   });
 });
 
