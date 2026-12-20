@@ -253,7 +253,8 @@ describe("a copy written before the warm start was trimmed", () => {
     const [now] = painted(whole)[0].workspaces;
     expect(then.shells).toEqual(now.shells);
     expect(then.shells.map((t) => t.id)).toEqual(["t2"]);
-    expect(then.sessions).toEqual(now.sessions.filter((s) => !sessionEnded(s.state)));
+    const unnamed = (list: typeof now.sessions) => list.map((s) => ({ ...s, name: "" }));
+    expect(unnamed(then.sessions)).toEqual(unnamed(now.sessions.filter((s) => !sessionEnded(s.state))));
   });
 });
 

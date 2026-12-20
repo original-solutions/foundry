@@ -26,10 +26,10 @@ export const withLatest = (records: AnyRecord[], latest: LatestSamples): AnyReco
 const shown = (r: AnyRecord) => !((r.kind === "session" && sessionEnded(r.body.state)) || (r.kind === "terminal" && r.body.state === "exited"));
 
 export function kept(records: AnyRecord[]): AnyRecord[] {
-  const sessions = records.filter((r) => r.kind === "session" && shown(r));
   const used = new Set<string>();
-  for (const r of sessions) if (r.kind === "session") used.add(r.body.terminal);
-  const left = records.filter((r) => shown(r) || (r.kind === "terminal" && used.has(r.body.id)));
+  const ended = new Set<string>();
+  for (const r of records) if (r.kind === "session") (shown(r) ? used : ended).add(r.body.terminal);
+  const left = records.filter((r) => (r.kind === "terminal" ? used.has(r.body.id) || (shown(r) && !ended.has(r.body.id)) : shown(r)));
   const named = new Set<string>();
   for (const r of left) if (r.kind === "session" || r.kind === "terminal") named.add(r.body.workspace);
   return left.filter((r) => r.kind !== "workspace" || !r.deleted || named.has(r.body.id));
