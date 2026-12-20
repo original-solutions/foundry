@@ -1292,15 +1292,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_url_with_no_management_key_lists_no_item_and_sends_no_request() {
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = asked.clone();
-        let app = Router::new().fallback(move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async { StatusCode::UNAUTHORIZED }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, asked) = answering(StatusCode::UNAUTHORIZED, serde_json::json!({})).await;
         let machine = Machine::new(None);
         let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()));
         reader.read_once().await;
