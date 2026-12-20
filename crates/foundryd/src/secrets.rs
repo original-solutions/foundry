@@ -40,8 +40,9 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// quote. A URL quoted in text keeps its quotes when a path or a space follows its host. Text
 /// after a closing quote is hidden too when an `@` follows it before any of those.
 pub fn redact(text: &str) -> String {
+    let text = &issued_keys_hidden(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some(at) = rest.find("://") {
         let (before, after) = rest.split_at(at + 3);
         out.push_str(before);
@@ -58,6 +59,28 @@ pub fn redact(text: &str) -> String {
             None => out.push_str(&after[..authority]),
         }
         rest = &after[authority..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn issued_keys_hidden(text: &str) -> String {
+    const PREFIX: &str = "fsk_";
+    const AT_LEAST: usize = 43;
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let (before, after) = rest.split_at(at + PREFIX.len());
+        let run = after.bytes().take_while(|b| word(*b)).count();
+        if run >= AT_LEAST {
+            out.push_str(&before[..at]);
+            out.push_str("***");
+            rest = &after[run..];
+        } else {
+            out.push_str(before);
+            rest = after;
+        }
     }
     out.push_str(rest);
     out

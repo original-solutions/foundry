@@ -50,6 +50,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/schedule.rs` | When a scheduled task runs, and the loop that starts it. |
 | `crates/foundryd/src/secrets.rs` | Secrets in a 0600 file. |
 | `crates/foundryd/src/service.rs` | `foundryd install` and `uninstall`: the launchd agent and the systemd unit. |
+| `crates/foundryd/src/session_keys.rs` | Session keys from the gateway's issuer: signed requests, the cache per session, renewal and revokes. |
 | `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks (`crates/foundryd/src/sessions/hooks.rs`), keeps each session's state (`crates/foundryd/src/sessions/state.rs`). |
 | `crates/foundryd/src/skills/mod.rs` | Skill bundles: checking an upload, storing it by digest, fetching it from a peer. |
 | `crates/foundryd/src/status.rs` | `foundryd status`: prints the local daemon's machines, sessions and projects. |

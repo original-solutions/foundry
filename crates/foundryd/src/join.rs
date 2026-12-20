@@ -988,6 +988,16 @@ impl Keys {
         hex(self.inner.signer.0.sign(message).as_ref())
     }
 
+    pub(crate) const GATEWAY_CONTEXT: &'static str = "foundry-gateway-v1";
+
+    pub(crate) fn sign_for_gateway(&self, request: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(Self::GATEWAY_CONTEXT.len() + 1 + request.len());
+        message.extend_from_slice(Self::GATEWAY_CONTEXT.as_bytes());
+        message.push(b'\n');
+        message.extend_from_slice(request);
+        self.inner.signer.0.sign(&message).as_ref().to_vec()
+    }
+
     /// Serves a link a peer opened, as [`Peers::accept`] does, once both ends have proved
     /// their keys and the link's first message, a hello, a relay or a call, names the machine
     /// proved. The link closes when that machine is revoked.

@@ -1,3 +1,546 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ring::digest::{SHA256, digest};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+
+use crate::base64::encode_url;
+use crate::clock::Clock;
+use crate::join::Keys;
+use crate::lock::lock;
+
+pub const RENEW_UNDER: Duration = Duration::from_secs(900);
+pub const BACK_OFF: Duration = Duration::from_secs(30);
+
+const ISSUE_ROUTE: &str = "/v0/foundry/session-keys";
+const REVOKE_ROUTE: &str = "/v0/foundry/session-keys/revoke";
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+const ANSWER_AT_MOST: u64 = 64 * 1024;
+const TTL_RANGE: std::ops::RangeInclusive<u64> = 1800..=3600;
+const KEY_PREFIX: &str = "fsk_";
+const KEY_TAIL_AT_LEAST: usize = 43;
+
+pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
+    let mut bytes = Keys::GATEWAY_CONTEXT.as_bytes().to_vec();
+    bytes.push(b'\n');
+    bytes.extend(request_part(method, path, time, nonce, body));
+    bytes
+}
+
+fn request_part(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
+    let hash: String = digest(&SHA256, body)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "{}\n{path}\n{time}\n{nonce}\n{hash}",
+        method.to_ascii_uppercase()
+    )
+    .into_bytes()
+}
+
+pub struct Signed {
+    machine: String,
+    time: u64,
+    nonce: String,
+    signature: String,
+}
+
+impl Signed {
+    pub fn headers(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("Foundry-Machine", self.machine.clone()),
+            ("Foundry-Time", self.time.to_string()),
+            ("Foundry-Nonce", self.nonce.clone()),
+            ("Foundry-Signature", self.signature.clone()),
+        ]
+    }
+}
+
+impl fmt::Debug for Signed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Signed")
+            .field("machine", &self.machine)
+            .field("time", &self.time)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn sign(keys: &Keys, method: &str, path: &str, body: &[u8]) -> Signed {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let mut nonce = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .expect("the system's random source can be read");
+    sign_at(keys, method, path, body, time, nonce)
+}
+
+fn sign_at(
+    keys: &Keys,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    time: u64,
+    nonce: [u8; 16],
+) -> Signed {
+    let nonce = encode_url(&nonce);
+    let request = request_part(method, path, time, &nonce, body);
+    Signed {
+        machine: keys.me().to_string(),
+        time,
+        signature: encode_url(&keys.sign_for_gateway(&request)),
+        nonce,
+    }
+}
+
+fn path_of(url: &str) -> String {
+    let after = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = after.find('/').map_or("/", |at| &after[at..]);
+    path.split(['?', '#']).next().unwrap_or("/").to_owned()
+}
+
+pub trait Transport: Send + Sync {
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &[u8],
+    ) -> Result<Answer, Unreached>;
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub retry_after: Option<Duration>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    TimedOut,
+    Failed,
+}
+
+pub struct Http;
+
+impl Transport for Http {
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &[u8],
+    ) -> Result<Answer, Unreached> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(ANSWER_WITHIN))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut request = agent.post(url).header("Content-Type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        let unreached = |error: ureq::Error| match error {
+            ureq::Error::Timeout(_) => Unreached::TimedOut,
+            _ => Unreached::Failed,
+        };
+        let mut response = request.send(body).map_err(unreached)?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(ANSWER_AT_MOST)
+            .read_to_vec()
+            .map_err(unreached)?;
+        Ok(Answer {
+            status,
+            retry_after,
+            body,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct IssuedKey(String);
+
+impl IssuedKey {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for IssuedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedKey(***)")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Issued {
+    pub key: IssuedKey,
+    pub ttl_seconds: u64,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    BadSignature,
+    StaleRequest,
+    NonceReused,
+    NotEnrolled,
+    Revoked,
+    RateLimited,
+    Unavailable,
+    TimedOut,
+    Failed { status: Option<u16> },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadSignature => f.write_str("the issuer refused the signature (bad-signature)"),
+            Self::StaleRequest => f.write_str("the issuer found the request stale (stale-request)"),
+            Self::NonceReused => {
+                f.write_str("the issuer had seen the request's nonce before (nonce-reused)")
+            }
+            Self::NotEnrolled => {
+                f.write_str("the issuer does not know this machine (not-enrolled)")
+            }
+            Self::Revoked => f.write_str("the issuer has revoked this machine (revoked)"),
+            Self::RateLimited => f.write_str("the issuer is rate limiting this machine (429)"),
+            Self::Unavailable => f.write_str("the issuer is unavailable (503)"),
+            Self::TimedOut => write!(f, "the issuer did not answer within {ANSWER_WITHIN:?}"),
+            Self::Failed {
+                status: Some(status),
+            } => write!(f, "the issuer answered {status}"),
+            Self::Failed { status: None } => f.write_str("the issuer could not be reached"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub why: Refusal,
+    pub retry_after: Option<Duration>,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.why.fmt(f)
+    }
+}
+
+impl Refused {
+    fn of(why: Refusal, retry_after: Option<Duration>) -> Self {
+        Self { why, retry_after }
+    }
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    session: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_ttl_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Grant {
+    key: String,
+    #[serde(rename = "expires_at")]
+    _expires_at: String,
+    ttl_seconds: u64,
+    epoch: u64,
+}
+
+#[derive(Deserialize)]
+struct Complaint {
+    error: String,
+}
+
+fn well_formed(key: &str) -> bool {
+    key.strip_prefix(KEY_PREFIX).is_some_and(|tail| {
+        tail.len() >= KEY_TAIL_AT_LEAST
+            && tail
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+fn call(
+    transport: &dyn Transport,
+    keys: &Keys,
+    gateway: &str,
+    route: &str,
+    body: &[u8],
+) -> Result<Answer, Refused> {
+    let url = format!("{}{route}", gateway.trim_end_matches('/'));
+    let signed = sign(keys, "POST", &path_of(&url), body);
+    transport
+        .post(&url, &signed.headers(), body)
+        .map_err(|unreached| {
+            let why = match unreached {
+                Unreached::TimedOut => Refusal::TimedOut,
+                Unreached::Failed => Refusal::Failed { status: None },
+            };
+            Refused::of(why, None)
+        })
+}
+
+fn complaint(answer: &Answer) -> Refused {
+    let code = serde_json::from_slice::<Complaint>(&answer.body)
+        .map(|complaint| complaint.error)
+        .unwrap_or_default();
+    let why = match (answer.status, code.as_str()) {
+        (401, "bad-signature") => Refusal::BadSignature,
+        (401, "stale-request") => Refusal::StaleRequest,
+        (401, "nonce-reused") => Refusal::NonceReused,
+        (403, "not-enrolled") => Refusal::NotEnrolled,
+        (403, "revoked") => Refusal::Revoked,
+        (429, _) => Refusal::RateLimited,
+        (503, _) => Refusal::Unavailable,
+        (status, _) => Refusal::Failed {
+            status: Some(status),
+        },
+    };
+    Refused::of(why, answer.retry_after)
+}
+
+pub fn issue(
+    transport: &dyn Transport,
+    keys: &Keys,
+    gateway: &str,
+    session: &str,
+    min_ttl: Option<u64>,
+) -> Result<Issued, Refused> {
+    let body = serde_json::to_vec(&Request {
+        session,
+        min_ttl_seconds: min_ttl,
+    })
+    .map_err(|_| Refused::of(Refusal::Failed { status: None }, None))?;
+    let answer = call(transport, keys, gateway, ISSUE_ROUTE, &body)?;
+    let failed = || {
+        Refused::of(
+            Refusal::Failed {
+                status: Some(answer.status),
+            },
+            answer.retry_after,
+        )
+    };
+    if answer.status != 200 {
+        return Err(if (200..300).contains(&answer.status) {
+            failed()
+        } else {
+            complaint(&answer)
+        });
+    }
+    let grant: Grant = serde_json::from_slice(&answer.body).map_err(|_| failed())?;
+    let acceptable = well_formed(&grant.key)
+        && TTL_RANGE.contains(&grant.ttl_seconds)
+        && min_ttl.is_none_or(|min| grant.ttl_seconds >= min);
+    if !acceptable {
+        return Err(failed());
+    }
+    Ok(Issued {
+        key: IssuedKey(grant.key),
+        ttl_seconds: grant.ttl_seconds,
+        epoch: grant.epoch,
+    })
+}
+
+pub fn revoke_session(
+    transport: &dyn Transport,
+    keys: &Keys,
+    gateway: &str,
+    session: &str,
+) -> Result<(), Refused> {
+    let body = serde_json::to_vec(&Request {
+        session,
+        min_ttl_seconds: None,
+    })
+    .map_err(|_| Refused::of(Refusal::Failed { status: None }, None))?;
+    let answer = call(transport, keys, gateway, REVOKE_ROUTE, &body)?;
+    match answer.status {
+        204 => Ok(()),
+        200..=299 => Err(Refused::of(
+            Refusal::Failed {
+                status: Some(answer.status),
+            },
+            answer.retry_after,
+        )),
+        _ => Err(complaint(&answer)),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoValidKey;
+
+impl fmt::Display for NoValidKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no valid session key is held")
+    }
+}
+
+struct Held {
+    gateway: String,
+    key: IssuedKey,
+    expires: Duration,
+    #[allow(dead_code)]
+    epoch: u64,
+}
+
+struct Backoff {
+    until: Duration,
+    refused: Refused,
+}
+
+#[derive(Default)]
+struct State {
+    held: BTreeMap<String, Held>,
+    backoff: BTreeMap<String, Backoff>,
+}
+
+pub struct SessionKeys {
+    clock: Arc<dyn Clock>,
+    transport: Arc<dyn Transport>,
+    keys: Keys,
+    state: Mutex<State>,
+}
+
+impl SessionKeys {
+    pub fn new(clock: Arc<dyn Clock>, transport: Arc<dyn Transport>, keys: Keys) -> Self {
+        Self {
+            clock,
+            transport,
+            keys,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    pub fn start(
+        &self,
+        gateway: &str,
+        session: &str,
+        min_ttl: Option<u64>,
+    ) -> Result<IssuedKey, Refused> {
+        if let Some(refused) = self.backed_off(gateway) {
+            return Err(refused);
+        }
+        self.fetch(gateway, session, min_ttl)
+            .map(|issued| issued.key)
+    }
+
+    pub fn key(&self, gateway: &str, session: &str) -> Result<IssuedKey, NoValidKey> {
+        let now = self.clock.now();
+        let (valid, plenty) = {
+            let state = lock(&self.state);
+            match state.held.get(session).filter(|held| now < held.expires) {
+                Some(held) => (
+                    Some(held.key.clone()),
+                    held.expires.saturating_sub(now) > RENEW_UNDER,
+                ),
+                None => (None, false),
+            }
+        };
+        if plenty {
+            return valid.ok_or(NoValidKey);
+        }
+        if self.backed_off(gateway).is_some() {
+            return valid.ok_or(NoValidKey);
+        }
+        match self.fetch(gateway, session, None) {
+            Ok(issued) => Ok(issued.key),
+            Err(refused) => {
+                tracing::warn!(%refused, "a session key was not issued");
+                valid.ok_or(NoValidKey)
+            }
+        }
+    }
+
+    pub fn end(&self, session: &str) {
+        let held = lock(&self.state).held.remove(session);
+        let Some(held) = held else {
+            return;
+        };
+        if let Err(refused) = revoke_session(&*self.transport, &self.keys, &held.gateway, session) {
+            tracing::warn!(%refused, "a session's keys were not revoked at the issuer");
+        }
+    }
+
+    fn backed_off(&self, gateway: &str) -> Option<Refused> {
+        let now = self.clock.now();
+        lock(&self.state)
+            .backoff
+            .get(gateway)
+            .filter(|backoff| now < backoff.until)
+            .map(|backoff| backoff.refused.clone())
+    }
+
+    fn fetch(&self, gateway: &str, session: &str, min_ttl: Option<u64>) -> Result<Issued, Refused> {
+        let result = issue(&*self.transport, &self.keys, gateway, session, min_ttl);
+        let now = self.clock.now();
+        let mut state = lock(&self.state);
+        match &result {
+            Ok(issued) => {
+                state.backoff.remove(gateway);
+                state.held.insert(
+                    session.to_owned(),
+                    Held {
+                        gateway: gateway.to_owned(),
+                        key: issued.key.clone(),
+                        expires: now.saturating_add(Duration::from_secs(issued.ttl_seconds)),
+                        epoch: issued.epoch,
+                    },
+                );
+            }
+            Err(refused) => {
+                state.backoff.insert(
+                    gateway.to_owned(),
+                    Backoff {
+                        until: now.saturating_add(refused.retry_after.unwrap_or(BACK_OFF)),
+                        refused: refused.clone(),
+                    },
+                );
+            }
+        }
+        result
+    }
+}
+
+pub fn enroll_line(keys: &Keys) -> String {
+    format!("{} {}", keys.me(), keys.public_key().hex())
+}
+
+pub fn show_command() -> ExitCode {
+    let Some(home) = crate::home::home() else {
+        eprintln!("foundryd keys show: set FOUNDRY_HOME or HOME");
+        return ExitCode::FAILURE;
+    };
+    let keys = crate::secrets::for_this_machine(&home)
+        .map_err(|error| error.to_string())
+        .and_then(|secrets| Keys::open(secrets).map_err(|error| error.to_string()));
+    match keys {
+        Ok(keys) => {
+            println!("{}", enroll_line(&keys));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("foundryd keys show: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -237,7 +780,7 @@ mod tests {
         let signature = crate::base64::decode(&value("Foundry-Signature"))
             .or_else(|| {
                 let mut padded = value("Foundry-Signature");
-                while padded.len() % 4 != 0 {
+                while !padded.len().is_multiple_of(4) {
                     padded.push('=');
                 }
                 crate::base64::decode(&padded.replace('-', "+").replace('_', "/"))
@@ -273,7 +816,7 @@ mod tests {
             .1
             .clone();
         let mut padded = value.replace('-', "+").replace('_', "/");
-        while padded.len() % 4 != 0 {
+        while !padded.len().is_multiple_of(4) {
             padded.push('=');
         }
         let signature = crate::base64::decode(&padded).unwrap();
@@ -360,7 +903,7 @@ mod tests {
             .header("Foundry-Signature")
             .replace('-', "+")
             .replace('_', "/");
-        while padded.len() % 4 != 0 {
+        while !padded.len().is_multiple_of(4) {
             padded.push('=');
         }
         let signature = crate::base64::decode(&padded).unwrap();
