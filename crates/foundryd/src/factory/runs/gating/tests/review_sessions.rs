@@ -5821,6 +5821,89 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             flow.rig.steps(&flow.run)
                         );
                     }
+
+                    mod machine_pause {
+                        use super::*;
+
+                        #[test]
+                        fn a_ruled_gate_with_every_machine_paused_waits_and_is_asked_once_one_is_unpaused()
+                        {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            let mut settings = shared();
+                            settings.limits.insert(
+                                builder(),
+                                MachineLimits {
+                                    max_sessions: 4,
+                                    max_load_per_core: 1.0,
+                                    min_free_disk: Bytes(10_000_000_000),
+                                },
+                            );
+                            settings.paused.extend([builder(), machine()]);
+                            let held = super::super::super::super::super::super::gate_session_in_ci::gate_machine();
+                            flow.rig.view = StoreView::builder()
+                                .online(builder())
+                                .online(machine())
+                                .sample(sample(builder(), 0))
+                                .sample(sample(machine(), 0))
+                                .held(builder(), held.clone())
+                                .speaks(builder(), REVIEW_SESSION_SINCE)
+                                .held(machine(), held)
+                                .speaks(machine(), RULING_RESEND_SINCE)
+                                .session(session_record(
+                                    builder(),
+                                    session(),
+                                    workspace(),
+                                    SessionState::Idle,
+                                ))
+                                .turn(SessionTurn {
+                                    session: session(),
+                                    workspace: workspace(),
+                                    project: project_id(),
+                                    turn: 2,
+                                    prompts: 2,
+                                    question: false,
+                                })
+                                .build();
+                            for _ in 0..3 {
+                                let step = advance(
+                                    &flow.rig.ctx(),
+                                    &flow.run,
+                                    &settings,
+                                    &mut open_slots(),
+                                    &Alone,
+                                )
+                                .unwrap();
+                                let GateStep::Waiting { reason } = step else {
+                                    panic!("{step:?} {:?}", flow.rig.steps(&flow.run));
+                                };
+                                assert!(
+                                    reason.starts_with(
+                                        "waiting for room, 1 of 1 in the gate queue; every machine that can take it is paused: "
+                                    ),
+                                    "{reason}"
+                                );
+                            }
+                            no_ruled_gate(&flow);
+                            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                            assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                            view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                            flow.rig.worker.on_create(Ok(gate_ws(4)));
+                            for _ in 0..12 {
+                                flow.go();
+                                if has_step(&flow.rig, &flow.run, "review-session-requested 2 ") {
+                                    break;
+                                }
+                            }
+                            assert!(
+                                has_step(&flow.rig, &flow.run, "review-session-requested 2 "),
+                                "{:?}",
+                                flow.rig.steps(&flow.run)
+                            );
+                            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                            assert!(!has_step(&flow.rig, &flow.run, "gate-could-not-run "));
+                        }
+                    }
                 }
 
                 mod answers {
@@ -6757,6 +6840,51 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
                         assert_eq!(pass(&flow), GateStep::Running);
                         assert_eq!(asks(&flow).1.len(), 2);
+                    }
+
+                    mod machine_pause {
+                        use super::*;
+
+                        fn rule_paused(flow: &Flow, ruled: &Ruling) -> GateStep {
+                            let mut settings = shared();
+                            settings.paused.insert(machine());
+                            ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &settings,
+                                &mut open_slots(),
+                                &Alone,
+                                ruled,
+                            )
+                            .unwrap()
+                        }
+
+                        #[test]
+                        fn a_ruling_with_every_machine_paused_waits_and_is_asked_once_one_is_unpaused()
+                        {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            fleet(&mut flow, 2, &[], None);
+                            for _ in 0..4 {
+                                let step = rule_paused(&flow, &ruled);
+                                let GateStep::Waiting { reason } = step else {
+                                    panic!("a paused fleet did not keep the ruling waiting: {step:?}");
+                                };
+                                assert!(
+                                    reason.starts_with(
+                                        "waiting for room, 1 of 1 in the gate queue; every machine that can take it is paused: "
+                                    ),
+                                    "{reason}"
+                                );
+                                assert!(reason.ends_with(": paused"), "{reason}");
+                            }
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            assert!(!flow.rig.finished(&flow.run));
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
+                        }
                     }
                 }
 

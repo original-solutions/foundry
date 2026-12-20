@@ -1893,3 +1893,142 @@ mod title_and_detail {
         assert_eq!(items[0].detail.as_deref(), Some("Vims said no"));
     }
 }
+
+#[cfg(test)]
+mod machine_pause {
+    use super::*;
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
+
+    fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 3,
+            deleted: false,
+            body: MachineSample {
+                load_per_core,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
+                sessions,
+                ..MachineSample::fixture()
+            },
+        }
+    }
+
+    fn limited(machines: &[MachineId]) -> BTreeMap<MachineId, Limits> {
+        machines
+            .iter()
+            .map(|m| {
+                (
+                    *m,
+                    Limits {
+                        max_sessions: 4,
+                        max_load_per_core: 1.0,
+                        min_free_disk: Bytes(10_000_000_000),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn settings(machines: &[(MachineId, &str)], paused: &[MachineId]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines = machines
+            .iter()
+            .map(|(id, name)| foundry_proto::settings::Machine {
+                id: *id,
+                name: (*name).to_owned(),
+                address: String::new(),
+                key: Hex::default(),
+            })
+            .collect();
+        settings.limits = limited(&machines.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        settings.paused = paused.iter().copied().collect();
+        settings
+    }
+
+    #[test]
+    fn place_refuses_a_paused_machine_as_paused_and_picks_one_that_is_not() {
+        let [a, b] = [MachineId::random(), MachineId::random()];
+        let samples = [sample(a, 0, 0.0), sample(b, 2, 0.9)];
+        let online = BTreeSet::from([a, b]);
+        assert_eq!(
+            place(&samples, &limited(&[a, b]), &online, &BTreeSet::from([a])),
+            Ok(b)
+        );
+        let refused = place(
+            &samples,
+            &limited(&[a, b]),
+            &online,
+            &BTreeSet::from([a, b]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            [
+                Reason {
+                    machine: a,
+                    why: Why::Paused
+                },
+                Reason {
+                    machine: b,
+                    why: Why::Paused
+                }
+            ]
+        );
+        assert_eq!(refused[0].text("studio"), "studio: paused");
+    }
+
+    #[test]
+    fn a_paused_machine_with_no_limits_and_no_load_is_still_passed_over() {
+        let a = MachineId::random();
+        let refused = place(
+            &[sample(a, 0, 0.0)],
+            &BTreeMap::new(),
+            &BTreeSet::from([a]),
+            &BTreeSet::from([a]),
+        )
+        .unwrap_err();
+        assert_eq!(refused[0].why, Why::Paused);
+    }
+
+    #[test]
+    fn a_preview_shows_a_paused_machine_as_paused() {
+        let [a, b] = [MachineId::random(), MachineId::random()];
+        let view = View {
+            samples: vec![sample(a, 0, 0.0), sample(b, 1, 0.5)],
+            settings: settings(&[(a, "studio"), (b, "laptop")], &[a]),
+            online: BTreeSet::from([a, b]),
+        };
+        let shown = preview(a, &view);
+        assert_eq!(shown.pick, Some(b));
+        assert_eq!(shown.room[&a], Room::Paused);
+        assert_eq!(shown.reasons, ["studio: paused"]);
+        assert_eq!(
+            serde_json::to_value(&shown).unwrap()["room"][a.to_string()],
+            serde_json::json!({"kind": "paused"})
+        );
+    }
+
+    #[test]
+    fn a_task_is_never_placed_on_a_paused_machine() {
+        let [a, b] = [MachineId::random(), MachineId::random()];
+        let queue = Queue::new(a);
+        let paused_a = View {
+            samples: vec![sample(a, 0, 0.0), sample(b, 3, 0.9)],
+            settings: settings(&[(a, "studio"), (b, "laptop")], &[a]),
+            online: BTreeSet::from([a, b]),
+        };
+        let (picked, _kept) = queue.pick(&paused_a, &BTreeSet::new()).unwrap();
+        assert_eq!(picked, b);
+        let both = View {
+            samples: vec![sample(a, 0, 0.0), sample(b, 0, 0.0)],
+            settings: settings(&[(a, "studio"), (b, "laptop")], &[a, b]),
+            online: BTreeSet::from([a, b]),
+        };
+        let Err(reasons) = queue.pick(&both, &BTreeSet::new()) else {
+            panic!("placed on a paused machine");
+        };
+        assert_eq!(reasons, ["studio: paused", "laptop: paused"]);
+    }
+}

@@ -8219,3 +8219,27 @@ mod create_on_a_pull_request {
         assert!(gh.calls().is_empty(), "{:?}", gh.calls());
     }
 }
+
+mod machine_pause {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_task_started_on_a_paused_machine_by_name_still_starts() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        daemon.list_me("studio");
+        daemon.limit(daemon.me, 4, 1.0);
+        daemon.sample(daemon.me, 0, 0.1);
+        {
+            let mut store = daemon.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.paused.insert(daemon.me);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        let body = serde_json::json!({"project": project, "base": "main", "name": "named", "machine": daemon.me});
+        let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        assert!(daemon.workspace_named("named").is_some());
+    }
+}

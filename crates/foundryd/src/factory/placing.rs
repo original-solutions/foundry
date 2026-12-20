@@ -2701,4 +2701,230 @@ mod tests {
             assert_eq!(could_take(&hosted, LOGIN, Need::Director), vec![mac]);
         }
     }
+
+    mod machine_pause {
+        use super::*;
+        use foundry_proto::messages::PROTOCOL;
+
+        const NEEDS: [Need; 5] = [
+            Need::Run,
+            Need::Gate,
+            Need::GateSession,
+            Need::Arbiter,
+            Need::Director,
+        ];
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn fleet(samples: &[Record<MachineSample>]) -> StoreView {
+            let mut view = StoreView::builder();
+            for sample in samples {
+                view = view
+                    .sample(sample.clone())
+                    .held(sample.owner, able())
+                    .online(sample.owner)
+                    .speaks(sample.owner, PROTOCOL);
+            }
+            view.build()
+        }
+
+        fn stopped(mut settings: SharedSettings, machines: &[MachineId]) -> SharedSettings {
+            settings.paused.extend(machines.iter().copied());
+            settings
+        }
+
+        fn checked(
+            view: &StoreView,
+            settings: &SharedSettings,
+            need: Need,
+        ) -> Result<MachineId, Refused> {
+            place_check(view, settings, LOGIN, need, &|_| 0, &ForGates::default())
+        }
+
+        #[test]
+        fn a_paused_machine_takes_no_work_of_any_need() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 3, 0.9)]);
+            for need in NEEDS {
+                assert_eq!(checked(&view, &settings, need), Ok(vps), "{need:?}");
+            }
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]),
+                Ok(Target::Machine(vps))
+            );
+            for review_gate in [false, true] {
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, review_gate),
+                    Ok(Target::Machine(vps))
+                );
+            }
+        }
+
+        #[test]
+        fn with_every_machine_paused_each_need_is_refused_as_paused_and_not_busy() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac, vps]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            for need in NEEDS {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(!refused.busy, "{need:?}");
+                assert_eq!(refused.reasons, ["mac: paused", "vps: paused"], "{need:?}");
+            }
+            let refused =
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                    .unwrap_err();
+            assert!(refused.paused && !refused.busy);
+        }
+
+        #[test]
+        fn could_take_leaves_out_a_paused_machine() {
+            let (mac, vps, _) = two();
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            for need in NEEDS {
+                assert_eq!(
+                    could_take(&view, &BTreeSet::from([mac]), LOGIN, need),
+                    vec![vps],
+                    "{need:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_paused_machine_beside_a_busy_one_is_refused_as_paused_and_busy() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 4, 1.5)]);
+            for need in [Need::Gate, Need::GateSession, Need::Arbiter, Need::Director] {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(refused.busy, "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_limit_of_0_counts_as_paused_for_a_gate_session() {
+            let (mac, _, settings) = two();
+            let mut settings = settings;
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 0;
+            let view = fleet(&[sample(mac, 0, 0.1)]);
+            for need in [Need::GateSession, Need::Arbiter, Need::Director] {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(!refused.busy, "{need:?}");
+            }
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
+            assert!(refused.paused && !refused.busy);
+        }
+
+        #[test]
+        fn a_session_limit_of_0_with_no_pause_still_refuses_runs() {
+            let (mac, _, settings) = two();
+            let mut settings = settings;
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 0;
+            assert!(settings.paused.is_empty());
+            let view = fleet(&[sample(mac, 0, 0.1)]);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+            );
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                    .map_err(|r| r.reasons),
+                Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_paused_machine_beside_an_offline_one_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, able())
+                .online(mac)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let refused = checked(&view, &settings, Need::GateSession).unwrap_err();
+            assert!(!refused.paused);
+            assert!(!refused.busy);
+        }
+
+        #[test]
+        fn a_paused_machine_beside_one_short_of_disk_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let mut low = sample(vps, 0, 0.1);
+            low.body.free_data_volume = Bytes(1_000);
+            let view = fleet(&[sample(mac, 0, 0.1), low]);
+            let refused = checked(&view, &settings, Need::Gate).unwrap_err();
+            assert!(!refused.paused);
+        }
+
+        #[test]
+        fn a_machine_that_cannot_take_the_work_does_not_stop_a_pause_counting() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, holds(&["someone-else"], true))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let refused = checked(&view, &settings, Need::Gate).unwrap_err();
+            assert!(refused.paused);
+            assert_eq!(
+                refused.reasons,
+                ["mac: paused", "vps: no token for rawphp"]
+            );
+        }
+
+        #[test]
+        fn a_paused_machine_is_not_kept_for_a_waiting_gate() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 4, 0.1)]);
+            let for_gates = ForGates {
+                machines: BTreeSet::from([mac]),
+                gates: 1,
+            };
+            let refused = pick(
+                &view,
+                &settings,
+                LOGIN,
+                &|_| 0,
+                &settings.limits,
+                &[],
+                &[],
+                &for_gates,
+                Need::Run,
+            )
+            .unwrap_err();
+            assert_eq!(
+                refused.reasons,
+                ["mac: paused", "vps: sessions 4 at limit 4"]
+            );
+            assert!(!refused.all_gates);
+            assert_eq!(refused.gates, 0);
+            assert!(refused.paused && refused.busy);
+        }
+    }
 }
