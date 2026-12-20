@@ -2503,6 +2503,44 @@ mod tests {
             }
         }
     }
+
+    mod claude_code_version {
+        use super::*;
+
+        #[test]
+        fn three_numbers_parse() {
+            assert_eq!(
+                ClaudeVersion::parse("2.1.322"),
+                Some(ClaudeVersion(2, 1, 322))
+            );
+            assert_eq!(ClaudeVersion::parse("0.0.0"), Some(ClaudeVersion(0, 0, 0)));
+        }
+
+        #[test]
+        fn anything_else_is_none() {
+            for text in [
+                "", "2.1", "v2.1.3", "2.1.3.4", "2.1.x", "2..3", " 2.1.3", "2.1.3 ", "-1.2.3",
+                "2.1.99999999999",
+            ] {
+                assert_eq!(ClaudeVersion::parse(text), None, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn versions_compare_numerically_part_by_part() {
+            assert!(ClaudeVersion(2, 1, 300) < OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 1, 1000) > OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 2, 0) > OLDEST_PASSING);
+            assert!(ClaudeVersion(1, 9, 999) < OLDEST_PASSING);
+            assert!(ClaudeVersion(10, 0, 0) > ClaudeVersion(9, 0, 0));
+        }
+
+        #[test]
+        fn display_writes_the_three_parts() {
+            assert_eq!(ClaudeVersion(2, 1, 322).to_string(), "2.1.322");
+            assert_eq!(OLDEST_PASSING.to_string(), "2.1.322");
+        }
+    }
 }
 
 #[cfg(test)]
