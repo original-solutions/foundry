@@ -4,6 +4,8 @@ Product: Foundry. A change to P2's gate.
 
 Status: approved 2026-11-28. Drafted from a chat about slow `factory:pr-open` labels and revised over four council rounds (Claude, Gemini, Grok, Sol). Three seats said ready. Sol's last points are in: a base change restarts the wait, and the deadline holds when GitHub cannot be read. Tom accepted the one hole C6 names. The change is built: the macos-check job (#430, split over two runners in #494), `gate_in_ci` and the Actions-only check reads (#437), and the gate (#469). See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [council.md](council.md) (approved) CN8, 3 closes C6's accepted hole for merging; see its Amends.
+
 With `review_gate` on, `docs/specs/gate-session.md` changes some rules below, and each place says so. With the key off, the rules here stand.
 
 ## Why

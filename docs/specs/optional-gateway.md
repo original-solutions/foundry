@@ -4,6 +4,8 @@ Product: Foundry. A change to P1's sessions and models (D9), and the first step 
 
 Status: approved 2026-12-03. Drafted from a brainstorm the same day. Claude, Gemini and Grok said ready after three rounds (Sol was not run). After the council, a measurement changed the login check's order (logged out exits 1), and the gateway health task's no-URL rule was added. See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [onboarding-personas.md](onboarding-personas.md) (draft) OP7 changes G6: a gateway with no `gateway-management` key reads no health and raises no item.
+
 ## Why
 
 Foundry is open source, but a session cannot start without a model gateway. `Sessions::gateway_now` refuses every start, manual or factory, when `FOUNDRY_GATEWAY_URL` or the `gateway` secret is missing (`crates/foundryd/src/sessions/mod.rs:910`). `launch` then sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` on every child (`mod.rs:946`), and those override any login Claude Code has. Someone with plain Claude Code and no CLIProxyAPI cannot use Foundry at all.
