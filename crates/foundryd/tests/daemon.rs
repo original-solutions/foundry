@@ -59,6 +59,8 @@ const SLEEP: &str = "74331";
 
 /// The same, for the fake `claude` a session runs.
 const SLEEP_CLAUDE: &str = "74332";
+const ANSWERS_VERSION: &str =
+    "if [ \"$*\" = --version ]; then echo '2.1.322 (Claude Code)'; exit 0; fi\n";
 
 /// Polls `check` until it gives a value, or fails the test once [`WAIT`] passes.
 fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -1096,7 +1098,7 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            "#!/bin/sh\n{ANSWERS_VERSION}printf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
             seen.display()
         ),
     )
@@ -1141,7 +1143,7 @@ fn a_daemon_with_a_gateway_url_and_no_key_starts_a_session_once_the_key_is_store
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            "#!/bin/sh\n{ANSWERS_VERSION}printf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
             seen.display()
         ),
     )
@@ -1915,7 +1917,7 @@ mod optional_gateway {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                "#!/bin/sh\n{ANSWERS_VERSION}if [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
                 checked.display(),
                 seen.display()
             ),
