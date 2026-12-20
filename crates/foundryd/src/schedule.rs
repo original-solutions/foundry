@@ -300,7 +300,7 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
         if !hold.tick(at, read, acting) {
             continue;
         }
-        let settings = match here.settings().await {
+        let mut settings = match here.settings().await {
             Ok(settings) => settings,
             Err(error) => {
                 tracing::warn!("schedules: the settings cannot be read, so nothing fires: {error}");
@@ -308,8 +308,7 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
             }
         };
         if !rewrote {
-            rewrote = true;
-            drop_plugin_prefix(&here, &settings).await;
+            rewrote = drop_plugin_prefix(&here, &mut settings).await;
         }
         // A sleep moves the clock that counts through it and not tokio time; a slow edit moves
         // both.
@@ -341,14 +340,15 @@ pub(crate) fn rewritten(prompt: &str, hubs: &[&HubSkill]) -> Option<String> {
     Some(format!("/{folder}{tail}"))
 }
 
-async fn drop_plugin_prefix(here: &impl Here, settings: &SharedSettings) {
+async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> bool {
     let held = match here.helds().await {
         Ok(held) => held,
         Err(error) => {
             tracing::warn!(
-                "schedules: what machines hold cannot be read, so no prompt is rewritten: {error}"
+                "schedules: what machines hold cannot be read, so no prompt is rewritten this \
+                 pass: {error}"
             );
-            return;
+            return false;
         }
     };
     let hubs: Vec<&HubSkill> = held
@@ -356,23 +356,25 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &SharedSettings) {
         .filter_map(|h| h.hub.as_ref())
         .flatten()
         .collect();
-    for s in settings.schedules.values() {
+    for s in settings.schedules.values_mut() {
         let Some(prompt) = rewritten(&s.prompt, &hubs) else {
             continue;
         };
         let edit = Edit::ChangeSchedule {
             id: s.id,
             model: s.model.clone(),
-            prompt,
+            prompt: prompt.clone(),
             when: s.when,
         };
-        if let Err(error) = here.change(edit).await {
-            tracing::warn!(
+        match here.change(edit).await {
+            Ok(()) => s.prompt = prompt,
+            Err(error) => tracing::warn!(
                 "schedule {}: its prompt could not be rewritten: {error}",
                 s.id
-            );
+            ),
         }
     }
+    true
 }
 
 /// Fires each schedule in `settings` with a slot due at `now`: not paused, its project held,
@@ -915,6 +917,9 @@ mod firing {
         hubs: Mutex<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>>,
         changes: Mutex<Vec<foundry_proto::settings::Edit>>,
         order: Mutex<Vec<&'static str>>,
+        prompts: Mutex<Vec<Option<String>>>,
+        /// When set, the next read of what machines hold fails.
+        unheld: AtomicBool,
     }
 
     impl Here for Arc<Switched> {
@@ -951,6 +956,12 @@ mod firing {
         async fn helds(
             &self,
         ) -> Result<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>, StoreError> {
+            if self.unheld.swap(false, Ordering::SeqCst) {
+                return Err(StoreError::TooLarge {
+                    what: "a test's held read",
+                    value: 0,
+                });
+            }
             Ok(self.hubs.lock().unwrap().clone())
         }
 
@@ -990,6 +1001,7 @@ mod firing {
         }
 
         fn place(&self, want: Want) {
+            self.prompts.lock().unwrap().push(want.prompt.clone());
             self.live.place(want);
         }
     }
@@ -1054,6 +1066,8 @@ mod firing {
                 hubs: Mutex::new(BTreeMap::new()),
                 changes: Mutex::new(Vec::new()),
                 order: Mutex::new(Vec::new()),
+                prompts: Mutex::new(Vec::new()),
+                unheld: AtomicBool::new(false),
             });
             let looping = tokio::spawn(run_with(
                 Arc::clone(&here),
@@ -1265,6 +1279,24 @@ mod firing {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn a_schedule_due_on_the_first_pass_runs_its_rewritten_prompt() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) + 30_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            pass(PAST_THE_HOLD).await;
+            assert_eq!(
+                *rig.here.prompts.lock().unwrap(),
+                [Some("/weekly-deps now".to_owned())]
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_later_pass_sends_nothing_more() {
             let rig = Rig::start(
                 &[with_prompt(1, "/foundry:weekly-deps now")],
@@ -1277,6 +1309,46 @@ mod firing {
                 .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
             pass(PAST_THE_HOLD + TICK * 6).await;
             assert_eq!(rig.here.changes.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_hub_seen_only_after_the_first_pass_waits_for_a_later_start() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            pass(PAST_THE_HOLD).await;
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            pass(TICK * 6).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_read_of_what_machines_hold_fires_as_held_and_tries_again_next_pass() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) + 30_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            rig.here.unheld.store(true, Ordering::SeqCst);
+            pass(PAST_THE_HOLD).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+            assert_eq!(
+                *rig.here.prompts.lock().unwrap(),
+                [Some("/foundry:weekly-deps now".to_owned())]
+            );
+            pass(TICK).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
         }
 
         #[tokio::test(start_paused = true)]
