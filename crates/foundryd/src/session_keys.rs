@@ -1706,6 +1706,99 @@ mod tests {
             );
         }
 
+        fn renewal_ended_midway(
+            renewal: Result<Answer, Unreached>,
+        ) -> Result<IssuedKey, NoValidKey> {
+            let stub = Stub::answering(vec![issued('a', 1800), renewal, answer(204, Vec::new())]);
+            let rig = gated(&stub);
+            rig.release.send(()).unwrap();
+            rig.keys.start(GATEWAY, "s-1", None).unwrap();
+            rig.entered.recv().unwrap();
+            rig.clock.advance(secs(1000));
+            let asked = std::thread::scope(|scope| {
+                let asking = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
+                rig.entered.recv().unwrap();
+                let ending = scope.spawn(|| rig.keys.end("s-1"));
+                until(|| lock(&rig.keys.state).ended.len() == 1);
+                rig.release.send(()).unwrap();
+                let asked = asking.join().unwrap();
+                ending.join().unwrap();
+                asked
+            });
+            assert_eq!(stub.count(), 3);
+            assert!(lock(&rig.keys.state).held.is_empty());
+            asked
+        }
+
+        #[test]
+        fn a_renewal_that_lands_after_end_answers_no_valid_key_not_the_held_key() {
+            let asked = renewal_ended_midway(issued('b', 1800));
+            assert_eq!(asked.unwrap_err(), NoValidKey);
+        }
+
+        #[test]
+        fn a_renewal_refused_after_end_answers_no_valid_key_not_the_held_key() {
+            let asked = renewal_ended_midway(refusal(503, "unavailable"));
+            assert_eq!(asked.unwrap_err(), NoValidKey);
+        }
+
+        #[test]
+        fn a_start_while_an_issue_is_in_flight_sends_its_own_only_after_that_one_lands() {
+            let stub = Stub::answering(vec![
+                issued('a', 3000),
+                issued('b', 3000),
+                answer(204, Vec::new()),
+            ]);
+            let rig = gated(&stub);
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
+                rig.entered.recv().unwrap();
+                let starting = scope.spawn(|| rig.keys.start(GATEWAY, "s-1", None));
+                let sent_early = rig.entered.recv_timeout(Duration::from_millis(300)).is_ok();
+                rig.release.send(()).unwrap();
+                if !sent_early {
+                    rig.entered.recv().unwrap();
+                }
+                let ending = scope.spawn(|| rig.keys.end("s-1"));
+                until(|| lock(&rig.keys.state).ended.len() == 1);
+                std::thread::sleep(Duration::from_millis(200));
+                let sent_before_the_start_landed = stub.count();
+                rig.release.send(()).unwrap();
+                let asked = asking.join().unwrap();
+                let started = starting.join().unwrap();
+                ending.join().unwrap();
+                assert!(
+                    !sent_early,
+                    "the start sent its issue while another was in flight"
+                );
+                assert_eq!(sent_before_the_start_landed, 1);
+                assert_eq!(asked.unwrap().expose(), fsk('a'));
+                assert_eq!(started.unwrap_err().why, Refusal::Ended);
+            });
+            let calls = stub.calls();
+            assert_eq!(calls.len(), 3);
+            assert!(calls[1].url.ends_with("/v0/foundry/session-keys"));
+            assert!(calls[2].url.ends_with("/v0/foundry/session-keys/revoke"));
+            assert!(lock(&rig.keys.state).held.is_empty());
+        }
+
+        #[test]
+        fn an_ended_session_is_forgotten_an_hour_after_it_ended() {
+            let stub = Stub::answering(vec![]);
+            let (keys, clock) = cache(&stub);
+            keys.end("s-1");
+            clock.advance(secs(3599));
+            keys.end("s-2");
+            assert_eq!(lock(&keys.state).ended.len(), 2);
+            assert_eq!(keys.key(GATEWAY, "s-1").unwrap_err(), NoValidKey);
+            assert_eq!(stub.count(), 0);
+            clock.advance(secs(1));
+            keys.end("s-3");
+            assert_eq!(lock(&keys.state).ended.len(), 2);
+            stub.queue(vec![issued('a', 3000)]);
+            assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('a'));
+        }
+
         #[test]
         fn every_key_well_formed_accepts_is_hidden_whole_by_redact() {
             use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, redact};
