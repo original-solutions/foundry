@@ -364,7 +364,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::{Ruled, SessionStuck, Step};
+use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -1014,7 +1014,8 @@ struct Log {
     kept_checks: BTreeMap<u32, Vec<String>>,
     ruled_from: BTreeMap<u32, u32>,
     ruling_heads: BTreeMap<u32, String>,
-    last_ruling: Option<(u32, bool)>,
+    last_ruling: Option<u32>,
+    ruled_wrong: Option<u32>,
     ruled_gate: Option<RuledGate>,
 }
 
@@ -1242,6 +1243,7 @@ impl Log {
                 *text = tail.unwrap_or_default();
             }
         }
+        log.ruled_wrong = log.last_ruling.filter(|&k| ruling::ruled_wrong(events, k));
         log
     }
 
@@ -1720,10 +1722,8 @@ impl Log {
             Step::RulingRequested { k, head, .. } => {
                 self.ruling_heads.insert(k, head.to_lowercase());
             }
-            Step::RulingSaved { k, rulings, .. } => {
-                let wrong = !rulings.is_empty()
-                    && rulings.iter().all(|ruling| ruling.ruling == Ruled::Wrong);
-                self.last_ruling = Some((k, wrong));
+            Step::RulingSaved { k, .. } => {
+                self.last_ruling = Some(k);
                 self.ruled_gate = None;
             }
             Step::RulingUnseen { .. }
@@ -1992,9 +1992,9 @@ enum Anchor {
 }
 
 fn interrupted_since(events: &[RunEvent], attempt: u32, anchor: Anchor) -> bool {
-    let at = events.iter().rposition(|event| match anchor {
-        Anchor::Failing => failing_of(event).is_some_and(|(n, _)| n == attempt),
-        Anchor::Ruled => ruling::saved_of(event).is_some(),
+    let at = (0..events.len()).rposition(|at| match anchor {
+        Anchor::Failing => failing_of(&events[at]).is_some_and(|(n, _)| n == attempt),
+        Anchor::Ruled => ruling::saved_of(events, at).is_some(),
     });
     matches!((at, resume_interruption(events)), (Some(at), Some(interrupted)) if interrupted > at)
 }
@@ -2058,7 +2058,7 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
                 Owed::Failure(kind),
             ));
         }
-        let (k, true) = ruling::saved_of(event)? else {
+        let (k, true) = ruling::saved_of(events, at)? else {
             return None;
         };
         let attempt = events[..at].iter().rev().find_map(sending_of)?;
@@ -2750,7 +2750,7 @@ impl Gate<'_, '_> {
             )?;
             return Ok(Some(GateStep::Running));
         }
-        let Some((ruling, true)) = log.last_ruling else {
+        let Some(ruling) = log.ruled_wrong else {
             return Ok(None);
         };
         let Some(&from) = seen.sent_back_attempts.last() else {

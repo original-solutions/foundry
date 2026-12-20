@@ -35,6 +35,18 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     ) {
         next.pool_stamp = Stamp { seq, by: me };
     }
+    if let Edit::RemoveMachine { id } = edit
+        && held.paused.contains(id)
+    {
+        put(
+            &mut next,
+            &StampKey::Setting(SettingKey::Paused(*id)),
+            None,
+            Stamp { seq, by: me },
+        );
+        *next.seen_mut(Family::Pause) = family_seen(held, Family::Pause);
+        next.seen_mut(Family::Pause).insert(me, seq);
+    }
     next.seen.insert(me, seq);
     if let Some(family) = key.setting().family() {
         *next.seen_mut(family) = family_seen(held, family);
@@ -317,7 +329,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::AccountRemoved(_)
         | SettingKey::AccountDefaults
         | SettingKey::Director
-        | SettingKey::Learning(..) => {}
+        | SettingKey::Learning(..)
+        | SettingKey::Paused(_) => {}
     }
 }
 
@@ -384,6 +397,14 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Account => copy.accounts.clone_from(&held.accounts),
         Family::Director => copy.director = held.director.clone(),
         Family::Learning => copy.learnings.clone_from(&held.learnings),
+        Family::Pause => {
+            copy.paused = held
+                .paused
+                .iter()
+                .filter(|id| !copy.is_removed(**id))
+                .copied()
+                .collect();
+        }
     }
     *copy.seen_mut(family) = family_seen(held, family);
     let of_family = |key: &SettingKey| key.family() == Some(family);
@@ -445,7 +466,9 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let (sa, sb) = (stamp(a, key), stamp(b, key));
         let (va, vb) = (get(a, key), get(b, key));
         let (ra, rb) = match key {
-            StampKey::Setting(SettingKey::Machine(id)) => (a.is_removed(*id), b.is_removed(*id)),
+            StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
+                (a.is_removed(*id), b.is_removed(*id))
+            }
             StampKey::Setting(SettingKey::Schedule(id)) => {
                 (schedule_removed(a, *id), schedule_removed(b, *id))
             }
@@ -626,6 +649,8 @@ fn same_settings_with_seens(
         director_seen: _,
         learnings,
         learning_seen: _,
+        paused,
+        pause_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -646,6 +671,7 @@ fn same_settings_with_seens(
         && accounts == &b.accounts
         && director == &b.director
         && learnings == &b.learnings
+        && paused == &b.paused
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -681,6 +707,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         director_seen,
         learnings,
         learning_seen,
+        paused,
+        pause_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -709,6 +737,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && director_seen == &b.director_seen
         && learnings == &b.learnings
         && learning_seen == &b.learning_seen
+        && paused == &b.paused
+        && pause_seen == &b.pause_seen
 }
 
 fn higher_of_each(
@@ -844,6 +874,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         director_seen: _,
         learnings,
         learning_seen: _,
+        paused,
+        pause_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -886,6 +918,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
     }
+    plain.extend(paused.iter().map(|id| SettingKey::Paused(*id)));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -968,6 +1001,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .and_then(|held| held.get(n))
             .cloned()
             .map(SettingValue::Learning),
+        SettingKey::Paused(id) => settings.paused.contains(id).then_some(SettingValue::Paused),
     };
     value.map(Value::Setting)
 }
@@ -1107,6 +1141,14 @@ pub(super) fn put(
                         settings.learnings.remove(project);
                     }
                 }
+            }
+        },
+        StampKey::Setting(SettingKey::Paused(id)) => match value {
+            Some(Value::Setting(SettingValue::Paused)) => {
+                settings.paused.insert(*id);
+            }
+            _ => {
+                settings.paused.remove(id);
             }
         },
         StampKey::Setting(SettingKey::Director) => {

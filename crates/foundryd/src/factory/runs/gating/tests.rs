@@ -607,13 +607,34 @@ fn built_launch(
 }
 
 fn built_claimed_at(
-    mut rig: Rig,
+    rig: Rig,
     claimed: &str,
     branch: Option<&str>,
     resumed: Option<&str>,
     base: Option<&str>,
 ) -> (Rig, RunId, Arc<Hub>) {
-    let run = run_id(1);
+    built_claimed_for(rig, run_id(1), claimed, branch, resumed, base)
+}
+
+fn built_attempt(attempt: u32) -> (Rig, RunId, Arc<Hub>) {
+    built_claimed_for(
+        Rig::new(),
+        run_id(attempt),
+        &machine().to_string(),
+        Some(BRANCH),
+        None,
+        Some("main"),
+    )
+}
+
+fn built_claimed_for(
+    mut rig: Rig,
+    run: RunId,
+    claimed: &str,
+    branch: Option<&str>,
+    resumed: Option<&str>,
+    base: Option<&str>,
+) -> (Rig, RunId, Arc<Hub>) {
     rig.step(&run, &format!("approved {LABELED_AT}"));
     rig.write(
         &run,

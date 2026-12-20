@@ -401,6 +401,7 @@ impl Rig {
             vims: options.vims.clone(),
             gateway: None,
             known_secrets: Vec::new(),
+            persona: None,
         })
         .await;
         let over = Arc::new(AtomicBool::new(false));

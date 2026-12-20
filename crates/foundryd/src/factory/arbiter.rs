@@ -283,11 +283,26 @@ pub fn read_comment(
     head: &str,
     disputed: &[String],
 ) -> Option<Vec<Ruling>> {
-    let last = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
-    if last != marker(run, k, head) {
+    if last_line(text)? != marker(run, k, head) {
         return None;
     }
-    let mut found: Vec<(&str, Verdict, &str)> = Vec::new();
+    let found = comment_lines(text);
+    Some(
+        disputed
+            .iter()
+            .map(|id| {
+                comment_ruling(&found, id).unwrap_or_else(|| Ruling::unsure(id, NOT_IN_COMMENT))
+            })
+            .collect(),
+    )
+}
+
+fn last_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).rfind(|line| !line.is_empty())
+}
+
+fn comment_lines(text: &str) -> Vec<(&str, Verdict, &str)> {
+    let mut found = Vec::new();
     let mut under_stands = false;
     for line in text.lines().map(str::trim_end) {
         if line == STANDS {
@@ -305,23 +320,70 @@ pub fn read_comment(
             found.push((id, verdict, reason.trim()));
         }
     }
-    Some(
-        disputed
+    found
+}
+
+fn comment_ruling(found: &[(&str, Verdict, &str)], id: &str) -> Option<Ruling> {
+    let mine: Vec<_> = found.iter().filter(|(named, _, _)| *named == id).collect();
+    match mine.as_slice() {
+        [] => None,
+        [(_, verdict, reason)] => Some(Ruling {
+            id: id.to_string(),
+            verdict: *verdict,
+            reason: (*reason).to_string(),
+        }),
+        _ => Some(Ruling::unsure(id, TWICE_IN_COMMENT)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub attempt: u32,
+    pub k: u32,
+    pub rulings: Vec<Ruling>,
+}
+
+pub fn read_earlier_comment(
+    text: &str,
+    run: &RunId,
+    head: &str,
+    disputed: &[String],
+) -> Option<Earlier> {
+    let (attempt, k) = earlier_marker(last_line(text)?, run, head)?;
+    let found = comment_lines(text);
+    Some(Earlier {
+        attempt,
+        k,
+        rulings: disputed
             .iter()
-            .map(|id| {
-                let mine: Vec<_> = found.iter().filter(|(named, _, _)| named == id).collect();
-                match mine.as_slice() {
-                    [] => Ruling::unsure(id, NOT_IN_COMMENT),
-                    [(_, verdict, reason)] => Ruling {
-                        id: id.clone(),
-                        verdict: *verdict,
-                        reason: (*reason).to_string(),
-                    },
-                    _ => Ruling::unsure(id, TWICE_IN_COMMENT),
-                }
-            })
+            .filter_map(|id| comment_ruling(&found, id))
             .collect(),
-    )
+    })
+}
+
+fn earlier_marker(line: &str, run: &RunId, head: &str) -> Option<(u32, u32)> {
+    let inner = line
+        .strip_prefix("<!-- foundry-arbiter ")?
+        .strip_suffix(" -->")?;
+    let [ruling, marked] = inner.split(' ').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let [issue, attempt, k] = ruling.split('-').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let number = |text: &str| -> Option<u32> {
+        (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    let attempt = number(attempt)?;
+    let k = number(k.strip_prefix('a')?)?;
+    let head: String = head.chars().filter(char::is_ascii_hexdigit).collect();
+    let same = issue == run.issue().to_string()
+        && attempt < run.attempt()
+        && !head.is_empty()
+        && marked.eq_ignore_ascii_case(&head);
+    same.then_some((attempt, k))
 }
 
 fn listed(rulings: &[Ruling]) -> String {
@@ -813,6 +875,141 @@ mod tests {
             );
             let read = read_comment(&text, &run(), 1, HEAD, &ids(&["f1"])).unwrap();
             assert_eq!(read[0].verdict, Verdict::Unsure);
+        }
+    }
+
+    mod an_earlier_attempts_comment {
+        use super::*;
+
+        const OTHER_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+        fn attempt(n: u32) -> RunId {
+            RunId::new("original-solutions/foundry", 1304, n).unwrap()
+        }
+
+        fn settled() -> Vec<Ruling> {
+            vec![
+                ruling("f1", Verdict::Wrong, "the test already covers it"),
+                ruling("f2", Verdict::Stands, "the retry is needed"),
+            ]
+        }
+
+        #[test]
+        fn a_comment_from_an_earlier_attempt_on_this_head_reads_with_its_attempt_and_k() {
+            let text = comment(&attempt(1), 3, HEAD, &settled());
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(2), HEAD, &ids(&["f1", "f2"])),
+                Some(Earlier {
+                    attempt: 1,
+                    k: 3,
+                    rulings: settled(),
+                })
+            );
+            let found = read_earlier_comment(&text, &attempt(5), HEAD, &ids(&["f1", "f2"]));
+            assert_eq!(
+                found.map(|earlier| (earlier.attempt, earlier.k)),
+                Some((1, 3))
+            );
+        }
+
+        #[test]
+        fn a_comment_from_this_attempt_or_a_later_one_is_not_earlier() {
+            let disputed = ids(&["f1", "f2"]);
+            let text = comment(&attempt(2), 1, HEAD, &settled());
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(2), HEAD, &disputed),
+                None
+            );
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(1), HEAD, &disputed),
+                None
+            );
+        }
+
+        #[test]
+        fn a_comment_on_another_head_or_issue_gives_nothing() {
+            let disputed = ids(&["f1", "f2"]);
+            let text = comment(&attempt(1), 1, HEAD, &settled());
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(2), OTHER_HEAD, &disputed),
+                None
+            );
+            let other_issue = RunId::new("original-solutions/foundry", 77, 1).unwrap();
+            let text = comment(&other_issue, 1, HEAD, &settled());
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(2), HEAD, &disputed),
+                None
+            );
+        }
+
+        #[test]
+        fn the_head_matches_whatever_its_case() {
+            let text = comment(&attempt(1), 1, &HEAD.to_uppercase(), &settled());
+            let found = read_earlier_comment(&text, &attempt(2), HEAD, &ids(&["f1", "f2"]));
+            assert_eq!(found.map(|earlier| earlier.rulings), Some(settled()));
+        }
+
+        #[test]
+        fn a_marker_that_is_not_last_or_is_malformed_gives_nothing() {
+            let disputed = ids(&["f1"]);
+            let text = format!("<!-- foundry-arbiter 1304-1-a1 {HEAD} -->\nsettle f1: a");
+            assert_eq!(
+                read_earlier_comment(&text, &attempt(2), HEAD, &disputed),
+                None
+            );
+            for marker in [
+                format!("<!-- foundry-arbiter 1304-1-1 {HEAD} -->"),
+                format!("<!-- foundry-arbiter 1304-x-a1 {HEAD} -->"),
+                format!("<!-- foundry-arbiter 1304-1-a {HEAD} -->"),
+                format!("<!-- foundry-arbiter 1304-1-a1 {HEAD} extra -->"),
+                format!("<!-- foundry-arbiter 1304-1-a1-2 {HEAD} -->"),
+                format!("<!-- foundry-arbiter 1304-1-a1 {HEAD}"),
+                format!("foundry-arbiter 1304-1-a1 {HEAD} -->"),
+                "<!-- foundry-arbiter 1304-1-a1  -->".to_string(),
+            ] {
+                let text = format!("settle f1: a\n\n{marker}");
+                assert_eq!(
+                    read_earlier_comment(&text, &attempt(2), HEAD, &disputed),
+                    None,
+                    "{marker}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_disputed_id_the_comment_does_not_name_is_left_to_ask() {
+            let text = comment(&attempt(1), 1, HEAD, &settled()[..1]);
+            let found = read_earlier_comment(&text, &attempt(2), HEAD, &ids(&["f1", "f2"]));
+            assert_eq!(
+                found.map(|earlier| earlier.rulings),
+                Some(vec![ruling(
+                    "f1",
+                    Verdict::Wrong,
+                    "the test already covers it"
+                )])
+            );
+            let found = read_earlier_comment(&text, &attempt(2), HEAD, &ids(&["f9"]));
+            assert_eq!(found.map(|earlier| earlier.rulings), Some(Vec::new()));
+        }
+
+        #[test]
+        fn a_disputed_id_named_twice_is_unsure() {
+            let text = format!(
+                "settle f1: a\n\nStands:\n- f1: b\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
+            );
+            let found = read_earlier_comment(&text, &attempt(2), HEAD, &ids(&["f1"])).unwrap();
+            assert_eq!(found.rulings.len(), 1);
+            assert_eq!(found.rulings[0].id, "f1");
+            assert_eq!(found.rulings[0].verdict, Verdict::Unsure);
+        }
+
+        #[test]
+        fn read_comment_still_wants_this_attempt_and_k() {
+            let text = comment(&attempt(1), 1, HEAD, &settled());
+            assert_eq!(
+                read_comment(&text, &attempt(2), 1, HEAD, &ids(&["f1", "f2"])),
+                None
+            );
         }
     }
 

@@ -289,3 +289,13 @@ Run with **Claude Code 2.1.332** on Linux, on 2026-12-20, with the `sonnet` mode
 In the fourth test, `.claude/settings.json` and `.claude/settings.local.json` in the session's folder each set `env.ANTHROPIC_BASE_URL` to a second stub, both credential variables, `CLAUDE_CODE_API_KEY_HELPER_TTL_MS=20000` and an `apiKeyHelper` of their own. Foundry's `--settings` file sets the helper, `env.ANTHROPIC_BASE_URL` to the first stub, both credential variables empty and the TTL `300000`. The session's argv has `--setting-sources ""` from the harness and `--setting-sources project,local` after it. Each file also has a `SessionStart` command hook that writes the file's name, and both ran, so Claude Code read both files. The test stops if either did not.
 
 The helper's one run, at the start of the session, saw a variable set in Foundry's `--settings` `env`, and did not see one that only the two files' `env` set. A later run does see those. When a check of this test was run with Foundry's file setting the TTL to `20000`, the helper ran again within the 5 minutes, and the test failed as it should. In those later runs the helper saw the files' own variables too. So the files' `env` reaches Claude Code once they are read, and Foundry's `--settings` wins on each variable both set.
+
+## A provider endpoint as gateway
+
+The session test checks that Claude Code, pointed at a provider's Anthropic-compatible endpoint as the machine's gateway, finishes a turn and posts the hooks `sessions` reads (persona PC, OP-T6 of `docs/specs/onboarding-personas.md`). The test reads the gateway from `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, and the model it passes to `--model` from `FOUNDRY_CONTRACT_MODEL`, or `sonnet` when that is unset or empty. Every test in the file that starts a session passes that same model. Name a model the provider serves:
+
+```text
+FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUNDRY_CONTRACT_MODEL=<model> cargo test -p foundryd --test claude_contract -- --ignored claude_code_posts_the_hooks_sessions_reads --nocapture
+```
+
+The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.
