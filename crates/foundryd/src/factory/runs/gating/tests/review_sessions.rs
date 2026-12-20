@@ -6457,7 +6457,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .position(|step| step.starts_with("gate-queued "))
                                 .unwrap();
                             assert!(held < queue, "{steps:?}");
-                            assert_ne!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            assert_eq!(activity(&flow), Some(RunActivity::GateSlot));
                             assert_eq!(waits(&flow), 1);
                             assert_eq!(arbiter_calls(&flow), 0);
                             still_building(&flow);
@@ -6624,6 +6624,46 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             assert_eq!(arbiter_calls(&flow), 0);
                             let events = flow.rig.ledger.read(&flow.run).unwrap();
                             assert!(ruling::holds_slot(&events));
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_relaunch_whose_token_is_found_but_whose_machine_is_unreachable_no_longer_reads_as_the_wait()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let name = gate::arbiter_name(&flow.run, 1);
+                            let made = |flow: &Flow| {
+                                creates_of(&flow.rig)
+                                    .into_iter()
+                                    .filter(|request| request.name == name)
+                                    .count()
+                            };
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(made(&flow), 1);
+                            missing(&mut flow);
+                            fleet(&mut flow, 2, &[], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(made(&flow), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())))
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(made(&flow), 2);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(made(&flow), 3);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-secret-held 1"), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::Ruling));
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
                             still_building(&flow);
                         }
 
