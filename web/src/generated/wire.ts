@@ -162,7 +162,7 @@ export type RunRuling = { k: number, ids: Array<string>, machine: string, worksp
 
 export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 
-export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, };
+export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, effort?: string, };
 
 export type ScheduleId = string;
 

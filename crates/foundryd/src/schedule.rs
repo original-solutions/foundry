@@ -378,6 +378,7 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> 
             model: s.model.clone(),
             prompt: prompt.clone(),
             when: s.when,
+            effort: s.effort.clone(),
         };
         match here.change(edit).await {
             Ok(()) => s.prompt = prompt,
@@ -475,6 +476,7 @@ async fn fire_due(
             name,
             model: s.model.clone(),
             prompt: Some(s.prompt.clone()),
+            effort: s.effort.clone(),
         });
     }
 }
@@ -550,6 +552,7 @@ mod tests {
             paused: false,
             armed: EpochMs(armed),
             fired: fired.map(EpochMs),
+            effort: None,
         }
     }
 
@@ -881,6 +884,7 @@ mod firing {
             paused: false,
             armed: EpochMs(ms("2026-11-30T20:00:00+10:00")),
             fired: None,
+            effort: None,
         }
     }
 
@@ -2130,6 +2134,7 @@ mod schedule_changes {
             paused: false,
             armed: EpochMs(ms("2026-11-20T20:00:00+10:00")),
             fired: Some(EpochMs(ms(fired))),
+            effort: None,
         }
     }
 
@@ -2158,6 +2163,7 @@ mod schedule_changes {
                 model: held.model.clone(),
                 prompt: prompt.into(),
                 when,
+                effort: held.effort.clone(),
             })
             .await
             .unwrap();

@@ -36,6 +36,8 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
+use super::actions::unprocessable_field;
+use super::factory::known_efforts;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
@@ -105,6 +107,9 @@ pub(crate) struct Create {
     prompt: String,
     when: AskedWhen,
     zone: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +136,10 @@ async fn create(
         )));
     }
     task(&create.model, &create.prompt)?;
+    let effort = create.effort.filter(|e| !e.is_empty());
+    if let Some(effort) = &effort {
+        checked_effort(effort)?;
+    }
     let base = create.base.trim();
     if !base.is_empty() && branch_refused(base) {
         return Err(unprocessable(format!(
@@ -174,6 +183,7 @@ async fn create(
         paused: false,
         armed: EpochMs(SystemWall.now()),
         fired: None,
+        effort,
     };
     let id = asked.id;
     edit(
@@ -229,6 +239,9 @@ pub(crate) struct Change {
     model: String,
     prompt: String,
     when: AskedWhen,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    effort: Option<String>,
 }
 
 async fn change(
@@ -238,6 +251,18 @@ async fn change(
 ) -> Result<Response, ApiError> {
     let id = known(&schedules, &id).await?;
     task(&change.model, &change.prompt)?;
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    let stored = settings.schedules.get(&id).and_then(|s| s.effort.clone());
+    let effort = match change.effort {
+        None => stored,
+        Some(asked) if asked.is_empty() => None,
+        Some(asked) => {
+            if stored.as_deref() != Some(asked.as_str()) {
+                checked_effort(&asked)?;
+            }
+            Some(asked)
+        }
+    };
     let when = checked_when(change.when)?;
     edit(
         &schedules,
@@ -246,6 +271,7 @@ async fn change(
             model: change.model,
             prompt: change.prompt,
             when,
+            effort,
         },
     )
     .await?;
@@ -258,6 +284,14 @@ fn task(model: &str, prompt: &str) -> Result<(), ApiError> {
     }
     check_prompt(Some(prompt))?;
     one_word("model", model)
+}
+
+fn checked_effort(effort: &str) -> Result<(), ApiError> {
+    if foundry_proto::settings::is_effort(effort) {
+        Ok(())
+    } else {
+        Err(unprocessable_field(known_efforts(), "effort"))
+    }
 }
 
 fn checked_when(asked: AskedWhen) -> Result<When, ApiError> {
@@ -519,6 +553,7 @@ mod tests {
             paused,
             armed: EpochMs(1),
             fired: None,
+            effort: None,
         }
     }
 

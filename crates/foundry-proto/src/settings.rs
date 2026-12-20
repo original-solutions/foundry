@@ -1254,6 +1254,8 @@ pub enum Edit {
         model: String,
         prompt: String,
         when: When,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     PutSkill {
         skill: Skill,
@@ -1448,6 +1450,7 @@ impl Edit {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum EditValue {
     Sets(SettingValue),
     Removes,
@@ -1566,6 +1569,9 @@ pub struct Schedule {
     pub paused: bool,
     pub armed: EpochMs,
     pub fired: Option<EpochMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3622,6 +3628,7 @@ pub(crate) mod tests {
             paused: false,
             armed: EpochMs(1_700_000_000_000),
             fired: Some(EpochMs(1_700_086_400_000)),
+            effort: None,
         }
     }
 
@@ -3831,6 +3838,7 @@ pub(crate) mod tests {
                 hour: Hour::new(15).unwrap(),
                 minute: Minute::new(0).unwrap(),
             },
+            effort: None,
         }
         .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
@@ -3876,6 +3884,7 @@ pub(crate) mod tests {
                         hour: Hour::new(15).unwrap(),
                         minute: Minute::new(0).unwrap(),
                     },
+                    effort: None,
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -3920,6 +3929,7 @@ pub(crate) mod tests {
                     hour: Hour::new(15).unwrap(),
                     minute: Minute::new(0).unwrap(),
                 },
+                effort: None,
             }
         );
         assert_eq!(

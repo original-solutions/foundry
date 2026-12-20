@@ -397,6 +397,25 @@ fn chooses(path: &str, body: &[u8]) -> bool {
         || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
 }
 
+pub(super) fn start_body(
+    model: &str,
+    prompt: Option<&str>,
+    effort: Option<&str>,
+    speaks: Option<u16>,
+) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    body.insert("model".to_owned(), model.into());
+    if let Some(prompt) = prompt {
+        body.insert("prompt".to_owned(), prompt.into());
+    }
+    if let Some(effort) = effort
+        && !older(speaks)
+    {
+        body.insert("effort".to_owned(), effort.into());
+    }
+    serde_json::Value::Object(body)
+}
+
 fn older(speaks: Option<u16>) -> bool {
     speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
 }

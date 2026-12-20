@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = MACHINE_PAUSE_SINCE;
+pub const PROTOCOL: u16 = SCHEDULE_EFFORT_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -83,6 +83,7 @@ pub const LEARNINGS_SINCE: u16 = 34;
 pub const EDITED_SEND_SINCE: u16 = 35;
 pub const RULING_STOP_SINCE: u16 = 36;
 pub const MACHINE_PAUSE_SINCE: u16 = 37;
+pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {

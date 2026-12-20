@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
-use foundry_proto::messages::{DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE};
+use foundry_proto::messages::{
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+};
 use foundry_proto::settings::{
     DirectorSettings, Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned,
     Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
@@ -99,8 +101,41 @@ pub(super) fn with_copy_among(
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
+    if speak < SCHEDULE_EFFORT_SINCE {
+        keep_schedule_efforts(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     (merge(held, &copy), refused)
+}
+
+fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
+    for (id, theirs) in &mut copy.schedules {
+        if let Some(ours) = held.schedules.get(id) {
+            theirs.effort.clone_from(&ours.effort);
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::Schedule(id) = key else {
+            continue;
+        };
+        let held_effort = held.schedules.get(id).map(|schedule| &schedule.effort);
+        let ours = held
+            .overwritten
+            .get(key)
+            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+        for (theirs, ours) in [
+            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+        ] {
+            let effort = match ours {
+                Some(Some(SettingValue::Schedule(ours))) => Some(&ours.effort),
+                _ => held_effort,
+            };
+            if let (Some(SettingValue::Schedule(theirs)), Some(effort)) = (theirs, effort) {
+                theirs.effort.clone_from(effort);
+            }
+        }
+    }
 }
 
 fn keep_returned(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -596,6 +631,7 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         paused,
         armed: _,
         fired: _,
+        effort,
     } = a;
     id == &b.id
         && project == &b.project
@@ -606,6 +642,7 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         && when == &b.when
         && zone == &b.zone
         && paused == &b.paused
+        && effort == &b.effort
 }
 
 fn same_settings_with_seens(

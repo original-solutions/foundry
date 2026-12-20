@@ -7,7 +7,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULES_SINCE, SKILLS_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
@@ -35,6 +36,7 @@ pub(super) fn breaks(
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
+            keep_schedule_effort(held, &mut kept, speaks);
             Some(kept)
         }
         None => None,
@@ -200,6 +202,7 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
+    pub schedule_effort: Option<&'a str>,
 }
 
 impl<'a> Held<'a> {
@@ -208,9 +211,17 @@ impl<'a> Held<'a> {
             Edit::SetProjectFactory { project, .. } => held_director(settings, project),
             _ => "",
         };
+        let schedule_effort = match edit {
+            Edit::ChangeSchedule { id, .. } => settings
+                .schedules
+                .get(id)
+                .and_then(|schedule| schedule.effort.as_deref()),
+            _ => None,
+        };
         Self {
             pool: held_pool(settings),
             director,
+            schedule_effort,
         }
     }
 }
@@ -247,6 +258,30 @@ pub(super) fn changes_schedule(edit: &Edit) -> bool {
 
 pub(super) fn held_back_for_schedule_change(edit: &Edit, speaks: u16) -> bool {
     changes_schedule(edit) && speaks < SCHEDULE_CHANGES_SINCE
+}
+
+pub(super) fn changes_schedule_effort(edit: &Edit, held: Held) -> bool {
+    match edit {
+        Edit::CreateSchedule { schedule } => schedule.effort.is_some(),
+        Edit::ChangeSchedule { effort, .. } => effort.as_deref() != held.schedule_effort,
+        _ => false,
+    }
+}
+
+pub(super) fn held_back_for_schedule_effort(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_schedule_effort(edit, held) && speaks < SCHEDULE_EFFORT_SINCE
+}
+
+pub(super) fn keep_schedule_effort(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
+    if speaks >= SCHEDULE_EFFORT_SINCE {
+        return;
+    }
+    if let Edit::ChangeSchedule { id, effort, .. } = edit {
+        *effort = held
+            .schedules
+            .get(id)
+            .and_then(|schedule| schedule.effort.clone());
+    }
 }
 
 pub(super) fn keep_director(
@@ -307,6 +342,12 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a schedule change on to {acting}, the acting coordinator, which speaks \
              protocol {speaks}: a schedule change needs protocol {SCHEDULE_CHANGES_SINCE}"
+        );
+    }
+    if held_back_for_schedule_effort(edit, speaks, held) {
+        return format!(
+            "cannot pass a schedule's effort on to {acting}, the acting coordinator, which speaks \
+             protocol {speaks}: a schedule's effort needs protocol {SCHEDULE_EFFORT_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {
@@ -408,6 +449,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             model,
             prompt,
             when,
+            effort,
         } => {
             let Some(held) = held.schedules.get(id) else {
                 return breaks("holds no schedule with that id");
@@ -422,6 +464,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 prompt: prompt.clone(),
                 when: *when,
                 armed,
+                effort: effort.clone(),
                 ..held.clone()
             })
         }

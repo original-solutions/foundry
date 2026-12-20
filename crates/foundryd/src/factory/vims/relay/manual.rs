@@ -834,6 +834,7 @@ impl Manual {
             name: self.start.name.clone(),
             model: self.start.model.clone(),
             prompt: self.start.prompt.clone(),
+            effort: None,
         }
     }
 

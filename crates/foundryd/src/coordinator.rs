@@ -67,6 +67,7 @@ use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -103,8 +104,9 @@ mod merge;
 
 use edit_rules::{
     Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
-    held_pool, keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    changes_schedule_effort, held_back_for_director, held_back_for_pool, held_back_for_relay,
+    held_back_for_schedule_change, held_back_for_schedule_effort, held_pool, keep_director,
+    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -676,6 +678,7 @@ impl Coordinator {
             || held_back_for_pool(edit, speaks, held)
             || held_back_for_director(edit, speaks, held)
             || held_back_for_schedule_change(edit, speaks)
+            || held_back_for_schedule_effort(edit, speaks, held)
         {
             return self.refused(&said);
         }
@@ -808,6 +811,7 @@ impl Coordinator {
                 Ok(look) => {
                     read_logged = None;
                     let edit = self.pool_kept(from, &look.held, edit.clone());
+                    let edit = self.schedule_effort_kept(from, &look.held, edit);
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
@@ -1260,6 +1264,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if changes_schedule_effort(edit, held) {
+            needs.max(SCHEDULE_EFFORT_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1274,6 +1283,18 @@ impl Coordinator {
         });
         if older && let Edit::SetFactory { settings } = &mut edit {
             settings.pool = held_pool(held);
+        }
+        edit
+    }
+
+    fn schedule_effort_kept(
+        &self,
+        from: Option<MachineId>,
+        held: &SharedSettings,
+        mut edit: Edit,
+    ) -> Edit {
+        if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
+            keep_schedule_effort(held, &mut edit, speaks);
         }
         edit
     }
@@ -5756,6 +5777,7 @@ mod tests {
                 paused: false,
                 armed: EpochMs(100),
                 fired: Some(EpochMs(200)),
+                effort: None,
             }
         }
 
@@ -7084,6 +7106,7 @@ mod tests {
                 paused: false,
                 armed: EpochMs(100),
                 fired: Some(EpochMs(200)),
+                effort: None,
             }
         }
 
@@ -7093,6 +7116,7 @@ mod tests {
                 model: model.into(),
                 prompt: prompt.into(),
                 when,
+                effort: None,
             }
         }
 

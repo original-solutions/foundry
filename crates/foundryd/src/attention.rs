@@ -2690,6 +2690,7 @@ mod tests {
             paused,
             armed: EpochMs(1),
             fired: None,
+            effort: None,
         };
         // Held: the label is the name of the schedule the copy holds.
         let held = schedule(
@@ -4190,6 +4191,7 @@ mod tests {
             paused: false,
             armed: EpochMs(0),
             fired: None,
+            effort: None,
         };
         world
             .settings

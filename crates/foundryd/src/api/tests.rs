@@ -8492,6 +8492,13 @@ mod schedule_effort {
         });
         let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
         assert_eq!(reply.status, 422, "{}", reply.body);
-        assert!(reply.body.contains("runs no relay"), "{}", reply.body);
+        assert!(
+            reply
+                .body
+                .contains(crate::factory::vims::rules::NOT_ON_GITHUB),
+            "{}",
+            reply.body
+        );
+        assert!(!reply.body.contains("effort"), "{}", reply.body);
     }
 }

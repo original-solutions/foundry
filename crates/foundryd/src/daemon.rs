@@ -1289,6 +1289,7 @@ mod tests {
                 name: "fix login".into(),
                 model: "opus".into(),
                 prompt: None,
+                effort: None,
             },
             Vec::new(),
         );

@@ -60,6 +60,8 @@ pub(super) struct Create {
     prompt: Option<String>,
     #[serde(default)]
     pr: Option<u64>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -110,6 +112,14 @@ pub(super) async fn create_workspace(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
              prompt; the caller of any other starts its session itself"
                 .to_owned(),
+        ));
+    }
+    if !takes_session && create.effort.is_some() {
+        return Err(unprocessable_field(
+            "only a create with \"machine\": \"choose\" or \"vims\" takes an effort; the \
+             caller of any other starts its session itself"
+                .to_owned(),
+            "effort",
         ));
     }
     if create.machine == Some(Pick::Vims) {
@@ -356,6 +366,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
         ));
     };
     check_prompt(create.prompt.as_deref())?;
+    check_effort(create.effort.as_deref())?;
     let settings = on_store(&api.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(WorkspaceError::UnknownProject(create.project).into());
@@ -396,6 +407,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
                 name: create.name,
                 model,
                 prompt: create.prompt,
+                effort: create.effort,
             };
             let request = api.placements.wait(want, reasons.clone());
             Ok((StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response())
@@ -462,6 +474,7 @@ pub(crate) async fn start_on(
     workspace: WorkspaceId,
     model: &str,
     prompt: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<Started, CallError> {
     if machine == api.peers.me() {
         let started = start_here(
@@ -469,15 +482,16 @@ pub(crate) async fn start_on(
             workspace,
             model.to_owned(),
             prompt.map(str::to_owned),
-            StartChoice::default(),
+            StartChoice {
+                effort: effort.map(str::to_owned),
+                ..StartChoice::default()
+            },
         );
         return Ok(started.await.map(|_| ()).map_err(|e| e.refusal()));
     }
     let path = format!("/api/workspaces/{workspace}/sessions");
-    let body = match prompt {
-        Some(prompt) => serde_json::json!({"model": model, "prompt": prompt}),
-        None => serde_json::json!({"model": model}),
-    };
+    let speaks = api.peers.protocols().get(&machine).copied();
+    let body = carry::start_body(model, prompt, effort, speaks);
     let (status, answer) = call_on(api, machine, &path, &body).await?;
     Ok(read_started(status, &answer))
 }
@@ -656,16 +670,21 @@ pub(crate) struct Start {
     effort: Option<String>,
 }
 
+fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
+    if let Some(effort) = effort
+        && !foundry_proto::settings::is_effort(effort)
+    {
+        return Err(unprocessable_field(
+            super::factory::known_efforts(),
+            "effort",
+        ));
+    }
+    Ok(())
+}
+
 impl Start {
     fn choice(&self) -> Result<StartChoice, ApiError> {
-        if let Some(effort) = &self.effort
-            && !foundry_proto::settings::is_effort(effort)
-        {
-            return Err(unprocessable_field(
-                super::factory::known_efforts(),
-                "effort",
-            ));
-        }
+        check_effort(self.effort.as_deref())?;
         Ok(StartChoice {
             account: self.account.clone(),
             try_again: self.try_again,

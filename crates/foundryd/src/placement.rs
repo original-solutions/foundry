@@ -88,6 +88,7 @@ pub(crate) trait Makes: Send + Sync {
         workspace: WorkspaceId,
         model: &'a str,
         prompt: Option<&'a str>,
+        effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Started, CallError>>;
 }
 
@@ -268,6 +269,7 @@ pub struct Want {
     pub model: String,
     /// That session's first prompt.
     pub prompt: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// How a placement went.
@@ -980,7 +982,13 @@ async fn start(
         }
     };
     let why = match api
-        .start_on(machine, workspace, &want.model, want.prompt.as_deref())
+        .start_on(
+            machine,
+            workspace,
+            &want.model,
+            want.prompt.as_deref(),
+            want.effort.as_deref(),
+        )
         .await
     {
         Ok(Ok(())) => return Outcome::Placed,
@@ -1384,6 +1392,7 @@ mod tests {
             name: name.into(),
             model: "opus".into(),
             prompt: None,
+            effort: None,
         }
     }
 
@@ -1717,6 +1726,7 @@ mod vims_waits {
             name: name.into(),
             model: "opus".into(),
             prompt: None,
+            effort: None,
         }
     }
 
@@ -1816,6 +1826,7 @@ mod typed_answers {
             _: WorkspaceId,
             _: &'a str,
             _: Option<&'a str>,
+            _: Option<&'a str>,
         ) -> BoxFuture<'a, Result<Started, CallError>> {
             let refusal = Refusal {
                 error: Some(self.text.to_owned()),
@@ -1841,6 +1852,7 @@ mod typed_answers {
             name: "fix".into(),
             model: "opus".into(),
             prompt: None,
+            effort: None,
         };
         let made = Ok(Created::Made(WorkspaceId::random()));
         let outcome = start(&api, &want, MachineId::random(), "vps", made).await;
@@ -1868,6 +1880,7 @@ mod typed_answers {
             name: "fix".into(),
             model: "opus".into(),
             prompt: None,
+            effort: None,
         };
         let outcome = start(&api, &want, MachineId::random(), "vps", Ok(Created::Unread)).await;
         let Outcome::Failed(said) = outcome else {
@@ -1897,6 +1910,7 @@ mod title_and_detail {
             name: name.into(),
             model: "opus".into(),
             prompt: None,
+            effort: None,
         }
     }
 
