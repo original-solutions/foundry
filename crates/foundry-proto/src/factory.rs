@@ -3303,6 +3303,55 @@ pub(crate) mod tests {
         }
     }
 
+    mod skills_hub {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_the_hub_parses_with_none_and_no_skipped() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.hub, None);
+            assert!(held.skipped.is_empty());
+        }
+
+        #[test]
+        fn the_hub_and_skipped_are_left_out_when_empty_and_round_trip_when_set() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("hub").is_none(), "{json}");
+            assert!(json.get("skipped").is_none(), "{json}");
+            let held = MachineHeld {
+                hub: Some(vec![
+                    HubSkill {
+                        name: "a".into(),
+                        description: "does a".into(),
+                        alias: None,
+                    },
+                    HubSkill {
+                        name: "b".into(),
+                        description: String::new(),
+                        alias: Some("other".into()),
+                    },
+                ]),
+                skipped: vec!["Bad_Name".into()],
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json["hub"][0].get("alias").is_none(), "{json}");
+            assert_eq!(json["hub"][1]["alias"], "other");
+            assert_eq!(json["skipped"][0], "Bad_Name");
+        }
+
+        #[test]
+        fn an_empty_hub_is_kept_distinct_from_no_hub() {
+            let held = MachineHeld {
+                hub: Some(Vec::new()),
+                ..MachineHeld::default()
+            };
+            assert_eq!(serde_json::to_value(&held).unwrap()["hub"], serde_json::json!([]));
+            assert_round_trip(&held);
+        }
+    }
+
     mod held_review {
         use super::*;
 

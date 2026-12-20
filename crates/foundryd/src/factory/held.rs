@@ -453,7 +453,7 @@ mod tests {
         });
         let clock = Arc::new(FakeClock::new());
         let me = MachineId::random();
-        let skill = dir.path().join("SKILL.md");
+        let skill = dir.path().join("hub");
         let task = tokio::spawn(run_with(
             store.clone(),
             me,
@@ -565,11 +565,75 @@ mod tests {
         let rig = rig();
         let first = version_after(&rig, None).await;
         assert!(!held(&rig).unwrap().skill);
-        std::fs::write(&rig.skill, "skill").unwrap();
+        std::fs::create_dir_all(rig.skill.join("factory-build")).unwrap();
+        std::fs::write(rig.skill.join("factory-build/SKILL.md"), "skill").unwrap();
 
         pass(&rig, CHECK_EVERY).await;
         assert!(version_after(&rig, first).await > first);
         assert!(held(&rig).unwrap().skill);
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        fn add(rig: &Rig, name: &str, text: &str) {
+            std::fs::create_dir_all(rig.skill.join(name)).unwrap();
+            std::fs::write(rig.skill.join(name).join("SKILL.md"), text).unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_hub_reports_no_hub_and_no_skill() {
+            let rig = rig();
+            version_after(&rig, None).await;
+            let held = held(&rig).unwrap();
+            assert_eq!(held.hub, None);
+            assert!(held.skipped.is_empty());
+            assert!(!held.skill);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_hub_and_the_skipped_names_are_reported() {
+            let rig = rig();
+            add(&rig, "factory-build", "---\nname: factory-build\ndescription: builds\n---\n");
+            add(&rig, "Bad_Name", "x");
+            let first = version_after(&rig, None).await;
+            assert!(first.is_some());
+            let held = held(&rig).unwrap();
+            assert!(held.skill);
+            assert_eq!(held.skipped, ["Bad_Name"]);
+            let hub = held.hub.unwrap();
+            assert_eq!(hub.len(), 1);
+            assert_eq!(hub[0].name, "factory-build");
+            assert_eq!(hub[0].description, "builds");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn skill_stays_true_through_one_missing_check_and_goes_false_on_the_second() {
+            let rig = rig();
+            add(&rig, "factory-build", "x");
+            let first = version_after(&rig, None).await;
+            assert!(held(&rig).unwrap().skill);
+            std::fs::remove_dir_all(rig.skill.join("factory-build")).unwrap();
+
+            pass(&rig, CHECK_EVERY).await;
+            let second = version_after(&rig, first).await;
+            assert!(second > first);
+            let held_now = held(&rig).unwrap();
+            assert!(held_now.skill);
+            assert_eq!(held_now.hub, Some(Vec::new()));
+
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, second).await > second);
+            assert!(!held(&rig).unwrap().skill);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_first_check_misses_reports_false() {
+            let rig = rig();
+            std::fs::create_dir_all(&rig.skill).unwrap();
+            version_after(&rig, None).await;
+            assert!(!held(&rig).unwrap().skill);
+        }
     }
 
     #[tokio::test(start_paused = true)]
