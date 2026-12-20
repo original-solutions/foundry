@@ -21661,6 +21661,33 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
         );
     }
 
+    fn issue_reads(rig: &Rig) -> usize {
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments")))
+            .count()
+    }
+
+    #[test]
+    fn a_retry_after_a_lost_post_reads_the_issue_once_to_find_it() {
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+        let before = issue_reads(&w.rig);
+        pass_at(&mut w, 31);
+        let retry = issue_reads(&w.rig) - before;
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
+        let before = issue_reads(&w.rig);
+        pass_at(&mut w, 32);
+        let quiet = issue_reads(&w.rig) - before;
+        assert_eq!(retry, quiet + 1, "{:?}", w.rig.hub.calls());
+    }
+
     fn standby() -> MachineId {
         MachineId(uuid::Uuid::from_u128(0x3))
     }
