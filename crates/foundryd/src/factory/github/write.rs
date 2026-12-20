@@ -756,6 +756,47 @@ pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), 
     }
 }
 
+#[derive(Deserialize)]
+struct PullCommit {
+    commit: CommitText,
+}
+
+#[derive(Deserialize)]
+struct CommitText {
+    message: String,
+}
+
+const MAX_LISTED_COMMITS: usize = 250;
+
+const TRUNCATED_NOTE: &str = "GitHub lists at most 250 of a pull request's commits, so any commits after these are not listed.";
+
+fn squash_body<'a>(messages: impl IntoIterator<Item = &'a str>) -> String {
+    let mut items: Vec<String> = messages
+        .into_iter()
+        .map(|message| {
+            let mut lines: Vec<&str> = message
+                .lines()
+                .filter(|line| !is_co_author_line(line))
+                .collect();
+            while lines.last().is_some_and(|line| line.trim().is_empty()) {
+                lines.pop();
+            }
+            format!("* {}", lines.join("\n"))
+        })
+        .collect();
+    if items.len() >= MAX_LISTED_COMMITS {
+        items.push(TRUNCATED_NOTE.to_owned());
+    }
+    items.join("\n\n")
+}
+
+fn is_co_author_line(line: &str) -> bool {
+    const TRAILER: &str = "co-authored-by:";
+    line.trim_start()
+        .get(..TRAILER.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(TRAILER))
+}
+
 pub fn merge_pull_request<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -765,11 +806,20 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
     if !text::is_commit_id(sha) {
         return Err(invalid_argument(sha, "a full commit id"));
     }
+    let read = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/commits?per_page=100"),
+        "--paginate".into(),
+    ];
+    let commits: Vec<PullCommit> = gh_pages(gh, &read, "JSON arrays of commits")?;
+    let body = squash_body(commits.iter().map(|row| row.commit.message.as_str()));
     let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
     args.extend([
         "--squash".to_owned(),
         "--match-head-commit".to_owned(),
         sha.to_owned(),
+        "--body".to_owned(),
+        body,
     ]);
     let Err(original) = call(gh, &args) else {
         return Ok(());
@@ -2900,6 +2950,8 @@ mod proposing_a_file {
 
 #[cfg(test)]
 mod merge_from_the_board {
+    use serde_json::json;
+
     use crate::factory::github::{Answer, FakeTracker, OtherKind, Tracker, TrackerError};
 
     const REPO: &str = "rawphp/softfac";
@@ -2907,6 +2959,26 @@ mod merge_from_the_board {
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    fn commits_reply(messages: &[&str]) -> String {
+        let rows: Vec<_> = messages
+            .iter()
+            .map(|message| json!({"sha": SHA, "commit": {"message": message, "author": {"email": "foundry@localhost"}}}))
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    fn one_commit() -> String {
+        commits_reply(&["fix: the merge\n\nCo-authored-by: foundry <foundry@localhost>"])
+    }
+
+    fn commits_call() -> Vec<String> {
+        args(&[
+            "api",
+            "repos/rawphp/softfac/pulls/9/commits?per_page=100",
+            "--paginate",
+        ])
     }
 
     fn merge_call() -> Vec<String> {
@@ -2919,6 +2991,8 @@ mod merge_from_the_board {
             "--squash",
             "--match-head-commit",
             SHA,
+            "--body",
+            "* fix: the merge",
         ])
     }
 
@@ -2942,9 +3016,61 @@ mod merge_from_the_board {
 
     #[test]
     fn merge_pull_request_squash_merges_pinned_to_the_commit() {
-        let fake = FakeTracker::answering([Answer::ok("")]);
+        let fake = FakeTracker::answering([Answer::ok(one_commit()), Answer::ok("")]);
         fake.merge_pull_request(REPO, 9, SHA).unwrap();
-        assert_eq!(fake.calls(), vec![merge_call()]);
+        assert_eq!(fake.calls(), vec![commits_call(), merge_call()]);
+    }
+
+    #[test]
+    fn merge_pull_request_writes_the_commit_messages_without_co_author_trailers() {
+        let fake = FakeTracker::answering([
+            Answer::ok(commits_reply(&[
+                "first\n\nIssue: #9\n\nCo-authored-by: Foundry worker <foundry@foundry-w3.localdomain>",
+                "second\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+            ])),
+            Answer::ok(""),
+        ]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0], commits_call());
+        let merge = &calls[1];
+        assert!(!merge.iter().any(|arg| arg == "--subject"), "{merge:?}");
+        assert_eq!(
+            merge[merge.len() - 2..],
+            args(&["--body", "* first\n\nIssue: #9\n\n* second"])[..]
+        );
+    }
+
+    #[test]
+    fn merge_pull_request_reads_every_page_of_commits() {
+        let pages = format!("{}\n{}", commits_reply(&["one"]), commits_reply(&["two\n"]));
+        let fake = FakeTracker::answering([Answer::ok(pages), Answer::ok("")]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls[1].last().map(String::as_str), Some("* one\n\n* two"));
+    }
+
+    #[test]
+    fn merge_pull_request_whose_commits_cannot_be_read_is_that_error_and_no_merge() {
+        let fake = FakeTracker::answering([Answer::fail(1, "HTTP 502: Bad Gateway")]);
+        let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        assert!(error.to_string().contains("Bad Gateway"), "{error}");
+        assert_eq!(fake.calls(), vec![commits_call()]);
+
+        let garbled = FakeTracker::answering([Answer::ok("not json")]);
+        let error = garbled.merge_pull_request(REPO, 9, SHA).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TrackerError::Other {
+                    kind: OtherKind::Parse,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(garbled.calls(), vec![commits_call()]);
     }
 
     #[test]
@@ -2969,25 +3095,37 @@ mod merge_from_the_board {
     #[test]
     fn merge_pull_request_of_a_pull_request_already_merged_is_done() {
         let fake = FakeTracker::answering([
+            Answer::ok(one_commit()),
             Answer::fail(1, "X Pull request rawphp/softfac#9 was already merged\n"),
             Answer::ok(pr_view("MERGED")),
         ]);
         fake.merge_pull_request(REPO, 9, SHA).unwrap();
-        assert_eq!(fake.calls(), vec![merge_call(), pr_view_call()]);
+        assert_eq!(
+            fake.calls(),
+            vec![commits_call(), merge_call(), pr_view_call()]
+        );
     }
 
     #[test]
     fn merge_pull_request_whose_head_moved_is_the_original_error() {
         let moved = "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n";
-        let fake = FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("OPEN"))]);
+        let fake = FakeTracker::answering([
+            Answer::ok(one_commit()),
+            Answer::fail(1, moved),
+            Answer::ok(pr_view("OPEN")),
+        ]);
         let error = fake.merge_pull_request(REPO, 9, SHA).unwrap_err();
         assert!(
             error.to_string().contains("Head branch was modified"),
             "{error}"
         );
-        assert_eq!(fake.calls(), vec![merge_call(), pr_view_call()]);
+        assert_eq!(
+            fake.calls(),
+            vec![commits_call(), merge_call(), pr_view_call()]
+        );
 
         let unread = FakeTracker::answering([
+            Answer::ok(one_commit()),
             Answer::fail(1, moved),
             Answer::fail(1, "HTTP 502: Bad Gateway"),
         ]);
@@ -2997,9 +3135,49 @@ mod merge_from_the_board {
             "{error}"
         );
 
-        let closed =
-            FakeTracker::answering([Answer::fail(1, moved), Answer::ok(pr_view("CLOSED"))]);
+        let closed = FakeTracker::answering([
+            Answer::ok(one_commit()),
+            Answer::fail(1, moved),
+            Answer::ok(pr_view("CLOSED")),
+        ]);
         assert!(closed.merge_pull_request(REPO, 9, SHA).is_err());
+    }
+
+    #[test]
+    fn squash_body_of_250_commits_says_github_lists_no_more() {
+        let many: Vec<String> = (1..=250).map(|n| format!("commit {n}")).collect();
+        let body = super::squash_body(many.iter().map(String::as_str));
+        assert!(body.contains("* commit 250\n\n"), "{body}");
+        assert!(body.ends_with(super::TRUNCATED_NOTE), "{body}");
+
+        let fewer: Vec<String> = (1..=249).map(|n| format!("commit {n}")).collect();
+        let body = super::squash_body(fewer.iter().map(String::as_str));
+        assert!(body.ends_with("* commit 249"), "{body}");
+        assert!(!body.contains(super::TRUNCATED_NOTE), "{body}");
+    }
+
+    #[test]
+    fn merge_pull_request_of_250_commits_merges_with_the_note() {
+        let many: Vec<String> = (1..=250).map(|n| format!("commit {n}")).collect();
+        let reply = commits_reply(&many.iter().map(String::as_str).collect::<Vec<_>>());
+        let fake = FakeTracker::answering([Answer::ok(reply), Answer::ok("")]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        let calls = fake.calls();
+        let body = calls[1].last().unwrap();
+        assert!(body.ends_with(super::TRUNCATED_NOTE), "{body}");
+    }
+
+    #[test]
+    fn squash_body_drops_co_author_lines_in_any_case_and_indent_and_trims_trailing_blanks() {
+        let messages = [
+            "fix: one\r\n\r\n  CO-AUTHORED-BY: a <a@b>\r\nIssue: #1\r\n\r\n",
+            "chore: two\n\nco-authored-by:b <b@c>\n   \n",
+            "docs: credits co-authored-by: nobody in the subject",
+        ];
+        assert_eq!(
+            super::squash_body(messages),
+            "* fix: one\n\nIssue: #1\n\n* chore: two\n\n* docs: credits co-authored-by: nobody in the subject"
+        );
     }
 }
 
