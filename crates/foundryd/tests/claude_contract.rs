@@ -2809,10 +2809,10 @@ exit 0
              that is expected, so do not retry it, do not work around it, and go on to the next.",
         );
         for (i, line) in lines.iter().enumerate() {
-            prompt.push_str(&format!("\n{}. {line}", i + 1));
+            prompt.push_str(&format!(" Step {}: {line}", i + 1));
         }
         prompt.push_str(
-            "\nThen reply with one short line per step saying what happened. Do nothing else.",
+            " Then reply with one short line per step saying what happened. Do nothing else.",
         );
         prompt
     }
@@ -3156,8 +3156,23 @@ exit 0
                 session,
             };
             run.wait_for(0, "SessionStart", STARTUP);
+            let until = Instant::now() + STARTUP;
+            while !claude::turns_paste_on(&mut Vec::new(), &session.screen()) {
+                assert!(
+                    Instant::now() < until,
+                    "Claude Code did not take input within {STARTUP:?}:\n{}",
+                    session.tail()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if let Some(code) = session.exit_code(Duration::from_secs(3)) {
+                panic!(
+                    "Claude Code exited with {code} before it took the prompt; with sandbox.failIfUnavailable it refuses to start where its sandbox cannot run (Linux needs bwrap and socat):\n{}",
+                    session.tail()
+                );
+            }
             let mark = self.posted.len();
-            session.prompt(prompt);
+            session.send(&claude::typed_prompt(prompt));
             let stop = run.wait_for(mark, "Stop", LONG_TURN);
             run.report("turn", mark);
             eprintln!(
