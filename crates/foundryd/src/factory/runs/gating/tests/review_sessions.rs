@@ -4328,7 +4328,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(reads(&flow), before);
                     }
 
-                    fn found_written(flow: &Flow, saved: Option<Verdict>) {
+                    fn found_written(flow: &Flow, saved: Option<Verdict>, part: bool) {
                         flow.rig
                             .ctx()
                             .write_step(
@@ -4368,12 +4368,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                         reason: "the earlier attempt's reason".into(),
                                     }],
                                 },
-                                &Cause::new(CauseStep::Gate, "ruling-saved"),
+                                &if part {
+                                    Cause::new(CauseStep::Gate, "ruling-saved").label("part")
+                                } else {
+                                    Cause::new(CauseStep::Gate, "ruling-saved")
+                                },
                             )
                             .unwrap();
                     }
 
-                    fn crashed_after(saved: Option<Verdict>) -> Flow {
+                    fn crashed_after(saved: Option<Verdict>, part: bool) -> Flow {
                         let mut flow = second_attempt();
                         left_by(&flow, ARB, HEAD, &[("F1", Verdict::Wrong)]);
                         flow.started();
@@ -4381,8 +4385,26 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             flow.finishes(ReviewState::Done, Some(two_found(1))),
                             sent_back_at(1)
                         );
-                        found_written(&flow, saved);
+                        found_written(&flow, saved, part);
                         flow
+                    }
+
+                    fn interrupted(flow: &Flow) {
+                        flow.rig
+                            .ctx()
+                            .record(
+                                &flow.run,
+                                Event::SessionInterrupted {
+                                    resumes: 1,
+                                    relaunch: false,
+                                    run_ordinal: None,
+                                    branch: None,
+                                    t3_error: None,
+                                    ended_in_pass: 0,
+                                },
+                                &Cause::new(CauseStep::Gate, "session-interrupted"),
+                            )
+                            .unwrap();
                     }
 
                     fn events(flow: &Flow) -> Vec<RunEvent> {
@@ -4392,7 +4414,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn a_found_ask_left_unsaved_holds_no_slot_and_the_next_pass_records_it_and_asks_the_rest()
                      {
-                        let mut flow = crashed_after(None);
+                        let mut flow = crashed_after(None, true);
                         assert!(!ruling::holds_slot(&events(&flow)));
                         let step = stops(&mut flow, BOTH);
                         let BuildStep::Ruling(ruled) = step else {
@@ -4417,7 +4439,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     #[test]
                     fn a_found_pair_with_no_fresh_ask_asks_the_rest_of_the_turns_ids_on_the_next_pass()
                      {
-                        let mut flow = crashed_after(Some(Verdict::Wrong));
+                        let mut flow = crashed_after(Some(Verdict::Wrong), true);
                         assert!(!ruling::holds_slot(&events(&flow)));
                         let reads = step_count(&flow.rig, &flow.run, "turn-read ");
                         let step = stops(&mut flow, BOTH);
@@ -4446,7 +4468,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn a_found_pair_that_covers_every_disputed_id_ends_as_its_ruling_says() {
-                        let mut flow = crashed_after(Some(Verdict::Wrong));
+                        let mut flow = crashed_after(Some(Verdict::Wrong), false);
                         let reads = step_count(&flow.rig, &flow.run, "turn-read ");
                         let step = stops(&mut flow, STOP);
                         let BuildStep::Ruling(ruled) = step else {
@@ -4469,21 +4491,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             sent_back_at(1)
                         );
                         assert_eq!(asked_on(&mut flow, BOTH, 2), GateStep::Running);
-                        flow.rig
-                            .ctx()
-                            .record(
-                                &flow.run,
-                                Event::SessionInterrupted {
-                                    resumes: 1,
-                                    relaunch: false,
-                                    run_ordinal: None,
-                                    branch: None,
-                                    t3_error: None,
-                                    ended_in_pass: 0,
-                                },
-                                &Cause::new(CauseStep::Gate, "session-interrupted"),
-                            )
-                            .unwrap();
+                        interrupted(&flow);
                         let events = events(&flow);
                         assert_eq!(
                             crate::factory::runs::gating::owed_attempt(&events),
@@ -4491,6 +4499,77 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             "{:?}",
                             flow.rig.steps(&flow.run)
                         );
+                    }
+
+                    #[test]
+                    fn a_found_ruling_that_stands_with_no_fresh_ask_is_not_owed_to_a_resume_and_the_rest_is_asked()
+                     {
+                        let mut flow = crashed_after(Some(Verdict::Stands), true);
+                        interrupted(&flow);
+                        assert_eq!(
+                            crate::factory::runs::gating::owed_attempt(&events(&flow)),
+                            None,
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                        assert!(ruling::owns(&events(&flow)));
+                        let step = stops(&mut flow, BOTH);
+                        let BuildStep::Ruling(ruled) = step else {
+                            panic!("the stop did not go to the arbiter: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(2)));
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        assert_eq!(
+                            requested(&flow),
+                            [
+                                format!("ruling-requested 1 {HEAD} - F1"),
+                                format!("ruling-requested 2 {HEAD} {} F2", machine()),
+                            ],
+                        );
+                        assert_eq!(arbiter_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_found_ruling_of_wrong_with_no_fresh_ask_is_not_read_as_ruling_all_wrong() {
+                        let flow = crashed_after(Some(Verdict::Wrong), true);
+                        assert!(!ruling::ruled_wrong(&events(&flow), 1));
+                        let whole = crashed_after(Some(Verdict::Wrong), false);
+                        assert!(ruling::ruled_wrong(&events(&whole), 1));
+                    }
+
+                    fn sticks_before_the_rest_is_asked(mut flow: Flow, why: &str) {
+                        let step = stops(&mut flow, BOTH);
+                        if let BuildStep::Ruling(ruled) = step {
+                            let GateStep::Stuck { reason } = rule_on(&flow, &ruled) else {
+                                panic!(
+                                    "the found pair did not stick: {:?}",
+                                    flow.rig.steps(&flow.run)
+                                );
+                            };
+                            assert!(reason.contains(why), "{reason}");
+                        }
+                        assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        assert_eq!(
+                            requested(&flow),
+                            [format!("ruling-requested 1 {HEAD} - F1")]
+                        );
+                    }
+
+                    #[test]
+                    fn a_found_pair_with_no_fresh_ask_sticks_and_asks_nothing_while_the_director_is_paused()
+                     {
+                        let mut flow = crashed_after(Some(Verdict::Wrong), true);
+                        flow.rig.settings.director.paused = true;
+                        sticks_before_the_rest_is_asked(flow, "the Director was paused");
+                    }
+
+                    #[test]
+                    fn a_found_pair_with_no_fresh_ask_sticks_and_asks_nothing_once_disputed_finding_is_off()
+                     {
+                        let mut flow = crashed_after(Some(Verdict::Wrong), true);
+                        flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        sticks_before_the_rest_is_asked(flow, "Disputed finding was turned off");
                     }
                 }
 
