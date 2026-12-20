@@ -17,7 +17,7 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 | CI as the gate | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml`, `.dw/config.yml` | `docs/specs/ci-gate.md` | none | none |
 | Settings and the coordinator | `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/SettingsPage.tsx` | `docs/specs/P3-settings.md` | the "Global constraints" of `docs/specs/P3-settings-plan.md` | `docs/specs/P3-settings-plan.md` |
 | Scheduled tasks | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsSchedules.tsx` | `docs/specs/P4-schedules.md` (its Cut section names each issue's files) | none | none |
-| Skills and lessons | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `crates/foundryd/src/api/lessons.rs`, `web/src/SettingsSkills.tsx` | `docs/specs/long-skill-prompts.md`, `docs/specs/P5-skills.md`, `docs/specs/P6-skill-lessons.md` | none | `docs/specs/skills-plan.md` |
+| Skills and lessons | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `crates/foundryd/src/api/lessons.rs`, `web/src/SettingsSkills.tsx` | `docs/specs/machine-skills.md`; then `docs/specs/long-skill-prompts.md`, `docs/specs/P5-skills.md` and `docs/specs/P6-skill-lessons.md` as machine-skills amends them | none | none |
 | Updates | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` | `docs/specs/manual-updates.md` | none | none |
 
 ## Invariants

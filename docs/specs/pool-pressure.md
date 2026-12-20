@@ -51,7 +51,7 @@ Out:
 | PP4 | Fresh | The reader stores the time of each health it keeps, on the sleep-counting clock. A health older than 30 seconds (`STALE_AFTER`, three reads) is stale. A gateway that does not answer within 5 seconds (`ANSWER_WITHIN`) is already kept as `Unanswered`, and a management-key read stuck past 10 seconds as `KeyReadStuck`, so the bound only catches a reader that stopped writing, or a laptop that slept |
 | PP5 | What does not read as spent | Everything else is `Unknown` and claims as today: no health yet, `NotSet`, `KeyUnreadable`, `KeyRefused`, `KeyReadStuck`, `Unanswered`, or any stale health, `CoolingDown` included. A failure to read never holds a claim back and never paces claims. Every one of those but the first and the last already raises "Gateway unhealthy" |
 | PP6 | Which issues are urgent | Those labelled `priority:high`, the label `pass.rs` already orders by (`PRIORITY_HIGH`). Every other ready issue is bulk. A project's `Priority` keeps deciding which project gets a free machine (`Book`) and is not read here |
-| PP7 | Vims projects | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
+| PP7 | Projects that overflow to Vims | Checked like every other project. Vims's proxy (P2c V3) is logged in to the same accounts the gateway pools (Tom, 2026-12-05), so an account the gateway reads as cooling down is cooling down for a Vims run too. The lease holder's gateway URL decides whether the check applies (PP2), whichever host the run goes to |
 | PP8 | The setting | `FactorySettings.pool: PoolMode`, `ignore` or `defer_bulk`, default `ignore`. Fleet only |
 | PP9 | Where the check goes | `Pass::claims` in `crates/foundryd/src/factory/pass.rs`, right after the `postponed` check and before the host-room, no-machine and run-slot checks. The host-room check asks Vims for a count, which the code spends only on an issue that could be claimed, so a held issue asks nothing. The no-machine and run-slot checks `leave`, which marks the project waiting in the `Book`, so `stronger_waiting` keeps machines back for it; a held issue never reaches them, since keeping machines back for a project the pool holds back would not help it, the same reasoning `pass.rs` gives for a host's refusal. It is a `wait`, and costs no blocker read: an issue whose kept blocker verdict (`memo.blockers`, still valid) says it is blocked shows that reason, and any other held issue shows the pool's, in place of a room, machine or slot reason. Its blockers are read once the pool frees |
 | PP10 | Wire | `FactorySettings.pool` gets a constant, `POOL_SINCE`, `PROTOCOL + 1` on the day it is built. `FactoryStatus` gains an optional field, `#[serde(default)]`, which needs none, as `LiveRun.host`'s power did in P2e. `SharedSettings.pool_stamp`, `#[serde(default)]`, skipped when it is the none stamp, is the stamp of the last `SetFactory` a machine at `POOL_SINCE` numbered; a merge takes the pool from the copy with the newer pool stamp |
@@ -198,9 +198,9 @@ Tests come first, as for every change.
 - `factory/pass/tests.rs`, in a `mod pool_pressure` block:
   - `defer_bulk` with a spent pool: a `priority:high` issue is claimed, and a plain one waits with the reason, with no GitHub write for it and no workspace asked for;
   - a held issue does not make the project waiting in the `Book`, so another project's claim gets the machine, both with a free slot and with every run slot full, and with no machine free;
-  - a postponed issue in a spent pool shows "postponed", not the pool's reason; a held issue of a Vims project makes no room call to Vims; an issue with a kept blocked verdict shows its blocked-by reason; a held issue with no kept verdict shows the pool's reason and has no blocker read;
+  - a postponed issue in a spent pool shows "postponed", not the pool's reason; a held issue of a project that overflows to Vims makes no room call to Vims; an issue with a kept blocked verdict shows its blocked-by reason; a held issue with no kept verdict shows the pool's reason and has no blocker read;
   - `defer_bulk` with an unknown pool claims every issue a free slot allows;
-  - a Vims project's plain issue waits on a spent pool like any other, and its `priority:high` issue is claimed;
+  - a plain issue of a project that overflows to Vims waits on a spent pool like any other, and its `priority:high` issue is claimed;
   - a feedback round, a gate and a resume go ahead with a spent pool;
   - the status carries the pool line under `ignore` and under `defer_bulk`, and none on a lease holder with no gateway.
 - `foundry-proto`: `FactorySettings` written before this spec parses with `ignore`, and one with `pool` parses with a reader from before it. A `FactoryStatus` with `pool` parses with the reader from before it. `POOL_SINCE` is pinned as the other constants are in `messages.rs`.
@@ -214,7 +214,7 @@ Tests come first, as for every change.
 2. With the gateway stopped, or its management key removed, claims go on as before this spec under either setting, and the Factory view says the pool's state is unknown.
 3. Under `ignore`, claims are as before this spec, and the Factory view still shows the pool line.
 4. A lease holder with no gateway URL claims as today and shows no pool line.
-5. A Vims project is held back the same way as a fleet project.
+5. A project that overflows to Vims is held back the same way as any other project.
 
 ## Cut
 

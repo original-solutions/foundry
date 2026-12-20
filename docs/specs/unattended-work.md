@@ -18,7 +18,7 @@ For factory runs, much of that answer already exists:
 - `limits.minutes` time-boxes a run, and a run that overruns ends `factory:stuck` with a reason posted;
 - the attention list raises "Run stuck", "Run needs info" and "Gate could not run";
 - every step is a `run_event` in the ledger;
-- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board.
+- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. [council.md](council.md) (draft) CN8 adds the one exception: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence.
 
 For scheduled sessions, almost none of it exists:
 
@@ -58,7 +58,7 @@ In:
 Out:
 
 - Any change to how a factory run gates, gets stuck or retries. Those are P2's, `ci-gate.md`'s and `gate-session.md`'s.
-- Merging. Unattended work never merges at any size or confidence (B1). A threshold under which it would merge was considered and rejected.
+- Merging, except under [council.md](council.md) (draft) CN8. Otherwise unattended work never merges at any size or confidence (B1). A size threshold alone was considered and rejected here; council.md's conditions, checked in code after shadow evidence (CN11), are what replace it for a project that turns them on.
 - Storing message history. The trail holds lifecycle events and a path to Claude Code's transcript, never text from it.
 - Mobile push, email, or a hosted relay. The webhook is the one outside channel. A person can point it at anything that takes a JSON post.
 - Paging escalation, on-call rotation, or acknowledgement. The digest's reader owns it.
@@ -70,10 +70,10 @@ Each piece of unattended work is in one state at a time.
 | State | Factory run, from today's states | Scheduled session | Where it shows |
 |---|---|---|---|
 | Progressing | `triage` or `building` with its session at work; a gate running | working | its card in its lane on the board. No item |
-| Blocked on a person | the run asked questions: "Run needs info". A factory session cannot block on a permission prompt: its `PermissionRequest` hook refuses every call (P2 G12) | a permission prompt or a question: "Session waiting for you" | **Needs you**, and the webhook |
+| Blocked on a person | the run asked questions: "Run needs info". A factory session cannot block on a permission prompt: its `PermissionRequest` hook refuses every call (P2 G12) | a permission prompt or a question: "Session waiting for you" | **Need you**, and the webhook |
 | Blocked on CI | the gate waits for `required_checks`, up to `checks_minutes` (`ci-gate.md`) | does not apply | its card in the gate lane, with what it waits for. No item until the wait ends stuck as `checks-timed-out` |
-| Wedged | `factory:stuck`, any code (`time-limit`, `checks-timed-out`, `gate-could-not-run`, `review-rounds-spent`, `turn-unreadable` and the rest): "Run stuck" | P1's "Session stuck" (10 minutes with no hook and no output), "Session failed", or parked at its limit | **Needs you**, and the webhook |
-| Awaiting merge | `factory:pr-open`: the pull request is ready and gated | does not apply. A scheduled session that opened a pull request leaves it to the repo's own rules | the "waiting for merge" lane, and the digest. No item |
+| Wedged | `factory:stuck`, any code (`time-limit`, `checks-timed-out`, `gate-could-not-run`, `review-rounds-spent`, `turn-unreadable` and the rest): "Run stuck" | P1's "Session stuck" (10 minutes with no hook and no output), "Session failed", or parked at its limit | **Need you**, and the webhook |
+| Awaiting merge | `factory:pr-open`: the pull request is ready and gated | does not apply. A scheduled session that opened a pull request leaves it to the repo's own rules | the Flow board's **Ready for merge** column, and the digest. No item |
 | Done | ended: merged, or closed by a person | ended, or ready: idle at the end of its prompt with nothing waiting. A scheduled session has no turns of its own between them, so ready is always the end | the digest only |
 
 ```mermaid
@@ -105,7 +105,7 @@ No state is new to the board. The states name what P1 and P2 already show. This 
 | U5 | Who enforces it | The machine that owns the session, from its own record and its own clock. No other machine types into it |
 | U6 | How `park` interrupts | It sends Escape to the terminal, as a person would. Foundry already types into a session's terminal to send its first prompt. A contract test proves that Escape during a turn leaves Claude Code idle and taking input. If it does not, `park` behaves as `notify` and the item says so |
 | U7 | The outside channel | One webhook, the secret `notify-webhook`, stored on any machine through P3's secrets route. Only the acting coordinator posts, so the fleet posts each item once. A coordinator without the secret posts nothing, and Settings says which machines hold it |
-| U8 | What goes to the webhook | Each item of the kinds named in the fleet's `away.notify` (default: `session_waiting`, `session_stuck` and `session_failed` for scheduled sessions only, `run_stuck`, `run_needs_info`, `gate_infra`, and the new `scheduled_over_limit`), posted once when it is raised. Plus the digest, once a day at `away.digest_at` in `away.zone` |
+| U8 | What goes to the webhook | Each item of the kinds named in the fleet's `away.notify` (default: `session_waiting`, `session_stuck` and `session_failed` for scheduled sessions only, `run_stuck`, `run_needs_info`, `gate_infra`, `director_token_missing` ([one-director.md](one-director.md), M6), and the new `scheduled_over_limit`), posted once when it is raised. Plus the digest, once a day at `away.digest_at` in `away.zone` |
 | U9 | Where the digest comes from | One function, `digest::since(store, from)`, which reads only synced records. The browser asks `GET /api/digest?since=<ms>`, and the coordinator's daily post calls the same function |
 | U10 | The trail of a scheduled session | `schedule_event` records: append-only, one writer each, keyed by schedule, slot, writer machine and that writer's sequence (ADR 0006's rule for factory records). Kept 90 days |
 | U11 | The transcript | The P1 session record gains `transcript: Option<String>`, the path Claude Code gives in its `SessionStart` hook input (`transcript_path`). It is a path on the owning machine, never its contents. Foundry's settings file for each session sets `cleanupPeriodDays` to 90, so Claude Code keeps the transcript as long as the trail |
@@ -118,7 +118,7 @@ What unattended work never does without a person. Each bound names what holds it
 
 | # | Never | Held by |
 |---|---|---|
-| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge on its own. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this |
+| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge on its own. Pending [council.md](council.md) (draft): `autonomy` also accepts `merge`, which loads only with `review: council` and merges only under CN8. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this |
 | B2 | Closes an issue | Foundry's code: the factory moves labels and comments, and closes nothing. `gate-session.md`, as B1 |
 | B3 | Marks a pull request ready, or moves it to `factory:pr-open`, before it is gated | `ci-gate.md` and `gate-session.md`: ready only once every gate has passed on one commit |
 | B4 | Runs pull request code beside a GitHub token | P2 G5, P2c V6: the gate's terminal gets no token |
@@ -179,7 +179,7 @@ For the digest, `kind` is `digest`, and `what` is the digest as plain text, at m
 
 1. **Needs you now.** Every item standing now, with its kind's title.
 2. **Wedged since.** Factory runs that ended `stuck` with a run event after `from`, with their code, and in the browser the stuck comment's first line, which the webhook's digest leaves out. Scheduled sessions that went stuck, failed, or reached their limit after `from`.
-3. **Ready for review.** Runs that reached `factory:pr-open` after `from`, each with its pull request.
+3. **Ready for review.** Runs that reached `factory:pr-open` after `from`, each with its pull request. Runs the factory merged after `from` under [council.md](council.md) CN8 are listed here too, under **Merged by the factory**, each with its squash commit, and issues held after `from` by [stuck-rounds.md](stuck-rounds.md) SR7 under **Held**.
 4. **Ended without a merge.** Runs that ended after `from` with their pull request closed unmerged, or their issue closed (P2's `abandon_closed`). Foundry has no "reverted" state. This section is the closest thing it has, and says so in its heading's help text.
 5. **Scheduled sessions.** Each slot fired after `from`: the schedule's name, the machine, the end state, the turns taken, and the time from start to end.
 
@@ -240,7 +240,7 @@ For any item in the digest, a person can follow this chain without asking anyone
 - `docs/guide/`: the fleet section of Settings → Notifications, the digest, the limit in New task, and History in Schedules.
 - `docs/code-map.md`: a row for `crates/foundryd/src/digest.rs`, "The morning digest and the webhook: what changed since a time, and posting it".
 - `docs/specs/README.md`: a row for this spec.
-- A new ADR, with the next free number on `main`, `unattended-work-is-owned-by-the-digest-reader-and-never-merges`, records U1, U4, B1 and B6. Its `## Code` list names `crates/foundryd/src/digest.rs` and `crates/foundryd/src/schedule.rs`.
+- A new ADR, with the next free number on `main`, `unattended-work-is-owned-by-the-digest-reader`, records U1, U4, B1 and B6. B1's record names [council.md](council.md) CN8 as the one path on which the factory merges. Its `## Code` list names `crates/foundryd/src/digest.rs` and `crates/foundryd/src/schedule.rs`.
 
 The `AGENTS.md` row:
 
@@ -252,7 +252,7 @@ The `AGENTS.md` row:
 
 - **Contract** (`claude_contract.rs`, `#[ignore]`, `FOUNDRY_CONTRACT=1`), written and run first within issue B, before its limit code, as task 1 of [scoped-session-credentials-plan.md](scoped-session-credentials-plan.md) runs first: Escape typed into Claude Code during a long turn leaves it idle and taking input, and its next prompt is taken. A `SessionStart` hook input holds `transcript_path`, and the file exists.
 - **Limit:** with a `FakeClock`, a scheduled session passes its limit once, and each action does what U4 says. A resumed session is not parked again, a session waiting on a prompt when its limit passes is left at it, with its waiting item standing, and once answered gets `over_limit` and `limit_done { resumed }` and keeps working; a session that goes `waiting` after `over_limit` is left at its prompt, gets `limit_done { resumed }`, and is not parked once answered, and a parked session resumed by a person after `limit_done` is not parked again. A session adopted by a restarted daemon with `over_limit` and no `limit_done` gets `limit_done` if it is `ready` (a park) or ended (a stop), is parked or stopped again if it is working, and gets `limit_done { resumed }` if it is waiting; the item stands throughout and is not raised twice. An Escape that does not interrupt is sent again on the next two checks, and then the item says it could not park the session. An adopted session 90 minutes into a 120-minute limit is parked 30 minutes later by the wall clock, and one whose slot was hours before its `started` event is aged from `started`. A session from New task is never checked, and neither is a scheduled session that is ready at the end of its prompt, nor one a person prompts again after it was ready, before or after a restart. An adopted session reads its limit from its schedule, and the default when the schedule was removed.
-- **Bounds:** a session with `origin` set and factory options is refused at start (B7). `factory.autonomy: merge` is still refused (B1, today's test, named in the ADR).
+- **Bounds:** a session with `origin` set and factory options is refused at start (B7). `factory.autonomy: merge` is still refused (B1, today's test, named in the ADR) until council.md's config issue lands; after it, `merge` without `review: council` loads as `pr` with a note (council.md, CN8).
 - **Webhook:** against a local stub, one post per item raise, whose `what` is the kind's fixed sentence and holds none of a `run_stuck` reason or a session's question, `session_failed` for a failed scheduled session posted under the default kinds, and no `session_waiting`, `session_stuck` or `session_failed` posted under the default kinds for a session with no `origin`, none for a kind not chosen, none from a machine that is not acting. A new acting coordinator, with the first one's `away_post` records synced, posts neither the items nor the slot again. A scheduled session that waits, is answered and waits again with a new `since` is posted twice, and a coordinator that takes over with the first post's `away_post` synced posts only the second. A slot passed while no coordinator acted is posted when one does, and only the latest of several. A stub that fails three times raises `webhook_failing`, which clears at the next `2xx`; a stub that always fails or times out gets one raise five times, at 0, 1, 3, 7 and 15 minutes, and then none; a new acting coordinator, with three failed tries synced, makes only the last two, and none for a raise or slot already dropped; a `Retry-After` longer than the wait is honoured; and no log line holds the URL. The digest posted once at `digest_at` across a DST change in its zone.
 - **Digest:** each section from a store built by hand. Ordering by project and number, whatever the timestamps. A run that went stuck before `from` and is still stuck shows under "Needs you now" and not under "Wedged since".
 - **Trail:** each event written by the machine named, and none by another. Records past 90 days dropped. No event holds prompt or message text, checked by writing a session whose prompt, question and tool input each hold a marker and finding the marker in no record.
@@ -262,10 +262,10 @@ The `AGENTS.md` row:
 ## Acceptance criteria
 
 1. A schedule at 02:00 with a 10-minute limit and `park`, whose prompt runs longer, is interrupted at 02:10. It stays open and idle, and "Scheduled session over its limit" is raised and posted to the webhook.
-2. A scheduled session that stops on a permission prompt at night is in **Needs you**, is posted to the webhook, and is listed under "Needs you now" in the morning digest, with the tool it waits for.
+2. A scheduled session that stops on a permission prompt at night is in **Need you**, is posted to the webhook, and is listed under "Needs you now" in the morning digest, with the tool it waits for.
 3. The morning digest lists the night's stuck runs with their codes, its `pr-open` runs with their pull requests, any run that ended without a merge, and every scheduled slot with its end state.
 4. For a scheduled session that ended overnight and whose terminal was closed, Settings → Schedules → History shows when it ran, where, each state, and why it ended, and its session record names a transcript file that exists on that machine.
-5. The factory still never merges unasked and never closes an issue, and a scheduled session never runs with permissions skipped.
+5. The factory still never merges unasked, except under council.md CN8, and never closes an issue, and a scheduled session never runs with permissions skipped.
 6. `AGENTS.md`, `README.md` and P4 say the same thing about who owns work started while nobody watches.
 
 ## Cut

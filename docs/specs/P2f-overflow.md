@@ -4,6 +4,8 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: amended 2026-12-14, building. Drafted by Claude on 2026-12-09 from Tom's brief in #1186. Amended on 2026-12-14 from Tom's decisions that day, against `main` at `ca1e77a3a`: Vims is overflow only, so the choice of Vims alone goes; a project shows one Factory switch and no pause; and there is no cap per project. It changes P2 (`docs/specs/P2-factory.md`), P2c (`docs/specs/P2c-vims-host.md`), and P2e (`docs/specs/P2e-vims-pool.md`), and cites pool pressure (`docs/specs/pool-pressure.md`), which it leaves unchanged. Each rule it changes is cited where it changes it. See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [council.md](council.md) (draft) CN8 never merges a run built on Vims and stops a merge while the Factory switch reads Off; see its Amends.
+
 ## Why
 
 Today a project builds on one host. Its fleet switch (`factory:<project>`) builds it on Tom's machines. Its Vims switch (`host:<project>`) builds it on Vims. Turning both on leaves the project idle (P2c, "Settings and sync"), and the coordinator refuses the second switch: "cannot turn vims on while the fleet switch (factory:<project>) is on".
@@ -50,7 +52,7 @@ Out:
 |---|---|---|
 | O1 | Switches | The web shows one Factory switch per project, on or off, and no pause. An Overflow to Vims switch beside it. With the Factory off, Overflow to Vims is kept and claims nothing |
 | O2 | Stored form | No new field. The Factory switch reads on while `factory:<project>` is on and not paused. Turning it off writes the project's pause, so its runs carry on, as P2 has a pause. Turning it on writes `on` true and the pause off. `host:<project>.on` is Overflow to Vims |
-| O3 | Where a claim goes | With Overflow to Vims on, a claim goes to a fleet machine when one has room. Otherwise it goes to Vims when Vims has room under `host:vims.vcpu_limit`. Otherwise it waits |
+| O3 | Where a claim goes | With Overflow to Vims on, a claim goes to a fleet machine when one has room. Otherwise it goes to Vims when Vims has room under `host:vims.vcpu_limit`. Otherwise it waits. A paused machine has no room, like a full one: overflow is about load, and it does not matter which machines are paused (Tom, 2026-12-20; settings-clarity SC10) |
 | O4 | When the host is chosen | At the claim. The run keeps it for its whole life, every round included: its gate, its resumes, its feedback rounds and its wakes |
 | O5 | The gate | A Vims run's gate keeps P2c V6: a fresh closed-egress workspace with no credential, at the pull request's head. A fleet run's gate stays as P2 has it, with CI as the gate where `ci-gate.md` applies |
 | O6 | A lost Vims create | Settled, and its workspace removed, before the work goes anywhere else. An issue whose last run has a Vims create unsettled or a Vims workspace still to be removed is not claimed again on either host until both are done |
@@ -99,7 +101,7 @@ The edit that turns `host:<project>.on` from off to on is refused unless all of 
 7. Every machine on `HOST_GATES_SINCE`, and its protocol known, unchanged.
 8. **Every machine speaks `OVERFLOW_SINCE`** (new), read as step 7 reads `HOST_GATES_SINCE`. Refused as "cannot overflow to vims while machine {machine} speaks protocol {speaks}, below {OVERFLOW_SINCE}", or "cannot overflow to vims while the protocol of machine {machine} is not known", field `on`.
 9. `NO_TOKEN`, unchanged.
-10. The ask of Vims, unchanged: `vims github` for the repo's organisation, the template and gate template checks, and the `factory-build` skill.
+10. The ask of Vims, unchanged: `vims github` for the repo's organisation, the template and gate template checks, and the `factory-build` skill. The skill check is dropped by [machine-skills.md](machine-skills.md) issue B (#1909, Tom 2026-12-20): the placing host's hub delivers `factory-build` (MS6).
 
 They run whatever `factory:<project>` holds. An edit of `factory:<project>` that turns it on, or changes its pause, makes none of these checks: each pass checks Vims's conditions again ("Claiming").
 
@@ -110,7 +112,7 @@ While `host:<project>` is on, an edit of `factory:<project>` that leaves its `on
 | Rule | Fate |
 |---|---|
 | "cannot turn vims on while the fleet switch (factory:<project>) is on" and "cannot turn the fleet switch (factory:<project>) on while the vims switch (host:<project>) is on" (P2c) | **Go** at `OVERFLOW_SINCE`. Both on is a project that overflows |
-| "A protocol 8 coordinator that finds both of a project's switches on leaves the project idle and says why" (P2c) | **Goes**. Both on builds on the machines and overflows to Vims |
+| "A coordinator at `HOSTS_SINCE` that finds both of a project's switches on leaves the project idle and says why" (P2c) | **Goes**. Both on builds on the machines and overflows to Vims |
 | "Turning Vims on is refused while the project has a fleet run that has not ended" (P2c, "Settings and sync"), with its list of runs | **Goes** at `OVERFLOW_SINCE`: the fleet run finishes on its machine ("Live runs"). `REFUSED_RUNS_SINCE` and `Refusal.runs` stay on the wire, since a coordinator below `OVERFLOW_SINCE` still makes this refusal, and Settings still shows the list when a refusal carries one ("UI") |
 | "Removing a project, turning Vims off or changing either template is refused while the project has a run that has not ended, `pr-open` and `stuck` included, or a workspace still to be removed" (P2c, "When things go wrong") | **Changes**, split by what the edit does: |
 | — turning Vims off while `factory:<project>` is on | **Changes**: allowed with live Vims runs, which finish on Vims (O10). This is what the web's Overflow to Vims switch sends |
@@ -136,7 +138,7 @@ While `host:<project>` is on, an edit of `factory:<project>` that leaves its `on
 - **The pool.** Pool pressure's gateway hold applies unchanged, before either host is asked (PP7: one check whichever host the run goes to; PP9: right after `postponed`). A held issue goes to neither host, keeps PP's text, and does not make the project waiting.
 - **The run slot.** Unchanged (P2c V9, O7). Without one the issue is left with P2's reason.
 - **The pick.** Machines go first. The claim asks `placing::place_claim` as P2 does, with the machines kept for stronger waiting projects kept as P2 has it. On `Ok` the claim goes to that machine. On `Err`, the claim asks Vims for room with P2c's `host.room(false)`, unless Vims is ruled out. With room it goes to Vims (`Target::Host(Vims)`), as a Vims project's claim does today. Without, the slot is given back and the issue is left, so the project is waiting and machines are kept for it. This changes P2 F7 and P2's "Claim" step ("Only when placement has a machine under its limits that holds the project's login"), and P2c's "Placement is not asked for a Vims project": the claim needs a machine, or Vims's room.
-- **Room on Vims.** Vims's room is P2c's count against `host:vims.vcpu_limit`, unchanged, for the whole account. When Vims has room for two workspaces where four issues wait, two are claimed and the other two wait for a machine or for Vims. A create Vims refuses for credit, a member's limit or quota waits and is sent again, as P2c V10 has it, and never makes the run stuck.
+- **Room on Vims.** Vims's room is the account-wide count against `host:vims.vcpu_limit`, granted by the acting coordinator as [P2e](P2e-vims-pool.md) "Admission" has it (P2e replaced P2c's count). When Vims has room for two workspaces where four issues wait, two are claimed and the other two wait for a machine or for Vims. A create Vims refuses for credit, a member's limit or quota waits and is sent again, as P2c V10 has it, and never makes the run stuck.
 - **Machines kept for a stronger project.** When every machine was kept for a stronger waiting project, the claim may still go to Vims. Vims is not kept for anyone.
 - **The pass's memory.** A pass that found no machine (P2's cached `no_machine`) asks Vims next for each later issue, instead of leaving it. A pass that found no Vims room (P2c's cached `no_room`) does not ask Vims again. An issue is left without a read of its blockers only once both are cached.
 - **Waiting.** A claim that went to Vims does not make the project waiting. This adds to P2's rule ("A claim that placement gave a machine … does not make it wait"). An issue left for want of both hosts does.

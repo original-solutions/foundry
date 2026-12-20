@@ -4,6 +4,8 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved 2026-11-22, after six revisions the same day from reviews against P1's code on `main` (v0.2.0). See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [council.md](council.md) (draft) CN8 makes `autonomy` accept `merge`; see its Amends.
+
 ## Why
 
 The Paradev runner (`original-solutions/factory-on-paradev`) builds every factory issue today, Foundry's own included. It depends on Paradev's CLI and app state, which is the dependency Foundry exists to remove. P1 gave Foundry its own machines, workspaces, sessions, placement and sync. P2 puts the factory on top of them, so the runner can be turned off.

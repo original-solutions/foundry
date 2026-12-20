@@ -4,6 +4,8 @@ Product: Foundry. A change to P2's gate.
 
 Status: approved 2026-12-03 after three council rounds (Claude, Gemini, Grok), from a chat about factory pull requests that arrive at `factory:pr-open` and then fail review-gate. Tom settled R1, R2, R3 and R11 in that chat. Tracking issue: #948. See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [council.md](council.md) (draft) changes this spec (the council as a review, the effective `review` key, its send-back and stop codes); see its Amends.
+
 ## Why
 
 `P1-core.md` deferred "the review loop to 5 out of 5" to P2b. P2b was never written, so the gate only runs tests and CI. The only review a factory pull request gets is the persona panel inside the `factory-build` skill. The session that wrote the change runs that panel, drops and settles its findings, and writes the score into the pull request body.
