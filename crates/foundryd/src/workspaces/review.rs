@@ -391,6 +391,22 @@ fn run_mode(
     tools: &Tools,
     out: &mut dyn Write,
 ) -> u8 {
+    #[cfg(test)]
+    let timing_started = std::time::Instant::now();
+    let code = run_mode_timed(mode, request, dir, tree, tools, out);
+    #[cfg(test)]
+    tests::timing::note("run_mode", &format!("{mode:?}"), timing_started.elapsed());
+    code
+}
+
+fn run_mode_timed(
+    mode: Mode,
+    request: &Path,
+    dir: &Path,
+    tree: Option<&Path>,
+    tools: &Tools,
+    out: &mut dyn Write,
+) -> u8 {
     if let Err(error) = plain_dir(dir, Path::new(SCRATCH)) {
         eprintln!("foundryd review-round: {SCRATCH} is not a plain folder: {error}");
         return u8::from(ReviewExit::WriteFailed);
@@ -1149,6 +1165,8 @@ impl Round<'_> {
                 .env_remove(foundryd::git_auth::GH_TOKEN_VAR)
                 .env_remove(foundryd::git_auth::TOKEN_VAR);
         }
+        #[cfg(test)]
+        let timing_started = std::time::Instant::now();
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -1156,9 +1174,13 @@ impl Round<'_> {
                 return Err(failed);
             }
         };
+        #[cfg(test)]
+        tests::timing::note("spawn", name, timing_started.elapsed());
         report(child.id());
         let waited = wait(child, left, &*self.tools.clock);
         report(0);
+        #[cfg(test)]
+        tests::timing::note("exec", name, timing_started.elapsed());
         match waited {
             Waited::Exited(exited) => Ok(exited),
             Waited::TooMuch => {
@@ -1565,6 +1587,46 @@ mod tests {
 
     use super::*;
 
+    pub(super) mod timing {
+        use std::io::Write as _;
+        use std::time::Duration;
+
+        fn test_name() -> String {
+            std::env::args()
+                .skip(1)
+                .find(|a| a.contains("::"))
+                .unwrap_or_else(|| "unknown".to_string())
+        }
+
+        pub(in super::super) fn note(kind: &str, name: &str, elapsed: Duration) {
+            let Ok(dir) = std::env::var("FOUNDRY_TIMING_DIR") else {
+                return;
+            };
+            let path = std::path::Path::new(&dir).join(format!("{}.tsv", std::process::id()));
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    file,
+                    "{}\t{}\t{}\t{}",
+                    test_name(),
+                    kind,
+                    name,
+                    elapsed.as_micros()
+                );
+            }
+        }
+
+        pub(in super::super) fn timed<T>(kind: &str, name: &str, f: impl FnOnce() -> T) -> T {
+            let started = std::time::Instant::now();
+            let value = f();
+            note(kind, name, started.elapsed());
+            value
+        }
+    }
+
     const STUB: &str = r#"#!/bin/sh
 d='@STUB@'
 n=$(ls "$d/calls" | grep -c argv)
@@ -1621,6 +1683,10 @@ exit 0
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
+        timing::timed("test-git", args[0], || git_timed(dir, args))
+    }
+
+    fn git_timed(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
             .args([
                 "-c",
@@ -1645,6 +1711,12 @@ exit 0
     }
 
     fn fixture_with(base: &[(&str, &str)], change: impl FnOnce(&Path)) -> Fixture {
+        timing::timed("fixture", "fixture_with", || {
+            fixture_with_timed(base, change)
+        })
+    }
+
+    fn fixture_with_timed(base: &[(&str, &str)], change: impl FnOnce(&Path)) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path().join("ws");
         fs::create_dir_all(&ws).unwrap();
@@ -1883,6 +1955,10 @@ exit 0
     }
 
     fn gone(pid: &str) -> bool {
+        timing::timed("ps", "gone", || gone_timed(pid))
+    }
+
+    fn gone_timed(pid: &str) -> bool {
         let output = Command::new("ps")
             .args(["-o", "stat=", "-p", pid])
             .output()
@@ -1892,7 +1968,11 @@ exit 0
         stat.is_empty() || stat.starts_with('Z')
     }
 
-    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        timing::timed("wait_for", what, || wait_for_timed(what, done));
+    }
+
+    fn wait_for_timed(what: &str, mut done: impl FnMut() -> bool) {
         let started = std::time::Instant::now();
         while !done() {
             assert!(
@@ -2668,7 +2748,9 @@ exit 0
                 pid_file.exists() && !fs::read_to_string(&pid_file).unwrap().trim().is_empty()
             });
             let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
-            std::thread::sleep(Duration::from_millis(300));
+            timing::timed("sleep", "review_pid", || {
+                std::thread::sleep(Duration::from_millis(300));
+            });
             pid
         }
 
@@ -2684,12 +2766,12 @@ exit 0
                 let f = fixture();
                 f.done();
                 f.canned("review.sleep", "60");
-                let mut child = f.child(None, None);
-                let pid = review_pid(&f);
+                let mut child = timing::timed("child-spawn", "child", || f.child(None, None));
+                let pid = timing::timed("child-start", "review_pid", || review_pid(&f));
                 assert!(!gone(&pid), "{signal}");
                 nix::sys::signal::kill(Pid::from_raw(i32::try_from(child.id()).unwrap()), signal)
                     .unwrap();
-                let status = child.wait().unwrap();
+                let status = timing::timed("child-wait", "signalled", || child.wait().unwrap());
                 assert_eq!(status.signal(), Some(signal as i32));
                 wait_for("review to be stopped", || gone(&pid));
                 assert!(!f.subs().contains(&"post".to_string()), "{signal}");
