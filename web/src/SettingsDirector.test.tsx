@@ -147,7 +147,7 @@ describe("director", () => {
     it("reads a saved Draft and sets it back to Off", async () => {
       const calls = await show({ ...defaults, stuck_retry: "draft" }, json(200, { settings: defaults }));
       const stuck = within(kind(stuckLabel)).getAllByRole("radio");
-      expect(stuck.map((o) => o.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+      expect(stuck.map((o) => o.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
       fireEvent.click(within(kind(stuckLabel)).getByRole("radio", { name: "Off" }));
       expect(bar()?.textContent).toContain("Stuck on a fault that is not the run's Draft → Off");
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));

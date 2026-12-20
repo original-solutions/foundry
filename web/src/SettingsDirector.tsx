@@ -29,7 +29,7 @@ type Mode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
 const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
 
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
-const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off", "draft"];
+const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off", "draft", "send"];
 const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
 
 const ANSWERS_MIN = 1;
@@ -261,7 +261,7 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
 
   return (
     <>
-      <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
+      <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first. Send retries without you." className="mt-8">
         <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
           <Count count={shownCounts?.needs_info} />
           <Locked access={access}>
