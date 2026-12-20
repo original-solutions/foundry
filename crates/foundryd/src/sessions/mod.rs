@@ -692,8 +692,10 @@ impl Inner {
                             source,
                         },
                     )?;
-                    claude::allow_lessons(&mut json, &skills_folder);
-                    lessons_prompt = Some(crate::lessons::lessons_prompt(&skills_folder));
+                    let resolved =
+                        std::fs::canonicalize(&skills_folder).unwrap_or(skills_folder.clone());
+                    claude::allow_lessons(&mut json, &resolved);
+                    lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
