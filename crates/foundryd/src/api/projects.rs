@@ -1601,6 +1601,45 @@ mod tests {
             }
         }
 
+        mod the_merge_notes {
+            use super::*;
+
+            async fn answer(text: &str) -> Value {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD).holding(Some(text));
+                let (status, body) = served.read().await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str(&body).unwrap()
+            }
+
+            #[tokio::test]
+            async fn a_config_that_loads_with_one_note_answers_its_text() {
+                let text = CONFIG.replace("autonomy: pr", "autonomy: merge");
+                let json = answer(&text).await;
+                assert_eq!(
+                    json["merge_notes"],
+                    json!([
+                        "factory.autonomy: merge needs factory.review: council; the factory will not merge."
+                    ]),
+                    "{json}"
+                );
+                assert_eq!(json["errors"], json!([]), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_with_nothing_to_say_leaves_the_key_out() {
+                let json = answer(CONFIG).await;
+                assert!(json.get("merge_notes").is_none(), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_that_does_not_load_leaves_the_key_out_though_it_asks_for_merge() {
+                let json = answer(BROKEN).await;
+                assert!(json.get("merge_notes").is_none(), "{json}");
+                assert_ne!(json["errors"], json!([]), "{json}");
+            }
+        }
+
         mod the_limits_in_effect {
             use super::*;
 
