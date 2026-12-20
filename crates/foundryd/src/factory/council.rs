@@ -1314,6 +1314,44 @@ mod tests {
         use super::*;
 
         #[test]
+        fn the_first_finding_step_for_an_id_keeps_its_text_head_time_and_settle() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[raised("c1", "one"), saved(1, &[], &[], &["c1"])],
+            );
+            finish(&ledger, &attempt(1));
+            let first = read(&ledger, CouncilKind::Review)
+                .get("c1")
+                .unwrap()
+                .clone();
+            write(
+                &ledger,
+                &attempt(2),
+                &[Step::CouncilFinding {
+                    pr: PR,
+                    kind: CouncilKind::Review,
+                    id: "c1".to_owned(),
+                    head: NEXT.to_owned(),
+                    site: Some(CouncilSite {
+                        path: "src/lib.rs".to_owned(),
+                        line: 3,
+                    }),
+                    text: "one, written again".to_owned(),
+                }],
+            );
+            let after = read(&ledger, CouncilKind::Review);
+            let held = after.get("c1").unwrap();
+            assert_eq!(held, &first);
+            assert_eq!(held.text, "one");
+            assert_eq!(held.head, HEAD);
+            assert_eq!(held.site, Site::None);
+            assert_eq!(held.state, State::Settled);
+            assert!(!Ids::new(&after, &owned(&["c1"])).allows("c1"));
+        }
+
+        #[test]
         fn an_empty_record_starts_at_one() {
             let (_dir, ledger) = open_ledger();
             let record = read(&ledger, CouncilKind::Review);
@@ -1517,6 +1555,40 @@ mod tests {
 
         fn saved_of(steps: &[Step]) -> &Step {
             steps.last().unwrap()
+        }
+
+        #[test]
+        fn a_settled_id_a_seat_still_names_is_never_open_again() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "one"),
+                    saved(1, &["c1"], &[], &[]),
+                    saved(2, &[], &[], &["c1"]),
+                ],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            let seats = vec![
+                verdict(vec![found("c1", "one, raised again")], Some(&["c1"])),
+                verdict(Vec::new(), Some(&[])),
+            ];
+            let steps = complete(&record, &completed(3, false, seats));
+            assert_eq!(
+                steps,
+                vec![Step::CouncilSaved {
+                    pr: PR,
+                    kind: CouncilKind::Review,
+                    review: 3,
+                    head: NEXT.to_owned(),
+                    base: BASE.to_owned(),
+                    clean: false,
+                    open: Vec::new(),
+                    closed: Vec::new(),
+                    settled: Vec::new(),
+                }]
+            );
         }
 
         #[test]
