@@ -206,6 +206,29 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     arbiter_set: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<ConfigLimit>>"))]
+    limits: Vec<ConfigLimit>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ConfigLimit {
+    key: String,
+    value: u64,
+    default: bool,
+}
+
+fn limits_in_effect(limits: &config::Limits, set: &config::SetLimits) -> Vec<ConfigLimit> {
+    limits
+        .each()
+        .into_iter()
+        .map(|(key, value)| ConfigLimit {
+            key: key.to_owned(),
+            value,
+            default: !set.contains(key),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -410,13 +433,18 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 head,
                 branch,
                 arbiter_set: false,
+                limits: Vec::new(),
             });
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set) = match config::parse(&text) {
-        Ok(config) => (Vec::new(), config.arbiter_set),
-        Err(refused) => (problems(&refused), false),
+    let (errors, arbiter_set, limits) = match config::parse_with_set_limits(&text) {
+        Ok((config, set)) => (
+            Vec::new(),
+            config.arbiter_set,
+            limits_in_effect(&config.limits, &set),
+        ),
+        Err(refused) => (problems(&refused), false, Vec::new()),
     };
     Ok(FactoryConfig {
         text,
@@ -424,6 +452,7 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
         branch,
         errors,
         arbiter_set,
+        limits,
     })
 }
 
@@ -1572,6 +1601,71 @@ mod tests {
             }
         }
 
+        mod the_limits_in_effect {
+            use super::*;
+
+            async fn answer(text: Option<&str>) -> Value {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD).holding(text);
+                let (status, body) = served.read().await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str(&body).unwrap()
+            }
+
+            fn limit(key: &str, value: u64, default: bool) -> Value {
+                json!({ "key": key, "value": value, "default": default })
+            }
+
+            #[tokio::test]
+            async fn a_config_that_loads_answers_every_limit_in_loader_order_marking_the_defaults()
+            {
+                let json = answer(Some(CONFIG)).await;
+                assert_eq!(
+                    json["limits"],
+                    json!([
+                        limit("minutes", 60, false),
+                        limit("gate_retries", 1, false),
+                        limit("checks_minutes", 30, true),
+                        limit("interruption_resumes", 2, true),
+                        limit("review_rounds", 10, true),
+                        limit("stuck_rounds", 0, true),
+                        limit("stuck_window_hours", 24, true),
+                    ]),
+                    "{json}"
+                );
+            }
+
+            #[tokio::test]
+            async fn a_limit_the_file_sets_reads_as_set_even_at_its_default_value() {
+                let text = CONFIG.replace(
+                    "limits: { minutes: 60, gate_retries: 1 }",
+                    "limits: { minutes: 180, gate_retries: 0, stuck_rounds: 0 }",
+                );
+                let json = answer(Some(&text)).await;
+                let limits = json["limits"].as_array().unwrap();
+                let set: Vec<&str> = limits
+                    .iter()
+                    .filter(|l| l["default"] == false)
+                    .map(|l| l["key"].as_str().unwrap())
+                    .collect();
+                assert_eq!(set, ["minutes", "gate_retries", "stuck_rounds"], "{json}");
+                assert_eq!(limits[0]["value"], 180);
+            }
+
+            #[tokio::test]
+            async fn a_config_that_does_not_load_answers_no_limits() {
+                let json = answer(Some(BROKEN)).await;
+                assert_ne!(json["errors"], json!([]), "{json}");
+                assert!(json.get("limits").is_none(), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_missing_config_answers_no_limits() {
+                let json = answer(None).await;
+                assert!(json.get("limits").is_none(), "{json}");
+            }
+        }
+
         #[tokio::test]
         async fn a_read_answers_the_config_at_the_tip_of_the_default_branch_as_the_first_login() {
             let served = Config::new(Setup::default()).await;
@@ -1581,7 +1675,21 @@ mod tests {
             let json: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(
                 json,
-                json!({ "text": CONFIG, "head": HEAD, "branch": "main", "errors": [] })
+                json!({
+                    "text": CONFIG,
+                    "head": HEAD,
+                    "branch": "main",
+                    "errors": [],
+                    "limits": [
+                        { "key": "minutes", "value": 60, "default": false },
+                        { "key": "gate_retries", "value": 1, "default": false },
+                        { "key": "checks_minutes", "value": 30, "default": true },
+                        { "key": "interruption_resumes", "value": 2, "default": true },
+                        { "key": "review_rounds", "value": 10, "default": true },
+                        { "key": "stuck_rounds", "value": 0, "default": true },
+                        { "key": "stuck_window_hours", "value": 24, "default": true },
+                    ],
+                })
             );
             assert_eq!(*served.tokens.asked.lock().unwrap(), [LOGIN]);
             assert!(served.writes().is_empty());

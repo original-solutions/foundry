@@ -1,5 +1,6 @@
 //! The factory block of a project's `.dw/config.yml`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde_yaml_ng::{Mapping, Value};
@@ -69,6 +70,31 @@ pub struct Limits {
     pub stuck_window_hours: u64,
 }
 
+pub type SetLimits = BTreeSet<&'static str>;
+
+impl Limits {
+    pub fn each(&self) -> [(&'static str, u64); 7] {
+        let Limits {
+            minutes,
+            gate_retries,
+            checks_minutes,
+            interruption_resumes,
+            review_rounds,
+            stuck_rounds,
+            stuck_window_hours,
+        } = *self;
+        [
+            ("minutes", minutes),
+            ("gate_retries", gate_retries),
+            ("checks_minutes", checks_minutes),
+            ("interruption_resumes", interruption_resumes),
+            ("review_rounds", review_rounds),
+            ("stuck_rounds", stuck_rounds),
+            ("stuck_window_hours", stuck_window_hours),
+        ]
+    }
+}
+
 /// The `factory` block of a project's `.dw/config.yml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectConfig {
@@ -106,6 +132,7 @@ fn get<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Value> {
 #[derive(Default)]
 struct Checker {
     errors: Vec<ConfigError>,
+    set_limits: SetLimits,
 }
 
 impl Checker {
@@ -244,30 +271,45 @@ impl Checker {
         }
     }
 
+    fn limit(
+        &mut self,
+        limits: Option<&Mapping>,
+        path: &str,
+        key: &'static str,
+        fallback: Option<u64>,
+        min: u64,
+    ) -> Option<u64> {
+        if limits.is_some_and(|map| get(map, key).is_some()) {
+            self.set_limits.insert(key);
+        }
+        match fallback {
+            Some(fallback) => self.optional_uint(limits, path, key, fallback, min),
+            None => {
+                let found = self.child(limits, path, key);
+                self.uint(found, &join(path, key), min)
+            }
+        }
+    }
+
     fn limits(&mut self, limits: Option<&Mapping>, path: &str) -> Option<Limits> {
-        let minutes = self.optional_uint(limits, path, "minutes", DEFAULT_MINUTES, 1);
-        let gate_retries = {
-            let found = self.child(limits, path, "gate_retries");
-            self.uint(found, &join(path, "gate_retries"), 0)
+        let read = |checker: &mut Self, key, fallback, min| {
+            checker.limit(limits, path, key, fallback, min)
         };
-        let checks_minutes =
-            self.optional_uint(limits, path, "checks_minutes", DEFAULT_CHECKS_MINUTES, 1);
-        let interruption_resumes = self.optional_uint(
-            limits,
-            path,
+        let minutes = read(self, "minutes", Some(DEFAULT_MINUTES), 1);
+        let gate_retries = read(self, "gate_retries", None, 0);
+        let checks_minutes = read(self, "checks_minutes", Some(DEFAULT_CHECKS_MINUTES), 1);
+        let interruption_resumes = read(
+            self,
             "interruption_resumes",
-            DEFAULT_INTERRUPTION_RESUMES,
+            Some(DEFAULT_INTERRUPTION_RESUMES),
             0,
         );
-        let review_rounds =
-            self.optional_uint(limits, path, "review_rounds", DEFAULT_REVIEW_ROUNDS, 1);
-        let stuck_rounds =
-            self.optional_uint(limits, path, "stuck_rounds", DEFAULT_STUCK_ROUNDS, 0);
-        let stuck_window_hours = self.optional_uint(
-            limits,
-            path,
+        let review_rounds = read(self, "review_rounds", Some(DEFAULT_REVIEW_ROUNDS), 1);
+        let stuck_rounds = read(self, "stuck_rounds", Some(DEFAULT_STUCK_ROUNDS), 0);
+        let stuck_window_hours = read(
+            self,
             "stuck_window_hours",
-            DEFAULT_STUCK_WINDOW_HOURS,
+            Some(DEFAULT_STUCK_WINDOW_HOURS),
             1,
         );
         Some(Limits {
@@ -433,6 +475,10 @@ pub fn instructors<G: Tracker + ?Sized>(
 /// Keys the factory does not read are ignored. `factory.owner`, when present, must be a non-empty
 /// string; its value is dropped and it only sets `owner_set`.
 pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
+    parse_with_set_limits(yaml).map(|(config, _)| config)
+}
+
+pub fn parse_with_set_limits(yaml: &str) -> Result<(ProjectConfig, SetLimits), ConfigErrors> {
     let mut c = Checker::default();
     let value = match serde_yaml_ng::from_str::<Value>(yaml) {
         Ok(value) => value,
@@ -446,7 +492,7 @@ pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
         return Err(fail(c.errors));
     };
     match c.project(root) {
-        Some(config) if c.errors.is_empty() => Ok(config),
+        Some(config) if c.errors.is_empty() => Ok((config, c.set_limits)),
         _ => Err(fail(c.errors)),
     }
 }
@@ -1274,6 +1320,85 @@ factory:
                     project_err(&with_resumes("-1"))[0].message,
                     "must be an integer of at least 0"
                 );
+            }
+        }
+
+        mod the_limits_in_effect {
+            use super::*;
+
+            fn keys(text: &str) -> Vec<&'static str> {
+                let (config, set) = parse_with_set_limits(text).unwrap();
+                assert_eq!(config, project(text));
+                set.into_iter().collect()
+            }
+
+            #[test]
+            fn every_limit_is_listed_with_its_value_in_the_order_the_loader_reads_it() {
+                assert_eq!(
+                    project(PROJECT).limits.each(),
+                    [
+                        ("minutes", 90),
+                        ("gate_retries", 2),
+                        ("checks_minutes", 30),
+                        ("interruption_resumes", 2),
+                        ("review_rounds", 10),
+                        ("stuck_rounds", 0),
+                        ("stuck_window_hours", 24),
+                    ]
+                );
+            }
+
+            #[test]
+            fn only_the_keys_the_file_sets_are_recorded_as_present() {
+                let mut want = vec!["gate_retries", "minutes"];
+                assert_eq!(keys(PROJECT), want);
+                let t = edit(PROJECT, |t| set(t, "factory.limits.stuck_rounds", "3"));
+                want.push("stuck_rounds");
+                assert_eq!(keys(&t), want);
+            }
+
+            #[test]
+            fn a_key_set_to_its_default_value_is_still_present() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.review_rounds", "10"));
+                assert_eq!(project(&t).limits.review_rounds, DEFAULT_REVIEW_ROUNDS);
+                assert!(keys(&t).contains(&"review_rounds"));
+            }
+
+            #[test]
+            fn a_retired_or_unknown_key_is_not_recorded() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.regates", "12"));
+                assert_eq!(keys(&t), ["gate_retries", "minutes"]);
+            }
+
+            #[test]
+            fn a_config_that_does_not_load_gives_the_same_errors_as_parse() {
+                let t = edit(PROJECT, |t| set(t, "factory.limits.stuck_rounds", "nope"));
+                assert_eq!(
+                    parse_with_set_limits(&t).unwrap_err(),
+                    parse(&t).unwrap_err()
+                );
+            }
+
+            #[test]
+            fn the_keys_the_loader_reads_are_the_keys_each_lists() {
+                let t = PROJECT.replace(
+                    "limits: { minutes: 90, gate_retries: 2 }",
+                    "limits: { minutes: 90, gate_retries: 2, checks_minutes: 5, interruption_resumes: 1, review_rounds: 3, stuck_rounds: 2, stuck_window_hours: 6 }",
+                );
+                let limits = project(&t).limits;
+                let mut listed: Vec<&str> = limits.each().into_iter().map(|(key, _)| key).collect();
+                listed.sort_unstable();
+                assert_eq!(keys(&t), listed);
+                for (key, value) in limits.each() {
+                    let bad = t.replace(&format!("{key}: {value}"), &format!("{key}: nope"));
+                    let errors = project_err(&bad);
+                    assert!(
+                        errors
+                            .iter()
+                            .any(|e| e.field.as_deref() == Some(&format!("factory.limits.{key}"))),
+                        "{key}"
+                    );
+                }
             }
         }
 
