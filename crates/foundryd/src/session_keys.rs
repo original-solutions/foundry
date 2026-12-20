@@ -1581,10 +1581,13 @@ mod tests {
                 rig.entered.recv().unwrap();
                 let ending = scope.spawn(|| rig.keys.end("s-1"));
                 until(|| lock(&rig.keys.state).ended.contains("s-1"));
-                assert_eq!(stub.count(), 0);
+                std::thread::sleep(Duration::from_millis(200));
+                let sent_before_the_issue_landed = stub.count();
                 rig.release.send(()).unwrap();
-                assert_eq!(asking.join().unwrap().unwrap_err(), NoValidKey);
+                let asked = asking.join().unwrap();
                 ending.join().unwrap();
+                assert_eq!(sent_before_the_issue_landed, 0);
+                assert_eq!(asked.unwrap_err(), NoValidKey);
             });
             let calls = stub.calls();
             assert_eq!(calls.len(), 2);
