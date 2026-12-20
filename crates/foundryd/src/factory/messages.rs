@@ -4186,7 +4186,7 @@ mod tests {
             );
             assert_eq!(
                 text,
-                "criterion: Contract tests are ignored.\nrejected: crates/foundryd/tests/claude_contract.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified crates/foundryd/tests/claude_contract.rs`."
+                "criterion: Contract tests are ignored.\nrejected: crates/foundryd/tests/claude_contract.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified crates/foundryd/tests/claude_contract.rs`. If it asks for a test the suite runs, name a test file with no ignored or skipped test in it."
             );
         }
 
@@ -4202,7 +4202,7 @@ mod tests {
             );
             assert_eq!(
                 text,
-                "rejected: a [31mb.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified a [31mb.rs`."
+                "rejected: a [31mb.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified a [31mb.rs`. If it asks for a test the suite runs, name a test file with no ignored or skipped test in it."
             );
         }
 
