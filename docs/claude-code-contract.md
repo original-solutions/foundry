@@ -12,15 +12,16 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 
 So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule and a refused permission request is unproven.
 
-A machine takes no factory run, gate or gate session, and shows as held with the reason, when its `claude --version` is older than `OLDEST_PASSING` or its version is unknown. The version is unknown when it has never been read, or when it has failed to read for a minute. A machine that read a version before keeps it while reads fail for less than a minute. Manual sessions start on any version.
+A machine takes no factory run, gate or gate session, and shows as held with the reason, when its `claude --version` is older than `OLDEST_PASSING` or its version is unknown. Each held check looks at the `claude` binary's path, size and modification time, and runs `claude --version` only when that binary has changed, an hour after the last good read, or a minute after a failed one. The version is unknown when it has never been read, or when reads have failed for a minute, which is two failed reads in a row. A machine that read a version before keeps it until then. Manual sessions start on any version.
 
 **Moving it.** Whoever records a contract run on this page also edits `OLDEST_PASSING` in the same pull request:
 
 1. Run the contract tests on the version being recorded, and record which passed and which failed.
 2. If a test that passed on the current `OLDEST_PASSING` fails on an older version, the constant stays where it is.
-3. If a test fails on the current `OLDEST_PASSING` or on any newer version, raise the constant above every version that test failed on, to the oldest version on which it passed.
-4. If the tests pass on a version older than the constant, lower the constant to that version.
-5. Update the list above: drop a test once it has passed on the constant's version, and add any new test that has not.
+3. If a test fails on the current `OLDEST_PASSING` and passes on a newer version, the test needs a later Claude Code: raise the constant to the oldest version on which it passed. This is the only step that raises it.
+4. If a test fails on a version newer than one it passed on, that is a regression in the newer Claude Code, and the constant stays where it is. A minimum version cannot keep a newer release off the factory, and raising it above every release would stop every factory machine. Record the failure here, then change the test or `sessions` to handle the new behaviour, or open an issue for that change.
+5. If the tests pass on a version older than the constant, lower the constant to that version.
+6. Update the list above: drop a test once it has passed on the constant's version, and add any new test that has not.
 
 ## Running it
 

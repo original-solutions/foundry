@@ -13,8 +13,9 @@
 //! Vims token's name is listed, never its value) are `None` only when the list read for them
 //! alone cannot be read.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -67,6 +68,7 @@ pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
+const CLAUDE_READ_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
@@ -146,7 +148,9 @@ pub(crate) async fn run_with(
     // What the last failed check said, while checks keep failing.
     let mut failing: Option<String> = None;
     let mut claude_read = ClaudeRead::default();
+    let search = std::env::var_os("PATH");
     let started = clock.now();
+    claude_read.begun(claude_binary(&claude, search.as_deref()));
     let mut reading = Some(read_in_background(&claude, &clock));
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
@@ -166,7 +170,11 @@ pub(crate) async fn run_with(
             claude_read.read(joined(done.await), checked);
         }
         if reading.is_none() {
-            reading = Some(read_in_background(&claude, &clock));
+            let found = claude_binary(&claude, search.as_deref());
+            if claude_read.due(checked, &found) {
+                claude_read.begun(found);
+                reading = Some(read_in_background(&claude, &clock));
+            }
         }
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
@@ -412,14 +420,55 @@ fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, St
         })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Binary {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+fn claude_binary(claude: &[String], search: Option<&OsStr>) -> Option<Binary> {
+    let name = claude.first()?;
+    let candidate = if name.contains('/') {
+        PathBuf::from(name)
+    } else {
+        std::env::split_paths(search?)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(name))
+            .find(|path| executable(path))?
+    };
+    let path = std::fs::canonicalize(candidate).ok()?;
+    let metadata = std::fs::metadata(&path).ok()?;
+    Some(Binary {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+        path,
+    })
+}
+
+fn executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
 #[derive(Debug, Default)]
 struct ClaudeRead {
     known: Option<ClaudeVersion>,
     failing_since: Option<Duration>,
     unable: Option<String>,
+    next_at: Option<Duration>,
+    binary: Option<Binary>,
 }
 
 impl ClaudeRead {
+    fn begun(&mut self, binary: Option<Binary>) {
+        self.binary = binary;
+    }
+
+    fn due(&self, now: Duration, binary: &Option<Binary>) -> bool {
+        self.next_at.is_none_or(|next| now >= next) || self.binary != *binary
+    }
+
     fn read(&mut self, result: Result<ClaudeVersion, String>, at: Duration) {
         match result {
             Ok(version) => {
@@ -428,12 +477,14 @@ impl ClaudeRead {
                 }
                 self.known = Some(version);
                 self.failing_since = None;
+                self.next_at = Some(at + CLAUDE_READ_EVERY);
             }
             Err(why) => {
                 if self.unable.as_ref() != Some(&why) {
                     tracing::warn!(%why, "Claude Code's version cannot be read");
                     self.unable = Some(why);
                 }
+                self.next_at = Some(at + UNKNOWN_AFTER);
                 let since = *self.failing_since.get_or_insert(at);
                 if at.saturating_sub(since) >= UNKNOWN_AFTER {
                     self.known = None;
