@@ -57,13 +57,14 @@
 //!
 //! [`Disambiguation::Compatible`]: jiff::tz::Disambiguation::Compatible
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::{HubSkill, MachineHeld};
 use foundry_proto::ids::{MachineId, ScheduleId};
-use foundry_proto::settings::{Day, Schedule, SharedSettings, Stamp, When};
+use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
 use foundry_proto::units::EpochMs;
 use futures::future::BoxFuture;
 use jiff::Timestamp;
@@ -189,6 +190,10 @@ pub(crate) trait Here: Send + Sync + 'static {
         id: ScheduleId,
         slot: u64,
     ) -> impl Future<Output = Result<Stamp, NotFired>> + Send;
+    fn helds(
+        &self,
+    ) -> impl Future<Output = Result<BTreeMap<MachineId, MachineHeld>, StoreError>> + Send;
+    fn change(&self, edit: Edit) -> impl Future<Output = Result<(), NotFired>> + Send;
     /// Puts a run in this machine's placement queue.
     fn place(&self, want: Want);
 }
@@ -196,6 +201,7 @@ pub(crate) trait Here: Send + Sync + 'static {
 pub trait Fires: Send + Sync {
     fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>>;
     fn fired(&self, id: ScheduleId, slot: EpochMs) -> BoxFuture<'_, Result<Stamp, NotFired>>;
+    fn change(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotFired>>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -225,6 +231,14 @@ impl Here for Live {
 
     async fn settings(&self) -> Result<SharedSettings, StoreError> {
         on_store(&self.store, |store| store.settings()).await
+    }
+
+    async fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
+        on_store(&self.store, |store| store.helds()).await
+    }
+
+    async fn change(&self, edit: Edit) -> Result<(), NotFired> {
+        self.coordinator.change(edit).await.map(|_| ())
     }
 
     async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
@@ -272,6 +286,7 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
     let mut hold = Hold::default();
     // The schedules whose zone did not load, each logged once.
     let mut lost = BTreeSet::new();
+    let mut rewrote = false;
     loop {
         every.tick().await;
         let (at, read) = (Instant::now(), clock.now());
@@ -292,6 +307,10 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
                 continue;
             }
         };
+        if !rewrote {
+            rewrote = true;
+            drop_plugin_prefix(&here, &settings).await;
+        }
         // A sleep moves the clock that counts through it and not tokio time; a slow edit moves
         // both.
         let slept = || {
@@ -299,6 +318,60 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
             counted.saturating_sub(at.elapsed()) > GAP
         };
         fire_due(&here, &settings, wall.now(), slept, &mut lost).await;
+    }
+}
+
+pub(crate) fn rewritten(prompt: &str, hubs: &[&HubSkill]) -> Option<String> {
+    let rest = prompt.strip_prefix("/foundry:")?;
+    let end = rest
+        .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        .unwrap_or(rest.len());
+    let (name, tail) = rest.split_at(end);
+    if name.is_empty() {
+        return None;
+    }
+    let folder = if hubs.iter().any(|s| s.name == name) {
+        name
+    } else {
+        hubs.iter()
+            .find(|s| s.alias.as_deref() == Some(name))?
+            .name
+            .as_str()
+    };
+    Some(format!("/{folder}{tail}"))
+}
+
+async fn drop_plugin_prefix(here: &impl Here, settings: &SharedSettings) {
+    let held = match here.helds().await {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(
+                "schedules: what machines hold cannot be read, so no prompt is rewritten: {error}"
+            );
+            return;
+        }
+    };
+    let hubs: Vec<&HubSkill> = held
+        .values()
+        .filter_map(|h| h.hub.as_ref())
+        .flatten()
+        .collect();
+    for s in settings.schedules.values() {
+        let Some(prompt) = rewritten(&s.prompt, &hubs) else {
+            continue;
+        };
+        let edit = Edit::ChangeSchedule {
+            id: s.id,
+            model: s.model.clone(),
+            prompt,
+            when: s.when,
+        };
+        if let Err(error) = here.change(edit).await {
+            tracing::warn!(
+                "schedule {}: its prompt could not be rewritten: {error}",
+                s.id
+            );
+        }
     }
 }
 
@@ -1122,7 +1195,10 @@ mod firing {
 
         #[test]
         fn a_prompt_that_is_not_the_plugin_form_or_matches_nothing_stays() {
-            let skills = [hub("weekly-deps", None), hub("factory-build", Some("build"))];
+            let skills = [
+                hub("weekly-deps", None),
+                hub("factory-build", Some("build")),
+            ];
             assert_eq!(mapped("/weekly-deps now", &skills), None);
             assert_eq!(mapped("/Users/x", &skills), None);
             assert_eq!(mapped("run /foundry:weekly-deps", &skills), None);
@@ -1155,7 +1231,8 @@ mod firing {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn the_first_pass_past_the_hold_rewrites_each_plugin_schedule_before_anything_fires() {
+        async fn the_first_pass_past_the_hold_rewrites_each_plugin_schedule_before_anything_fires()
+        {
             let mut mapped = with_prompt(1, "/foundry:weekly-deps now");
             mapped.model = "sonnet".into();
             let rig = Rig::start(
@@ -1174,7 +1251,10 @@ mod firing {
             pass(PAST_THE_HOLD).await;
             let changes = rig.here.changes.lock().unwrap();
             assert_eq!(changes.len(), 1);
-            assert_eq!(changed(&changes[0]), (mapped.id, "sonnet", "/weekly-deps now"));
+            assert_eq!(
+                changed(&changes[0]),
+                (mapped.id, "sonnet", "/weekly-deps now")
+            );
             let Edit::ChangeSchedule { when, .. } = &changes[0] else {
                 unreachable!()
             };

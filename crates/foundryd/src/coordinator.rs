@@ -1711,6 +1711,10 @@ impl Fires for Coordinator {
                 .map_err(NotFired::from)
         })
     }
+
+    fn change(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotFired>> {
+        Box::pin(async move { Coordinator::edit(self, edit).await.map_err(NotFired::from) })
+    }
 }
 
 impl From<CoordinatorError> for NotFired {
