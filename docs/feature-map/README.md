@@ -19,7 +19,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - Handles: role and accessible name, as the accessibility snapshot shows them. `playwright-cli` takes Playwright selectors such as `'role=dialog[name="New task"] >> role=button[name="Start"]'`.
 - Terminal text: with WebGL off, read it from `.xterm-rows` (`"$PWCLI" eval '[...document.querySelectorAll(".xterm-rows")].map(e=>e.innerText).join("\n")'`). With WebGL on, the terminal is a canvas and has no text to read.
 - Name every task and record `fm-<area>-<step>`.
-- The fresh app always shows one fleet alert, `The gateway cannot be checked: the secret gateway-management is not set`. It adds a card to region `Need you` on the Flow board and names link `Flow` `Flow, 1 needs you`, so match that link by prefix and scope top-bar controls to role `banner`.
+- The fresh app lists no fleet alert: its gateway has a URL and no `gateway-management` key, which Foundry takes as a gateway that is not CLIProxyAPI, so `curl -s $API/api/attention` answers `{"items":[]}`. Match link `Flow` by prefix, since what needs you is counted in its name, and scope top-bar controls to role `banner`.
 - Not drivable here: anything needing GitHub, a second machine, Vims, the factory or a real Claude.
 
 ## Index

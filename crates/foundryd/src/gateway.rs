@@ -473,12 +473,7 @@ const CANNOT_CHECK: &str = "The gateway cannot be checked";
 impl Source for Reader {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         let (title, detail, todo) = match self.health() {
-            None | Some(Health::Healthy) => return Vec::new(),
-            Some(Health::NotSet) => (
-                CANNOT_CHECK.to_owned(),
-                Some(format!("the secret {GATEWAY_MANAGEMENT} is not set")),
-                format!("Run `foundryd secret set {GATEWAY_MANAGEMENT}` on it"),
-            ),
+            None | Some(Health::Healthy | Health::NotSet) => return Vec::new(),
             Some(Health::KeyUnreadable) => (
                 CANNOT_CHECK.to_owned(),
                 Some(format!("the secret {GATEWAY_MANAGEMENT} could not be read")),
@@ -694,10 +689,16 @@ mod tests {
 
     /// A gateway that answers `files` to a read with the right key, and 401 to any other.
     async fn gateway(files: serde_json::Value) -> String {
+        changing(files).await.0
+    }
+
+    async fn changing(files: serde_json::Value) -> (String, Arc<Mutex<serde_json::Value>>) {
+        let answer = Arc::new(Mutex::new(files));
+        let served = answer.clone();
         let app = Router::new().route(
             "/v0/management/auth-files",
             get(move |headers: HeaderMap| {
-                let files = files.clone();
+                let files = served.lock().unwrap().clone();
                 async move {
                     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                     if auth != Some(&format!("Bearer {KEY}")) {
@@ -712,7 +713,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+        (format!("http://{addr}"), answer)
     }
 
     /// An address nothing listens on.
@@ -813,18 +814,22 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_answers_with_an_account_free_clears_gateway_unhealthy() {
         let machine = Machine::new(None);
-        let url = gateway(serde_json::json!([
+        let (url, files) = changing(serde_json::json!([cooling(600), cooling(90)])).await;
+        let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()));
+        reader.read_once().await;
+        assert!(reader.items(&machine.fleet()).is_empty());
+
+        machine.secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+        reader.read_once().await;
+        let items = reader.items(&machine.fleet());
+        let item = one(&items);
+        assert!(item.what.contains("cooling down"), "{}", item.what);
+
+        *files.lock().unwrap() = serde_json::json!([
             cooling(600),
             account(serde_json::json!([])),
             account(serde_json::Value::Null),
-        ]))
-        .await;
-        let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()));
-        reader.read_once().await;
-        assert_eq!(reader.items(&machine.fleet()).len(), 1);
-
-        // The same reader, once the key is set: the gateway answers with accounts free.
-        machine.secrets.set(GATEWAY_MANAGEMENT, KEY).unwrap();
+        ]);
         reader.read_once().await;
         assert_eq!(reader.health(), Some(Health::Healthy));
         assert!(reader.items(&machine.fleet()).is_empty());
@@ -1264,7 +1269,7 @@ mod tests {
     fn the_items_never_tell_the_person_to_restart_foundryd() {
         let machine = Machine::new(None);
         let reader = Reader::new(Some(refusing()), machine.secrets.clone());
-        for health in [Health::NotSet, Health::KeyUnreadable, Health::KeyRefused] {
+        for health in [Health::KeyUnreadable, Health::KeyRefused] {
             *reader.health.lock().unwrap() = Some((health, Duration::ZERO));
             let items = reader.items(&machine.fleet());
             assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
@@ -1296,14 +1301,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_url_with_no_management_key_names_the_key_in_the_item() {
-        let url = gateway(serde_json::json!([account(serde_json::json!([]))])).await;
+    async fn a_url_with_no_management_key_lists_no_item_and_sends_no_request() {
+        let (url, asked) = answering(StatusCode::UNAUTHORIZED, serde_json::json!({})).await;
         let machine = Machine::new(None);
-        let items = machine.items(Some(url)).await;
-        let item = one(&items);
-        assert!(item.what.contains("gateway-management"), "{}", item.what);
-        assert!(item.todo.contains("gateway-management"), "{}", item.todo);
-        assert!(!item.what.contains("FOUNDRY_GATEWAY_URL"), "{}", item.what);
+        let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()));
+        reader.read_once().await;
+        reader.read_once().await;
+        assert_eq!(reader.health(), Some(Health::NotSet));
+        assert!(reader.items(&machine.fleet()).is_empty());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     mod pool_reading {
@@ -1888,18 +1894,6 @@ mod tests {
             assert_eq!(title, format!("The gateway at {url} does not answer"));
             assert!(!detail.is_empty());
             assert_eq!(item.what, format!("{title}: {detail}"));
-        }
-
-        #[tokio::test]
-        async fn a_missing_key_splits_its_title_from_its_detail() {
-            let machine = Machine::new(None);
-            let items = machine.items(Some(refusing())).await;
-            let item = one(&items);
-            assert_eq!(item.title.as_deref(), Some("The gateway cannot be checked"));
-            assert_eq!(
-                item.detail,
-                Some(format!("the secret {GATEWAY_MANAGEMENT} is not set"))
-            );
         }
 
         #[tokio::test]
