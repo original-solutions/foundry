@@ -300,7 +300,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   useLeaveGuard(changes.length > 0);
 
   const set = (projectId: string, key: string, value: boolean | string) => {
-    if (!factoryAccess.editable && [keyOn(projectId), keyLogins(projectId), keyPriority(projectId)].includes(key)) return;
+    if (!factoryAccess.editable && factoryKeys(projectId).includes(key)) return;
     if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
     draft.set({ [key]: value });
@@ -552,6 +552,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                               autoComplete="off"
                               spellCheck={false}
                               value={String(values[keyDirector(p.id)])}
+                              disabled={!factoryAccess.editable}
                               onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
                               className="w-full rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-xs text-neutral-100 placeholder:text-neutral-600 hover:border-neutral-700 focus:border-neutral-400 focus:bg-neutral-950 focus:outline-none"
                             />,
