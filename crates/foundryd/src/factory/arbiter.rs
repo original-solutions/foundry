@@ -1,5 +1,5 @@
 use super::gate::MACHINE_GONE_AFTER;
-use super::messages::prepare_session_text;
+use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
 use super::text::{sanitize, short_sha};
 use foundry_proto::factory::RunId;
@@ -437,10 +437,7 @@ fn failure_words(failure: &Failure) -> String {
         }
         Failure::WorkerLost => "the worker restarted and lost the arbiter's ruling".to_string(),
         Failure::CommentRefused => "GitHub refused the arbiter's comment".to_string(),
-        Failure::Refused { said } => format!(
-            "the machine refused to start it: {}",
-            prepare_session_text(said)
-        ),
+        Failure::Refused { said } => output_reason("the machine refused to start it", said),
     }
 }
 
@@ -1084,7 +1081,7 @@ mod tests {
                     Failure::Refused {
                         said: "token for foundry-arbiter is missing".to_string(),
                     },
-                    "the machine refused to start it: token for foundry-arbiter is missing",
+                    "the machine refused to start it: `token for foundry-arbiter is missing`",
                 ),
             ];
             let mut seen = Vec::new();

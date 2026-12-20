@@ -6694,7 +6694,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 panic!("expected a stuck run, got {step:?}");
                             };
                             let words = format!(
-                                "The factory arbiter could not rule: the machine refused to start it: {SAID}"
+                                "The factory arbiter could not rule: the machine refused to start it: `{SAID}`"
                             );
                             for text in [reason, &comment] {
                                 assert!(text.contains(&words), "{text}");
@@ -6712,7 +6712,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             )));
                             let step = rule_on(&flow, &ruled);
                             let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
-                            assert!(comment.contains("refused to start it: ask"), "{comment}");
+                            assert!(comment.contains("refused to start it: `ask"), "{comment}");
                             assert!(!comment.contains("@tom"), "{comment}");
                             assert!(!comment.contains("<!-- foundry:claim"), "{comment}");
                         }
@@ -6749,7 +6749,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 panic!("expected a stuck run, got {step:?}");
                             };
                             for text in [reason, &comment] {
-                                assert!(text.contains(&format!("{SAID} ***")), "{text}");
+                                assert!(text.contains(&format!("`{SAID} ***`")), "{text}");
                                 assert!(!text.contains(SECRET), "{text}");
                             }
                         }
@@ -6766,10 +6766,64 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             let step = rule_on(&flow, &ruled);
                             let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
                             assert!(
-                                comment.contains("refused to start it: no workspace with that id"),
+                                comment
+                                    .contains("refused to start it: `no workspace with that id`"),
                                 "{comment}"
                             );
                             assert!(!comment.contains("worker restarted"), "{comment}");
+                        }
+
+                        #[test]
+                        fn markdown_and_extra_lines_in_the_refusal_stay_one_line_in_inline_code() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(format!(
+                                    "![x](https://host/p.png) {SAID}\n# heading\nsee #123"
+                                ))));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            let GateStep::Stuck { reason } = &step else {
+                                panic!("expected a stuck run, got {step:?}");
+                            };
+                            let fenced = format!(
+                                "the machine refused to start it: `![x](https://host/p.png) {SAID}`."
+                            );
+                            for text in [reason, &comment] {
+                                assert!(text.lines().any(|line| line.ends_with(&fenced)), "{text}");
+                                assert!(!text.contains("# heading"), "{text}");
+                                assert!(!text.contains("#123"), "{text}");
+                            }
+                        }
+
+                        #[test]
+                        fn a_refusal_longer_than_a_line_is_cut_short() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed("x".repeat(5000))));
+                            let step = rule_on(&flow, &ruled);
+                            let GateStep::Stuck { reason } = &step else {
+                                panic!("expected a stuck run, got {step:?}");
+                            };
+                            assert!(!reason.contains(&"x".repeat(201)), "{reason}");
+                        }
+
+                        #[test]
+                        fn a_workspace_record_not_routed_yet_is_waited_out_and_not_called_a_refusal()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter.on_start_arbiter(Err(WorkerError::NotRouted(
+                                "the record of workspace w is not known here yet".into(),
+                            )));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
                         }
                     }
 
