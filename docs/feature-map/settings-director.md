@@ -24,16 +24,9 @@ Source: web/src/SettingsDirector.tsx, web/src/directorApi.ts, web/src/settingsNa
 
 ## Driving it
 
-Only the `What it may answer` section has been driven in a browser. The other sub-features above come from the code and its tests. A browser drive is owed for the rest, including the `Project` select and the `Learnings` section, and only steps from that drive go here.
+No sub-feature above has a browser drive that matches this build: they come from the code and its tests. A browser drive is owed for each, including the `Project` select and the `Learnings` section, and only steps from that drive go here. `What it may answer` was once driven in a browser, before #1735 made the stuck row a radiogroup with `Off` and `Draft`, so those steps were removed. Its drive is owed again: headless Chromium did not start on the machine that built #1735 (missing `libnspr4.so`).
 
-`What it may answer` was driven in headless Chromium with Playwright, on a build of `main` that holds #1869, after doctor, with the Director settings at their defaults. Set `UI=http://localhost:$UI_PORT` and `A=http://127.0.0.1:$API_PORT`.
-
-1. Open `$UI/settings/director`. The page shows two radiogroups, `Run needs info` with radios `Off` and `Draft`, and `Disputed finding` with radios `Off` and `Rule`. There is no radiogroup `Stuck on a fault that is not the run's`: that row reads `Off · not offered yet` as plain text beside its help.
-2. Click radio `Draft` in `Run needs info`. Region `Unsaved changes` reads `1 change · Run needs info Off → Draft`, and the stuck row still reads `Off · not offered yet`.
-
-Steps 1 and 2 were driven before #1735, which offers `Off` and `Draft` on the stuck row: a browser drive of that row is owed, since headless Chromium did not start on the machine that built #1735.
-
-The `stuck_retry` route was driven with `curl` on the build of the branch for #1735, after doctor showed the served path was that checkout.
+The `stuck_retry` route was driven with `curl` on the build of the branch for #1735, after doctor showed the served path was that checkout, with the Director settings at their defaults. Set `A=http://127.0.0.1:$API_PORT`.
 
 1. `curl -s -X POST -H 'content-type: application/json' -d '{"paused":false,"needs_info":"off","stuck_retry":"draft","disputed_finding":"off","answers_per_issue":1,"loaded":{"paused":false,"needs_info":"off","stuck_retry":"off","disputed_finding":"off","answers_per_issue":1}}' $A/api/director/settings` answers 200 `{"settings":{"answers_per_issue":1,"disputed_finding":"off","needs_info":"off","paused":false,"stuck_retry":"draft"}}`.
 2. The same with `"stuck_retry":"send"` and `"stuck_retry":"draft"` under `loaded` answers 422 `{"error":"Sending retries with no person is not built yet.","field":"stuck_retry"}`.
