@@ -1664,26 +1664,32 @@ exit 0
         git(&ws, &["commit", "-q", "-m", "head"]);
         let head = git(&ws, &["rev-parse", "HEAD"]);
         git(&ws, &["checkout", "-q", "--detach"]);
-        let stub = root.path().join("stub");
-        fs::create_dir_all(stub.join("calls")).unwrap();
-        fs::create_dir_all(stub.join("bin")).unwrap();
-        let python = stub.join("bin").join("python3");
-        fs::write(&python, STUB.replace("@STUB@", stub.to_str().unwrap())).unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
-        let checkout = root.path().join("checkout");
-        fs::create_dir_all(&checkout).unwrap();
-        Fixture {
-            _root: root,
-            ws,
-            stub,
-            python,
-            checkout,
-            head,
-        }
+        Fixture::around(root, head)
+    }
+
+    thread_local! {
+        static PLAIN: std::cell::OnceCell<Fixture> = const { std::cell::OnceCell::new() };
     }
 
     fn fixture() -> Fixture {
-        fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap())
+        PLAIN.with(|plain| {
+            plain
+                .get_or_init(|| fixture_with(&[], |ws| fs::write(ws.join("b.txt"), "b\n").unwrap()))
+                .copy()
+        })
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).unwrap();
+            }
+        }
     }
 
     fn common_dir(f: &Fixture) -> PathBuf {
@@ -1705,6 +1711,32 @@ exit 0
     }
 
     impl Fixture {
+        fn around(root: tempfile::TempDir, head: String) -> Fixture {
+            let ws = root.path().join("ws");
+            let stub = root.path().join("stub");
+            fs::create_dir_all(stub.join("calls")).unwrap();
+            fs::create_dir_all(stub.join("bin")).unwrap();
+            let python = stub.join("bin").join("python3");
+            fs::write(&python, STUB.replace("@STUB@", stub.to_str().unwrap())).unwrap();
+            fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+            let checkout = root.path().join("checkout");
+            fs::create_dir_all(&checkout).unwrap();
+            Fixture {
+                _root: root,
+                ws,
+                stub,
+                python,
+                checkout,
+                head,
+            }
+        }
+
+        fn copy(&self) -> Fixture {
+            let root = tempfile::tempdir().unwrap();
+            copy_tree(&self.ws, &root.path().join("ws"));
+            Fixture::around(root, self.head.clone())
+        }
+
         fn request(&self) -> serde_json::Value {
             json!({
                 "repo": "o/r",
