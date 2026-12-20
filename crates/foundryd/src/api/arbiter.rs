@@ -741,6 +741,7 @@ mod tests {
              for a in \"$@\"; do printf 'arg %s\\n' \"$a\" >> \"$here/gh.log\"; done\n\
              case \" $* \" in\n\
              *' --method POST '*)\n\
+               if [ -e \"$here/slow\" ]; then : > \"$here/posting\"; while [ -e \"$here/slow\" ]; do sleep 0.01; done; fi\n\
                if [ -e \"$here/refuse\" ]; then if [ -e \"$here/lands\" ]; then cp \"$here/lands\" \"$here/comments\"; fi; echo \"HTTP 502: bad credentials $GH_TOKEN https://x:$GH_TOKEN@github.com\" >&2; exit 1; fi\n\
                echo 'https://github.com/rawphp/softfac/pull/12#issuecomment-1'; exit 0;;\n\
              *) cat \"$here/comments\" 2>/dev/null; exit 0;;\n\
@@ -1629,6 +1630,87 @@ mod tests {
                 assert_eq!(rig.host.starts(), 1);
                 assert!(result.contains("\nruling f1 wrong: "), "{result}");
             }
+        }
+    }
+
+    mod ruling_stop {
+        use super::*;
+        use crate::factory::worker::RulingStop;
+
+        async fn until(rig: &Rig, what: impl Fn(&Rig) -> bool) {
+            for _ in 0..2000 {
+                if what(rig) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("it never happened");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_before_its_post_answers_before_post_and_never_posts() {
+            let rig = rig(Script::RunsOn);
+            rig.rulings.begin(WS, rig.start());
+            assert!(rig.rulings.running(WS, &rig.repo.head));
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            assert!(!rig.rulings.running(WS, &rig.repo.head));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_while_its_session_runs_on_to_a_verdict_never_posts() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            rig.rulings.begin(WS, rig.start());
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_during_its_post_answers_posting_and_records_the_comment() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            std::fs::write(rig.tools.path().join("slow"), "").unwrap();
+            rig.rulings.begin(WS, rig.start());
+            until(&rig, |rig| rig.tools.path().join("posting").exists()).await;
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Posting);
+            std::fs::remove_file(rig.tools.path().join("slow")).unwrap();
+            until(&rig, |rig| !rig.rulings.running(WS, &rig.repo.head)).await;
+
+            assert_eq!(rig.posts(), 1);
+            let result = rig.file(RESULT_PATH);
+            assert!(
+                result.contains("comment https://github.com/rawphp/softfac/pull/12#issuecomment-1"),
+                "{result}"
+            );
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Finished);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_after_it_finished_answers_finished_and_keeps_its_result() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let result = rig.run(rig.start()).await;
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Finished);
+
+            assert_eq!(rig.file(RESULT_PATH), result);
+            assert!(result.contains("comment "), "{result}");
+            assert_eq!(rig.posts(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_with_no_ruling_answers_before_post_so_the_factory_searches() {
+            let rig = rig(Script::RunsOn);
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
         }
     }
 }

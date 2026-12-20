@@ -745,13 +745,23 @@ mod tests {
         }
     }
 
+    mod ruling_stop {
+        use super::super::*;
+
+        #[test]
+        fn a_ruling_stop_needs_the_protocol_after_learnings_and_this_build_speaks_it() {
+            assert_eq!(RULING_STOP_SINCE, LEARNINGS_SINCE + 1);
+            assert_eq!(PROTOCOL, RULING_STOP_SINCE);
+        }
+    }
+
     mod director_learnings {
         use super::super::*;
 
         #[test]
         fn learnings_need_the_protocol_after_schedule_changes_and_this_build_speaks_it() {
             assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
-            assert_eq!(PROTOCOL, LEARNINGS_SINCE);
+            const { assert!(PROTOCOL >= LEARNINGS_SINCE) };
         }
 
         #[test]

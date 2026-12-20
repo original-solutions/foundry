@@ -211,6 +211,21 @@ impl From<RulingState> for RulingRead {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulingStop {
+    BeforePost,
+    Posting,
+    Finished,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingStopRead {
+    pub stop: RulingStop,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectorStart {
@@ -433,6 +448,8 @@ pub trait Worker: Send + Sync {
         workspace: WorkspaceId,
         commit: &str,
     ) -> Result<RulingRead, WorkerError>;
+
+    fn stop_arbiter(&self, workspace: WorkspaceId) -> Result<RulingStop, WorkerError>;
 
     fn start_director(
         &self,
@@ -1052,6 +1069,10 @@ impl Worker for Routed<'_> {
             .arbiter_state(workspace, commit)
     }
 
+    fn stop_arbiter(&self, workspace: WorkspaceId) -> Result<RulingStop, WorkerError> {
+        self.of_workspace(workspace).stop_arbiter(workspace)
+    }
+
     fn start_director(
         &self,
         workspace: WorkspaceId,
@@ -1306,6 +1327,9 @@ pub enum Call {
         workspace: WorkspaceId,
         commit: String,
     },
+    StopArbiter {
+        workspace: WorkspaceId,
+    },
     StartDirector {
         workspace: WorkspaceId,
         run: String,
@@ -1323,13 +1347,22 @@ pub enum Call {
         only_if_prompts: Option<u64>,
     },
     /// [`Worker::turn`].
-    Turn { session: SessionId, n: u64 },
+    Turn {
+        session: SessionId,
+        n: u64,
+    },
     /// [`Worker::tail`].
-    Tail { terminal: TerminalId },
+    Tail {
+        terminal: TerminalId,
+    },
     /// [`Worker::end_sessions`].
-    EndSessions { workspace: WorkspaceId },
+    EndSessions {
+        workspace: WorkspaceId,
+    },
     /// [`Worker::archive`].
-    Archive { workspace: WorkspaceId },
+    Archive {
+        workspace: WorkspaceId,
+    },
 }
 
 /// One call to a [`FakeWorker`] of [`Worker::advance`], [`Worker::rest`], [`Worker::wake`] or
@@ -1372,6 +1405,7 @@ struct FakeState {
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
     end_sessions: VecDeque<Result<(), WorkerError>>,
+    stop_arbiter: VecDeque<Result<RulingStop, WorkerError>>,
     archive: VecDeque<Result<(), WorkerError>>,
     advance: VecDeque<Result<(), WorkerError>>,
     rest: VecDeque<Result<(), WorkerError>>,
@@ -1499,6 +1533,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::end_sessions`].
     pub fn on_end_sessions(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().end_sessions.push_back(answer);
+        self
+    }
+
+    pub fn on_stop_arbiter(&self, answer: Result<RulingStop, WorkerError>) -> &Self {
+        self.lock().stop_arbiter.push_back(answer);
         self
     }
 
@@ -1760,6 +1799,15 @@ impl Worker for FakeWorker {
             commit: commit.to_owned(),
         });
         Ok(RulingRead::from(RulingState::Running))
+    }
+
+    fn stop_arbiter(&self, workspace: WorkspaceId) -> Result<RulingStop, WorkerError> {
+        let mut state = self.lock();
+        state.calls.push(Call::StopArbiter { workspace });
+        state
+            .stop_arbiter
+            .pop_front()
+            .unwrap_or(Ok(RulingStop::Finished))
     }
 
     fn start_director(
@@ -3586,6 +3634,9 @@ mod tests {
         fn arbiter_state(&self, w: WorkspaceId, c: &str) -> Result<RulingRead, WorkerError> {
             self.worker.arbiter_state(w, c)
         }
+        fn stop_arbiter(&self, w: WorkspaceId) -> Result<RulingStop, WorkerError> {
+            self.worker.stop_arbiter(w)
+        }
         fn start_director(&self, w: WorkspaceId, s: DirectorStart) -> Result<(), WorkerError> {
             self.worker.start_director(w, s)
         }
@@ -4193,6 +4244,9 @@ mod tests {
                 Err(bare())
             }
             fn arbiter_state(&self, _: WorkspaceId, _: &str) -> Result<RulingRead, WorkerError> {
+                Err(bare())
+            }
+            fn stop_arbiter(&self, _: WorkspaceId) -> Result<RulingStop, WorkerError> {
                 Err(bare())
             }
             fn start_director(&self, _: WorkspaceId, _: DirectorStart) -> Result<(), WorkerError> {
@@ -4806,6 +4860,54 @@ mod tests {
             assert_eq!(
                 WorkerError::NotRouted("not yet".into()).into_reason(),
                 "not yet"
+            );
+        }
+    }
+
+    mod ruling_stop {
+        use super::*;
+
+        #[test]
+        fn each_stop_word_reads_as_its_answer_and_any_other_as_unknown() {
+            let read = |text: &str| serde_json::from_str::<RulingStopRead>(text).unwrap().stop;
+            assert_eq!(read(r#"{"stop":"before_post"}"#), RulingStop::BeforePost);
+            assert_eq!(read(r#"{"stop":"posting"}"#), RulingStop::Posting);
+            assert_eq!(read(r#"{"stop":"finished"}"#), RulingStop::Finished);
+            assert_eq!(read(r#"{"stop":"halfway"}"#), RulingStop::Unknown);
+        }
+
+        #[test]
+        fn a_stop_is_written_as_its_snake_case_word() {
+            let written = serde_json::to_string(&RulingStopRead {
+                stop: RulingStop::BeforePost,
+            })
+            .unwrap();
+            assert_eq!(written, r#"{"stop":"before_post"}"#);
+        }
+
+        #[test]
+        fn a_fake_worker_answers_its_queued_stop_then_finished_and_records_each_call() {
+            let worker = FakeWorker::default();
+            worker.on_stop_arbiter(Ok(RulingStop::BeforePost));
+            assert_eq!(
+                worker
+                    .stop_arbiter(WorkspaceId(uuid::Uuid::from_u128(4)))
+                    .unwrap(),
+                RulingStop::BeforePost
+            );
+            assert_eq!(
+                worker
+                    .stop_arbiter(WorkspaceId(uuid::Uuid::from_u128(4)))
+                    .unwrap(),
+                RulingStop::Finished
+            );
+            assert_eq!(
+                worker
+                    .calls()
+                    .into_iter()
+                    .filter(|call| matches!(call, Call::StopArbiter { .. }))
+                    .count(),
+                2
             );
         }
     }

@@ -3640,6 +3640,56 @@ mod arbiter {
         answer(api, Worker::ArbiterState(id), state(head)).await
     }
 
+    mod ruling_stop {
+        use super::*;
+
+        fn stop_said(said: &str) -> String {
+            let read: Value = serde_json::from_str(said).unwrap();
+            read["stop"].as_str().unwrap_or_default().to_owned()
+        }
+
+        #[tokio::test]
+        async fn stopping_a_running_ruling_answers_before_post_and_ends_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+            assert!(api.arbiters.running(id, HEAD));
+
+            let (status, said) = answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
+
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert_eq!(stop_said(&said), "before_post", "{said}");
+            assert!(!api.arbiters.running(id, HEAD));
+            assert!(!said.contains(TOKEN), "{said}");
+        }
+
+        #[tokio::test]
+        async fn stopping_a_workspace_with_no_ruling_answers_before_post() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, id) = owned(dir.path());
+
+            let (status, said) = answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
+
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert_eq!(stop_said(&said), "before_post", "{said}");
+        }
+
+        #[tokio::test]
+        async fn stopping_a_workspace_this_machine_does_not_own_is_404() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _) = owned(dir.path());
+
+            let (status, said) = answer(
+                &api,
+                Worker::ArbiterStop(WorkspaceId::random()),
+                Bytes::new(),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        }
+    }
+
     mod one_job_per_workspace {
         use super::*;
 

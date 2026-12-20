@@ -804,7 +804,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 13);
+        assert_eq!(WORKER_ROUTES.len(), 14);
     }
 
     #[test]
@@ -1945,7 +1945,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 13);
+            assert_eq!(WORKER_ROUTES.len(), 14);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -1972,6 +1972,35 @@ mod tests {
         }
     }
 
+    mod ruling_stop {
+        use super::super::*;
+
+        #[test]
+        fn the_arbiter_stop_route_is_mounted_and_read_as_its_worker() {
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/stop"));
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter/stop")),
+                Some(Worker::ArbiterStop(WorkspaceId(id)))
+            );
+            assert!(carries(&format!(
+                "/api/workspaces/{id}/factory/arbiter/stop"
+            )));
+        }
+
+        #[test]
+        fn an_arbiter_stop_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/arbiter/stop".to_owned(),
+                format!("/api/workspaces/{id}/factory/arbiter/stop/more"),
+                format!("/api/workspaces/{id}/factory/arbiter/stop?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
     mod director {
         use super::super::*;
 
@@ -1979,7 +2008,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 13);
+            assert_eq!(WORKER_ROUTES.len(), 14);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),
