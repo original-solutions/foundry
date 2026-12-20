@@ -878,13 +878,18 @@ impl Arbiter<'_, '_> {
             &gate::arbiter_name(self.run, k),
         ) {
             Ok(machine) => Target::Machine(machine),
-            Err(refused) if refused.busy => {
+            Err(refused) if refused.busy || refused.paused => {
                 let line = self.queue(log, room, true)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
-                        "waiting for room, {} of {} in the gate queue; no machine can take the Director: {}",
+                        "waiting for room, {} of {} in the gate queue; {}{}",
                         line.place,
                         line.of,
+                        if refused.paused {
+                            placing::MACHINES_PAUSED
+                        } else {
+                            "no machine can take the Director: "
+                        },
                         refused.reasons.join("; ")
                     ),
                 });

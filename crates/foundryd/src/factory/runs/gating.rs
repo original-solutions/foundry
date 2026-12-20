@@ -2232,9 +2232,14 @@ impl Gate<'_, '_> {
         let line = self.queue(log, attempt, need, true)?;
         Ok(GateStep::Waiting {
             reason: format!(
-                "waiting for room, {} of {} in the gate queue; no machine can take the gate: {}",
+                "waiting for room, {} of {} in the gate queue; {}{}",
                 line.place,
                 line.of,
+                if refused.paused {
+                    placing::MACHINES_PAUSED
+                } else {
+                    "no machine can take the gate: "
+                },
                 refused.reasons.join("; ")
             ),
         })
@@ -2674,7 +2679,7 @@ impl Gate<'_, '_> {
         ) {
             Ok(target) => target,
             Err(refused) => {
-                if refused.busy {
+                if refused.busy || refused.paused {
                     return self.waiting_for_room(log, attempt, placing::Need::Gate, &refused);
                 }
                 let reason = format!(
@@ -2787,7 +2792,7 @@ impl Gate<'_, '_> {
         let k = log.max_k + 1;
         let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
             Ok(target) => target,
-            Err(refused) if refused.busy => {
+            Err(refused) if refused.busy || refused.paused => {
                 return self
                     .waiting_for_room(log, attempt, placing::Need::GateSession, &refused)
                     .map(Some);

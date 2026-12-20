@@ -1103,6 +1103,8 @@ fn no_machine_reason(refused: &placing::Refused) -> String {
         format!("waiting behind {} gate(s)", refused.gates)
     } else if refused.all_kept {
         format!("waiting behind {}", refused.kept_for.join(", "))
+    } else if refused.paused {
+        format!("{}{}", placing::MACHINES_PAUSED, refused.reasons.join("; "))
     } else {
         format!("no machine can take it now: {}", refused.reasons.join("; "))
     }

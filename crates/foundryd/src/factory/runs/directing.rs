@@ -55,6 +55,7 @@ pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft w
 pub const NEWER: &str = "A newer run of the issue started before a draft was made.";
 pub const NO_SLOT: &str = "Waits for a free gate slot.";
 pub const BUSY: &str = "No machine is free to run the director session: ";
+pub const MACHINES_PAUSED: &str = "Every machine that can take it is paused: ";
 pub const NO_MACHINE: &str = "No machine can run the director session.";
 pub const NO_ANSWER: &str = "The director session ended with no answer.";
 pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
@@ -790,7 +791,7 @@ pub fn shown(
 }
 
 pub fn waits_for_room(reason: &str) -> bool {
-    reason == NO_SLOT || reason.starts_with(BUSY)
+    reason == NO_SLOT || reason.starts_with(BUSY) || reason.starts_with(MACHINES_PAUSED)
 }
 
 fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
@@ -1107,8 +1108,13 @@ impl Drafter<'_> {
             Ok(machine) => machine,
             Err(refused) => {
                 self.room.give();
-                if refused.busy {
-                    let reason = format!("{BUSY}{}", refused.reasons.join("; "));
+                if refused.busy || refused.paused {
+                    let head = if refused.paused {
+                        MACHINES_PAUSED
+                    } else {
+                        BUSY
+                    };
+                    let reason = format!("{head}{}", refused.reasons.join("; "));
                     self.write(run, &waiting, waiting.clone(), Some(reason), None)?;
                 } else {
                     self.write(

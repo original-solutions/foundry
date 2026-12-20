@@ -401,7 +401,7 @@ mod a_busy_fleet_makes_the_gate_wait {
     }
 
     #[test]
-    fn the_only_review_gate_machine_paused_could_not_run_as_before() {
+    fn the_only_review_gate_machine_at_a_session_limit_of_0_waits_as_paused() {
         let (mut rig, run, _hub) = on();
         rig.view = fleet(gate_machine(), 0, 0.1, ROOM, true).build();
         let mut settings = shared();
@@ -414,8 +414,9 @@ mod a_busy_fleet_makes_the_gate_wait {
             &crate::factory::placing::Alone,
         )
         .unwrap();
-        assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
-        assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
+        let reason = waits(step, "every machine that can take it is paused: ");
+        assert!(reason.contains("sessions 0 at limit 0"), "{reason}");
+        nothing_was_counted_or_placed(&rig, &run);
     }
 
     #[test]
@@ -580,5 +581,95 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(local(&rig), GateStep::Running);
         assert!(has_step(&rig, &run, "gate-requested 1 2 "));
         assert_eq!(could_not_run_failures(&rig, &run), vec!["1"]);
+    }
+
+    mod machine_pause {
+        use super::*;
+
+        const PAUSED: &str = "every machine that can take it is paused: ";
+
+        fn paused() -> foundry_proto::settings::SharedSettings {
+            let mut settings = shared();
+            settings.paused.insert(machine());
+            settings
+        }
+
+        fn step_with(
+            rig: &Rig,
+            run: &RunId,
+            settings: &foundry_proto::settings::SharedSettings,
+        ) -> GateStep {
+            advance(
+                &rig.ctx(),
+                run,
+                settings,
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_gate_session_waits_while_its_only_machine_is_paused_and_starts_once_unpaused() {
+            let (mut rig, run, _hub) = on();
+            roomy(&mut rig);
+            for _ in 0..6 {
+                let reason = waits(step_with(&rig, &run, &paused()), PAUSED);
+                assert!(reason.ends_with(": paused"), "{reason}");
+            }
+            nothing_was_counted_or_placed(&rig, &run);
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(step_with(&rig, &run, &shared()), GateStep::Running);
+            assert!(has_step(&rig, &run, "gate-session-requested 1 1 "));
+            assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        }
+
+        #[test]
+        fn a_paused_machine_beside_a_busy_one_makes_the_gate_session_wait_as_paused() {
+            let (mut rig, run, _hub) = on();
+            let away = MachineId::random();
+            rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
+                .sample(sample(away, 0))
+                .held(away, gate_machine())
+                .speaks(away, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .online(away)
+                .build();
+            let mut settings = shared();
+            settings
+                .limits
+                .insert(away, settings.limits[&machine()].clone());
+            settings.paused.insert(away);
+            let reason = waits(step_with(&rig, &run, &settings), PAUSED);
+            assert!(reason.contains("load 1.5 over limit 1.0"), "{reason}");
+            assert!(reason.contains(": paused"), "{reason}");
+            nothing_was_counted_or_placed(&rig, &run);
+        }
+
+        #[test]
+        fn a_local_gate_waits_while_its_only_machine_is_paused_and_runs_once_unpaused() {
+            let (mut rig, run, _hub) = built();
+            rig.view = local_fleet(0.1, true);
+            let mut slots = open_slots();
+            let step = advance(
+                &rig.ctx(),
+                &run,
+                &paused(),
+                &mut slots,
+                &crate::factory::placing::Alone,
+            )
+            .unwrap();
+            let reason = waits(step, PAUSED);
+            assert!(reason.ends_with(": paused"), "{reason}");
+            assert_eq!(slots.gates_free, 1);
+            for _ in 0..4 {
+                waits(step_with(&rig, &run, &paused()), PAUSED);
+            }
+            nothing_was_counted_or_placed(&rig, &run);
+            rig.worker.on_create(Ok(gate_ws(1)));
+            assert_eq!(step_with(&rig, &run, &shared()), GateStep::Running);
+            assert!(has_step(&rig, &run, "gate-requested 1 1 "));
+            assert!(!has_step(&rig, &run, "gate-could-not-run "));
+        }
     }
 }
