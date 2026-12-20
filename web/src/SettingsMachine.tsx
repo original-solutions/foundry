@@ -209,7 +209,7 @@ function Shared({ machine }: { machine: MachineView }) {
       {sessionsPaused(machine.limits) && (
         <p className="mt-1 text-xs text-amber-300">
           <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused (Max sessions 0)</span>
-          Placement starts no new runs here, but gates still come. To resume, set Max sessions back to what it was, or clear the limits.
+          Placement starts no new runs, Director sessions or gates of projects with review_gate on here, but other gates still come. To resume, set Max sessions back to what it was, or clear the limits.
         </p>
       )}
       <div className="mt-2">
