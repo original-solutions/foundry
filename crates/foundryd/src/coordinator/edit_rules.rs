@@ -61,6 +61,9 @@ pub(super) fn breaks(
     if let Some(verdict) = director_verdict(held, edit) {
         return Ok(verdict);
     }
+    if let Some(verdict) = pause_verdict(held, edit) {
+        return Ok(verdict);
+    }
     if let Some(verdict) = relay_verdict(held, edit, facts) {
         return Ok(verdict);
     }
@@ -71,6 +74,23 @@ pub(super) fn breaks(
         Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
+}
+
+fn pause_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
+    let Edit::SetPaused {
+        machine,
+        paused: true,
+    } = edit
+    else {
+        return None;
+    };
+    if held.machines.iter().any(|m| m.id == *machine) {
+        return None;
+    }
+    Some(Verdict::Breaks(Refusal::of(
+        "holds no machine with that id to pause",
+        Some("machine"),
+    )))
 }
 
 fn relay_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {

@@ -219,6 +219,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Account => "an account setting",
         Family::Director => "a Director setting",
         Family::Learning => "a learning",
+        Family::Pause => "a machine pause",
     }
 }
 
@@ -244,7 +245,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Skill
         | Family::Lesson
         | Family::Director
-        | Family::Learning => "a",
+        | Family::Learning
+        | Family::Pause => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -11133,11 +11135,7 @@ mod tests {
         fn a_removal_on_one_side_wins_over_a_later_pause_on_the_other() {
             let start = limited();
             let gone = numbered(&start, &Edit::RemoveMachine { id: id(B) }, id(A));
-            let paused = numbered(
-                &numbered(&start, &pause(false), id(B)),
-                &pause(true),
-                id(B),
-            );
+            let paused = numbered(&numbered(&start, &pause(false), id(B)), &pause(true), id(B));
             let both = merged(&gone, &paused);
             assert!(both.is_removed(id(B)));
             assert!(both.paused.is_empty());
@@ -11156,7 +11154,10 @@ mod tests {
             let out = with_copy(&held, BEFORE_PAUSE, copy);
             assert_eq!(out.paused, held.paused);
             assert_eq!(out.pause_seen, held.pause_seen);
-            assert_eq!(out.stamps.get(&paused_key()), held.stamps.get(&paused_key()));
+            assert_eq!(
+                out.stamps.get(&paused_key()),
+                held.stamps.get(&paused_key())
+            );
             assert_eq!(out.limits, held.limits);
             let speaks = BTreeMap::from([(id(B), BEFORE_PAUSE)]);
             let (out, _) = with_copy_among(&held, BEFORE_PAUSE, limited(), &speaks);
@@ -11235,13 +11236,15 @@ mod tests {
         #[tokio::test]
         async fn a_pause_edit_made_on_the_acting_machine_is_held_and_leaves_the_limits() {
             let (_dir, coordinator) = alone();
-            let me = id(B);
-            coordinator
-                .edit(Edit::SetMachine {
-                    machine: base().machines[1].clone(),
-                    protocol: None,
+            let me = coordinator.me;
+            let mut only_me = base().machines[1].clone();
+            only_me.id = me;
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    machines: vec![only_me],
+                    ..SharedSettings::default()
                 })
-                .await
                 .unwrap();
             coordinator
                 .edit(Edit::SetLimits {

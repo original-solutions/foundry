@@ -141,6 +141,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub learning_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeSet<MachineId>>")
+    )]
+    pub paused: BTreeSet<MachineId>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub pause_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,6 +705,7 @@ impl SharedSettings {
             Family::Account => &self.account_seen,
             Family::Director => &self.director_seen,
             Family::Learning => &self.learning_seen,
+            Family::Pause => &self.pause_seen,
         }
     }
 
@@ -706,6 +719,7 @@ impl SharedSettings {
             Family::Account => &mut self.account_seen,
             Family::Director => &mut self.director_seen,
             Family::Learning => &mut self.learning_seen,
+            Family::Pause => &mut self.pause_seen,
         }
     }
 
@@ -726,6 +740,7 @@ impl SharedSettings {
             Family::Account => self.accounts = AccountSettings::default(),
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
+            Family::Pause => self.paused.clear(),
         }
         self.seen_mut(family).clear();
     }
@@ -840,6 +855,7 @@ pub enum SettingKey {
     AccountDefaults,
     Director,
     Learning(ProjectId, u64),
+    Paused(MachineId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -852,10 +868,11 @@ pub enum Family {
     Account,
     Director,
     Learning,
+    Pause,
 }
 
 impl Family {
-    pub const ALL: [Family; 8] = [
+    pub const ALL: [Family; 9] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -864,6 +881,7 @@ impl Family {
         Family::Account,
         Family::Director,
         Family::Learning,
+        Family::Pause,
     ];
 
     pub fn since(self) -> u16 {
@@ -876,6 +894,7 @@ impl Family {
             Family::Account => crate::messages::ACCOUNTS_SINCE,
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
             Family::Learning => crate::messages::LEARNINGS_SINCE,
+            Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
         }
     }
 
@@ -889,6 +908,7 @@ impl Family {
             Family::Account => "account",
             Family::Director => "director",
             Family::Learning => "learning",
+            Family::Pause => "machine pause",
         }
     }
 }
@@ -908,6 +928,7 @@ impl SettingKey {
             | Self::AccountDefaults => Some(Family::Account),
             Self::Director => Some(Family::Director),
             Self::Learning(..) => Some(Family::Learning),
+            Self::Paused(_) => Some(Family::Pause),
         }
     }
 
@@ -941,6 +962,10 @@ impl SettingKey {
 
     pub fn is_learning(&self) -> bool {
         self.family() == Some(Family::Learning)
+    }
+
+    pub fn is_pause(&self) -> bool {
+        self.family() == Some(Family::Pause)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -990,6 +1015,7 @@ impl fmt::Display for SettingKey {
             Self::AccountDefaults => f.write_str("account_defaults"),
             Self::Director => f.write_str("director"),
             Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
+            Self::Paused(id) => write!(f, "paused:{id}"),
         }
     }
 }
@@ -1012,6 +1038,7 @@ impl FromStr for SettingKey {
             "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
             "project" => Ok(Self::Project(ProjectId(id(rest)?))),
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
+            "paused" => Ok(Self::Paused(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
@@ -1153,6 +1180,7 @@ pub enum SettingValue {
     AccountDefaults(SessionDefaults),
     Director(DirectorSettings),
     Learning(Learning),
+    Paused(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1291,6 +1319,10 @@ pub enum Edit {
         project: ProjectId,
         number: u64,
     },
+    SetPaused {
+        machine: MachineId,
+        paused: bool,
+    },
 }
 
 impl Edit {
@@ -1347,6 +1379,7 @@ impl Edit {
                 project, number, ..
             }
             | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
+            Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
         };
         StampKey::Setting(setting)
     }
@@ -1392,6 +1425,7 @@ impl Edit {
             Self::SetLearning { text, .. } => {
                 EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
             }
+            Self::SetPaused { paused: true, .. } => EditValue::Sets(SettingValue::Paused(true)),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1407,6 +1441,7 @@ impl Edit {
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
+            | Self::SetPaused { paused: false, .. }
             | Self::Dismiss { .. } => EditValue::Removes,
         }
     }
@@ -7002,7 +7037,11 @@ pub(crate) mod tests {
             let settings = settings_with_pause();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let json = serde_json::to_value(&settings).unwrap();
-            assert_eq!(json["paused"], serde_json::json!([vps.to_string()]), "{json}");
+            assert_eq!(
+                json["paused"],
+                serde_json::json!([vps.to_string()]),
+                "{json}"
+            );
             assert_eq!(json["stamps"][format!("paused:{vps}")]["seq"], 70);
             assert_eq!(
                 json["overwritten"][format!("paused:{vps}")]["kept"]["setting"],
@@ -7043,8 +7082,12 @@ pub(crate) mod tests {
                     .all(|key| key.family() != Some(Family::Pause))
             );
             let json = serde_json::to_string(&copy).unwrap();
-            assert!(!json.contains("paused"), "{json}");
-            assert!(!json.contains("pause_seen"), "{json}");
+            let fields = serde_json::to_value(&copy).unwrap();
+            assert!(fields.get("paused").is_none(), "{json}");
+            assert!(fields.get("pause_seen").is_none(), "{json}");
+            assert!(!json.contains("\"paused:"), "{json}");
+            assert!(!json.contains("overwritten:paused:"), "{json}");
+            assert!(!json.contains(r#""setting":"paused""#), "{json}");
             assert_eq!(copy.limits, settings.limits);
             assert_eq!(copy.learnings, settings.learnings);
             assert_eq!(settings.for_protocol(MACHINE_PAUSE_SINCE), settings);

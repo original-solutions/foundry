@@ -483,6 +483,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Machine(id) => format!("the machine {}", fleet.name(*id)),
             SettingKey::Priority => "the coordinator order".to_owned(),
             SettingKey::Limits(id) => format!("the limits of {}", fleet.name(*id)),
+            SettingKey::Paused(id) => format!("the pause of {}", fleet.name(*id)),
             SettingKey::Project(id) => {
                 let named = fleet.settings.projects.iter().find(|p| p.id == *id);
                 let held = [&overwritten.kept, &overwritten.lost]
@@ -1017,6 +1018,7 @@ fn idle(
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
+        Some(SettingValue::Paused(_)) => "paused".to_owned(),
         Some(SettingValue::Machine(machine)) => format!("{} ({})", machine.name, machine.address),
         Some(SettingValue::Priority(order)) => order
             .iter()

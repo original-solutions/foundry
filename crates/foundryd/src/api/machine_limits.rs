@@ -42,6 +42,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/machines/{id}/limits", post(set))
         .route("/api/machines/{id}/limits/clear", post(clear))
+        .route("/api/machines/{id}/pause", post(pause))
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -172,6 +173,27 @@ async fn clear(
 ) -> Result<Response, ApiError> {
     let machine = listed(&held, &id).await?;
     send(&held, Edit::RemoveLimits { machine }).await
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    paused: bool,
+}
+
+async fn pause(
+    State(held): State<Arc<Held>>,
+    Path(id): Path<String>,
+    Body(wanted): Body<Pause>,
+) -> Result<Response, ApiError> {
+    let machine = listed(&held, &id).await?;
+    send(
+        &held,
+        Edit::SetPaused {
+            machine,
+            paused: wanted.paused,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -964,7 +986,13 @@ mod tests {
                 });
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 loop {
-                    let spoke = self.store.lock().unwrap().factory_catch_up(peer).unwrap().spoke;
+                    let spoke = self
+                        .store
+                        .lock()
+                        .unwrap()
+                        .factory_catch_up(peer)
+                        .unwrap()
+                        .spoke;
                     if spoke == Some(protocol) && self.peers.online().contains(&peer) {
                         return;
                     }
@@ -1017,7 +1045,11 @@ mod tests {
         async fn a_pause_body_without_a_paused_bool_is_refused_and_changes_nothing() {
             let served = Served::new(|_, _| {}).await;
             let seq = served.settings().seq;
-            for body in [json!({}), json!({ "paused": "yes" }), json!({ "paused": null })] {
+            for body in [
+                json!({}),
+                json!({ "paused": "yes" }),
+                json!({ "paused": null }),
+            ] {
                 let (status, answer) = served.pause(served.me, &body).await;
                 assert!((400..500).contains(&status), "{body}: {status} {answer}");
             }
