@@ -6391,26 +6391,146 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
                     }
 
-                    #[test]
-                    fn a_ruling_whose_workspace_is_gone_is_searched_with_no_stop_and_sticks_naming_the_pause()
-                     {
-                        let mut flow = arbitrated();
-                        assert_eq!(asked(&mut flow), GateStep::Running);
+                    fn no_workspace(flow: &mut Flow, gone: Option<Duration>) {
                         fleet_speaking(
-                            &mut flow,
+                            flow,
                             Some(2),
                             SessionState::Idle,
                             &[],
-                            None,
+                            gone,
                             0.0,
                             None,
                             RULING_STOP_SINCE,
                         );
+                    }
+
+                    #[test]
+                    fn a_started_ruling_whose_workspace_is_not_in_view_waits_until_the_machine_is_gone_then_sticks_naming_the_pause()
+                     {
+                        let mut flow = arbitrated();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
+                        no_workspace(&mut flow, None);
                         paused(&mut flow);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        no_workspace(&mut flow, Some(Duration::from_secs(1)));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        no_workspace(&mut flow, Some(gate::MACHINE_GONE_AFTER));
                         let step = pass(&flow);
                         ended_unposted(&flow, &step, PAUSED);
                         assert_eq!(stop_calls(&flow), 0);
                         assert_eq!(arbiter_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_started_ruling_whose_workspace_comes_into_view_after_the_pause_is_stopped()
+                    {
+                        let mut flow = arbitrated();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        no_workspace(&mut flow, None);
+                        paused(&mut flow);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        speaking(&mut flow, None);
+                        stops_with(&flow, Ok(RulingStop::BeforePost));
+                        let step = pass(&flow);
+                        ended_unposted(&flow, &step, PAUSED);
+                        assert_eq!(stop_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_ruling_whose_workspace_was_never_made_is_searched_with_no_stop_and_sticks_naming_the_pause()
+                     {
+                        let mut flow = arbitrated();
+                        sent_back(&mut flow);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP) else {
+                            panic!("the stop did not ask for a ruling");
+                        };
+                        flow.rig
+                            .worker
+                            .on_create(Err(WorkerError::Unreachable("down".into())));
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                        no_workspace(&mut flow, None);
+                        paused(&mut flow);
+                        let step = pass(&flow);
+                        ended_unposted(&flow, &step, PAUSED);
+                        assert_eq!(stop_calls(&flow), 0);
+                        assert_eq!(arbiter_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_ruling_that_failed_for_another_cause_during_a_pause_could_not_rule() {
+                        let mut flow = arbitrated();
+                        running(&mut flow);
+                        paused(&mut flow);
+                        stops_with(&flow, Ok(RulingStop::Finished));
+                        let step = finished(&flow, "failed timed-out");
+                        stuck_as(&flow, &step, "arbiter-could-not-rule");
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+                    }
+
+                    #[test]
+                    fn a_ruling_finished_with_no_comment_during_a_pause_sticks_naming_the_pause() {
+                        let mut flow = arbitrated();
+                        running(&mut flow);
+                        paused(&mut flow);
+                        stops_with(&flow, Ok(RulingStop::Finished));
+                        let step = finished(&flow, STANDS);
+                        ended_unposted(&flow, &step, PAUSED);
+                    }
+
+                    #[test]
+                    fn a_ruling_finished_with_no_comment_during_a_pause_saves_a_comment_found() {
+                        let mut flow = arbitrated();
+                        running(&mut flow);
+                        let id = commented(&flow);
+                        paused(&mut flow);
+                        stops_with(&flow, Ok(RulingStop::Finished));
+                        finished(&flow, STANDS);
+                        saved_as(&flow, &format!("{URL12}#issuecomment-{id}"));
+                    }
+
+                    #[test]
+                    fn a_worker_before_the_stop_protocol_whose_end_fails_still_has_its_ruling_read()
+                    {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        paused(&mut flow);
+                        flow.rig
+                            .worker
+                            .on_end_sessions(Err(WorkerError::Failed("refused".into())));
+                        ruled(&flow, STANDS);
+                        saved_as(&flow, RULED);
+                    }
+
+                    #[test]
+                    fn a_refused_stop_whose_end_fails_still_has_its_ruling_read() {
+                        let mut flow = arbitrated();
+                        running(&mut flow);
+                        paused(&mut flow);
+                        stops_with(&flow, Err(WorkerError::Failed("refused".into())));
+                        flow.rig
+                            .worker
+                            .on_end_sessions(Err(WorkerError::Failed("refused".into())));
+                        ruled(&flow, STANDS);
+                        saved_as(&flow, RULED);
+                    }
+
+                    #[test]
+                    fn a_refused_stop_whose_end_goes_unanswered_waits_until_the_machine_is_gone() {
+                        let mut flow = arbitrated();
+                        running(&mut flow);
+                        paused(&mut flow);
+                        speaking(&mut flow, Some(Duration::from_secs(1)));
+                        stops_with(&flow, Err(WorkerError::Failed("refused".into())));
+                        flow.rig
+                            .worker
+                            .on_end_sessions(Err(WorkerError::Unreachable("down".into())));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        assert_eq!(state_reads(&flow), 0);
                     }
                 }
 

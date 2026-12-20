@@ -815,6 +815,14 @@ impl Arbiter<'_, '_> {
 
     fn withheld(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
         end_on_stop(self.ctx, self.run)?;
+        self.searched_or_stuck(
+            log,
+            ask,
+            &format!("the ruling asked earlier was not sent again: {why}"),
+        )
+    }
+
+    fn searched_or_stuck(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
         let (logins, found) = self.marked(ask)?;
         if let Some((id, rulings)) = found {
             let url = format!("{}#issuecomment-{id}", self.url);
@@ -826,10 +834,7 @@ impl Arbiter<'_, '_> {
         });
         let said = self.said()?;
         let stop = Stop {
-            reason: format!(
-                "{}; the ruling asked earlier was not sent again: {why}. {posted}",
-                result_line::SAID_STUCK
-            ),
+            reason: format!("{}; {why}. {posted}", result_line::SAID_STUCK),
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
@@ -898,6 +903,9 @@ impl Arbiter<'_, '_> {
         why: &str,
     ) -> Result<GateStep, RunError> {
         let Some(workspace) = self.workspace(ask.k) else {
+            if log.started.contains(&ask.k) {
+                return self.gone(log, ask, target, why);
+            }
             return self.unposted(log, ask, why);
         };
         let speaks = self
@@ -905,20 +913,24 @@ impl Arbiter<'_, '_> {
             .view
             .protocol(target)
             .is_some_and(|since| since >= RULING_STOP_SINCE);
-        let worker = self.ctx.worker()?;
         let asked = if speaks {
-            worker.stop_arbiter(workspace)
+            match self.ctx.worker()?.stop_arbiter(workspace) {
+                Ok(stop) => Some(stop),
+                Err(WorkerError::Unreachable(_)) => return self.gone(log, ask, target, why),
+                Err(_) => None,
+            }
         } else {
-            worker.end_sessions(workspace).map(|()| RulingStop::Posting)
+            None
         };
         let stop = match asked {
-            Ok(stop) => stop,
-            Err(WorkerError::Unreachable(_)) => return self.gone(log, ask, target, why),
-            Err(_) if speaks => {
-                self.ctx.end_sessions(workspace)?;
-                RulingStop::Posting
-            }
-            Err(error) => return Err(error.into()),
+            Some(stop) => stop,
+            None => match self.ctx.end_sessions(workspace) {
+                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                    return self.gone(log, ask, target, why);
+                }
+                Ok(()) | Err(RunError::Worker(_)) => RulingStop::Posting,
+                Err(error) => return Err(error),
+            },
         };
         if stop == RulingStop::BeforePost {
             return self.unposted(log, ask, why);
@@ -942,22 +954,7 @@ impl Arbiter<'_, '_> {
         if moved {
             return self.could_not_rule(&Failure::HeadMoved, None);
         }
-        let (logins, found) = self.marked(ask)?;
-        if let Some((id, rulings)) = found {
-            let url = format!("{}#issuecomment-{id}", self.url);
-            return self.save(log, ask, Some(url), rulings);
-        }
-        let posted = arbiter::posted_text(&Posted {
-            logins,
-            pull_request: self.url.clone(),
-        });
-        let said = self.said()?;
-        let stop = Stop {
-            reason: format!("{}; {why}. {posted}", result_line::SAID_STUCK),
-            session_text: said.as_deref().and_then(prepared),
-            ..Stop::default()
-        };
-        self.stuck(StuckCode::SessionStuck, stop)
+        self.searched_or_stuck(log, ask, why)
     }
 
     fn read(
@@ -1026,9 +1023,10 @@ impl Arbiter<'_, '_> {
         let mut comment = None;
         for line in result.lines().map(str::trim) {
             if let Some(code) = line.strip_prefix("failed ") {
+                let failure = failure(code.trim());
                 return match stopping {
-                    Some(why) => self.unposted(log, ask, why),
-                    None => self.could_not_rule(&failure(code.trim()), None),
+                    Some(why) if failure == Failure::CommentRefused => self.unposted(log, ask, why),
+                    _ => self.could_not_rule(&failure, None),
                 };
             }
             if let Some(url) = line.strip_prefix("comment ") {
