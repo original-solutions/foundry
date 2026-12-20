@@ -563,6 +563,14 @@ pub struct DirectorRecord {
     pub comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DirectorDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<DirectorDecided>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DirectorDecided {
+    pub generation: u64,
+    pub version: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

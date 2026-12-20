@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
-    DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
+    DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
+    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
 };
 use foundry_proto::ids::MachineId;
 
@@ -145,6 +145,7 @@ impl DirectorRecords {
             draft: None,
             comment: None,
             decision: None,
+            decided: None,
             run: new.run,
         };
         self.store(&mut store, record)
@@ -183,7 +184,9 @@ impl DirectorRecords {
         }
         if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
             record.decision = None;
+            record.decided = None;
         }
+        let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
             if let Some(stands) = &record.decision {
                 return Err(DirectorRecordError::Decided {
@@ -212,6 +215,12 @@ impl DirectorRecords {
             return Err(DirectorRecordError::NoComment { run: run.clone() });
         }
         record.generation = self.generation;
+        if decides {
+            record.decided = Some(DirectorDecided {
+                generation: self.generation,
+                version: store.own_next_factory_version()?,
+            });
+        }
         self.store(&mut store, record)
     }
 
@@ -307,11 +316,19 @@ pub fn newest_decided(
     of: impl Fn(&DirectorStop) -> bool,
     sample: usize,
 ) -> Result<Vec<DirectorDecision>, StoreError> {
-    Ok(store
+    let mut held: Vec<_> = store
         .director_records(repo)?
         .into_iter()
-        .rev()
         .filter(|held| of(&held.record.stop))
+        .collect();
+    held.sort_by_key(|held| {
+        std::cmp::Reverse(held.record.decided.unwrap_or(DirectorDecided {
+            generation: held.record.generation,
+            version: held.version,
+        }))
+    });
+    Ok(held
+        .into_iter()
         .filter_map(|held| held.record.decision)
         .filter(|decision| !matches!(decision, DirectorDecision::Director))
         .take(sample)
@@ -1428,7 +1445,9 @@ mod tests {
                 )
                 .unwrap();
             let after = version(&store, &stopped);
-            let decided = sending.decided.expect("the decision write stores its position");
+            let decided = sending
+                .decided
+                .expect("the decision write stores its position");
             assert_eq!(decided.generation, 3);
             assert!(
                 before < decided.version && decided.version <= after,

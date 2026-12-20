@@ -9860,6 +9860,7 @@ mod director {
             draft: None,
             comment: None,
             decision: None,
+            decided: None,
         }
     }
 
