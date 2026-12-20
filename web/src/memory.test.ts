@@ -199,6 +199,37 @@ describe("a copy written before the warm start was trimmed", () => {
     expect(trimmed).toEqual(painted(whole, shared));
     expect(trimmed.flatMap((m) => m.running)).toHaveLength(RUNNING);
   });
+
+  it("paints a session whose terminal has exited as the whole fleet does: ended, not running, and in the same order", () => {
+    const shared = settings();
+    const talked = (r: AnyRecord): AnyRecord => (r.kind === "session" ? { ...r, body: { ...r.body, conversation: "c2" } } : r);
+    const whole = [
+      sample(ME, 3),
+      workspace(ME, "w1", "closed, no conversation"),
+      terminal(ME, "t1", "w1", "exited", { exit_code: 0, deleted: true }),
+      session(ME, "s1", "w1", "t1", "working", { since: 5 }),
+      workspace(ME, "w2", "closed, with a conversation"),
+      terminal(ME, "t2", "w2", "exited", { exit_code: 0, deleted: true }),
+      talked(session(ME, "s2", "w2", "t2", "idle")),
+      workspace(ME, "w3", "two sessions"),
+      terminal(ME, "t3", "w3", "exited", { exit_code: 1, version: 1 }),
+      session(ME, "s3", "w3", "t3", "idle"),
+      terminal(ME, "t4", "w3", "running", { version: 2 }),
+      session(ME, "s4", "w3", "t4", "working"),
+    ];
+    const painted = (list: AnyRecord[]) => fleet(list, shared, {}, undefined, undefined, { now: 1_765_000_000_000 });
+    keep(synced(whole, shared), 1);
+    const back = recall()!.records;
+    expect(painted(back)).toEqual(painted(whole));
+    const [w1, w2, w3] = painted(back)[0].workspaces;
+    expect(w1.sessions).toEqual([]);
+    expect(w1.ended).toEqual({ model: "opus", state: "working", since: 5 });
+    expect(w2.sessions).toEqual([]);
+    expect(w3.sessions.map((s) => [s.id, s.name])).toEqual([
+      ["s3", "opus 1"],
+      ["s4", "opus 2"],
+    ]);
+  });
 });
 
 function telemetryOf() {
@@ -342,5 +373,33 @@ describe("when the warm-start copy is written", () => {
     rerender({ state: changed(1), live: true });
     pass(KEEP_EVERY);
     expect(writes()).toBe(2);
+  });
+
+  it("writes 1 second after a change that comes long after the last write", () => {
+    const { rerender } = mount(changed(0));
+    pass(KEEP_AFTER);
+    expect(writes()).toBe(1);
+    pass(30_000);
+    rerender({ state: changed(1), live: true });
+    pass(KEEP_AFTER - 1);
+    expect(writes()).toBe(1);
+    pass(1);
+    expect(writes()).toBe(2);
+    expect(recall()!.records.some((r) => r.kind === "workspace" && r.body.name === "task 1")).toBe(true);
+  });
+
+  it("tries again when a write fails, even if the fleet has not changed since", () => {
+    vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const first = changed(0);
+    const { rerender } = mount(first);
+    pass(KEEP_AFTER);
+    expect(writes()).toBe(1);
+    expect(recall()).toBeUndefined();
+    rerender({ state: synced(first.records, shared), live: true });
+    pass(KEEP_EVERY);
+    expect(writes()).toBe(2);
+    expect(recall()!.records.some((r) => r.kind === "workspace" && r.body.name === "task 0")).toBe(true);
   });
 });
