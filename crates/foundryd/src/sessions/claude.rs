@@ -45,6 +45,32 @@ const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
 
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaudeVersion(pub u32, pub u32, pub u32);
+
+pub const OLDEST_PASSING: ClaudeVersion = ClaudeVersion(2, 1, 322);
+
+impl ClaudeVersion {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.');
+        let mut part = || {
+            let part = parts.next()?;
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<u32>().ok()
+        };
+        let version = Self(part()?, part()?, part()?);
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for ClaudeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
 /// What Claude Code writes once its screen takes keys: it turns bracketed paste on. The input
 /// box turns it on just after `SessionStart`, but a screen before the session starts, such as
 /// the trust prompt, turns it on too, so the sign counts only with `SessionStart`.
@@ -2519,7 +2545,15 @@ mod tests {
         #[test]
         fn anything_else_is_none() {
             for text in [
-                "", "2.1", "v2.1.3", "2.1.3.4", "2.1.x", "2..3", " 2.1.3", "2.1.3 ", "-1.2.3",
+                "",
+                "2.1",
+                "v2.1.3",
+                "2.1.3.4",
+                "2.1.x",
+                "2..3",
+                " 2.1.3",
+                "2.1.3 ",
+                "-1.2.3",
                 "2.1.99999999999",
             ] {
                 assert_eq!(ClaudeVersion::parse(text), None, "{text:?}");

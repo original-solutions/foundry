@@ -4,6 +4,8 @@
 
 Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonnet` model through the gateway.
 
+`OLDEST_PASSING` in `crates/foundryd/src/sessions/claude.rs` is 2.1.322, the oldest version the contract tests passed on. A machine whose `claude --version` is older, or cannot be read, takes no factory run, gate or gate session, and shows as held with the reason. Manual sessions start on any version. It moves with each recorded run: whoever records a contract run on this page sets `OLDEST_PASSING` in the same pull request to the oldest version on which the tests as they stand passed.
+
 ## Running it
 
 ```text
