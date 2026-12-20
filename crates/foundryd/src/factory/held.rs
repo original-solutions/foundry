@@ -66,6 +66,7 @@ const PYTHON: &str = "python3";
 pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
+const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
@@ -144,8 +145,29 @@ pub(crate) async fn run_with(
     let mut written_at = Duration::ZERO;
     // What the last failed check said, while checks keep failing.
     let mut failing: Option<String> = None;
+    let mut claude_read = ClaudeRead::default();
+    let started = clock.now();
+    let mut reading = Some(read_in_background(&claude, &clock));
+    while let Some(first) = reading.as_mut()
+        && clock.now().saturating_sub(started) < CHECK_EVERY
+    {
+        let done = tokio::select! {
+            done = first => Some(done),
+            () = tokio::time::sleep(POLL) => None,
+        };
+        if let Some(done) = done {
+            claude_read.read(joined(done), clock.now());
+            reading = None;
+        }
+    }
     loop {
         let checked = clock.now();
+        if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
+            claude_read.read(joined(done.await), checked);
+        }
+        if reading.is_none() {
+            reading = Some(read_in_background(&claude, &clock));
+        }
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
             probed = Some(done.await.unwrap_or_else(|error| {
@@ -166,7 +188,7 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, skill, link, probed, last, claude, read_clock) = (
+        let (store, secrets, install, skill, link, probed, last, claude_code) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
@@ -174,8 +196,7 @@ pub(crate) async fn run_with(
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
             written.clone().filter(|_| !rewrite),
-            claude.clone(),
-            clock.clone(),
+            claude_read.held(),
         );
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -190,7 +211,6 @@ pub(crate) async fn run_with(
                         })
                 })
             });
-            let claude = claude_code(&claude, &*read_clock);
             let held = check(
                 &store,
                 me,
@@ -199,7 +219,7 @@ pub(crate) async fn run_with(
                 review_ok(&review),
                 install.as_deref(),
                 last,
-                Some(claude),
+                Some(claude_code),
             );
             (review, held)
         })
@@ -345,18 +365,87 @@ fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
     }
 }
 
-fn claude_code(claude: &[String], clock: &dyn Clock) -> ClaudeCode {
-    let version = claude.split_first().and_then(|(program, args)| {
-        let output = ran(
-            "claude --version",
-            Command::new(program).args(args).arg("--version"),
-            clock,
-        )
-        .ok()?;
-        ClaudeVersion::parse(output.split_whitespace().next()?)
-    });
-    ClaudeCode {
-        version: version.map(|version| version.to_string()),
+fn read_in_background(
+    claude: &[String],
+    clock: &Arc<dyn Clock>,
+) -> tokio::task::JoinHandle<Result<ClaudeVersion, String>> {
+    let (claude, clock) = (claude.to_vec(), clock.clone());
+    tokio::task::spawn_blocking(move || read_claude(&claude, &*clock))
+}
+
+fn joined(
+    done: Result<Result<ClaudeVersion, String>, tokio::task::JoinError>,
+) -> Result<ClaudeVersion, String> {
+    done.unwrap_or_else(|error| {
+        Err(if error.is_panic() {
+            "claude --version panicked"
+        } else {
+            "claude --version was cancelled"
+        }
+        .to_owned())
+    })
+}
+
+fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, String> {
+    let (program, args) = claude
+        .split_first()
+        .ok_or_else(|| "no claude command is set".to_owned())?;
+    let output = ran(
+        "claude --version",
+        Command::new(program).args(args).arg("--version"),
+        clock,
+    )?;
+    output
+        .split_whitespace()
+        .next()
+        .and_then(ClaudeVersion::parse)
+        .ok_or_else(|| {
+            let line: String = output
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(100)
+                .collect();
+            format!("claude --version printed {line:?}, which is no version")
+        })
+}
+
+#[derive(Debug, Default)]
+struct ClaudeRead {
+    known: Option<ClaudeVersion>,
+    failing_since: Option<Duration>,
+    unable: Option<String>,
+}
+
+impl ClaudeRead {
+    fn read(&mut self, result: Result<ClaudeVersion, String>, at: Duration) {
+        match result {
+            Ok(version) => {
+                if self.unable.take().is_some() {
+                    tracing::info!(%version, "Claude Code's version can be read again");
+                }
+                self.known = Some(version);
+                self.failing_since = None;
+            }
+            Err(why) => {
+                if self.unable.as_ref() != Some(&why) {
+                    tracing::warn!(%why, "Claude Code's version cannot be read");
+                    self.unable = Some(why);
+                }
+                let since = *self.failing_since.get_or_insert(at);
+                if at.saturating_sub(since) >= UNKNOWN_AFTER {
+                    self.known = None;
+                }
+            }
+        }
+    }
+
+    fn held(&self) -> ClaudeCode {
+        ClaudeCode {
+            version: self.known.map(|version| version.to_string()),
+        }
     }
 }
 

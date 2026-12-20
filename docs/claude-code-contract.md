@@ -4,7 +4,23 @@
 
 Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonnet` model through the gateway.
 
-`OLDEST_PASSING` in `crates/foundryd/src/sessions/claude.rs` is 2.1.322, the oldest version the contract tests passed on. A machine whose `claude --version` is older, or cannot be read, takes no factory run, gate or gate session, and shows as held with the reason. Manual sessions start on any version. It moves with each recorded run: whoever records a contract run on this page sets `OLDEST_PASSING` in the same pull request to the oldest version on which the tests as they stand passed.
+`OLDEST_PASSING` in `crates/foundryd/src/sessions/claude.rs` is 2.1.322. It is the oldest version on which `claude_code_posts_the_hooks_sessions_reads` ("The hooks as they arrived"), the factory tests ("The MCP server prompt") and `a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked` ("The first prompt") passed. Not every test on this page has run on 2.1.322:
+
+- the failed turn (`StopFailure`, "A failed turn") and `claude_resume_reopens` ("Resuming a conversation") ran only on 2.1.332;
+- `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
+- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt") and the account tests ("Account directories") have not run against a model.
+
+So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule and a refused permission request is unproven.
+
+A machine takes no factory run, gate or gate session, and shows as held with the reason, when its `claude --version` is older than `OLDEST_PASSING` or its version is unknown. The version is unknown when it has never been read, or when it has failed to read for a minute. A machine that read a version before keeps it while reads fail for less than a minute. Manual sessions start on any version.
+
+**Moving it.** Whoever records a contract run on this page also edits `OLDEST_PASSING` in the same pull request:
+
+1. Run the contract tests on the version being recorded, and record which passed and which failed.
+2. If a test that passed on the current `OLDEST_PASSING` fails on an older version, the constant stays where it is.
+3. If a test fails on the current `OLDEST_PASSING` or on any newer version, raise the constant above every version that test failed on, to the oldest version on which it passed.
+4. If the tests pass on a version older than the constant, lower the constant to that version.
+5. Update the list above: drop a test once it has passed on the constant's version, and add any new test that has not.
 
 ## Running it
 
