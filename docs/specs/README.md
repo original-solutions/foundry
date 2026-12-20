@@ -42,7 +42,7 @@ A status is one of:
 | [Session permissions](session-permissions.md) | approved | none | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/runs/resume.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/factory.rs` |
 | [Machine skills](machine-skills.md) | approved | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
 | [The council](council.md) | approved | none | `crates/foundryd/src/factory/runs/gating/`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/factory.rs` |
-| [Onboarding personas](onboarding-personas.md) | draft | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
+| [Onboarding personas](onboarding-personas.md) | approved | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
 
 Steps that are not code and are still open:
 
