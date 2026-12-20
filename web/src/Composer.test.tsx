@@ -10,7 +10,7 @@ import { emptyState } from "./fleet";
 import { inlineField, primaryButton } from "./Modal";
 import { SettingsProjects } from "./SettingsProjects";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -104,11 +104,15 @@ describe("Composer projects", () => {
 
 describe("Composer palette", () => {
   it("keeps the neutral classes on the open box", async () => {
-    const skill = { id: "weekly-deps", name: "weekly-deps", description: "Bump every dependency.", digest: "a".repeat(64), size: 10, files: 1 };
-    const other = { ...skill, id: "tidy-up", name: "tidy-up", description: "Tidy the repo." };
+    const hub = [
+      { name: "weekly-deps", description: "Bump every dependency." },
+      { name: "tidy-up", description: "Tidy the repo." },
+    ];
     function Box() {
       const launch = useCreateWorkspace();
-      return <Composer id="task" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={settings({ skills: { [skill.id]: skill, [other.id]: other } })} />;
+      return withFleet(<Composer id="task" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={settings()} />, {
+        state: { ...emptyState, synced: true, held: { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, hub } } },
+      });
     }
     fakeDaemon({ "/api/machines": () => json(200, { me: "me", machines: [{ id: "m2", name: "laptop", online: true }] }) });
     await renderApp(<Box />);
@@ -591,27 +595,30 @@ describe("Composer on Vims", () => {
 });
 
 describe("Composer skill suggestions", () => {
-  const skill = (name: string, description: string) => ({ id: name, name, description, digest: "a".repeat(64), size: 10, files: 1 });
-  const library = settings({
-    skills: Object.fromEntries(
-      [skill("weekly-deps", "Bump every dependency.\nThen open a PR."), skill("release-notes", "Write the release notes"), skill("deps-audit", "Audit dependencies")].map((s) => [s.id, s]),
-    ),
-  });
-  function WithSkills({ shared = library, onCreated = () => {} }: { shared?: ReturnType<typeof settings>; onCreated?: (session: string) => void }) {
+  const hub = (name: string, description: string) => ({ name, description });
+  const heldWith = (hubSkills?: ReturnType<typeof hub>[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, hub: hubSkills });
+  const library = {
+    m1: heldWith([hub("weekly-deps", "Bump every dependency.\nThen open a PR."), hub("release-notes", "Write the release notes")]),
+    m2: heldWith([hub("weekly-deps", "Bump every dependency.\nThen open a PR."), hub("deps-audit", "Audit dependencies")]),
+    m3: heldWith(),
+  };
+  function WithSkills({ held = library, onCreated = () => {} }: { held?: Record<string, ReturnType<typeof heldWith>>; onCreated?: (session: string) => void }) {
     const launch = useCreateWorkspace();
-    return <Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={shared} />;
+    return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={settings()} />, {
+      state: { ...emptyState, synced: true, held },
+    });
   }
   const type = (value: string) => fireEvent.change(taskBox(), { target: { value } });
   const options = () => within(screen.getByRole("listbox", { name: "Skills" })).getAllByRole("option");
   const optionNames = () => options().map((o) => o.querySelector("code")?.textContent);
 
-  it("lists the fleet's skills, each with its command and the first line of its description, when the task is a slash", async () => {
+  it("lists the union of the machines' hub skills, a name on two machines once, each with its command and the first line of its description, when the task is a slash", async () => {
     await renderApp(<WithSkills />);
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
 
     type("/");
 
-    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:release-notes", "/foundry:weekly-deps"]);
+    expect(optionNames()).toEqual(["/deps-audit", "/release-notes", "/weekly-deps"]);
     expect(options()[2]!.textContent).toContain("Bump every dependency.");
     expect(options()[2]!.textContent).not.toContain("Then open a PR.");
     expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
@@ -622,9 +629,9 @@ describe("Composer skill suggestions", () => {
     await renderApp(<WithSkills />);
 
     type("/dep");
-    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:weekly-deps"]);
+    expect(optionNames()).toEqual(["/deps-audit", "/weekly-deps"]);
     type("/wee");
-    expect(optionNames()).toEqual(["/foundry:weekly-deps"]);
+    expect(optionNames()).toEqual(["/weekly-deps"]);
     type("/weekly-deps now");
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
     expect(taskBox().hasAttribute("aria-activedescendant")).toBe(false);
@@ -637,7 +644,7 @@ describe("Composer skill suggestions", () => {
 
     fireEvent.keyDown(taskBox(), { key: "Tab" });
 
-    expect(taskBox().value).toBe("/foundry:weekly-deps ");
+    expect(taskBox().value).toBe("/weekly-deps ");
     expect(document.activeElement).toBe(taskBox());
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
   });
@@ -658,7 +665,7 @@ describe("Composer skill suggestions", () => {
 
     fireEvent.keyDown(taskBox(), { key: "Enter" });
 
-    expect(taskBox().value).toBe("/foundry:release-notes ");
+    expect(taskBox().value).toBe("/release-notes ");
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
@@ -684,7 +691,7 @@ describe("Composer skill suggestions", () => {
 
     fireEvent.click(screen.getByRole("option", { name: /release-notes/ }));
 
-    expect(taskBox().value).toBe("/foundry:release-notes ");
+    expect(taskBox().value).toBe("/release-notes ");
     expect(document.activeElement).toBe(taskBox());
   });
 
@@ -700,7 +707,7 @@ describe("Composer skill suggestions", () => {
     expect(taskBox().value).toBe("/de");
 
     type("/dep");
-    expect(optionNames()).toEqual(["/foundry:deps-audit", "/foundry:weekly-deps"]);
+    expect(optionNames()).toEqual(["/deps-audit", "/weekly-deps"]);
   });
 
   it("starts the session with the completed command as its first prompt", async () => {
@@ -714,11 +721,18 @@ describe("Composer skill suggestions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/foundry:weekly-deps bump everything" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/weekly-deps bump everything" } });
   });
 
-  it("lists nothing when the fleet has no skills", async () => {
-    await renderApp(<WithSkills shared={settings()} />);
+  it("inserts the bare command, with no plugin prefix", async () => {
+    await renderApp(<WithSkills />);
+    type("/audit");
+    fireEvent.keyDown(taskBox(), { key: "Tab" });
+    expect(taskBox().value).toBe("/deps-audit ");
+  });
+
+  it("lists nothing when no machine holds a hub", async () => {
+    await renderApp(<WithSkills held={{ m1: heldWith() }} />);
     type("/");
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
   });

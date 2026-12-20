@@ -94,9 +94,9 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
   const writes = canWrite();
   const client = useQueryClient();
   const list = useQuery({ queryKey: [...lessonsKey, state.settings.seq], queryFn: listLessons, retry: false, placeholderData: (previous) => previous });
-  const held = heldBySkill(list.data ?? [], new Set(skills.map((s) => s.name)));
+  const held = heldBySkill(list.data ?? []);
   const rows = [...skills].sort((a, b) => rank(held.get(a.name)) - rank(held.get(b.name)));
-  const freshSkills = [...new Set(rows.filter((s) => (held.get(s.name)?.fresh.length ?? 0) > 0).map((s) => s.name))];
+  const freshSkills = [...new Set([...rows.map((s) => s.name), ...held.keys()])].filter((name) => (held.get(name)?.fresh.length ?? 0) > 0);
   const freshCount = freshSkills.reduce((n, name) => n + held.get(name)!.fresh.length, 0);
   const { results, busy, writingAll, report, writeOne, writeAll } = useLessonWrites(
     freshSkills.map((name) => ({ name, lessons: held.get(name)!.fresh })),

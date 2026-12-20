@@ -221,6 +221,13 @@ impl Daemon {
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
         let home = tempfile::tempdir().unwrap();
+        let held = home.path().join(".claude/skills/factory-build");
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::write(
+            held.join("SKILL.md"),
+            "---\nname: factory-build\ndescription: build\n---\nbody\n",
+        )
+        .unwrap();
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let flaky = Flaky::default();
         let failing = flaky.fail.clone();
@@ -911,6 +918,8 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        hub: None,
+        skipped: Vec::new(),
     }
 }
 

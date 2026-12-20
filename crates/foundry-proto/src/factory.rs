@@ -1817,6 +1817,22 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<HubSkill>>"))]
+    pub hub: Option<Vec<HubSkill>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HubSkill {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub alias: Option<String>,
 }
 
 impl MachineHeld {
@@ -2778,6 +2794,8 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            hub: None,
+            skipped: Vec::new(),
         }
     }
 
@@ -3240,6 +3258,8 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                hub: None,
+                skipped: Vec::new(),
             }
         );
     }
@@ -3304,6 +3324,58 @@ pub(crate) mod tests {
             let keys: GatewayKeys =
                 serde_json::from_str(r#"{"key":true,"management":true,"url":"later"}"#).unwrap();
             assert_eq!(keys.url, GatewayUrlSource::None);
+        }
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_the_hub_parses_with_none_and_no_skipped() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.hub, None);
+            assert!(held.skipped.is_empty());
+        }
+
+        #[test]
+        fn the_hub_and_skipped_are_left_out_when_empty_and_round_trip_when_set() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("hub").is_none(), "{json}");
+            assert!(json.get("skipped").is_none(), "{json}");
+            let held = MachineHeld {
+                hub: Some(vec![
+                    HubSkill {
+                        name: "a".into(),
+                        description: "does a".into(),
+                        alias: None,
+                    },
+                    HubSkill {
+                        name: "b".into(),
+                        description: String::new(),
+                        alias: Some("other".into()),
+                    },
+                ]),
+                skipped: vec!["Bad_Name".into()],
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json["hub"][0].get("alias").is_none(), "{json}");
+            assert_eq!(json["hub"][1]["alias"], "other");
+            assert_eq!(json["skipped"][0], "Bad_Name");
+        }
+
+        #[test]
+        fn an_empty_hub_is_kept_distinct_from_no_hub() {
+            let held = MachineHeld {
+                hub: Some(Vec::new()),
+                ..MachineHeld::default()
+            };
+            assert_eq!(
+                serde_json::to_value(&held).unwrap()["hub"],
+                serde_json::json!([])
+            );
+            assert_round_trip(&held);
         }
     }
 

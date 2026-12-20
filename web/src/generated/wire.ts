@@ -74,6 +74,8 @@ export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on
 
 export type Hour = number;
 
+export type HubSkill = { name: string, description: string, alias?: string, };
+
 export type IdentityKey = string;
 
 export type IssueRef = { repo?: string, number: number, };
@@ -92,7 +94,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, hub?: Array<HubSkill>, skipped?: Array<string>, };
 
 export type MachineId = string;
 

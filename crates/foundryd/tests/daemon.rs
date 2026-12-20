@@ -3060,48 +3060,16 @@ fn a_workspace_this_machine_marks_as_a_factory_workspace_raises_no_setup_failed_
 }
 
 mod field_lessons {
-    use foundry_proto::settings::{SettingKey, Stamp, StampKey};
-
     use super::*;
 
-    fn archive(files: &[(&str, &str)]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        for (path, data) in files {
-            let mut header = tar::Header::new_ustar();
-            header.set_path(path).unwrap();
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_size(data.len() as u64);
-            header.set_mode(0o600);
-            header.set_cksum();
-            builder.append(&header, data.as_bytes()).unwrap();
-        }
-        builder.into_inner().unwrap()
-    }
-
     fn hold_skill(fixture: &Fixture, name: &str) {
-        let skill_md =
-            format!("---\nname: {name}\ndescription: Wires the lessons.\n---\n# {name}\n");
-        let made =
-            foundryd::skills::bundle::canonical(&archive(&[("SKILL.md", &skill_md)])).unwrap();
-        foundryd::skills::bundle::store(fixture.home.path(), &made.digest, &made.tar).unwrap();
-        fixture.seed(|settings| {
-            let skill = Skill {
-                id: SkillId::random(),
-                name: made.name.clone(),
-                description: made.description.clone(),
-                digest: made.digest.clone(),
-                size: made.size,
-                files: made.files,
-            };
-            settings.stamps.insert(
-                StampKey::Setting(SettingKey::Skill(skill.id)),
-                Stamp {
-                    seq: settings.seq,
-                    by: MachineId(uuid::Uuid::from_u128(1)),
-                },
-            );
-            settings.skills.insert(skill.id, skill);
-        });
+        let skill = fixture.user.path().join(".claude/skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Wires the lessons.\n---\n# {name}\n"),
+        )
+        .unwrap();
     }
 
     fn appending_claude(fixture: &Fixture, name: &str, lesson: &str) {
@@ -3115,7 +3083,7 @@ mod field_lessons {
         fs::write(
             &claude,
             format!(
-                "#!/bin/sh\nprev=\nfor arg in \"$@\"; do\n  [ \"$prev\" = --plugin-dir ] && plugin=$arg\n  prev=$arg\ndone\nprintf '%s\\n' '{lesson}' >> \"$(dirname \"$plugin\")/lessons/{name}.md\"\n{exec}\n"
+                "#!/bin/sh\nprev=\nfor arg in \"$@\"; do\n  [ \"$prev\" = --append-system-prompt ] && prompt=$arg\n  prev=$arg\ndone\ndir=$(printf '%s' \"$prompt\" | sed -n 's/.*a file `\\(.*\\)\\/lessons\\/<name>\\.md`.*/\\1/p')\nprintf '%s\\n' '{lesson}' >> \"$dir/lessons/{name}.md\"\n{exec}\n"
             ),
         )
         .unwrap();

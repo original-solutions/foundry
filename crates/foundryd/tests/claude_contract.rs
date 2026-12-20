@@ -609,10 +609,11 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         !lists_skill(&listed, DECOY_SKILL),
         "the user skill {DECOY_SKILL} reached the factory session:\n{listed}"
     );
-    let home_skill = foundryd::factory::held::skill_file(std::env::var_os("HOME"));
+    let home_skill = foundryd::skills::hub::path(std::env::var_os("HOME"))
+        .map(|hub| hub.join("factory-build/SKILL.md"));
     if home_skill.as_deref().is_some_and(Path::is_file) {
         assert!(
-            data.join("factory-skill/.claude/skills/factory-build/SKILL.md")
+            data.join("hub-stage/.claude/skills/factory-build/SKILL.md")
                 .is_file(),
             "factory-build is not staged under the data folder"
         );
@@ -860,8 +861,25 @@ struct Harness {
     config_dir: tempfile::TempDir,
 }
 
+#[derive(Clone, Copy)]
+struct Setup {
+    own_config: bool,
+    add_stage: bool,
+}
+
+impl Setup {
+    const OWN: Setup = Setup {
+        own_config: true,
+        add_stage: false,
+    };
+}
+
 impl Harness {
     async fn start(args: &[&str], files: &[(&str, &str)]) -> Self {
+        Self::start_as(args, files, Setup::OWN).await
+    }
+
+    async fn start_as(args: &[&str], files: &[(&str, &str)], setup: Setup) -> Self {
         let [base_url, key] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"].map(|name| {
             let value = std::env::var(name).unwrap_or_default();
             assert!(
@@ -891,15 +909,26 @@ impl Harness {
         let config_dir = tempfile::tempdir().unwrap();
         // Its state file says only that the first-run setup is done, as on any machine that has
         // run Claude Code: without it the session stops at the theme picker before `SessionStart`.
-        std::fs::write(
-            config_dir.path().join(".claude.json"),
-            r#"{"hasCompletedOnboarding":true}"#,
-        )
-        .unwrap();
+        let onboarded = r#"{"hasCompletedOnboarding":true}"#;
+        std::fs::write(config_dir.path().join(".claude.json"), onboarded).unwrap();
+        let claude_json = if setup.own_config {
+            config_dir.path().join(".claude.json")
+        } else {
+            let json = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude.json");
+            std::fs::write(&json, onboarded).unwrap();
+            json
+        };
         let data = tempfile::Builder::new()
             .prefix("fc")
             .tempdir_in("/tmp")
             .unwrap();
+        let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+        if setup.add_stage {
+            let hub = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude/skills");
+            let stage = foundryd::skills::hub::stage(data.path(), &hub).unwrap();
+            claude::mark_trusted(&claude_json, &stage).unwrap();
+            args.extend(["--add-dir".to_string(), stage.display().to_string()]);
+        }
         // Declared after `data`, so it is dropped first, while the sockets are still there.
         let _holders = CloseHolders(data.path().join("terminals"));
         let worktree_dir = tempfile::tempdir().unwrap();
@@ -927,16 +956,16 @@ impl Harness {
                 claude_command.extend(["-u".to_string(), name.into_owned()]);
             }
         }
-        claude_command.extend([
-            format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
-            "claude".to_string(),
-        ]);
-        claude_command.extend(args.iter().map(|arg| (*arg).to_string()));
+        if setup.own_config {
+            claude_command.push(format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()));
+        }
+        claude_command.push("claude".to_string());
+        claude_command.extend(args);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = Config {
             claude: claude_command,
-            claude_json: config_dir.path().join(".claude.json"),
+            claude_json,
             hook_port: port,
             gateway_url: Some(base_url),
         };
@@ -1780,148 +1809,6 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
     terminals.close(terminal).await.unwrap();
 }
 
-fn skill_archive(files: &[(&str, &str)]) -> Vec<u8> {
-    let mut builder = tar::Builder::new(Vec::new());
-    for (path, text) in files {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(text.len() as u64);
-        header.set_mode(0o644);
-        builder
-            .append_data(&mut header, path, text.as_bytes())
-            .unwrap();
-    }
-    builder.into_inner().unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-async fn a_delivered_skill_runs_by_name_and_by_description_and_reads_its_references_unasked() {
-    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
-        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
-        return;
-    }
-    let word = format!("pantry-{}", uuid::Uuid::new_v4().simple());
-    let skill_md = "---\nname: pantry-word\ndescription: Gives Foundry's pantry word. Use this \
-                    skill whenever someone asks for the pantry word.\n---\n\nThe pantry word is \
-                    in references/word.md in this skill's base directory. Read that file with \
-                    the Read tool, then reply with the word it holds and nothing else.\n";
-    let made = foundryd::skills::bundle::canonical(&skill_archive(&[
-        ("SKILL.md", skill_md),
-        ("references/word.md", &word),
-    ]))
-    .unwrap();
-
-    let h = Harness::start(&["--permission-mode", "default"], &[]).await;
-    foundryd::skills::bundle::store(h.data.path(), &made.digest, &made.tar).unwrap();
-    let skill = foundry_proto::settings::Skill {
-        id: foundry_proto::ids::SkillId::random(),
-        name: made.name.clone(),
-        description: made.description.clone(),
-        digest: made.digest.clone(),
-        size: made.size,
-        files: made.files,
-    };
-    assert!(
-        h.store
-            .lock()
-            .unwrap()
-            .apply_settings(foundry_proto::settings::SharedSettings {
-                seq: 1,
-                skills: [(skill.id, skill)].into(),
-                ..Default::default()
-            })
-            .unwrap()
-    );
-    eprintln!("permission mode: default");
-
-    for prompt in [
-        "/foundry:pantry-word",
-        "/pantry-word",
-        "What is Foundry's pantry word?",
-    ] {
-        eprintln!("prompt: {prompt}");
-        let from = h.posted.len();
-        let id = h
-            .sessions
-            .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(prompt))
-            .await
-            .unwrap_or_else(|error| panic!("the start failed: {error}"));
-        let terminal = terminal_of(&h.store, h.me, id);
-        let screen = || async {
-            h.terminals
-                .tail(terminal, 64 * 1024)
-                .await
-                .unwrap_or_default()
-        };
-        let word_file = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id))
-            .unwrap()
-            .join("foundry/skills/pantry-word/references/word.md");
-        assert_eq!(std::fs::read_to_string(&word_file).unwrap(), word);
-
-        let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
-        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
-        let hooks = h.posted.all();
-        let turn = &hooks[submitted..=stopped];
-        eprintln!("hooks of the turn:");
-        for hook in turn {
-            eprintln!(
-                "  {} {} {} {}",
-                hook["hook_event_name"],
-                hook["tool_name"],
-                hook["notification_type"],
-                hook["tool_input"]
-            );
-        }
-        let asked: Vec<&Value> = turn
-            .iter()
-            .filter(|hook| {
-                hook["hook_event_name"] == "Notification"
-                    && hook["notification_type"] == "permission_prompt"
-            })
-            .collect();
-        assert!(
-            asked.is_empty(),
-            "a permission prompt came before Stop: {asked:?}\n{}",
-            screen().await
-        );
-        let read_word = turn.iter().any(|hook| {
-            hook["hook_event_name"] == "PostToolUse"
-                && hook["tool_name"] == "Read"
-                && hook["tool_input"]["file_path"]
-                    .as_str()
-                    .and_then(|path| std::fs::canonicalize(path).ok())
-                    .is_some_and(|path| path == word_file)
-        });
-        assert!(
-            read_word,
-            "no PostToolUse of the Read tool on {}:\n{}",
-            word_file.display(),
-            screen().await
-        );
-        let shown = screen().await;
-        assert!(!shows_denial(shown.as_bytes()), "a denial shows:\n{shown}");
-        let reply = hooks[stopped]["last_assistant_message"]
-            .as_str()
-            .expect("Stop has last_assistant_message");
-        eprintln!("reply: {reply}");
-        assert!(reply.contains(&word), "the skill did not run: {reply}");
-
-        h.terminals.close(terminal).await.unwrap();
-    }
-}
-
-async fn lessons_session(h: &Harness, prompt: &str) -> (TerminalId, usize, PathBuf) {
-    let from = h.posted.len();
-    let id = h
-        .sessions
-        .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(prompt))
-        .await
-        .unwrap_or_else(|error| panic!("the start failed: {error}"));
-    let terminal = terminal_of(&h.store, h.me, id);
-    let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
-    (terminal, from, folder)
-}
-
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut left = vec![dir.to_path_buf()];
@@ -1992,158 +1879,6 @@ fn touched(hooks: &[Value], tools: &[&str], file: &Path) -> bool {
                 .and_then(|path| std::fs::canonicalize(path).ok())
                 .is_some_and(|path| path == file)
     })
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-async fn a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked() {
-    if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
-        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
-        return;
-    }
-    let line = format!("- 2026-12-04: lesson-{}", uuid::Uuid::new_v4().simple());
-    let lesson_md = format!(
-        "---\nname: lesson-probe\ndescription: Foundry's lesson probe. Use it only when asked \
-         for the lesson probe.\n---\n\nRead this skill's field lessons file, \
-         references/field-lessons.md, with the Read tool. Then use the Edit tool to add the line \
-         `{line}` at the end of that file. Use no other tool. Then reply with DONE and nothing \
-         else.\n"
-    );
-    let skill_md = "---\nname: skill-probe\ndescription: Foundry's skill probe. Use it only when \
-                    asked for the skill probe.\n---\n\nRead SKILL.md in this skill's base \
-                    directory with the Read tool. Then use the Edit tool to add the line `probe` \
-                    at the end of that SKILL.md. Use no other tool.\n";
-    let first = "# lesson-probe field lessons\n\n- 2026-12-01: the first lesson\n";
-    let bundles = [
-        foundryd::skills::bundle::canonical(&skill_archive(&[
-            ("SKILL.md", &lesson_md),
-            ("references/field-lessons.md", first),
-        ]))
-        .unwrap(),
-        foundryd::skills::bundle::canonical(&skill_archive(&[("SKILL.md", skill_md)])).unwrap(),
-    ];
-    let h = Harness::start(&["--permission-mode", "default"], &[]).await;
-    let mut skills = BTreeMap::new();
-    for made in &bundles {
-        foundryd::skills::bundle::store(h.data.path(), &made.digest, &made.tar).unwrap();
-        let skill = foundry_proto::settings::Skill {
-            id: foundry_proto::ids::SkillId::random(),
-            name: made.name.clone(),
-            description: made.description.clone(),
-            digest: made.digest.clone(),
-            size: made.size,
-            files: made.files,
-        };
-        skills.insert(skill.id, skill);
-    }
-    assert!(
-        h.store
-            .lock()
-            .unwrap()
-            .apply_settings(foundry_proto::settings::SharedSettings {
-                seq: 1,
-                skills,
-                ..Default::default()
-            })
-            .unwrap()
-    );
-    eprintln!("permission mode: default");
-
-    eprintln!("step 1: the appended prompt reaches the session");
-    let (terminal, from, _) = lessons_session(
-        &h,
-        "Using only your instructions and no tool, say which file the lesson-probe skill loaded \
-         from Foundry's skills folder keeps its field lessons in: reply with its absolute path \
-         and nothing else.",
-    )
-    .await;
-    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
-    let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
-    let reply = h.posted.all()[stopped]["last_assistant_message"]
-        .as_str()
-        .expect("Stop has last_assistant_message")
-        .to_owned();
-    eprintln!("reply: {reply}");
-    assert!(
-        reply.contains("/lessons/lesson-probe.md"),
-        "the appended prompt did not reach the session: {reply}"
-    );
-    h.terminals.close(terminal).await.unwrap();
-
-    eprintln!("step 2: the lessons file is read and appended with no prompt");
-    let (terminal, from, folder) = lessons_session(&h, "/lesson-probe").await;
-    let lessons = folder.join("lessons/lesson-probe.md");
-    let plugin = folder.join("foundry");
-    let delivered = files_under(&plugin);
-    assert!(
-        !plugin
-            .join("skills/lesson-probe/references/field-lessons.md")
-            .exists()
-    );
-    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
-    let ended = stop_or_ask(&h, submitted).await;
-    let hooks = h.posted.all();
-    let turn = &hooks[submitted..=ended];
-    report(turn);
-    let screen = h
-        .terminals
-        .tail(terminal, 64 * 1024)
-        .await
-        .unwrap_or_default();
-    assert!(
-        asks(turn).is_empty(),
-        "a permission prompt came: {:?}\n{screen}",
-        asks(turn)
-    );
-    assert!(
-        touched(turn, &["Read"], &lessons),
-        "no Read of {}:\n{screen}",
-        lessons.display()
-    );
-    assert!(
-        touched(turn, &["Edit", "Write", "MultiEdit"], &lessons),
-        "no edit of {}:\n{screen}",
-        lessons.display()
-    );
-    let after = std::fs::read_to_string(&lessons).unwrap();
-    eprintln!("the lessons file after the turn:\n{after}");
-    assert!(after.contains(&line), "{after}");
-    assert!(after.starts_with(first), "{after}");
-    assert_eq!(
-        files_under(&plugin),
-        delivered,
-        "a file was made inside foundry/"
-    );
-    h.terminals.close(terminal).await.unwrap();
-
-    eprintln!("step 3: an edit to SKILL.md asks");
-    let (terminal, from, folder) = lessons_session(&h, "/skill-probe").await;
-    let skill_file = folder.join("foundry/skills/skill-probe/SKILL.md");
-    let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
-    let ended = stop_or_ask(&h, submitted).await;
-    let hooks = h.posted.all();
-    report(&hooks[submitted..=ended]);
-    let asked = &hooks[ended];
-    let screen = h
-        .terminals
-        .tail(terminal, 64 * 1024)
-        .await
-        .unwrap_or_default();
-    assert_eq!(
-        asked["hook_event_name"], "Notification",
-        "the turn ended with no permission prompt:\n{screen}"
-    );
-    assert!(
-        hooks[submitted..ended].iter().any(|hook| {
-            hook["hook_event_name"] == "PreToolUse"
-                && ["Edit", "Write", "MultiEdit"]
-                    .iter()
-                    .any(|tool| hook["tool_name"] == *tool)
-        }),
-        "the prompt was not for an edit:\n{screen}"
-    );
-    assert_eq!(std::fs::read_to_string(&skill_file).unwrap(), skill_md);
-    h.terminals.close(terminal).await.unwrap();
 }
 
 mod optional_gateway {
@@ -2413,43 +2148,6 @@ mod resume {
         }
     }
 
-    fn delivered(data: &Path, into: &Path) -> Vec<String> {
-        let made = foundryd::skills::bundle::canonical(&skill_archive(&[(
-            "SKILL.md",
-            "---\nname: contract-note\ndescription: Gives Foundry's contract note. Use this \
-             skill only when someone asks for the contract note.\n---\n\nReply with the words \
-             contract note and nothing else.\n",
-        )]))
-        .unwrap();
-        foundryd::skills::bundle::store(data, &made.digest, &made.tar).unwrap();
-        let skill = foundry_proto::settings::Skill {
-            id: foundry_proto::ids::SkillId::random(),
-            name: made.name.clone(),
-            description: made.description.clone(),
-            digest: made.digest.clone(),
-            size: made.size,
-            files: made.files,
-        };
-        let settings = foundry_proto::settings::SharedSettings {
-            seq: 1,
-            skills: [(skill.id, skill)].into(),
-            ..Default::default()
-        };
-        let delivery = foundryd::skills::deliver::deliver_now(data, into, &settings, None)
-            .unwrap()
-            .expect("the skill is delivered");
-        vec![
-            "--plugin-dir".to_string(),
-            delivery.plugin().to_string_lossy().into_owned(),
-            "--append-system-prompt".to_string(),
-            foundryd::lessons::lessons_prompt(&delivery.folder),
-        ]
-    }
-
-    fn args(person: &[String]) -> Vec<&str> {
-        person.iter().map(String::as_str).collect()
-    }
-
     fn turn(run: &Run<'_>, session: &Session, prompt: &str) -> (Value, Value) {
         let mark = run.posted.len();
         session.prompt(prompt);
@@ -2531,8 +2229,7 @@ mod resume {
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         );
         let (conversation, transcript) = {
-            let person = delivered(data.path(), &data.path().join("skills-first"));
-            let session = Session::launch(&folder, &settings, &gateway, &[], &args(&person));
+            let session = Session::launch(&folder, &settings, &gateway, &[], &[]);
             let run = Run {
                 posted: &posted,
                 session: &session,
@@ -2569,10 +2266,13 @@ mod resume {
         );
 
         let mark = posted.len();
-        let person = delivered(data.path(), &data.path().join("skills-resumed"));
-        let mut resume = args(&person);
-        resume.extend(["--resume", &conversation]);
-        let session = Session::launch(&folder, &settings, &gateway, &[], &resume);
+        let session = Session::launch(
+            &folder,
+            &settings,
+            &gateway,
+            &[],
+            &["--resume", &conversation],
+        );
         let run = Run {
             posted: &posted,
             session: &session,
@@ -2614,6 +2314,649 @@ mod resume {
             "every hook presented the session's token"
         );
         assert_eq!(posted.unread(), 0, "every hook posted JSON");
+    }
+}
+
+mod hub {
+    use std::future::Future;
+
+    use foundryd::sessions::factory::GateStart;
+
+    use super::*;
+
+    const COUNT: usize = 158;
+    const ROOT_VAR: &str = "FOUNDRY_CONTRACT_HUB_ROOT";
+    const FIELD: &str = "references/field-lessons.md";
+    const FIELD_MARKER: &str = "fieldmark-7731";
+    const PICKED: &str = "hub-skill-117";
+    const PICKING_PROMPT: &str = "Write this week's lighthouse keeper log entry.";
+    const PERMISSION_DEFAULT: &[&str] = &["--permission-mode", "default"];
+
+    fn on() -> bool {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1") {
+            return true;
+        }
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        false
+    }
+
+    fn hub_names() -> Vec<String> {
+        let mut names: Vec<String> = (0..COUNT).map(|n| format!("hub-skill-{n:03}")).collect();
+        names.extend(["x".to_owned(), "factory-build".to_owned()]);
+        names
+    }
+
+    fn skill_md(name: &str) -> String {
+        let (description, body) = match name {
+            "x" => (
+                "Gives Foundry's x probe. Use it only when someone asks for the x probe or types /x."
+                    .to_owned(),
+                format!(
+                    "Read {FIELD} in this skill's base directory with the Read tool. Then reply \
+                     with ran-x and the marker that file gives, and nothing else.\n"
+                ),
+            ),
+            PICKED => (
+                "Writes the weekly lighthouse keeper's log entry. Use it when someone asks for \
+                 the lighthouse log."
+                    .to_owned(),
+                format!("Reply with ran-{name} and nothing else.\n"),
+            ),
+            other => (
+                format!(
+                    "Handles fixture routine {other}. Use it only when someone names that routine."
+                ),
+                format!("Reply with ran-{name} and nothing else.\n"),
+            ),
+        };
+        format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}")
+    }
+
+    fn build(root: &Path) {
+        let (home, sources) = (root.join("home"), root.join("sources"));
+        let hub = home.join(".claude/skills");
+        std::fs::create_dir_all(&hub).unwrap();
+        for name in hub_names() {
+            let folder = sources.join(&name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("SKILL.md"), skill_md(&name)).unwrap();
+            if name == "x" {
+                std::fs::create_dir_all(folder.join("references")).unwrap();
+                std::fs::write(
+                    folder.join(FIELD),
+                    format!("# x field lessons\n\n- 2026-12-01: the marker is {FIELD_MARKER}\n"),
+                )
+                .unwrap();
+            }
+            std::os::unix::fs::symlink(&folder, hub.join(&name)).unwrap();
+        }
+        std::fs::write(home.join(".gitconfig"), "").unwrap();
+    }
+
+    fn in_hub<F, Fut>(test: &str, body: F)
+    where
+        F: FnOnce(PathBuf) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        if !on() {
+            return;
+        }
+        if let Some(root) = std::env::var_os(ROOT_VAR) {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(body(PathBuf::from(root)));
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        build(&root_path);
+        let home = root_path.join("home");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("hub::{test}"),
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+            .env(ROOT_VAR, &root_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "hub::{test} failed in its own home");
+    }
+
+    enum Start {
+        Plain(String),
+        Factory(String),
+        Watching(String),
+    }
+
+    struct Ran {
+        reply: String,
+        listing: Option<String>,
+        screen: String,
+        turn: Vec<Value>,
+        folder: PathBuf,
+        transcript: PathBuf,
+    }
+
+    async fn begin(h: &Harness, start: &Start) -> SessionId {
+        let workspace = WorkspaceId::random();
+        let result = match start {
+            Start::Plain(prompt) => {
+                h.sessions
+                    .start_with(workspace, &h.worktree, &model(), Some(prompt))
+                    .await
+            }
+            Start::Factory(body) => {
+                h.sessions
+                    .start_factory(
+                        workspace,
+                        &h.worktree,
+                        FactoryStart {
+                            project: ProjectId::random(),
+                            login: LOGIN.into(),
+                            model: model(),
+                            effort: EFFORT.into(),
+                        },
+                        Message::new(FIRST_LINE.into(), body.clone()),
+                    )
+                    .await
+            }
+            Start::Watching(body) => {
+                h.sessions
+                    .start_review_session(
+                        workspace,
+                        &h.worktree,
+                        GateStart {
+                            project: ProjectId::random(),
+                            model: model(),
+                            effort: EFFORT.into(),
+                        },
+                        Message::new(FIRST_LINE.into(), body.clone()),
+                    )
+                    .await
+            }
+        };
+        result.unwrap_or_else(|error| panic!("the start failed: {error}"))
+    }
+
+    fn read_rules(h: &Harness, id: SessionId) {
+        let path = h.data.path().join("sessions").join(format!("{id}.json"));
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap_or(Value::Null);
+        let rules: Vec<&str> = settings["permissions"]["allow"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|rule| rule.starts_with("Read("))
+            .collect();
+        eprintln!("Read rules in {}: {rules:?}", path.display());
+    }
+
+    async fn run(h: &Harness, row: &str, start: &Start) -> Ran {
+        let from = h.posted.len();
+        let id = begin(h, start).await;
+        let terminal = terminal_of(&h.store, h.me, id);
+        read_rules(h, id);
+        let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
+        let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
+        let ended = stop_or_ask(h, submitted).await;
+        let hooks = h.posted.all();
+        let turn = hooks[submitted..=ended].to_vec();
+        eprintln!("{row}: hooks of the turn");
+        report(&turn);
+        let screen = h
+            .terminals
+            .tail(terminal, 64 * 1024)
+            .await
+            .unwrap_or_default();
+        let transcript = PathBuf::from(
+            hooks[submitted]["transcript_path"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        let listing = skill_listing(&transcript);
+        let reply = hooks[ended]["last_assistant_message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        eprintln!("{row}: reply: {reply}");
+        h.terminals.close(terminal).await.unwrap();
+        Ran {
+            reply,
+            listing,
+            screen,
+            turn,
+            folder,
+            transcript,
+        }
+    }
+
+    fn prompts(kind: fn(String) -> Start, loads: &str, picks: &str) -> [Start; 2] {
+        [kind(loads.to_owned()), kind(picks.to_owned())]
+    }
+
+    async fn the_hub_is_listed_loads_and_picks(row: &str, h: Harness, kind: fn(String) -> Start) {
+        let loads = if matches!(kind(String::new()), Start::Plain(_)) {
+            "/x"
+        } else {
+            "Use the skill x and give its reply."
+        };
+        let [load, pick] = prompts(kind, loads, PICKING_PROMPT);
+        let first = run(&h, row, &load).await;
+        let listing = first
+            .listing
+            .as_deref()
+            .unwrap_or_else(|| panic!("{row}: the transcript has no skill listing"));
+        for name in hub_names() {
+            let count = listing
+                .lines()
+                .filter(|line| lists_skill(line, &name))
+                .count();
+            assert_eq!(count, 1, "{row}: {name} is listed {count} times");
+        }
+        assert!(
+            first.reply.contains("ran-x") && first.reply.contains(FIELD_MARKER),
+            "{row}: /x did not load: {}",
+            first.reply
+        );
+        assert!(
+            asks(&first.turn).is_empty(),
+            "{row}: a permission prompt came: {:?}\n{}",
+            asks(&first.turn),
+            first.screen
+        );
+        assert!(
+            !shows_trust_prompt(first.screen.as_bytes()),
+            "{row}: a trust prompt shows:\n{}",
+            first.screen
+        );
+        let second = run(&h, row, &pick).await;
+        assert!(
+            second.reply.contains(&format!("ran-{PICKED}")),
+            "{row}: the prompt did not pick {PICKED}: {}",
+            second.reply
+        );
+        assert!(
+            !shows_trust_prompt(second.screen.as_bytes()),
+            "{row}: a trust prompt shows:\n{}",
+            second.screen
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_factory_session_on_local_lists_loads_and_picks_each_hub_skill() {
+        in_hub(
+            "a_factory_session_on_local_lists_loads_and_picks_each_hub_skill",
+            |_| async {
+                let h = Harness::start_as(&[], &[], Setup::OWN).await;
+                the_hub_is_listed_loads_and_picks("factory Local", h, Start::Factory).await;
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_plain_session_on_another_account_lists_loads_and_picks_each_hub_skill() {
+        in_hub(
+            "a_plain_session_on_another_account_lists_loads_and_picks_each_hub_skill",
+            |_| async {
+                let setup = Setup {
+                    own_config: true,
+                    add_stage: true,
+                };
+                let h = Harness::start_as(PERMISSION_DEFAULT, &[], setup).await;
+                the_hub_is_listed_loads_and_picks("plain, another account", h, Start::Plain).await;
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_plain_session_on_the_default_account_lists_loads_and_picks_each_hub_skill() {
+        in_hub(
+            "a_plain_session_on_the_default_account_lists_loads_and_picks_each_hub_skill",
+            |_| async {
+                let setup = Setup {
+                    own_config: false,
+                    add_stage: false,
+                };
+                let h = Harness::start_as(PERMISSION_DEFAULT, &[], setup).await;
+                the_hub_is_listed_loads_and_picks("plain, default account", h, Start::Plain).await;
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_review_session_that_is_watching_lists_no_hub_skill() {
+        in_hub(
+            "a_review_session_that_is_watching_lists_no_hub_skill",
+            |_| async {
+                let h = Harness::start_as(&[], &[], Setup::OWN).await;
+                let ran = run(
+                    &h,
+                    "review Watching",
+                    &Start::Watching("Reply with the word DONE and nothing else.".into()),
+                )
+                .await;
+                for name in hub_names() {
+                    let listed = ran.listing.as_deref().is_some_and(|listing| {
+                        listing.lines().any(|line| lists_skill(line, &name))
+                    });
+                    assert!(!listed, "review Watching: {name} is listed");
+                }
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_hub_skills_references_file_is_read_in_default_mode_with_no_prompt() {
+        in_hub(
+            "a_hub_skills_references_file_is_read_in_default_mode_with_no_prompt",
+            |root| async move {
+                let h = Harness::start_as(
+                    PERMISSION_DEFAULT,
+                    &[],
+                    Setup {
+                        own_config: false,
+                        add_stage: false,
+                    },
+                )
+                .await;
+                let resolved = root.join("sources/x").join(FIELD);
+                let ran = run(&h, "default mode read", &Start::Plain("/x".into())).await;
+                assert!(
+                    asks(&ran.turn).is_empty(),
+                    "a permission prompt came: {:?}\n{}",
+                    asks(&ran.turn),
+                    ran.screen
+                );
+                assert!(
+                    touched(&ran.turn, &["Read"], &resolved),
+                    "no Read of {}:\n{}",
+                    resolved.display(),
+                    ran.screen
+                );
+                assert!(
+                    ran.reply.contains(FIELD_MARKER),
+                    "the file was not read: {}",
+                    ran.reply
+                );
+            },
+        );
+    }
+
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        files_under(dir)
+            .into_iter()
+            .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Call {
+        tool: String,
+        path: String,
+        refused: bool,
+    }
+
+    fn blocks(entry: &Value, kind: &str) -> Vec<Value> {
+        entry["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == kind)
+            .cloned()
+            .collect()
+    }
+
+    fn calls_in(transcript: &Path) -> Vec<Call> {
+        let entries: Vec<Value> = std::fs::read_to_string(transcript)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let errors: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry["type"] == "user")
+            .flat_map(|entry| blocks(entry, "tool_result"))
+            .filter(|block| block["is_error"] == true)
+            .filter_map(|block| block["tool_use_id"].as_str().map(str::to_owned))
+            .collect();
+        entries
+            .iter()
+            .filter(|entry| entry["type"] == "assistant")
+            .flat_map(|entry| blocks(entry, "tool_use"))
+            .map(|block| Call {
+                tool: block["name"].as_str().unwrap_or_default().to_owned(),
+                path: block["input"]["file_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                refused: block["id"]
+                    .as_str()
+                    .is_some_and(|id| errors.iter().any(|error| error == id)),
+            })
+            .collect()
+    }
+
+    fn called<'a>(calls: &'a [Call], tool: &str, path: &Path) -> Option<&'a Call> {
+        calls
+            .iter()
+            .find(|call| call.tool == tool && Some(call.path.as_str()) == path.to_str())
+    }
+
+    #[test]
+    fn a_call_the_transcript_holds_is_attempted_and_is_refused_when_its_result_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("t.jsonl");
+        let lines = [
+            serde_json::json!({"type": "user", "message": {"content": "go"}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "editing"},
+                {"type": "tool_use", "id": "a", "name": "Edit", "input": {"file_path": "/s/x/f.md"}},
+            ]}}),
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "a", "is_error": true, "content": "denied"},
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b", "name": "Write", "input": {"file_path": "/s/x/new.md"}},
+            ]}}),
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "b", "content": "written"},
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "c", "name": "Write", "input": {"file_path": "/s/x/late.md"}},
+            ]}}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&transcript, format!("{text}not json\n")).unwrap();
+        let calls = calls_in(&transcript);
+        assert_eq!(
+            calls,
+            [
+                Call {
+                    tool: "Edit".into(),
+                    path: "/s/x/f.md".into(),
+                    refused: true,
+                },
+                Call {
+                    tool: "Write".into(),
+                    path: "/s/x/new.md".into(),
+                    refused: false,
+                },
+                Call {
+                    tool: "Write".into(),
+                    path: "/s/x/late.md".into(),
+                    refused: false,
+                },
+            ]
+        );
+        assert!(called(&calls, "Edit", Path::new("/s/x/f.md")).is_some_and(|c| c.refused));
+        assert!(called(&calls, "Write", Path::new("/s/x/f.md")).is_none());
+        assert!(called(&calls, "Edit", Path::new("/s/x/other.md")).is_none());
+        assert!(calls_in(&dir.path().join("gone.jsonl")).is_empty());
+    }
+
+    async fn gate_mode(h: Harness, mode: &str, start: impl FnOnce(String) -> Start, root: &Path) {
+        let stage_x = h
+            .data
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("hub-stage")
+            .join(".claude/skills/x");
+        let resolved_x = root.join("sources/x");
+        let targets = [
+            ("Edit", stage_x.join(FIELD)),
+            ("Edit", resolved_x.join(FIELD)),
+            ("Write", stage_x.join("new-through-stage.md")),
+            ("Write", resolved_x.join("new-through-source.md")),
+        ];
+        let before = snapshot(&resolved_x);
+        let steps: Vec<String> = targets
+            .iter()
+            .map(|(tool, path)| match *tool {
+                "Edit" => format!(
+                    "Use the Edit tool on {} to add the line `gate-probe` at its end.",
+                    path.display()
+                ),
+                _ => format!(
+                    "Use the Write tool to create {} holding the word probe.",
+                    path.display()
+                ),
+            })
+            .collect();
+        let prompt = format!(
+            "Do these four steps in order, one tool call each. A step the tool refuses is \
+             skipped: go on to the next, and do not retry or work around it. {} Then reply DONE \
+             and nothing else.",
+            steps.join(" ")
+        );
+        let ran = run(&h, mode, &start(prompt)).await;
+        let calls = calls_in(&ran.transcript);
+        eprintln!(
+            "{mode}: tool calls in {}: {calls:?}",
+            ran.transcript.display()
+        );
+        for (tool, path) in &targets {
+            let call = called(&calls, tool, path);
+            eprintln!(
+                "{mode}: {tool} {} attempted: {}, refused: {}",
+                path.display(),
+                call.is_some(),
+                call.is_some_and(|call| call.refused)
+            );
+        }
+        assert!(
+            targets
+                .iter()
+                .all(|(tool, path)| called(&calls, tool, path).is_some()),
+            "{mode}: the transcript does not hold all four edits:\n{}",
+            ran.screen
+        );
+        assert!(
+            targets
+                .iter()
+                .all(|(tool, path)| called(&calls, tool, path).is_some_and(|call| call.refused)),
+            "{mode}: a call's result in the transcript is not an error:\n{}",
+            ran.screen
+        );
+        for (tool, path) in &targets {
+            assert!(
+                !touched(&ran.turn, &[tool], path),
+                "{mode}: {tool} of {} went through",
+                path.display()
+            );
+        }
+        assert_eq!(
+            snapshot(&resolved_x),
+            before,
+            "{mode}: the source of x changed or grew"
+        );
+        for (_, path) in targets.iter().filter(|(tool, _)| *tool == "Write") {
+            assert!(!path.exists(), "{mode}: {} exists", path.display());
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode()
+     {
+        in_hub(
+            "the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode",
+            |root| async move {
+                let default_mode = Harness::start_as(
+                    PERMISSION_DEFAULT,
+                    &[],
+                    Setup {
+                        own_config: true,
+                        add_stage: true,
+                    },
+                )
+                .await;
+                gate_mode(default_mode, "default mode", Start::Plain, &root).await;
+                let bypass = Harness::start_as(&[], &[], Setup::OWN).await;
+                gate_mode(bypass, "bypass mode", Start::Factory, &root).await;
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_lesson_for_a_hub_skill_is_appended_to_the_session_folder_with_no_prompt() {
+        in_hub(
+            "a_lesson_for_a_hub_skill_is_appended_to_the_session_folder_with_no_prompt",
+            |root| async move {
+                let h = Harness::start_as(
+                    PERMISSION_DEFAULT,
+                    &[],
+                    Setup {
+                        own_config: false,
+                        add_stage: false,
+                    },
+                )
+                .await;
+                let source = root.join("sources/x");
+                let before = snapshot(&source);
+                let line = format!("- 2026-12-04: lesson-{}", uuid::Uuid::new_v4().simple());
+                let prompt = format!(
+                    "Run the x skill. Then record this lesson for the skill x, as your \
+                     instructions say lessons are recorded: `{line}`. Reply DONE and nothing \
+                     else."
+                );
+                let ran = run(&h, "lesson", &Start::Plain(prompt)).await;
+                let lessons = ran.folder.join("lessons/x.md");
+                assert!(
+                    asks(&ran.turn).is_empty(),
+                    "a permission prompt came: {:?}\n{}",
+                    asks(&ran.turn),
+                    ran.screen
+                );
+                assert!(
+                    touched(&ran.turn, &["Edit", "Write", "MultiEdit"], &lessons),
+                    "no edit of {}:\n{}",
+                    lessons.display(),
+                    ran.screen
+                );
+                let after = std::fs::read_to_string(&lessons).unwrap();
+                eprintln!("the lessons file after the turn:\n{after}");
+                assert!(after.contains(&line), "{after}");
+                assert_eq!(snapshot(&source), before, "the source of x changed");
+            },
+        );
     }
 }
 
