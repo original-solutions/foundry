@@ -6763,6 +6763,58 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     #[test]
+    fn a_pr_open_run_whose_pull_request_conflicts_with_its_base_is_flagged_in_its_status() {
+        for (mergeable, flagged) in [
+            ("CONFLICTING", true),
+            ("MERGEABLE", false),
+            ("UNKNOWN", false),
+        ] {
+            let mut rig = Rig::new();
+            let run = reviewed_pr_open(&mut rig, 8);
+            rig.hub.lock().mergeable.insert(12, mergeable.into());
+            rig.pass();
+            let views = rig
+                .hub
+                .lock()
+                .calls
+                .iter()
+                .filter(|call| call.first().map(String::as_str) == Some("pr"))
+                .filter(|call| call.get(1).map(String::as_str) == Some("view"))
+                .count();
+            assert_eq!(views, 1, "one read of the pull request: {mergeable}");
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "pr-open", "{mergeable}");
+            assert_eq!(live.conflict, flagged, "{mergeable}: {live:?}");
+            let json = serde_json::to_value(live).unwrap();
+            assert_eq!(
+                json.get("conflict").is_some(),
+                flagged,
+                "{mergeable}: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_conflicting_run_sent_back_to_building_by_a_round_is_no_longer_flagged() {
+        let mut rig = Rig::new();
+        let run = reviewed_pr_open(&mut rig, 8);
+        rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
+        let report = pass_reviewed(&mut rig);
+        assert!(
+            said(&report, &run)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "the round starts: {report:?}"
+        );
+        let status = rig.status();
+        let live = status.runs.iter().find(|r| r.run == run);
+        let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+        assert!(!live.conflict, "{live:?}");
+    }
+
+    #[test]
     fn a_round_that_is_due_takes_the_last_slot_before_a_ready_issue_is_claimed() {
         let mut rig = Rig::new();
         rig.fleet_settings(|f| f.max_runs = 1);

@@ -3847,6 +3847,214 @@ mod tests {
         }
     }
 
+    mod resolve_conflicts {
+        use super::*;
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::worker::Lost;
+
+        fn ask(world: &World) -> ConflictsAsk {
+            ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &world.run)
+                .unwrap()
+        }
+
+        fn on_base(base: &str) -> World {
+            let world = World::new();
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, BRANCH, base));
+            world
+        }
+
+        #[test]
+        fn a_request_starts_a_round_on_the_pr_branch_that_merges_the_pull_requests_base() {
+            let mut world = on_base("release-7");
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            assert_eq!(
+                world.steps_of("resolve-conflicts"),
+                ["resolve-conflicts-asked"]
+            );
+            assert_eq!(world.round(), round_session());
+            let decisions = world.decisions();
+            assert_eq!(decisions[0]["n"], 1);
+            assert_eq!(decisions[0]["branch"], BRANCH);
+            assert_eq!(decisions[0]["items"], json!(["resolve-conflicts"]));
+            let message = decisions[0]["message"].as_str().unwrap();
+            assert!(message.contains("origin/release-7"), "{message}");
+            assert!(
+                message.contains("git fetch origin release-7 && git merge origin/release-7"),
+                "{message}"
+            );
+            assert!(message.contains("resolve every conflict"), "{message}");
+            assert!(
+                message.contains("git push origin HEAD:feat/pr-12"),
+                "{message}"
+            );
+            let Call::Create { request, .. } = world.creates().remove(0) else {
+                unreachable!()
+            };
+            assert_eq!(request.name, "fac/8-1-f1");
+            assert_eq!(
+                request.checkout,
+                Checkout::Branch {
+                    name: BRANCH.into()
+                }
+            );
+            assert_eq!(world.starts().len(), 1);
+            assert_eq!(world.seen().state, Some(State::Building));
+        }
+
+        #[test]
+        fn a_request_goes_in_the_same_round_as_new_feedback() {
+            let world = World::reviewed();
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Decided {
+                    round: 1,
+                    pr: 12,
+                    items: 2
+                }
+            );
+            let items = world.decisions()[0]["items"].clone();
+            assert_eq!(items, json!(["resolve-conflicts", "review:11"]));
+        }
+
+        #[test]
+        fn a_request_is_read_before_the_next_feedback_read_is_due() {
+            let world = World::new();
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert_eq!(world.steps_of("feedback-read"), ["feedback-read 1 0 clean"]);
+            world.forget_reads();
+            world.wait(Duration::from_secs(60));
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert!(world.reads().is_empty(), "no feedback read was due");
+        }
+
+        #[test]
+        fn a_second_request_while_the_first_is_pending_or_its_round_is_under_way_adds_nothing() {
+            let mut world = World::new();
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            let count = world.count();
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            assert_eq!(world.count(), count);
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            let count = world.count();
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            assert_eq!(world.count(), count);
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            let count = world.count();
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            assert_eq!(world.count(), count);
+            assert_eq!(world.decisions().len(), 2, "one round, decided once");
+            assert_eq!(world.creates().len(), 1);
+            assert_eq!(world.starts().len(), 1);
+        }
+
+        #[test]
+        fn a_request_for_a_run_not_in_pr_open_or_finished_is_refused_and_writes_nothing() {
+            let rig = Rig::on_fake();
+            let run = run_id(1);
+            started(&rig, &run, "main");
+            let building = World::of(rig, run);
+            let count = building.count();
+            assert_eq!(ask(&building), ConflictsAsk::NotWaiting);
+            assert_eq!(building.count(), count);
+
+            let finished = World::new();
+            finished.rig.write(
+                &finished.run,
+                Event::Finished {
+                    outcome: Outcome::PrOpen,
+                    total_ms: 0,
+                    gate_attempts: 1,
+                    review_cycles: None,
+                    pr_url: Some(URL12.into()),
+                    pr_end: None,
+                },
+            );
+            let count = finished.count();
+            assert_eq!(ask(&finished), ConflictsAsk::NotWaiting);
+            assert_eq!(finished.count(), count);
+        }
+
+        #[test]
+        fn a_request_for_a_run_with_no_ledger_or_its_lease_lost_writes_nothing() {
+            let world = World::new();
+            let none = RunId::new(REPO, 99, 1).unwrap();
+            let asked =
+                ask_to_resolve_conflicts(&world.rig.ledger, world.rig.guard.as_ref(), &none);
+            assert_eq!(asked.unwrap(), ConflictsAsk::NotWaiting);
+            assert!(world.rig.events(&none).is_empty());
+            let count = world.count();
+            let error = ask_to_resolve_conflicts(&world.rig.ledger, &Lost, &world.run).unwrap_err();
+            assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
+            assert_eq!(world.count(), count);
+        }
+
+        #[test]
+        fn a_request_with_no_run_slot_waits_and_is_kept_until_a_slot_is_free() {
+            let world = World::new();
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            let mut none_free = slots(0);
+            let mut reserved = Reserved::default();
+            let waiting = FeedbackStep::Waiting {
+                reason: NO_SLOT.into(),
+            };
+            assert_eq!(
+                world.try_pass(&mut none_free, &mut reserved).unwrap(),
+                waiting
+            );
+            world.wait(Duration::from_secs(60));
+            assert_eq!(
+                world.try_pass(&mut none_free, &mut reserved).unwrap(),
+                waiting
+            );
+            assert!(world.decisions().is_empty());
+            assert_eq!(world.labels(), ["factory:pr-open"]);
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            world.wait(Duration::from_secs(60));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["resolve-conflicts"]));
+        }
+
+        #[test]
+        fn a_request_with_no_machine_waits_and_is_kept_until_one_can_take_the_round() {
+            let mut world = World::new();
+            world.rig.view = fleet_with(4).build();
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            let FeedbackStep::Waiting { reason } = world.go() else {
+                panic!("expected a wait");
+            };
+            assert!(reason.starts_with("mac:"), "{reason}");
+            world.wait(Duration::from_secs(60));
+            assert_eq!(world.go(), FeedbackStep::Waiting { reason });
+            assert!(world.decisions().is_empty());
+            world.rig.view = fleet().build();
+            world.wait(Duration::from_secs(60));
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["resolve-conflicts"]));
+        }
+
+        #[test]
+        fn a_request_after_its_round_ended_and_the_run_is_back_in_pr_open_is_recorded_again() {
+            let mut world = World::new();
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            world.round();
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            assert_eq!(ask(&world), ConflictsAsk::Recorded);
+            assert_eq!(
+                world.steps_of("resolve-conflicts"),
+                ["resolve-conflicts-asked", "resolve-conflicts-asked"]
+            );
+        }
+    }
+
     mod feedback_turn_mode {
         use super::*;
         use foundry_proto::factory::TurnMode;

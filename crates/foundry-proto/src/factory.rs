@@ -5575,6 +5575,7 @@ pub(crate) mod tests {
             assert_eq!(read.limits_minutes, None);
             assert!(!read.stop_requested);
             assert_eq!(read.gate_machine, None);
+            assert!(!read.conflict);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -5592,7 +5593,13 @@ pub(crate) mod tests {
         #[test]
         fn values_whose_new_fields_are_empty_write_none_of_their_keys() {
             let run = serde_json::to_value(bare_run()).unwrap();
-            for key in ["note", "limits_minutes", "stop_requested", "gate_machine"] {
+            for key in [
+                "note",
+                "limits_minutes",
+                "stop_requested",
+                "gate_machine",
+                "conflict",
+            ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
             let status = serde_json::to_value(bare_status()).unwrap();
@@ -5610,6 +5617,7 @@ pub(crate) mod tests {
                 limits_minutes: Some(180),
                 stop_requested: true,
                 gate_machine: Some(machine),
+                conflict: true,
                 ..bare_run()
             };
             assert_round_trip(&run);
@@ -5618,6 +5626,7 @@ pub(crate) mod tests {
             assert_eq!(json["limits_minutes"], 180, "{json}");
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");
+            assert_eq!(json["conflict"], true, "{json}");
         }
 
         #[test]

@@ -3291,6 +3291,8 @@ pub(crate) mod testing {
         pub(crate) hidden: Vec<String>,
         pub(crate) tips: BTreeMap<String, String>,
         pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
+        /// What `pr view` answers as `mergeable`, by pull request; `MERGEABLE` when absent.
+        pub(crate) mergeable: BTreeMap<u64, String>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -3701,7 +3703,7 @@ pub(crate) mod testing {
                         "isCrossRepository": false,
                         "baseRefName": "main",
                         "headRefOid": SHA,
-                        "mergeable": "MERGEABLE",
+                        "mergeable": state.mergeable.get(&n).map_or("MERGEABLE", String::as_str),
                         "createdAt": LABELED_AT,
                     })
                     .to_string())
