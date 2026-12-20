@@ -131,3 +131,4 @@
 - [129. The palette waits on a Resume it starts, and holds back a second one](0129-the-palette-waits-on-a-resume-it-starts.md)
 - [130. On a phone, a row's actions show its preview above them](0130-on-a-phone-a-rows-actions-show-its-preview.md)
 - [131. Tab in the palette lists what is under the picked row, and only there](0131-tab-in-the-palette-lists-what-is-under-the-picked-row.md)
+- [132. Every host session reads the machine's skills hub, live](0132-sessions-read-the-machine-skills-hub.md)

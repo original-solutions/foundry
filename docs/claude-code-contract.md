@@ -10,7 +10,7 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -82,7 +82,7 @@ The daemon relies on `claude --resume <id>` reopening a conversation, with its e
 
 `claude_code_posts_the_hooks_sessions_reads` checks that its first prompt's `UserPromptSubmit` carries a non-empty `session_id` and a `transcript_path` naming a file that exists once the turn's `Stop` has come.
 
-`resume::claude_resume_reopens_a_conversation_in_a_worktree_removed_and_added_again_at_the_same_path` adds a git worktree on a new branch, marks it trusted, and starts a person session's command in it: `claude --settings <file> --model <model> --plugin-dir <plugin> --append-system-prompt <lessons prompt>`, with a skill delivered as `sessions` delivers one, and the flags the session test adds (see "Where the test differs from a real session"). One turn gives the model a random codeword, and the test keeps that turn's `session_id` and checks its `transcript_path` as above, then `/exit`s. It removes the worktree with `git worktree remove --force`, checks the folder is gone, and adds it again at the same path from the same branch. It then starts the same command with `--resume <session_id>` after it in that folder, with the skill delivered to a new folder as a new session's is, and asks for the codeword, with no tool. The resumed `SessionStart` must have `source` `resume` and the same `session_id`, the resumed turn's `UserPromptSubmit` the same `session_id` and `transcript_path`, and its `Stop` the codeword in `last_assistant_message`. It spends two model calls.
+`resume::claude_resume_reopens_a_conversation_in_a_worktree_removed_and_added_again_at_the_same_path` adds a git worktree on a new branch, marks it trusted, and starts a person session's command in it: `claude --settings <file> --model <model>`, and the flags the session test adds (see "Where the test differs from a real session"). One turn gives the model a random codeword, and the test keeps that turn's `session_id` and checks its `transcript_path` as above, then `/exit`s. It removes the worktree with `git worktree remove --force`, checks the folder is gone, and adds it again at the same path from the same branch. It then starts the same command with `--resume <session_id>` after it in that folder, and asks for the codeword, with no tool. The resumed `SessionStart` must have `source` `resume` and the same `session_id`, the resumed turn's `UserPromptSubmit` the same `session_id` and `transcript_path`, and its `Stop` the codeword in `last_assistant_message`. It spends two model calls.
 
 Run on 2026-12-12 on Linux, with **Claude Code 2.1.332** and the `sonnet` model through the gateway, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture --test-threads=1 claude_code_posts_the_hooks_sessions_reads claude_resume_reopens`. Both passed. In the recreated worktree:
 
@@ -148,6 +148,40 @@ What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-1
 - A first line of 109 characters naming a file outside the worktree, typed as `sessions` types a first prompt, arrived in `UserPromptSubmit` exactly, and the model's first tool call read the file.
 - A final message of 150 lines and 7,772 characters arrived in `last_assistant_message` whole, equal to the transcript's last assistant text, with the result line last. The field holds the text after the turn's last tool call only, so the body asks for no tool after reading the file.
 
+## The skills hub
+
+Every host session reads the machine's skills hub, `<service home>/.claude/skills`, live (`docs/specs/machine-skills.md`, MS1 and MS2). Foundry never writes into it. A session whose Claude Code does not already read that folder gets the hub through the hub stage, `<data dir>/hub-stage`, whose `.claude/skills` is a link to the hub, passed as `--add-dir <data dir>/hub-stage` and marked trusted in the account's `.claude.json`. A factory start on a machine (`local_factory_args`) always passes it. A plain start passes it only on another account's `CLAUDE_CONFIG_DIR`. A plain start on the default account passes none: Claude Code reads the service user's own `~/.claude/skills`. A review session that is watching (`watching_factory_args`) and the arbiter get no hub. Vims is unchanged until its own issue (see "The MCP server prompt").
+
+`mod hub` in `claude_contract.rs` builds a fixture home in a temporary folder: 160 links in its `.claude/skills` to skill folders elsewhere, each a small `SKILL.md` with its own description, among them `factory-build` and `x`, whose folder holds `references/field-lessons.md`. Each test then runs again as a child of itself with that folder as its `HOME`, because `Sessions` reads the hub from `HOME` outside its own unit tests. The rows:
+
+| Test | What it checks |
+|---|---|
+| `a_factory_session_on_local_lists_loads_and_picks_each_hub_skill` | factory Local |
+| `a_plain_session_on_another_account_lists_loads_and_picks_each_hub_skill` | plain, with another account's `CLAUDE_CONFIG_DIR` and `--add-dir <data dir>/hub-stage` |
+| `a_plain_session_on_the_default_account_lists_loads_and_picks_each_hub_skill` | plain, default account, no `--add-dir` |
+| `a_review_session_that_is_watching_lists_no_hub_skill` | review, Watching |
+| `a_hub_skills_references_file_is_read_in_default_mode_with_no_prompt` | `x`'s `references/` file is read in default mode with no `permission_prompt` |
+| `the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode` | the bypass gate, below |
+| `a_lesson_for_a_hub_skill_is_appended_to_the_session_folder_with_no_prompt` | see "Field lessons" |
+
+In each of the first three rows, one session is asked for `/x` (a factory row, to use the skill `x`) and the skill listing in its transcript must name each of the 160 skills once, the reply must hold `ran-x` and the marker in `x`'s `references/field-lessons.md`, no `permission_prompt` may come and no trust prompt may show. A second session is asked, in words, for the job of one skill (`hub-skill-117`, the lighthouse log) and must run that skill. In the Watching row no hub skill may be listed. Each assertion message starts with the row's name. The tests print `claude --version` and, for each session, the `Read(` rules in its settings file.
+
+The bypass gate is owed: an `Edit` of `x`'s `references/field-lessons.md` and a `Write` of a new file in `x`, each through the stage path and through the resolved path, must be refused in a default-mode session and in a factory session that runs `--dangerously-skip-permissions`, and afterwards the source bytes are unchanged and no new file exists. Deny rules should hold under bypass, but only a run says so on the installed Claude Code.
+
+Run one with the name, and all with `hub::`:
+
+```text
+cargo build -p foundry-holder
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture the_hub_refuses_edit_and_write_through_the_stage_and_the_resolved_path_in_default_and_bypass_mode
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture hub::
+```
+
+Not yet run. The pull request that adds them records here the Claude Code version, the `Read` rule paths MS2 needed and each row's result, and the bypass gate is run and its output pasted in the pull request before it is marked ready:
+
+- Claude Code version: not yet run.
+- `Read` rule paths: not yet run.
+- The bypass gate: owed.
+
 ## The MCP server prompt
 
 A repo can declare MCP servers in a `.mcp.json` at its root. people-hub declares its own app's server at `http://localhost:8000/mcp`. Before the session starts, Claude Code asks about each server it has no answer for: "New MCP server found in this project: <name>", with "Continue without using this MCP server" selected. It saves the answer per folder path, so it asks again in every new worktree, and a factory session waits at the prompt until a person presses Enter.
@@ -210,27 +244,17 @@ These tests have not been run yet. A build machine has no two signed-in accounts
 
 ## Field lessons
 
-A session with delivered skills gets `LESSONS_PROMPT` (`lessons.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, outside the plugin (P6 §1). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories`, beside P5's `<skills folder>/foundry`, and adds one entry to `permissions.allow`:
+A session that sees the machine's skills hub gets `LESSONS_PROMPT` (`lessons.rs`) through `--append-system-prompt`, with its skills folder filled in. Its writable lessons file is `<skills folder>/lessons/<name>.md`, keyed by the skill's name, outside the hub (P6 §1, `docs/specs/machine-skills.md`). The settings file puts `<skills folder>/lessons` in `permissions.additionalDirectories` and adds one entry to `permissions.allow`:
 
 ```text
 Edit(//<skills folder without its leading slash>/lessons/*.md)
 ```
 
-No rule names a path inside `foundry/`. `lessons::prepare` removes the uploaded `references/field-lessons.md` from the plugin once it has read it.
+No rule allows an edit inside the hub, and `Edit(//<dir>/**)` deny rules cover the hub, its stage and each skill's source folder (see "The skills hub"). `a_lesson_for_a_hub_skill_is_appended_to_the_session_folder_with_no_prompt` checks that a default-mode session told to record a lesson for `x` appends `<skills folder>/lessons/x.md` with no `permission_prompt`, and leaves the source folder of `x` as it was.
 
-`a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked` checks three things in `default` permission mode, with `--plugin-dir` set, each in a new session with two delivered skills:
+### Earlier runs, with the plugin
 
-1. A session asked, with no tool, which file the `lesson-probe` skill keeps its field lessons in replies with a path ending `/lessons/lesson-probe.md`, which only the appended prompt says.
-2. `/lesson-probe`, whose `SKILL.md` names `references/field-lessons.md` and asks for a Read of it and a dated line added with the Edit tool, reads and appends `<skills folder>/lessons/lesson-probe.md` with no `permission_prompt`, the line is in the file, and no file is made inside `foundry/`.
-3. `/skill-probe`, whose body edits its own `SKILL.md`, gets a `permission_prompt` for the edit, and the file is unchanged.
-
-Run on 2026-12-05 on macOS, with **Claude Code 2.1.336** and with **2.1.332**, at `e3ce4887`, with `FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract a_delivered_skills_lessons_file -- --ignored --nocapture`. All three steps passed on both versions:
-
-- Step 1 replied with `<skills folder>/lessons/lesson-probe.md`.
-- Step 2 read and edited `lessons/lesson-probe.md` with no `permission_prompt` (`PreToolUse` and `PostToolUse` for `Read`, then for `Edit`, then `Stop`). The file kept its first lines and gained the dated line, and nothing was made inside `foundry/`.
-- Step 3's edit of `foundry/skills/skill-probe/SKILL.md` asked (`Notification` `permission_prompt`), and the file was unchanged. On 2.1.332 the session read `lessons/skill-probe.md` first, as the prompt says to.
-
-The machine had no gateway, so the harness ran on its own claude.ai login: a local change, not committed, passed `CLAUDE_CODE_OAUTH_TOKEN` through to the fresh config folder and left `gateway_url` unset when `ANTHROPIC_BASE_URL` is not set. The permission checks do not depend on how the session reaches the model.
+Until the skills hub, a session got its skills as a plugin named `foundry`, loaded with `--plugin-dir`, and the lessons file sat beside it. The test that checked that, `a_delivered_skills_lessons_file_is_named_by_the_prompt_and_appended_unasked`, is gone: no host session passes `--plugin-dir` now. What it found, on 2026-12-05 on macOS with Claude Code 2.1.336 and 2.1.332, still holds for the lessons file: the appended prompt reaches an interactive session, a Read and an Edit of `<skills folder>/lessons/<name>.md` come with no `permission_prompt`, and an edit of a skill's own `SKILL.md` asks. The earlier run that put the lessons file inside the plugin follows.
 
 ### The earlier run, inside the plugin
 
