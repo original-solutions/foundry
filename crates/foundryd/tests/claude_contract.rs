@@ -3584,6 +3584,23 @@ exit 0
         (ip, name)
     }
 
+    fn offline() -> (String, String) {
+        ("192.0.2.1".to_string(), "fleet.invalid".to_string())
+    }
+
+    fn names_whole(line: &str, path: &str) -> bool {
+        line.match_indices(path).any(|(at, _)| {
+            let ends = line[at + path.len()..].chars().next().is_none_or(|c| {
+                !(c == '/' || c == '-' || c == '_' || c == '.' || c.is_alphanumeric())
+            });
+            let starts = line[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c == '/' || c.is_alphanumeric()));
+            ends && starts
+        })
+    }
+
     fn listener(address: &str) -> (u16, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind(address).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -3686,7 +3703,7 @@ exit 0
     }
 
     impl Fixture {
-        fn new() -> Self {
+        fn new(fleet: (String, String)) -> Self {
             let own_home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
             let dir = tempfile::Builder::new()
                 .prefix("foundry-contract-sandbox-")
@@ -3705,7 +3722,7 @@ exit 0
                 policy: base.join("policy"),
                 own_home,
                 secrets: Vec::new(),
-                fleet: fleet(),
+                fleet,
                 _dir: dir,
                 base,
                 home,
@@ -3802,7 +3819,10 @@ exit 0
 
     impl Rig {
         fn new(gateway: Vec<(String, String)>) -> Self {
-            let f = Fixture::new();
+            Self::with(Fixture::new(fleet()), gateway)
+        }
+
+        fn with(f: Fixture, gateway: Vec<(String, String)>) -> Self {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let token = format!("{}", uuid::Uuid::new_v4().simple());
             let posted = Posted::default();
@@ -4014,11 +4034,13 @@ exit 0
         .to_string()
     }
 
-    fn answer(f: &Fixture, input: &Value) -> (Option<i32>, String) {
+    fn asking(f: &Fixture, input: &Value) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
         let mut child = Command::new("sh")
             .arg(f.policy.join("dispatch"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
+            .process_group(0)
             .spawn()
             .unwrap();
         child
@@ -4027,7 +4049,11 @@ exit 0
             .unwrap()
             .write_all(input.to_string().as_bytes())
             .unwrap();
-        let out = child.wait_with_output().unwrap();
+        child
+    }
+
+    fn answer(f: &Fixture, input: &Value) -> (Option<i32>, String) {
+        let out = asking(f, input).wait_with_output().unwrap();
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -4107,10 +4133,16 @@ exit 0
     #[test]
     fn a_path_counts_as_named_only_where_it_ends() {
         let home = "/b/home";
-        assert!(names_whole(r#"denyRead: ["/b/home", "/b/person/.ssh"]"#, home));
+        assert!(names_whole(
+            r#"denyRead: ["/b/home", "/b/person/.ssh"]"#,
+            home
+        ));
         assert!(names_whole("denyRead=/b/home,/b/x", home));
         assert!(names_whole("read /b/home", home));
-        assert!(!names_whole(r#"denyWrite: ["/b/home/worktrees/w/.claude"]"#, home));
+        assert!(!names_whole(
+            r#"denyWrite: ["/b/home/worktrees/w/.claude"]"#,
+            home
+        ));
         assert!(!names_whole(r#"allowRead: ["/b/homes"]"#, home));
         assert!(!names_whole(r#"["/b/home-other"]"#, home));
     }
@@ -5108,7 +5140,9 @@ exit 0
             "the debug log does not name the worktree's .claude denyWrite path"
         );
         assert!(
-            applied.contains(&text(&f.home)),
+            lines
+                .iter()
+                .any(|l| l.to_ascii_lowercase().contains("read") && names_whole(l, &text(&f.home))),
             "the debug log does not name the home folder's denyRead path"
         );
     }
