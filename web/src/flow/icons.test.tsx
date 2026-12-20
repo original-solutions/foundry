@@ -44,7 +44,7 @@ const PHONE: Record<string, keyof typeof icons> = {
   "git-merge": "LucideGitMerge",
 };
 
-const EXTRA = ["GithubMark", "LucideSparkles"];
+const EXTRA = ["GithubMark", "LucideSparkles", "LucideGitPullRequestArrow"];
 
 const RESIZED: Record<string, { layer: string; fill: string }> = {
   "loader 0 0 12 12": { layer: "Activity Loader", fill: "#c8f060" },
@@ -148,5 +148,26 @@ describe("the Flow icons", () => {
     expect(paths).toHaveLength(1);
     expect(paths[0].getAttribute("d")).toBe(OCTICON_MARK_GITHUB);
     expect(paths[0].getAttribute("fill")).toBe("#8b9099");
+  });
+
+  it("LucideGitPullRequestArrow draws Lucide's git-pull-request-arrow in the current colour", () => {
+    const { container } = render(<icons.LucideGitPullRequestArrow className="size-3" />);
+    const svg = container.querySelector("svg");
+    expect(container.children).toHaveLength(1);
+    expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(svg?.getAttribute("aria-hidden")).toBe("true");
+    expect(svg?.getAttribute("class")).toBe("size-3");
+    expect(svg?.getAttribute("stroke")).toBe("currentColor");
+    expect(svg?.getAttribute("fill")).toBe("none");
+    expect(svg?.hasAttribute("width")).toBe(false);
+    expect(children(svg!)).toBe(
+      [
+        '<circle cx="5" cy="6" r="3"></circle>',
+        '<path d="M5 9v12"></path>',
+        '<circle cx="19" cy="18" r="3"></circle>',
+        '<path d="m15 9-3-3 3-3"></path>',
+        '<path d="M12 6h5a2 2 0 0 1 2 2v7"></path>',
+      ].join(""),
+    );
   });
 });

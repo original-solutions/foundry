@@ -129,6 +129,7 @@ pub(super) struct FactoryLaunch {
     /// The body of the first message, written to a file in the session's folder.
     pub first_body: Option<String>,
     pub args: FactoryArgs,
+    pub hub: Option<crate::skills::hub::Listed>,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -761,11 +762,20 @@ impl Sessions {
             let secrets = inner.secrets.get().cloned();
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
-            let env = blocking(move || {
+            let hub_home = inner.hub_home();
+            let (env, hub) = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
+                let hub = crate::skills::hub::find(hub_home)
+                    .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
+                let Some(hub) = hub else {
+                    return Err(SessionError::Refused(format!(
+                        "this machine's skills hub has no {}",
+                        crate::skills::hub::FACTORY_BUILD
+                    )));
+                };
                 match secrets {
-                    Some(secrets) => factory_env(secrets.as_ref(), &login, &data),
+                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
                     None => Err(crate::git_auth::NoToken::Unset { login }.into()),
                 }
             })
@@ -777,6 +787,7 @@ impl Sessions {
                 generation,
                 first_body,
                 args: FactoryArgs::Local,
+                hub: Some(hub),
             };
             inner
                 .start(
@@ -868,6 +879,7 @@ impl Sessions {
                 generation,
                 first_body,
                 args,
+                hub: None,
             };
             inner
                 .start_kind(
@@ -1538,6 +1550,9 @@ exec "$agent" "$@""#;
             secrets.set(GATEWAY, &key).unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
+            let held = git_home.path().join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&held).unwrap();
+            std::fs::write(held.join("SKILL.md"), "# Factory build").unwrap();
             let sessions = Sessions::new(
                 me,
                 store.clone(),
@@ -1927,7 +1942,7 @@ exec "$agent" "$@""#;
             "project,local",
             "{args:?}"
         );
-        assert!(!args.contains(&"--add-dir".to_string()), "{args:?}");
+        assert!(args.contains(&"--add-dir".to_string()), "{args:?}");
         assert_eq!(args[at("--model") + 1], MODEL, "{args:?}");
         assert_eq!(
             args[at("--settings") + 1],
@@ -2017,7 +2032,27 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_factory_start_stages_and_trusts_factory_build_when_present() {
+    async fn a_local_factory_start_lists_the_hub_once_for_the_check_and_the_stage() {
+        let f = Fx::new(ENV_SCRIPT).await;
+        let hub = f.git_home.path().join(".claude/skills");
+        let skill = hub.join(crate::skills::hub::FACTORY_BUILD);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+        let before = crate::skills::hub::times_listed(&hub);
+
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let seen = f
+            .shown(id, |t| value(t, "FOUNDRY_GIT_TOKEN=").is_some())
+            .await;
+
+        assert!(args(&seen).iter().any(|a| a == "--add-dir"), "{seen}");
+        assert_eq!(crate::skills::hub::times_listed(&hub) - before, 1);
+    }
+
+    #[tokio::test]
+    async fn a_factory_start_passes_the_hub_stage_and_trusts_it() {
         let f = Fx::new(ENV_SCRIPT).await;
         let skill = f.git_home.path().join(".claude/skills/factory-build");
         std::fs::create_dir_all(&skill).unwrap();
@@ -2037,11 +2072,15 @@ exec "$agent" "$@""#;
             "project,local",
             "{args:?}"
         );
-        let expected_stage = std::fs::canonicalize(f.data.path().join("factory-skill")).unwrap();
+        let expected_stage = std::fs::canonicalize(f.data.path().join("hub-stage")).unwrap();
         assert_eq!(
             args[at("--add-dir") + 1],
             expected_stage.to_string_lossy(),
             "{args:?}"
+        );
+        assert_eq!(
+            std::fs::read_link(expected_stage.join(".claude/skills")).unwrap(),
+            f.git_home.path().join(".claude/skills")
         );
         assert_eq!(
             std::fs::read_to_string(expected_stage.join(".claude/skills/factory-build/SKILL.md"))
@@ -2059,15 +2098,15 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_factory_start_whose_skill_link_cannot_be_placed_fails_and_leaves_nothing() {
+    async fn a_factory_start_whose_hub_link_cannot_be_placed_fails_and_leaves_nothing() {
         let f = Fx::new("- wait_input\n").await;
         let project = ProjectId::random();
         let skill = f.git_home.path().join(".claude/skills/factory-build");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
-        let skills = f.data.path().join("factory-skill/.claude/skills");
-        std::fs::create_dir_all(skills.join("factory-build")).unwrap();
-        std::fs::write(skills.join("factory-build/kept"), "").unwrap();
+        let skills = f.data.path().join("hub-stage/.claude/skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(skills.join("kept"), "").unwrap();
 
         let error = f
             .sessions
@@ -2082,9 +2121,7 @@ exec "$agent" "$@""#;
 
         assert!(matches!(error, SessionError::Io { .. }), "{error}");
         assert!(
-            error
-                .to_string()
-                .contains("replace the factory-build skill link"),
+            error.to_string().contains("replace the hub link"),
             "{error}"
         );
         f.assert_nothing_left(&f.sessions, project);
@@ -2101,11 +2138,11 @@ exec "$agent" "$@""#;
             .map(|e| e.file_name())
             .collect();
         staged.sort();
-        assert_eq!(staged, ["factory-build"]);
+        assert_eq!(staged, ["kept"]);
     }
 
     #[tokio::test]
-    async fn a_factory_start_whose_skill_stage_cannot_be_trusted_fails_and_leaves_nothing() {
+    async fn a_factory_start_whose_hub_stage_cannot_be_trusted_fails_and_leaves_nothing() {
         let f = Fx::new("- wait_input\n").await;
         let project = ProjectId::random();
         let skill = f.git_home.path().join(".claude/skills/factory-build");
@@ -2113,7 +2150,7 @@ exec "$agent" "$@""#;
         std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
         let stage = std::fs::canonicalize(f.data.path())
             .unwrap()
-            .join("factory-skill");
+            .join("hub-stage");
         let stage = stage.to_string_lossy().into_owned();
         let mut projects = serde_json::Map::new();
         projects.insert(stage.clone(), "not an object".into());
@@ -4565,6 +4602,7 @@ exec "$agent" "$@""#;
              - hook: {{event: UserPromptSubmit}}\n- wait_input\n"
         ))
         .await;
+        std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
         let id = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -4674,6 +4712,7 @@ exec "$agent" "$@""#;
     async fn a_p1_start_has_no_factory_flag_key_token_or_folder() {
         let f = Fx::new("- print_env: GH_TOKEN\n- wait_input\n").await;
 
+        std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
         let id = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -4688,11 +4727,10 @@ exec "$agent" "$@""#;
             .await;
         let args = args(&seen);
         assert!(args.contains(&"--model".to_string()), "{args:?}");
-        let factory_flags: Vec<String> =
-            claude::local_factory_args("high", Some(Path::new("/data/factory-skill")))
-                .into_iter()
-                .filter(|a| a.starts_with("--"))
-                .collect();
+        let factory_flags: Vec<String> = claude::local_factory_args("high")
+            .into_iter()
+            .filter(|a| a.starts_with("--"))
+            .collect();
         assert!(!args.iter().any(|a| factory_flags.contains(a)), "{args:?}");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
@@ -6002,7 +6040,10 @@ exec "$agent" "$@""#;
         use super::*;
 
         fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+            let mut settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
+            settings.as_object_mut().unwrap().remove("permissions");
+            settings
         }
 
         fn curl_of(f: &Fx, id: SessionId) -> PathBuf {
@@ -6076,10 +6117,6 @@ exec "$agent" "$@""#;
 
     mod skill_delivery {
         use super::*;
-        use crate::raise::{Fleet, Kind, Source as _};
-        use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
-        use crate::skills::fetch::Fetcher;
-
         const BYE: &str = "- print_args\n- print: args-done\n- hook: {event: SessionStart}\n- stop: {last_assistant_message: \"bye\"}\n- wait_input\n";
 
         fn skills_of(f: &Fx, id: SessionId) -> PathBuf {
@@ -6097,70 +6134,8 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
-        async fn a_factory_start_does_not_wait_for_a_missing_bundle_wants_it_and_gets_the_rest() {
-            let f = Fx::new(BYE).await;
-            let fetcher = Arc::new(Fetcher::new(
-                f.me,
-                f.data.path().to_owned(),
-                f.store.clone(),
-                Arc::new(NoPeer),
-            ));
-            f.sessions.set_skills(fetcher.clone());
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-            live(&f.store, &[&held, &missing]);
-            let began = Instant::now();
-
-            let id = f
-                .start_factory(WorkspaceId::random(), ProjectId::random())
-                .await;
-
-            assert!(
-                began.elapsed() < Duration::from_secs(10),
-                "{:?}",
-                began.elapsed()
-            );
-            let plugin = std::fs::canonicalize(skills_of(&f, id))
-                .unwrap()
-                .join("foundry");
-            let seen = f.shown(id, |text| text.contains("args-done")).await;
-            let flags: Vec<String> = args(&seen)
-                .windows(2)
-                .filter(|pair| pair[0] == "--plugin-dir")
-                .map(|pair| pair[1].clone())
-                .collect();
-            assert_eq!(flags, vec![plugin.to_string_lossy().into_owned(); 2]);
-            let settings: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
-            assert_eq!(
-                settings["permissions"]["additionalDirectories"],
-                serde_json::json!([
-                    plugin.to_string_lossy(),
-                    plugin.with_file_name("lessons").to_string_lossy(),
-                ])
-            );
-            assert!(plugin.join("skills/triage/SKILL.md").is_file());
-            assert!(!plugin.join("skills/weekly-deps").exists());
-            let fleet = Fleet {
-                me: f.me,
-                records: Vec::new(),
-                settings: f.store.lock().unwrap().settings().unwrap(),
-                online: [f.me].into(),
-            };
-            let raised: Vec<String> = fetcher
-                .items(&fleet)
-                .into_iter()
-                .filter(|item| item.kind == Kind::SkillMissing)
-                .map(|item| item.id)
-                .collect();
-            assert_eq!(raised, [format!("skill_missing:{}", missing.id)]);
-        }
-
-        #[tokio::test]
         async fn an_ended_factory_session_loses_its_skills_folder_and_keeps_its_own() {
             let f = Fx::new(BYE).await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
             let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
             let id = f.start_factory(workspace, project).await;
             f.until_turn(id, 1, 0).await;
@@ -6179,8 +6154,6 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn the_sweeper_leaves_a_session_whose_skills_folder_is_still_there() {
             let f = Fx::new(BYE).await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
             let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
             let id = f.start_factory(workspace, project).await;
             f.until_turn(id, 1, 0).await;
@@ -6206,16 +6179,15 @@ exec "$agent" "$@""#;
         use super::*;
         use crate::lessons::Queue;
         use crate::lessons::fixture::Recorder;
-        use crate::skills::deliver::fixture::{bundle, hold, live};
-
         #[tokio::test]
         async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
             let f = Fx::new(&format!(
                 "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
             ))
             .await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
+            let skill = f.git_home.path().join(".claude/skills/triage");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
             let queue = Queue::new();
             assert!(f.sessions.inner.lessons.set(queue.sender()).is_ok());
             let recorder = Arc::new(Recorder::default());
@@ -6956,6 +6928,330 @@ exec "$agent" "$@""#;
                     (body.folder, body.conversation, body.transcript),
                     (None, None, None)
                 );
+            }
+        }
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        const SCRIPT: &str = "- print_env: GH_TOKEN\n- wait_input\n";
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn arbiter(project: ProjectId) -> ArbiterStart {
+            ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn stage_of(f: &Fx) -> PathBuf {
+            std::fs::canonicalize(f.data.path())
+                .unwrap()
+                .join("hub-stage")
+        }
+
+        fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn trusted(f: &Fx, path: &Path) -> bool {
+            let Ok(bytes) = std::fs::read(&f.config.claude_json) else {
+                return false;
+            };
+            let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            state["projects"][path.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
+        }
+
+        fn rules(settings: &serde_json::Value, key: &str) -> Vec<String> {
+            settings["permissions"][key]
+                .as_array()
+                .map(|all| all.iter().map(|r| r.as_str().unwrap().to_owned()).collect())
+                .unwrap_or_default()
+        }
+
+        async fn seen(f: &Fx, id: SessionId) -> Vec<String> {
+            args(&f.shown(id, |t| value(t, "GH_TOKEN=").is_some()).await)
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_and_a_gate_session_get_the_stage_trusted_with_rules_and_a_review_and_an_arbiter_get_none()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            let stage = stage_of(&f);
+            let hub = f.git_home.path().join(".claude/skills");
+            let built = f.start_factory(WorkspaceId::random(), project).await;
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            for id in [built, gated] {
+                let args = seen(&f, id).await;
+                let at = args.iter().position(|a| a == "--add-dir").unwrap();
+                assert_eq!(args[at + 1], stage.to_string_lossy(), "{args:?}");
+                let settings = settings_of(&f, id);
+                assert!(
+                    rules(&settings, "allow").contains(&format!("Read(/{}/**)", stage.display())),
+                    "{settings}"
+                );
+                assert!(
+                    rules(&settings, "deny").contains(&format!("Edit(/{}/**)", hub.display())),
+                    "{settings}"
+                );
+            }
+            assert!(
+                trusted(&f, &stage),
+                "{:?}",
+                std::fs::read_to_string(&f.config.claude_json)
+            );
+
+            let g = Fx::new(SCRIPT).await;
+            let review = g
+                .sessions
+                .start_review_session(
+                    WorkspaceId::random(),
+                    g.worktree.path(),
+                    gate(project),
+                    g.line(),
+                )
+                .await
+                .unwrap();
+            let ruled = g
+                .sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    g.worktree.path(),
+                    arbiter(project),
+                    g.line(),
+                )
+                .await
+                .unwrap();
+            for id in [review, ruled] {
+                let args = seen(&g, id).await;
+                assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+                let settings = settings_of(&g, id);
+                assert!(rules(&settings, "deny").is_empty(), "{settings}");
+                assert!(
+                    !rules(&settings, "allow")
+                        .iter()
+                        .any(|rule| rule.contains("hub-stage") || rule.contains(".claude/skills")),
+                    "{settings}"
+                );
+            }
+            assert!(!trusted(&g, &stage_of(&g)));
+            assert!(!stage_of(&g).exists());
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_whose_hub_lost_factory_build_fails_with_the_text_and_starts_nothing()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::remove_dir_all(f.git_home.path().join(".claude/skills/factory-build"))
+                .unwrap();
+
+            let error = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "this machine's skills hub has no factory-build"
+            );
+            f.assert_nothing_left(&f.sessions, project);
+            let terminals: Vec<_> = std::fs::read_dir(f.data.path().join("terminals"))
+                .map(|entries| entries.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            assert!(terminals.is_empty(), "{terminals:?}");
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_on_a_machine_with_no_hub_fails_the_same_way_and_a_gate_session_starts_without_the_flag()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
+
+            let error = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "this machine's skills hub has no factory-build"
+            );
+
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let args = seen(&f, gated).await;
+            assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+            assert!(!stage_of(&f).exists());
+            assert!(rules(&settings_of(&f, gated), "deny").is_empty());
+        }
+
+        #[tokio::test]
+        async fn ending_a_factory_session_leaves_the_stage_the_hub_and_its_source_folders() {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            let workspace = WorkspaceId::random();
+            let id = f.start_factory(workspace, project).await;
+            seen(&f, id).await;
+
+            f.sessions.end_factory(workspace).await.unwrap();
+
+            let stage = stage_of(&f);
+            assert_eq!(
+                std::fs::read_link(stage.join(".claude/skills")).unwrap(),
+                f.git_home.path().join(".claude/skills")
+            );
+            assert_eq!(
+                std::fs::read_to_string(stage.join(".claude/skills/factory-build/SKILL.md"))
+                    .unwrap(),
+                "# Factory build"
+            );
+        }
+
+        mod lessons {
+            use super::*;
+
+            const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
+
+            async fn argv(f: &Fx, id: SessionId) -> Vec<String> {
+                args(&f.shown(id, |t| t.contains("args-done")).await)
+            }
+
+            fn values(args: &[String], flag: &str) -> Vec<String> {
+                args.windows(2)
+                    .filter(|pair| pair[0] == flag)
+                    .map(|pair| pair[1].clone())
+                    .collect()
+            }
+
+            fn lessons_dir(f: &Fx, id: SessionId) -> PathBuf {
+                crate::skills::folder(f.data.path(), id).join("lessons")
+            }
+
+            #[tokio::test]
+            async fn a_factory_build_and_a_gate_session_get_the_lessons_files_prompt_and_grant() {
+                let f = Fx::new(ARGS).await;
+                let project = ProjectId::random();
+                let built = f.start_factory(WorkspaceId::random(), project).await;
+                let gated = f
+                    .sessions
+                    .start_gate_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        gate(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                for id in [built, gated] {
+                    let args = argv(&f, id).await;
+                    let folder =
+                        std::fs::canonicalize(crate::skills::folder(f.data.path(), id)).unwrap();
+                    let mut prompts = values(&args, "--append-system-prompt");
+                    prompts.dedup();
+                    assert_eq!(prompts, [crate::lessons::lessons_prompt(&folder)]);
+                    assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
+                    assert!(
+                        crate::lessons::lessons_file(&folder, "factory-build").is_file(),
+                        "{folder:?}"
+                    );
+                    let settings = settings_of(&f, id);
+                    assert!(
+                        rules(&settings, "allow")
+                            .contains(&format!("Edit(/{}/lessons/*.md)", folder.display())),
+                        "{settings}"
+                    );
+                    assert!(
+                        rules(&settings, "additionalDirectories")
+                            .contains(&folder.join("lessons").to_string_lossy().into_owned()),
+                        "{settings}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn a_review_session_and_an_arbiter_session_get_no_lessons_files_prompt_or_grant()
+            {
+                let f = Fx::new(ARGS).await;
+                let project = ProjectId::random();
+                let review = f
+                    .sessions
+                    .start_review_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        gate(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                let ruled = f
+                    .sessions
+                    .start_arbiter_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        arbiter(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                for id in [review, ruled] {
+                    let args = argv(&f, id).await;
+                    assert!(
+                        values(&args, "--append-system-prompt").is_empty(),
+                        "{args:?}"
+                    );
+                    assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
+                    assert!(!lessons_dir(&f, id).exists());
+                    let settings = settings_of(&f, id);
+                    assert!(
+                        !rules(&settings, "allow")
+                            .iter()
+                            .any(|rule| rule.contains("lessons")),
+                        "{settings}"
+                    );
+                    assert!(
+                        rules(&settings, "additionalDirectories").is_empty(),
+                        "{settings}"
+                    );
+                }
             }
         }
     }

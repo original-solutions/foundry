@@ -67,6 +67,11 @@ export function RoomLine({ name, room, several, onCreate }: { name: string; room
               {room.over.join(", ")}
             </span>
           </>
+        ) : room.kind === "paused" ? (
+          <>
+            <span className={`${chip} bg-amber-400/10 text-amber-300`}>Paused</span>
+            <span className="truncate text-amber-300/80">takes no new work</span>
+          </>
         ) : room.kind === "pick" && several ? (
           <span className={`${chip} flex items-center gap-1 bg-emerald-400/10 text-emerald-300`}>
             <SparkIcon className="size-3" />

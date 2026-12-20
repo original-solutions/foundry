@@ -284,6 +284,13 @@ mod tests {
             secrets.set(crate::secrets::GATEWAY, "gw-key").unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
+            let held = git_home.path().join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&held).unwrap();
+            std::fs::write(
+                held.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: build\n---\nbody\n",
+            )
+            .unwrap();
             let sessions = Arc::new(
                 Sessions::new(me, store.clone(), terminals, data.path(), config)
                     .with_git_home(git_home.path().to_path_buf())

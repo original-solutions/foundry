@@ -191,6 +191,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReconcileArchived { .. }
         | Step::ReconcileLeft { .. }
         | Step::FeedbackRead { .. }
+        | Step::ConflictsAsked
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
         | Step::StuckCommenting { .. }
@@ -208,6 +209,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ClaimRepairedReleased
         | Step::RulingSaved { .. }
         | Step::RulingGateRequested { .. }
+        | Step::CouncilFinding { .. }
+        | Step::CouncilSaved { .. }
         | Step::Unknown(_) => None,
     }
 }

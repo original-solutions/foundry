@@ -11,7 +11,7 @@ use foundry_proto::messages::{
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
-    StampKey, learning_text,
+    StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -601,8 +601,10 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
             {
                 return breaks("holds a lesson with that id, or held one that was removed");
             }
-            if held.skill_named(&lesson.skill).is_none() {
-                return breaks("holds no skill with that name to add a lesson to");
+            if !skill_name_ok(&lesson.skill) {
+                return breaks(
+                    "the skill name is not 1 to 64 lowercase letters, digits and hyphens",
+                );
             }
             let text = lesson.text.trim();
             if text.is_empty() || text.len() > LESSON_MAX_BYTES {

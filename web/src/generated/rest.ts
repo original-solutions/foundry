@@ -90,7 +90,7 @@ export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
-export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "unknown" };
+export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, };
 

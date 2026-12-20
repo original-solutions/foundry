@@ -2,7 +2,7 @@
 //! a folder is marked trusted so the trust prompt does not stop a session, and the keys that
 //! type a session's first prompt.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -12,20 +12,23 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AtLimit, AuthStatus, AuthStatusError, FactoryBody, IdentityKey,
-    Provider, SignIn, read_auth_status,
+    AccountRecord, AccountStatus, AtLimit, AuthStatusError, FactoryBody, IdentityKey, Provider,
+    SignIn,
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
 use foundry_proto::settings::SharedSettings;
 use serde_json::{Map, Value, json};
 
+use crate::accounts::{live_here, removed_claude};
+use crate::claude_auth::{LoggedOut, logged_in};
 use crate::file_stamp::FileStamp;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 
 use super::SessionError;
+use super::factory::FactoryArgs;
 use super::state::Hook;
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
@@ -43,7 +46,31 @@ const EVENTS: [Hook; 8] = [
 /// The events that take a tool matcher.
 const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
 
-pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaudeVersion(pub u32, pub u32, pub u32);
+
+pub const OLDEST_PASSING: ClaudeVersion = ClaudeVersion(2, 1, 322);
+
+impl ClaudeVersion {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.');
+        let mut part = || {
+            let part = parts.next()?;
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<u32>().ok()
+        };
+        let version = Self(part()?, part()?, part()?);
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for ClaudeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
 
 /// What Claude Code writes once its screen takes keys: it turns bracketed paste on. The input
 /// box turns it on just after `SessionStart`, but a screen before the session starts, such as
@@ -156,11 +183,22 @@ pub fn allow_read(settings: &mut Value, path: &Path) {
     add_permission(settings, "allow", rule);
 }
 
-pub fn allow_skills(settings: &mut Value, folder: &Path) {
-    let plugin = crate::skills::deliver::plugin(folder)
-        .to_string_lossy()
-        .into_owned();
-    add_permission(settings, "additionalDirectories", plugin);
+pub fn allow_read_folder(settings: &mut Value, path: &Path) {
+    let mut rule = String::from("Read(/");
+    push_escaped(&mut rule, &path.to_string_lossy());
+    rule.push_str("/**)");
+    add_permission(settings, "allow", rule);
+}
+
+pub fn deny_edit(settings: &mut Value, path: &Path) {
+    add_permission(settings, "deny", deny_rule(path));
+}
+
+fn deny_rule(path: &Path) -> String {
+    let mut rule = String::from("Edit(/");
+    push_escaped(&mut rule, &path.to_string_lossy());
+    rule.push_str("/**)");
+    rule
 }
 
 pub fn allow_lessons(settings: &mut Value, folder: &Path) {
@@ -292,8 +330,6 @@ pub fn factory_settings_json(curl_config: &Path) -> Value {
 
 pub const FACTORY_AUTOCOMPACT: &str = "150000";
 
-const FACTORY_SKILL_STAGE: &str = "factory-skill";
-
 pub fn factory_settings_around(command: &str) -> Value {
     let mut settings = settings_around(command);
     settings["enableAllProjectMcpServers"] = json!(false);
@@ -328,13 +364,57 @@ pub fn factory_context_args() -> Vec<String> {
         .into()
 }
 
-pub fn local_factory_args(effort: &str, skill_stage: Option<&Path>) -> Vec<String> {
+pub fn local_factory_args(effort: &str) -> Vec<String> {
     let mut args = factory_args(effort);
     args.extend(["--setting-sources".into(), "project,local".into()]);
-    if let Some(stage) = skill_stage {
-        args.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
-    }
     args
+}
+
+pub(super) fn sees_hub(args: Option<FactoryArgs>) -> bool {
+    matches!(args, None | Some(FactoryArgs::Local))
+}
+
+pub(super) fn hub_flag(args: Option<FactoryArgs>, other_account: bool) -> bool {
+    match args {
+        Some(FactoryArgs::Local) => true,
+        None => other_account,
+        Some(FactoryArgs::Watching | FactoryArgs::Arbiter) => false,
+    }
+}
+
+pub(super) fn hub_seen(
+    data_dir: &Path,
+    hub: Option<crate::skills::hub::Listed>,
+) -> Result<Option<crate::skills::hub::Seen>, SessionError> {
+    let Some(hub) = hub else {
+        return Ok(None);
+    };
+    crate::skills::hub::see(data_dir, hub)
+        .map(Some)
+        .map_err(|source| SessionError::Io {
+            what: format!("{}: stage the skills hub", data_dir.display()),
+            source,
+        })
+}
+
+pub(super) fn hub_permissions(
+    settings: &mut Value,
+    seen: &crate::skills::hub::Seen,
+    worktree: &Path,
+) {
+    let tree = std::fs::canonicalize(worktree)
+        .unwrap_or_else(|_| worktree.to_path_buf())
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .map(Path::to_path_buf);
+    for path in seen.folders.iter().chain(&seen.sources) {
+        allow_read_folder(settings, path);
+        let drained = seen.sources.contains(path)
+            && tree.as_deref().is_some_and(|tree| path.starts_with(tree));
+        if !drained {
+            deny_edit(settings, path);
+        }
+    }
 }
 
 pub fn watching_factory_args(effort: &str) -> Vec<String> {
@@ -359,45 +439,6 @@ pub fn arbiter_factory_args(effort: &str) -> Vec<String> {
         "Read,Grep,Glob".into(),
     ]);
     args
-}
-
-pub(super) fn stage_factory_skill(
-    data_dir: &Path,
-    skill_file: Option<&Path>,
-) -> Result<Option<PathBuf>, SessionError> {
-    let Some(skill_file) = skill_file.filter(|path| path.is_file()) else {
-        return Ok(None);
-    };
-    let Some(skill_dir) = skill_file.parent() else {
-        return Ok(None);
-    };
-    let stage = data_dir.join(FACTORY_SKILL_STAGE);
-    let skills_dir = stage.join(".claude").join("skills");
-    let io = |path: &Path, step: &str| {
-        let what = format!("{}: {step}", path.display());
-        move |source| SessionError::Io { what, source }
-    };
-    create_private_dir(&stage).map_err(io(&stage, "create the factory skill folder"))?;
-    create_private_dir(&stage.join(".claude"))
-        .map_err(io(&stage, "create the factory skill config folder"))?;
-    create_private_dir(&skills_dir).map_err(io(&skills_dir, "create the factory skills folder"))?;
-    let link = skills_dir.join("factory-build");
-    let target = std::fs::canonicalize(skill_dir).unwrap_or_else(|_| skill_dir.to_path_buf());
-    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
-        let tmp = skills_dir.join(format!(".factory-build.{}.tmp", uuid::Uuid::new_v4()));
-        std::os::unix::fs::symlink(&target, &tmp)
-            .map_err(io(&tmp, "link the factory-build skill"))?;
-        std::fs::rename(&tmp, &link).map_err(|source| {
-            let _ = std::fs::remove_file(&tmp);
-            SessionError::Io {
-                what: format!("{}: replace the factory-build skill link", link.display()),
-                source,
-            }
-        })?;
-    }
-    let resolved =
-        std::fs::canonicalize(&stage).map_err(io(&stage, "resolve the factory skill folder"))?;
-    Ok(Some(resolved))
 }
 
 /// Creates a new file at `path`, readable by this user only, holding `bytes`. An existing file
@@ -522,110 +563,9 @@ pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
         .collect())
 }
 
-const LOGIN_WITHIN: Duration = Duration::from_secs(10);
-
 pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
-const NOT_LOGGED_IN: &str = "sessions cannot start: Claude Code is not logged in on this machine \
-                             (run `claude auth login` as the user foundryd runs as)";
-
-const LOGIN_UNCHECKED: &str =
-    "sessions cannot start: Claude Code's login could not be checked; see the daemon log";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoggedOut {
-    NotLoggedIn,
-    Unchecked,
-}
-
-impl LoggedOut {
-    pub fn said(self) -> &'static str {
-        match self {
-            Self::NotLoggedIn => NOT_LOGGED_IN,
-            Self::Unchecked => LOGIN_UNCHECKED,
-        }
-    }
-
-    pub fn what(self) -> &'static str {
-        match self {
-            Self::NotLoggedIn => {
-                "Claude Code's default login on this machine, the one `claude auth login` makes for \
-                 the user foundryd runs as, is not logged in"
-            }
-            Self::Unchecked => {
-                "Claude Code's default login on this machine, the one `claude auth login` makes for \
-                 the user foundryd runs as, could not be checked; see the daemon log"
-            }
-        }
-    }
-
-    pub fn todo(self) -> &'static str {
-        match self {
-            Self::NotLoggedIn => {
-                "Run `claude auth login` on this machine as the user foundryd runs as. The login \
-                 is checked again within 5 minutes, and at each start"
-            }
-            Self::Unchecked => {
-                "See the daemon log for why. The login is checked again within 5 minutes, and at \
-                 each start"
-            }
-        }
-    }
-}
-
-pub(crate) async fn logged_in(
-    claude: &[String],
-    dir: Option<&Path>,
-) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
-    logged_in_within(claude, dir, LOGIN_WITHIN).await
-}
-
-async fn logged_in_within(
-    claude: &[String],
-    dir: Option<&Path>,
-    within: Duration,
-) -> Result<Result<SignIn, AuthStatusError>, LoggedOut> {
-    let unchecked = |case: &str| {
-        tracing::warn!("Claude Code's login could not be checked: {case}");
-        LoggedOut::Unchecked
-    };
-    let Some((program, args)) = claude.split_first() else {
-        return Err(unchecked("spawn failed"));
-    };
-    let mut command = tokio::process::Command::new(program);
-    command.args(args).args(["auth", "status", "--json"]);
-    if let Some(dir) = dir {
-        command.env(CONFIG_DIR_VAR, dir);
-    }
-    command.stdin(std::process::Stdio::null());
-    let output = match crate::process::output_within(&mut command, within).await {
-        Some(Ok(output)) => output,
-        Some(Err(_)) => return Err(unchecked("spawn failed")),
-        None => return Err(unchecked("timed out")),
-    };
-    let Ok(Value::Object(answer)) = serde_json::from_slice(&output.stdout) else {
-        return Err(unchecked("not JSON"));
-    };
-    match (answer.get("loggedIn"), output.status.success()) {
-        (Some(Value::Bool(false)), _) => Err(LoggedOut::NotLoggedIn),
-        (Some(Value::Bool(true)), true) => Ok(
-            match read_auth_status(&String::from_utf8_lossy(&output.stdout)) {
-                Ok(AuthStatus::SignedIn(sign_in)) => Ok(sign_in),
-                Ok(AuthStatus::SignedOut) => Err(AuthStatusError::NoLoggedIn),
-                Err(error) => Err(error),
-            },
-        ),
-        (Some(Value::Bool(true)), false) => Err(unchecked("exit code with loggedIn true")),
-        _ => Err(unchecked("no loggedIn")),
-    }
-}
-
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
-
-pub fn default_location(config_dir: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let set = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
-    set(config_dir).or_else(|| set(home).map(|home| home.join(".claude")))
-}
 
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
     if record.status == AccountStatus::AtLimit {
@@ -637,19 +577,6 @@ fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus
         Ok(Err(_)) | Err(LoggedOut::Unchecked) => return None,
     };
     (status != record.status).then_some(status)
-}
-
-pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
-    settings
-        .accounts
-        .providers
-        .get(&Provider::Claude)
-        .map(|held| held.removed.clone())
-        .unwrap_or_default()
-}
-
-pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1538,85 +1465,6 @@ mod tests {
     const URL: &str = "http://127.0.0.1:4100/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8";
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    mod login_check_limit {
-        use std::path::Path;
-        use std::time::{Duration, Instant};
-
-        use nix::sys::signal::{Signal, kill};
-        use nix::unistd::Pid;
-
-        use super::super::{LoggedOut, logged_in_within};
-
-        const LIMITS: [Duration; 5] = [
-            Duration::from_millis(200),
-            Duration::from_millis(400),
-            Duration::from_millis(800),
-            Duration::from_millis(1600),
-            Duration::from_millis(3200),
-        ];
-
-        const GRANDCHILD_SLEEP: Duration = Duration::from_millis(7318);
-
-        fn pid_in(file: &Path) -> Option<Pid> {
-            std::fs::read_to_string(file)
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-                .map(Pid::from_raw)
-        }
-
-        fn gone_before(pid: Pid, deadline: Instant) -> bool {
-            while kill(pid, None).is_ok() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            kill(pid, None).is_err() && Instant::now() < deadline
-        }
-
-        #[tokio::test]
-        async fn a_login_check_past_its_limit_is_stopped_with_every_process_it_started() {
-            stopped_with_every_process_it_started("").await;
-        }
-
-        #[tokio::test]
-        async fn a_login_check_slow_to_start_its_processes_is_stopped_with_every_one() {
-            stopped_with_every_process_it_started("sleep 1; ").await;
-        }
-
-        async fn stopped_with_every_process_it_started(pause: &str) {
-            use std::os::unix::fs::PermissionsExt as _;
-            for limit in LIMITS {
-                let dir = tempfile::tempdir().unwrap();
-                let gpid = dir.path().join("gpid");
-                let claude = dir.path().join("claude");
-                std::fs::write(
-                    &claude,
-                    format!(
-                        "#!/bin/sh\nsleep {} & {pause}echo $! > \"{}\"; exec sleep 7.317\n",
-                        GRANDCHILD_SLEEP.as_secs_f64(),
-                        gpid.display()
-                    ),
-                )
-                .unwrap();
-                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-                let started = Instant::now();
-
-                let answer = logged_in_within(&[claude.display().to_string()], None, limit).await;
-
-                let Some(grandchild) = pid_in(&gpid) else {
-                    continue;
-                };
-                let gone = gone_before(grandchild, started + GRANDCHILD_SLEEP);
-                let _ = kill(grandchild, Signal::SIGKILL);
-                assert!(matches!(answer, Err(LoggedOut::Unchecked)), "{answer:?}");
-                assert!(
-                    gone,
-                    "the process the login check started outlived the limit of {limit:?}"
-                );
-                return;
-            }
-            panic!("no run of the fake claude wrote its pid within a limit of {LIMITS:?}");
-        }
-    }
-
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
@@ -1843,26 +1691,12 @@ mod tests {
     }
 
     #[test]
-    fn local_factory_args_add_project_settings_only_and_the_skill_stage_when_there_is_one() {
-        let base = factory_args("high");
+    fn local_factory_args_add_project_settings_only() {
         assert_eq!(
-            local_factory_args("high", None),
+            local_factory_args("high"),
             [
-                base.clone(),
+                factory_args("high"),
                 vec!["--setting-sources".into(), "project,local".into()]
-            ]
-            .concat()
-        );
-        assert_eq!(
-            local_factory_args("high", Some(Path::new("/data/factory-skill"))),
-            [
-                base,
-                vec![
-                    "--setting-sources".into(),
-                    "project,local".into(),
-                    "--add-dir".into(),
-                    "/data/factory-skill".into(),
-                ],
             ]
             .concat()
         );
@@ -1907,42 +1741,181 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stage_factory_skill_links_only_factory_build_and_skips_when_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let missing = dir
-            .path()
-            .join("home-a/.claude/skills/factory-build/SKILL.md");
-        assert_eq!(stage_factory_skill(&data, Some(&missing)).unwrap(), None);
+    mod skills_hub {
+        use std::os::unix::fs::symlink;
 
-        let skill_a = dir.path().join("home-a/.claude/skills/factory-build");
-        std::fs::create_dir_all(&skill_a).unwrap();
-        std::fs::write(skill_a.join("SKILL.md"), "skill a").unwrap();
-        let staged = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(staged.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
-            "skill a"
-        );
+        use super::*;
+        use crate::sessions::factory::FactoryArgs;
 
-        let staged_again = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(staged_again, staged);
+        fn folder_rule(verb: &str, path: &Path) -> String {
+            format!("{verb}(/{}/**)", path.display())
+        }
 
-        let skill_b = dir.path().join("home-b/.claude/skills/factory-build");
-        std::fs::create_dir_all(&skill_b).unwrap();
-        std::fs::write(skill_b.join("SKILL.md"), "skill b").unwrap();
-        let updated = stage_factory_skill(&data, Some(&skill_b.join("SKILL.md")))
-            .unwrap()
+        fn list(settings: &Value, key: &str) -> Vec<String> {
+            settings["permissions"][key]
+                .as_array()
+                .map(|rules| {
+                    rules
+                        .iter()
+                        .map(|rule| rule.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn skill(dir: &Path, name: &str) {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(
+                dir.join(name).join("SKILL.md"),
+                "---\ndescription: d\n---\n",
+            )
             .unwrap();
-        assert_eq!(updated, staged);
-        assert_eq!(
-            std::fs::read_to_string(updated.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
-            "skill b"
-        );
+        }
+
+        struct Hub {
+            _dir: tempfile::TempDir,
+            root: PathBuf,
+            home: PathBuf,
+            data: PathBuf,
+            elsewhere: PathBuf,
+        }
+
+        fn find(home: &Path) -> Option<crate::skills::hub::Listed> {
+            crate::skills::hub::find(Some(home.as_os_str().to_owned()))
+        }
+
+        fn hub() -> Hub {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let elsewhere = root.join("elsewhere");
+            let real = root.join("real-hub");
+            skill(&real, "plain");
+            skill(&elsewhere, "linked");
+            symlink(elsewhere.join("linked"), real.join("linked")).unwrap();
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            symlink(&real, home.join(".claude/skills")).unwrap();
+            Hub {
+                _dir: dir,
+                root,
+                home,
+                data,
+                elsewhere,
+            }
+        }
+
+        #[test]
+        fn the_hub_flag_follows_ms1s_table_row_by_row() {
+            use FactoryArgs::{Arbiter, Local, Watching};
+            assert!(sees_hub(Some(Local)));
+            assert!(sees_hub(None));
+            assert!(!sees_hub(Some(Watching)));
+            assert!(!sees_hub(Some(Arbiter)));
+
+            assert!(hub_flag(Some(Local), false));
+            assert!(hub_flag(Some(Local), true));
+            assert!(!hub_flag(None, false));
+            assert!(hub_flag(None, true));
+            assert!(!hub_flag(Some(Watching), false));
+            assert!(!hub_flag(Some(Watching), true));
+            assert!(!hub_flag(Some(Arbiter), false));
+            assert!(!hub_flag(Some(Arbiter), true));
+        }
+
+        #[test]
+        fn the_folder_form_of_allow_read_and_deny_edit_write_double_slash_rules() {
+            let mut settings = json!({});
+            allow_read_folder(&mut settings, Path::new("/a/b[1]"));
+            deny_edit(&mut settings, Path::new("/a/b[1]"));
+            deny_edit(&mut settings, Path::new("/a/b[1]"));
+            assert_eq!(list(&settings, "allow"), ["Read(//a/b\\[1\\]/**)"]);
+            assert_eq!(list(&settings, "deny"), ["Edit(//a/b\\[1\\]/**)"]);
+        }
+
+        #[test]
+        fn no_hub_means_nothing_is_staged() {
+            let h = hub();
+            let none = hub_seen(&h.data, find(&h.root.join("nowhere"))).unwrap();
+            assert!(none.is_none());
+            assert!(!h.data.join("hub-stage").exists());
+            std::fs::create_dir_all(h.root.join("filehome/.claude")).unwrap();
+            std::fs::write(h.root.join("filehome/.claude/skills"), "x").unwrap();
+            let file = hub_seen(&h.data, find(&h.root.join("filehome"))).unwrap();
+            assert!(file.is_none());
+            assert!(!h.data.join("hub-stage").exists());
+        }
+
+        #[test]
+        fn the_hub_paths_are_the_stage_the_hub_both_ways_and_each_source_but_never_a_parent() {
+            let h = hub();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            let stage = std::fs::canonicalize(&h.data).unwrap().join("hub-stage");
+            assert_eq!(seen.stage, stage);
+            let hub = h.home.join(".claude/skills");
+            let resolved = h.root.join("real-hub");
+            for path in [&stage, &hub, &resolved] {
+                assert!(seen.folders.contains(path), "{path:?} {:?}", seen.folders);
+            }
+            assert_eq!(
+                std::fs::read_link(stage.join(".claude/skills")).unwrap(),
+                hub
+            );
+            let sources = [h.elsewhere.join("linked"), resolved.join("plain")];
+            for source in &sources {
+                assert!(
+                    seen.sources.contains(source),
+                    "{source:?} {:?}",
+                    seen.sources
+                );
+            }
+            let mut settings = json!({});
+            hub_permissions(&mut settings, &seen, &h.root.join("elsewhere-worktree"));
+            let allow = list(&settings, "allow");
+            let deny = list(&settings, "deny");
+            for path in seen.folders.iter().chain(&seen.sources) {
+                assert!(
+                    allow.contains(&folder_rule("Read", path)),
+                    "{path:?} {allow:?}"
+                );
+                assert!(
+                    deny.contains(&folder_rule("Edit", path)),
+                    "{path:?} {deny:?}"
+                );
+            }
+            for parent in [&h.home, &h.home.join(".claude"), &h.root, &h.elsewhere] {
+                assert!(
+                    !allow.contains(&folder_rule("Read", parent)),
+                    "{parent:?} {allow:?}"
+                );
+                assert!(
+                    !deny.contains(&folder_rule("Edit", parent)),
+                    "{parent:?} {deny:?}"
+                );
+            }
+            assert!(settings["permissions"]["additionalDirectories"].is_null());
+        }
+
+        #[test]
+        fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
+            let h = hub();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
+            std::fs::write(h.elsewhere.join(".git"), "gitdir: x").unwrap();
+            let worktree = h.elsewhere.join("trees/one");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let mut settings = json!({});
+
+            hub_permissions(&mut settings, &seen, &worktree);
+
+            let (allow, deny) = (list(&settings, "allow"), list(&settings, "deny"));
+            let drained = h.elsewhere.join("linked");
+            let kept = h.root.join("real-hub/plain");
+            assert!(allow.contains(&folder_rule("Read", &drained)), "{allow:?}");
+            assert!(!deny.contains(&folder_rule("Edit", &drained)), "{deny:?}");
+            assert!(allow.contains(&folder_rule("Read", &kept)), "{allow:?}");
+            assert!(deny.contains(&folder_rule("Edit", &kept)), "{deny:?}");
+            assert!(deny.contains(&folder_rule("Edit", &seen.stage)), "{deny:?}");
+        }
     }
 
     const CURL: &str = "/data/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl";
@@ -2503,6 +2476,52 @@ mod tests {
             }
         }
     }
+
+    mod claude_code_version {
+        use super::*;
+
+        #[test]
+        fn three_numbers_parse() {
+            assert_eq!(
+                ClaudeVersion::parse("2.1.322"),
+                Some(ClaudeVersion(2, 1, 322))
+            );
+            assert_eq!(ClaudeVersion::parse("0.0.0"), Some(ClaudeVersion(0, 0, 0)));
+        }
+
+        #[test]
+        fn anything_else_is_none() {
+            for text in [
+                "",
+                "2.1",
+                "v2.1.3",
+                "2.1.3.4",
+                "2.1.x",
+                "2..3",
+                " 2.1.3",
+                "2.1.3 ",
+                "-1.2.3",
+                "2.1.99999999999",
+            ] {
+                assert_eq!(ClaudeVersion::parse(text), None, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn versions_compare_numerically_part_by_part() {
+            assert!(ClaudeVersion(2, 1, 300) < OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 1, 1000) > OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 2, 0) > OLDEST_PASSING);
+            assert!(ClaudeVersion(1, 9, 999) < OLDEST_PASSING);
+            assert!(ClaudeVersion(10, 0, 0) > ClaudeVersion(9, 0, 0));
+        }
+
+        #[test]
+        fn display_writes_the_three_parts() {
+            assert_eq!(ClaudeVersion(2, 1, 322).to_string(), "2.1.322");
+            assert_eq!(OLDEST_PASSING.to_string(), "2.1.322");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2716,54 +2735,15 @@ mod long_prompts {
 }
 
 #[cfg(test)]
-mod skill_delivery {
-    use std::path::Path;
-
-    use serde_json::json;
-
-    use super::{allow_read, allow_skills, factory_settings_json, settings_json};
-
-    #[test]
-    fn the_plugin_folder_is_granted_once_as_an_additional_directory_and_nothing_else_changes() {
-        for make in [settings_json, factory_settings_json] {
-            let mut settings = make(Path::new("/d/s.curl"));
-            let before = settings.clone();
-            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-            assert_eq!(
-                settings["permissions"],
-                json!({"additionalDirectories": ["/d/sessions/x/skills/foundry"]})
-            );
-            settings.as_object_mut().unwrap().remove("permissions");
-            assert_eq!(settings, before);
-        }
-    }
-
-    #[test]
-    fn the_grant_sits_beside_a_read_rule_already_there() {
-        let mut settings = settings_json(Path::new("/d/s.curl"));
-        allow_read(&mut settings, Path::new("/d/s.prompt.md"));
-        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-        assert_eq!(
-            settings["permissions"],
-            json!({
-                "allow": ["Read(//d/s.prompt.md)"],
-                "additionalDirectories": ["/d/sessions/x/skills/foundry"],
-            })
-        );
-    }
-}
-
-#[cfg(test)]
 mod field_lessons {
     use std::path::Path;
 
     use serde_json::json;
 
-    use super::{allow_lessons, allow_read, allow_skills, factory_settings_json, settings_json};
+    use super::{allow_lessons, allow_read, factory_settings_json, settings_json};
 
     #[test]
-    fn the_edit_rule_and_the_directory_are_the_lessons_folder_outside_the_plugin_added_once() {
+    fn the_edit_rule_and_the_directory_are_the_lessons_folder_added_once() {
         for make in [settings_json, factory_settings_json] {
             let mut settings = make(Path::new("/d/s.curl"));
             let before = settings.clone();
@@ -2793,10 +2773,9 @@ mod field_lessons {
     }
 
     #[test]
-    fn the_edit_rule_and_the_directory_sit_beside_other_entries_and_the_plugin_grant() {
+    fn the_edit_rule_and_the_directory_sit_beside_other_entries() {
         let mut settings = settings_json(Path::new("/d/s.curl"));
         allow_read(&mut settings, Path::new("/d/s.prompt.md"));
-        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
         allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
         assert_eq!(
             settings["permissions"],
@@ -2805,10 +2784,7 @@ mod field_lessons {
                     "Read(//d/s.prompt.md)",
                     "Edit(//d/sessions/x/skills/lessons/*.md)",
                 ],
-                "additionalDirectories": [
-                    "/d/sessions/x/skills/foundry",
-                    "/d/sessions/x/skills/lessons",
-                ],
+                "additionalDirectories": ["/d/sessions/x/skills/lessons"],
             })
         );
     }
@@ -2820,6 +2796,7 @@ mod claude_logged_out {
     use std::time::Duration;
 
     use super::*;
+    use crate::claude_auth::{LOGIN_UNCHECKED, NOT_LOGGED_IN};
 
     struct Fake {
         dir: tempfile::TempDir,
@@ -3116,88 +3093,6 @@ mod claude_logged_out {
 }
 
 #[cfg(test)]
-mod account_sign_in {
-    use foundry_proto::factory::{AuthStatusError, IdentityKey, Plan};
-
-    use super::*;
-
-    const ORG: &str = "4c1f0e1a-0000-4000-8000-000000000001";
-
-    fn fake(dir: &Path) -> Vec<String> {
-        let script = dir.join("claude");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 7\nprintf '%s' \"$CLAUDE_CONFIG_DIR\" > \"$(dirname \"$0\")/seen\"\ncat \"$CLAUDE_CONFIG_DIR/status.json\" 2>/dev/null || printf '%s' '{\"loggedIn\": false}'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        vec![script.to_string_lossy().into_owned()]
-    }
-
-    fn signed_in(email: &str) -> String {
-        format!(
-            r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","orgName":"Org","subscriptionType":"max","planTier":"default_claude_max_5x"}}"#
-        )
-    }
-
-    #[tokio::test]
-    async fn the_check_runs_under_the_directory_it_is_given_and_reads_the_sign_in() {
-        let bin = tempfile::tempdir().unwrap();
-        let claude = fake(bin.path());
-        let config = tempfile::tempdir().unwrap();
-        std::fs::write(
-            config.path().join("status.json"),
-            signed_in("tom@example.com"),
-        )
-        .unwrap();
-
-        let read = logged_in(&claude, Some(config.path())).await;
-
-        let sign_in = read.unwrap().unwrap();
-        assert_eq!(sign_in.email, "tom@example.com");
-        assert_eq!(sign_in.identity, IdentityKey::new(ORG, "tom@example.com"));
-        assert_eq!(
-            sign_in.plan,
-            Plan {
-                subscription: Some("max".into()),
-                tier: Some("default_claude_max_5x".into()),
-            }
-        );
-        assert_eq!(
-            std::fs::read_to_string(bin.path().join("seen")).unwrap(),
-            config.path().to_string_lossy()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_directory_with_no_login_is_not_logged_in() {
-        let bin = tempfile::tempdir().unwrap();
-        let claude = fake(bin.path());
-        let config = tempfile::tempdir().unwrap();
-
-        let read = logged_in(&claude, Some(config.path())).await;
-
-        assert_eq!(read.unwrap_err(), LoggedOut::NotLoggedIn);
-    }
-
-    #[tokio::test]
-    async fn a_login_with_no_email_is_logged_in_but_names_the_missing_field() {
-        let bin = tempfile::tempdir().unwrap();
-        let claude = fake(bin.path());
-        let config = tempfile::tempdir().unwrap();
-        std::fs::write(
-            config.path().join("status.json"),
-            r#"{"loggedIn":true,"authMethod":"oauth_token"}"#,
-        )
-        .unwrap();
-
-        let read = logged_in(&claude, Some(config.path())).await;
-
-        assert_eq!(read, Ok(Err(AuthStatusError::Missing("email"))));
-    }
-}
-
-#[cfg(test)]
 mod unsettle {
     use super::*;
 
@@ -3384,24 +3279,6 @@ mod account_checks {
             assert!(std::time::Instant::now() < deadline, "waited for {what}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-
-    #[test]
-    fn the_default_location_is_claude_config_dir_when_set_and_else_dot_claude_in_home() {
-        let os = |v: &str| Some(OsString::from(v));
-        assert_eq!(
-            default_location(os("/cfg"), os("/home/me")),
-            Some(PathBuf::from("/cfg"))
-        );
-        assert_eq!(
-            default_location(os(""), os("/home/me")),
-            Some(PathBuf::from("/home/me/.claude"))
-        );
-        assert_eq!(
-            default_location(None, os("/home/me")),
-            Some(PathBuf::from("/home/me/.claude"))
-        );
-        assert_eq!(default_location(None, None), None);
     }
 
     #[tokio::test]

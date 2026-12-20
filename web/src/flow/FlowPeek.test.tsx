@@ -974,6 +974,102 @@ describe("flow refused action forgotten once its card is gone", () => {
   });
 });
 
+describe("a Ready for merge peek whose pull request conflicts", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+  const RESOLVE = "/api/factory/runs/o__r__42__1/resolve-conflicts";
+  const conflicted = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR, conflict: true }, "merge", { prUrl: PR });
+  const resolveIn = (scope: HTMLElement, name = "Resolve conflicts") => within(scope).getByRole("button", { name }) as HTMLButtonElement;
+
+  function Board({ card }: { card: Placed }) {
+    const [shown, setShown] = useState({ card: true, peek: true });
+    return (
+      <Shell.Provider value={noShell}>
+        <button type="button" onClick={() => setShown((s) => ({ ...s, peek: false }))}>
+          Hide peek
+        </button>
+        <button type="button" onClick={() => setShown({ card: false, peek: false })}>
+          Leave
+        </button>
+        <button type="button" onClick={() => setShown({ card: true, peek: false })}>
+          Come back
+        </button>
+        {shown.card && <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />}
+        {shown.peek && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+      </Shell.Provider>
+    );
+  }
+
+  async function board() {
+    await renderApp(withFleet(<Board card={conflicted()} />, { connected: true }), "/");
+    return { card: () => screen.getByRole("article"), drawer: () => screen.getByRole("complementary") };
+  }
+
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("shows Resolve conflicts in place of Merge in the peek, and posts it with no dialog", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }));
+    const { drawer } = await peek(conflicted());
+    expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(drawer).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+    fireEvent.click(resolveIn(drawer));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(resolveIn(drawer, "Session asked").disabled).toBe(true));
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", RESOLVE]]);
+  });
+
+  it("reads Resolving… in the peek and is disabled while the post is unanswered, then Session asked", async () => {
+    let answer: (reply: Response) => void = () => {};
+    fakeDaemon(CHANGES, new Promise<Response>((resolve) => (answer = resolve)));
+    const { drawer } = await peek(conflicted());
+    fireEvent.click(resolveIn(drawer));
+    await waitFor(() => expect(resolveIn(drawer, "Resolving…").disabled).toBe(true));
+    act(() => answer(json(200, { asked: true })));
+    await waitFor(() => expect(resolveIn(drawer, "Session asked").disabled).toBe(true));
+  });
+
+  it("shows a refusal in err in the peek's alert line, and Resolve conflicts can be pressed again", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "this run is not waiting for merge" }));
+    const { drawer } = await peek(conflicted());
+    fireEvent.click(resolveIn(drawer));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toBe("this run is not waiting for merge");
+    expect(alert.className).toContain("text-(--flow-err)");
+    expect(resolveIn(drawer).disabled).toBe(false);
+  });
+
+  it("reads Session asked and is disabled on the card once the peek has asked, so the card cannot post it again", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    fireEvent.click(resolveIn(card(), "Session asked"));
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", RESOLVE]]);
+  });
+
+  it("shows a refusal the peek was given on the card as well", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "this run is not waiting for merge" }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    expect((await within(card()).findByRole("alert")).textContent).toBe("this run is not waiting for merge");
+  });
+
+  it("offers Resolve conflicts again once the card has left the column and comes back still conflicted", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }), json(200, { asked: true }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    press("Hide peek");
+    expect(resolveIn(card(), "Session asked").disabled).toBe(true);
+    press("Leave");
+    press("Come back");
+    expect(resolveIn(card()).disabled).toBe(false);
+    fireEvent.click(resolveIn(card()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    expect(daemon.calls.map((c) => c.url)).toEqual([RESOLVE, RESOLVE]);
+  });
+});
+
 describe("flow peek v2 links, workspace actions and terminal controls", () => {
   const ISSUE = "https://github.com/o/r/issues/42";
   const PR = "https://github.com/o/r/pull/7";
@@ -2083,18 +2179,18 @@ describe("flow peek arbiter ruling", () => {
 
   it("shows the part in progress with its heading, rows and no Rules as without a login", async () => {
     const { drawer } = await arbiterPeek(ruling());
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
-    expect(within(part).getByText("ARBITER")).toBeDefined();
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
+    expect(within(part).getByText("DIRECTOR · RULING")).toBeDefined();
     const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
     expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2", Session: "fac/42-1-a2 · forge" });
     expect(within(part).getByText("Ruling in progress")).toBeDefined();
-    expect(within(part).queryByText("unverified text from the arbiter session")).toBeNull();
+    expect(within(part).queryByText("unverified text from the Director's session")).toBeNull();
     expect(within(part).queryByRole("link")).toBeNull();
   });
 
   it("shows Rules as when the login is known", async () => {
     const { drawer } = await arbiterPeek(ruling({ login: "arb-bot" }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     expect(within(part).getByText("Rules as").nextElementSibling?.textContent).toBe("arb-bot");
   });
 
@@ -2105,9 +2201,9 @@ describe("flow peek arbiter ruling", () => {
       { id: "f3", ruling: "unsure", reason: "cannot tell" },
     ];
     const { drawer } = await arbiterPeek(ruling({ findings, comment: "https://github.com/o/r/pull/7#issuecomment-9" }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     expect(within(part).queryByText("Ruling in progress")).toBeNull();
-    expect(within(part).getByText("unverified text from the arbiter session")).toBeDefined();
+    expect(within(part).getByText("unverified text from the Director's session")).toBeDefined();
     const items = within(part).getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(items[0].textContent).toContain("f1");
@@ -2122,16 +2218,16 @@ describe("flow peek arbiter ruling", () => {
     expect(link.querySelector('[data-icon="external-link"]')).not.toBeNull();
   });
 
-  it("says the arbiter could not rule, and not that it is ruling, when it could not", async () => {
+  it("says the Director could not rule, and not that it is ruling, when it could not", async () => {
     const { drawer } = await arbiterPeek(ruling({ could_not_rule: true }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
-    expect(within(part).getByText("Arbiter could not rule")).toBeDefined();
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
+    expect(within(part).getByText("The Director could not rule")).toBeDefined();
     expect(within(part).queryByText("Ruling in progress")).toBeNull();
   });
 
   it("shows no Session row for a ruling found on an earlier attempt's comment", async () => {
     const { drawer } = await arbiterPeek(ruling({ machine: "", workspace: "", findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
-    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const part = within(drawer).getByRole("region", { name: "Director ruling" });
     const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
     expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2" });
   });
@@ -2143,8 +2239,8 @@ describe("flow peek arbiter ruling", () => {
 
   it("shows no part for a card with no ruling", async () => {
     const { drawer } = await arbiterPeek(undefined);
-    expect(within(drawer).queryByRole("region", { name: "Arbiter ruling" })).toBeNull();
-    expect(within(drawer).queryByText("ARBITER")).toBeNull();
+    expect(within(drawer).queryByRole("region", { name: "Director ruling" })).toBeNull();
+    expect(within(drawer).queryByText("DIRECTOR · RULING")).toBeNull();
   });
 });
 

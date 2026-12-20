@@ -36,6 +36,7 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
+use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
 /// later pick: those [`place_run`] and [`place_claim`] picked with this one.
@@ -275,6 +276,8 @@ pub struct Kept {
     pub name: String,
 }
 
+pub const MACHINES_PAUSED: &str = "every machine that can take it is paused: ";
+
 /// Why no machine can take a claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -286,6 +289,7 @@ pub struct Refused {
     /// There was a refusal, and every one of them was a machine kept for a stronger project.
     pub all_kept: bool,
     pub busy: bool,
+    pub paused: bool,
     pub gates: usize,
     pub all_gates: bool,
 }
@@ -345,13 +349,19 @@ pub enum Need {
     Director,
 }
 
-pub fn could_take(view: &dyn FleetView, login: &str, need: Need) -> Vec<MachineId> {
+pub fn could_take(
+    view: &dyn FleetView,
+    paused: &BTreeSet<MachineId>,
+    login: &str,
+    need: Need,
+) -> Vec<MachineId> {
     newest(view.samples())
         .iter()
         .map(|sample| sample.owner)
         .filter(|machine| {
             let target = Target::Machine(*machine);
             view.online(target)
+                && !paused.contains(machine)
                 && not_held(view.held(target), view.protocol(target), login, need).is_none()
         })
         .collect()
@@ -413,10 +423,12 @@ fn pick(
     let mut kept_on: BTreeMap<MachineId, Vec<String>> = BTreeMap::new();
     let mut candidates = Vec::new();
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
+    let mut held_back = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
         if avoid.contains(&machine) {
+            held_back = true;
             refused.insert(
                 machine,
                 format!(
@@ -444,7 +456,10 @@ fn pick(
                 machine,
                 format!("{}: {why}", settings.machine_name(machine)),
             );
-        } else if online && for_gates.machines.contains(&machine) {
+        } else if online
+            && for_gates.machines.contains(&machine)
+            && !settings.paused.contains(&machine)
+        {
             refused.insert(
                 machine,
                 format!(
@@ -462,6 +477,7 @@ fn pick(
                     names.join(", ")
                 ),
             );
+            held_back = true;
             kept_on.insert(machine, names);
         } else {
             let mut sample = sample.clone();
@@ -476,7 +492,7 @@ fn pick(
         .collect();
     let mut passing = Vec::new();
     let reasons = loop {
-        match placement::place(&candidates, limits, &online) {
+        match placement::place(&candidates, limits, &online, &settings.paused) {
             Ok(machine) => {
                 passing.push(machine);
                 if !matches!(need, Need::Run) {
@@ -503,8 +519,9 @@ fn pick(
                         Over::Disk { .. } => false,
                     })
             }
-            placement::Why::Offline => false,
+            placement::Why::Offline | placement::Why::Paused => false,
         });
+    let paused = !held_back && paused_or_busy(&reasons);
     for reason in reasons {
         refused.insert(
             reason.machine,
@@ -534,7 +551,28 @@ fn pick(
         reasons,
         kept_for: kept_names,
         busy,
+        paused,
     })
+}
+
+fn paused_or_busy(reasons: &[placement::Reason]) -> bool {
+    let mut any_paused = false;
+    for reason in reasons {
+        match &reason.why {
+            placement::Why::Paused => any_paused = true,
+            placement::Why::Over(over) if !over.is_empty() => {
+                for over in over {
+                    match over {
+                        Over::Sessions { limit: 0, .. } => any_paused = true,
+                        Over::Sessions { .. } | Over::Load { .. } => {}
+                        Over::Disk { .. } => return false,
+                    }
+                }
+            }
+            placement::Why::Over(_) | placement::Why::Offline => return false,
+        }
+    }
+    any_paused
 }
 
 /// Of `passing`, in the order of [`placement::place`], the machine that lists the fewest distinct
@@ -605,7 +643,22 @@ fn not_held(
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::Run | Need::Gate => {}
     }
+    if matches!(need, Need::Run | Need::Gate | Need::GateSession) {
+        why.extend(claude_code_reason(held));
+    }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn claude_code_reason(held: &MachineHeld) -> Option<String> {
+    let claude = held.claude.as_ref()?;
+    let Some(found) = claude.version.as_deref().and_then(ClaudeVersion::parse) else {
+        return Some("Claude Code version unknown".to_owned());
+    };
+    (found < OLDEST_PASSING).then(|| {
+        format!(
+            "Claude Code {found} is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+        )
+    })
 }
 
 fn below(speaks: Option<u16>, since: u16, name: &str) -> Option<String> {
@@ -2411,6 +2464,197 @@ mod tests {
         }
     }
 
+    mod claude_code_version {
+        use super::*;
+        use crate::sessions::claude::OLDEST_PASSING;
+        use foundry_proto::factory::ClaudeCode;
+        use foundry_proto::messages::PROTOCOL;
+
+        fn running(version: Option<&str>) -> MachineHeld {
+            MachineHeld {
+                review: true,
+                claude: Some(ClaudeCode {
+                    version: version.map(str::to_owned),
+                }),
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, held)
+                .online(mac)
+                .speaks(mac, PROTOCOL)
+                .build();
+            (mac, view, settings)
+        }
+
+        fn reasons_of(held: MachineHeld) -> [Result<Target, Vec<String>>; 3] {
+            let (_, view, settings) = one_machine(held);
+            [
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                place_gate(&view, &settings, LOGIN, false).map_err(|r| r.reasons),
+                place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
+            ]
+        }
+
+        #[test]
+        fn a_version_below_the_oldest_passing_refuses_a_run_a_gate_and_a_gate_session() {
+            let why = format!(
+                "mac: Claude Code 2.1.300 is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+            );
+            for placed in reasons_of(running(Some("2.1.300"))) {
+                assert_eq!(placed, Err(vec![why.clone()]));
+            }
+        }
+
+        #[test]
+        fn the_reason_names_both_versions() {
+            let [run, ..] = reasons_of(running(Some("1.9.999")));
+            assert_eq!(
+                run,
+                Err(vec![
+                    "mac: Claude Code 1.9.999 is older than 2.1.322, the version the contract tests last passed on"
+                        .to_owned()
+                ])
+            );
+        }
+
+        #[test]
+        fn a_run_a_gate_and_a_gate_session_go_to_a_newer_machine_when_the_roomier_one_is_older() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.8))
+                .held(mac, running(Some("2.1.300")))
+                .held(vps, running(Some("2.1.400")))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn the_oldest_passing_version_and_newer_ones_are_placed() {
+            for version in ["2.1.322", "2.1.400", "2.2.0", "3.0.0", "2.1.1000"] {
+                let (mac, view, settings) = one_machine(running(Some(version)));
+                assert_eq!(
+                    place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, false),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, true),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_unknown_version_is_refused_as_unknown() {
+            for placed in reasons_of(running(None)) {
+                assert_eq!(
+                    placed,
+                    Err(vec!["mac: Claude Code version unknown".to_owned()])
+                );
+            }
+        }
+
+        #[test]
+        fn a_version_that_does_not_parse_is_refused_as_unknown_and_not_as_old() {
+            for text in ["banana", "", "2.1", "v2.1.400"] {
+                for placed in reasons_of(running(Some(text))) {
+                    assert_eq!(
+                        placed,
+                        Err(vec!["mac: Claude Code version unknown".to_owned()]),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_machine_that_sent_no_version_is_judged_by_the_other_rules_only() {
+            let mut held = running(Some("2.1.300"));
+            held.claude = None;
+            for placed in reasons_of(held) {
+                assert!(placed.is_ok(), "{placed:?}");
+            }
+        }
+
+        #[test]
+        fn the_version_reason_comes_after_the_other_reasons() {
+            let mut held = running(Some("2.1.300"));
+            held.skill = false;
+            let [run, ..] = reasons_of(held);
+            assert_eq!(
+                run,
+                Err(vec![
+                    "mac: no factory-build skill, Claude Code 2.1.300 is older than 2.1.322, the version the contract tests last passed on"
+                        .to_owned()
+                ])
+            );
+        }
+
+        #[test]
+        fn an_arbiter_or_a_director_is_not_refused_for_the_version() {
+            let (mac, view, settings) = one_machine(running(Some("2.1.300")));
+            for need in [Need::Arbiter, Need::Director] {
+                assert_eq!(
+                    place_check(&view, &settings, LOGIN, need, &|_| 0, &ForGates::default()),
+                    Ok(mac)
+                );
+                assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
+            }
+            let (mac, view, settings) = one_machine(running(None));
+            assert_eq!(
+                place_check(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    Need::Arbiter,
+                    &|_| 0,
+                    &ForGates::default()
+                ),
+                Ok(mac)
+            );
+        }
+
+        #[test]
+        fn could_take_leaves_out_a_machine_below_the_oldest_passing_version() {
+            let (_, view, _) = one_machine(running(Some("2.1.300")));
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Run).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Gate).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::GateSession).is_empty());
+            let (mac, view, _) = one_machine(running(Some("2.1.322")));
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Run),
+                vec![mac]
+            );
+        }
+    }
+
     mod arbiter {
         use super::*;
         use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE};
@@ -2496,7 +2740,10 @@ mod tests {
             assert!(!held.review && !held.skill);
             let view = one(mac, 0, held, ARBITER_SINCE);
             assert_eq!(arbiter(&view, &settings), Ok(mac));
-            assert_eq!(could_take(&view, LOGIN, Need::Arbiter), vec![mac]);
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter),
+                vec![mac]
+            );
         }
 
         #[test]
@@ -2531,7 +2778,7 @@ mod tests {
                     "mac: its protocol is not known, so it may be below ARBITER_SINCE".to_owned()
                 ])
             );
-            assert!(could_take(&view, LOGIN, Need::Arbiter).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter).is_empty());
         }
     }
 
@@ -2620,10 +2867,13 @@ mod tests {
                     "mac: its protocol is not known, so it may be below DIRECTOR_SINCE".to_owned()
                 ])
             );
-            assert!(could_take(&view, LOGIN, Need::Director).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
             let current = one(mac, 0, plain(), DIRECTOR_SINCE);
             assert_eq!(director(&current, &settings), Ok(mac));
-            assert_eq!(could_take(&current, LOGIN, Need::Director), vec![mac]);
+            assert_eq!(
+                could_take(&current, &BTreeSet::new(), LOGIN, Need::Director),
+                vec![mac]
+            );
         }
 
         #[test]
@@ -2691,14 +2941,287 @@ mod tests {
             };
             assert!(hosted.online(Target::Host(HostKind::Vims)));
             assert!(director(&hosted, &settings).is_err());
-            assert!(could_take(&hosted, LOGIN, Need::Director).is_empty());
+            assert!(could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
             let fleet = one(mac, 0, plain(), DIRECTOR_SINCE);
             let hosted = HostedView {
                 fleet: &fleet,
                 host: Some((HostKind::Vims, &host)),
             };
             assert_eq!(director(&hosted, &settings), Ok(mac));
-            assert_eq!(could_take(&hosted, LOGIN, Need::Director), vec![mac]);
+            assert_eq!(
+                could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director),
+                vec![mac]
+            );
+        }
+    }
+
+    mod machine_pause {
+        use super::*;
+        use foundry_proto::messages::PROTOCOL;
+
+        const NEEDS: [Need; 5] = [
+            Need::Run,
+            Need::Gate,
+            Need::GateSession,
+            Need::Arbiter,
+            Need::Director,
+        ];
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn fleet(samples: &[Record<MachineSample>]) -> StoreView {
+            let mut view = StoreView::builder();
+            for sample in samples {
+                view = view
+                    .sample(sample.clone())
+                    .held(sample.owner, able())
+                    .online(sample.owner)
+                    .speaks(sample.owner, PROTOCOL);
+            }
+            view.build()
+        }
+
+        fn stopped(mut settings: SharedSettings, machines: &[MachineId]) -> SharedSettings {
+            settings.paused.extend(machines.iter().copied());
+            settings
+        }
+
+        fn checked(
+            view: &StoreView,
+            settings: &SharedSettings,
+            need: Need,
+        ) -> Result<MachineId, Refused> {
+            place_check(view, settings, LOGIN, need, &|_| 0, &ForGates::default())
+        }
+
+        #[test]
+        fn a_paused_machine_takes_no_work_of_any_need() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 3, 0.9)]);
+            for need in NEEDS {
+                assert_eq!(checked(&view, &settings, need), Ok(vps), "{need:?}");
+            }
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]),
+                Ok(Target::Machine(vps))
+            );
+            for review_gate in [false, true] {
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, review_gate),
+                    Ok(Target::Machine(vps))
+                );
+            }
+        }
+
+        #[test]
+        fn with_every_machine_paused_each_need_is_refused_as_paused_and_not_busy() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac, vps]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            for need in NEEDS {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(!refused.busy, "{need:?}");
+                assert_eq!(refused.reasons, ["mac: paused", "vps: paused"], "{need:?}");
+            }
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
+            assert!(refused.paused && !refused.busy);
+        }
+
+        #[test]
+        fn could_take_leaves_out_a_paused_machine() {
+            let (mac, vps, _) = two();
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            for need in NEEDS {
+                assert_eq!(
+                    could_take(&view, &BTreeSet::from([mac]), LOGIN, need),
+                    vec![vps],
+                    "{need:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_paused_machine_beside_a_busy_one_is_refused_as_paused_and_busy() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 4, 1.5)]);
+            for need in [Need::Gate, Need::GateSession, Need::Arbiter, Need::Director] {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(refused.busy, "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_limit_of_0_counts_as_paused_for_a_gate_session() {
+            let (mac, _, settings) = two();
+            let mut settings = settings;
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 0;
+            let view = fleet(&[sample(mac, 0, 0.1)]);
+            for need in [Need::GateSession, Need::Arbiter, Need::Director] {
+                let refused = checked(&view, &settings, need).unwrap_err();
+                assert!(refused.paused, "{need:?}");
+                assert!(!refused.busy, "{need:?}");
+            }
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
+            assert!(refused.paused && !refused.busy);
+        }
+
+        #[test]
+        fn a_session_limit_of_0_with_no_pause_still_refuses_runs() {
+            let (mac, _, settings) = two();
+            let mut settings = settings;
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 0;
+            assert!(settings.paused.is_empty());
+            let view = fleet(&[sample(mac, 0, 0.1)]);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+            );
+            assert_eq!(
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                    .map_err(|r| r.reasons),
+                Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_paused_machine_beside_an_offline_one_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, able())
+                .online(mac)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let refused = checked(&view, &settings, Need::GateSession).unwrap_err();
+            assert!(!refused.paused);
+            assert!(!refused.busy);
+        }
+
+        #[test]
+        fn a_paused_machine_beside_one_that_keeps_the_archived_workspace_is_not_refused_as_paused()
+        {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[vps],
+            )
+            .unwrap_err();
+            assert!(!refused.paused, "{refused:?}");
+            assert!(!refused.busy, "{refused:?}");
+        }
+
+        #[test]
+        fn a_paused_machine_beside_one_kept_for_another_project_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, holds(&[LOGIN, "other"], true))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let keep = [kept("other", "alpha")];
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &keep,
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(refused.reasons, ["mac: paused", "vps: kept for alpha"]);
+            assert!(!refused.paused, "{refused:?}");
+            assert!(!refused.busy, "{refused:?}");
+        }
+
+        #[test]
+        fn a_paused_machine_beside_one_short_of_disk_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let mut low = sample(vps, 0, 0.1);
+            low.body.free_data_volume = Bytes(1_000);
+            let view = fleet(&[sample(mac, 0, 0.1), low]);
+            let refused = checked(&view, &settings, Need::Gate).unwrap_err();
+            assert!(!refused.paused);
+        }
+
+        #[test]
+        fn a_machine_that_cannot_take_the_work_does_not_stop_a_pause_counting() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, holds(&["someone-else"], true))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let refused = checked(&view, &settings, Need::Gate).unwrap_err();
+            assert!(refused.paused);
+            assert_eq!(refused.reasons, ["mac: paused", "vps: no token for rawphp"]);
+        }
+
+        #[test]
+        fn a_paused_machine_is_not_kept_for_a_waiting_gate() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 4, 0.1)]);
+            let for_gates = ForGates {
+                machines: BTreeSet::from([mac]),
+                gates: 1,
+            };
+            let refused = pick(
+                &view,
+                &settings,
+                LOGIN,
+                &|_| 0,
+                &settings.limits,
+                &[],
+                &[],
+                &for_gates,
+                Need::Run,
+            )
+            .unwrap_err();
+            assert_eq!(
+                refused.reasons,
+                ["mac: paused", "vps: sessions 4 at limit 4"]
+            );
+            assert!(!refused.all_gates);
+            assert_eq!(refused.gates, 0);
+            assert!(refused.paused && refused.busy);
         }
     }
 }

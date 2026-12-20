@@ -8,16 +8,29 @@ use std::time::Duration;
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::factory::{AccountRecord, AccountStatus, FactoryBody, Plan, Provider, SignIn};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
-use foundry_proto::settings::{Edit, ReAddId};
+use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde::Serialize;
 
+use crate::claude_auth::{self, LoggedOut};
 use crate::lock::lock;
-use crate::sessions::claude::{self, LoggedOut};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::{Output, TerminalError, Terminals};
+
+pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+    settings
+        .accounts
+        .providers
+        .get(&Provider::Claude)
+        .map(|held| held.removed.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
+}
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
 
@@ -213,7 +226,10 @@ impl SignIns {
         ];
         argv.extend(self.inner.claude.iter().cloned());
         argv.extend(["auth".to_owned(), "login".to_owned()]);
-        let env = [(claude::CONFIG_DIR_VAR.to_owned(), dir.display().to_string())];
+        let env = [(
+            claude_auth::CONFIG_DIR_VAR.to_owned(),
+            dir.display().to_string(),
+        )];
         let terminal = match self.inner.terminals.hold(&argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -302,7 +318,7 @@ impl Inner {
     }
 
     async fn finish(&self, id: AccountId, dir: PathBuf) -> Outcome {
-        match claude::logged_in(&self.claude, Some(&dir)).await {
+        match claude_auth::logged_in(&self.claude, Some(&dir)).await {
             Err(logged_out) => {
                 remove(dir).await;
                 Outcome::Failed {
@@ -340,7 +356,7 @@ impl Inner {
                 }
                 removed.get_or_insert(record);
             }
-            let listed = claude::removed_claude(&store.settings()?).contains(&identity);
+            let listed = removed_claude(&store.settings()?).contains(&identity);
             Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
         })
         .await;
@@ -549,7 +565,7 @@ impl Inner {
             let still = on_store(&self.store, move |store| {
                 store
                     .settings()
-                    .map(|settings| claude::removed_claude(&settings).contains(&held))
+                    .map(|settings| removed_claude(&settings).contains(&held))
             })
             .await;
             if let Ok(false) = still {
@@ -637,7 +653,7 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(claude::live_here(me))
+                .filter(live_here(me))
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)

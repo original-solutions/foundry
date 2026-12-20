@@ -308,6 +308,19 @@ describe("Machines", () => {
       expect(within(head()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studio: sessions 3 at limit 3", "laptop: load 0.3 over limit 0.25"]);
     });
 
+    it("says a paused machine takes no new work, beside the reason it gives in the head", async () => {
+      await showRoom({
+        pick: null,
+        room: { [ME]: { kind: "paused" }, [OTHER]: { kind: "full", over: ["load 0.3 over limit 0.25"] } },
+        reasons: ["studio: paused", "laptop: load 0.3 over limit 0.25"],
+      });
+      await waitFor(() => expect(head().textContent).toMatch(/No machine has room/));
+      expect(within(card("studio")).getByText("Paused").parentElement?.textContent).toMatch(/takes no new work/);
+      expect(within(card("studio")).queryByText("Has room")).toBeNull();
+      expect(within(card("laptop")).queryByText("Paused")).toBeNull();
+      expect(within(head()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studio: paused", "laptop: load 0.3 over limit 0.25"]);
+    });
+
     it("keeps the head's sentence but offers no New task button there, and starts a task on one machine from its card", async () => {
       const onCreate = await showRoom();
       await waitFor(() => expect(head().textContent).toMatch(/laptop takes the next task/));

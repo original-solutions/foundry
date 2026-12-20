@@ -20,6 +20,8 @@ export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
 
+export type ClaudeCode = { version?: string, };
+
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DirectorLearning = { number: number, text: string, };
@@ -74,6 +76,8 @@ export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on
 
 export type Hour = number;
 
+export type HubSkill = { name: string, description: string, alias?: string, };
+
 export type IdentityKey = string;
 
 export type IssueRef = { repo?: string, number: number, };
@@ -88,11 +92,11 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, };
 
 export type MachineId = string;
 

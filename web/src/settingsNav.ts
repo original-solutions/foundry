@@ -79,10 +79,9 @@ export interface HeldBy<L> {
   written: L[];
 }
 
-export function heldBySkill<L extends { skill: string; exported: boolean }>(lessons: Iterable<L>, names: Set<string>): Map<string, HeldBy<L>> {
+export function heldBySkill<L extends { skill: string; exported: boolean }>(lessons: Iterable<L>): Map<string, HeldBy<L>> {
   const by = new Map<string, HeldBy<L>>();
   for (const lesson of lessons) {
-    if (!names.has(lesson.skill)) continue;
     const held = by.get(lesson.skill) ?? { fresh: [], written: [] };
     (lesson.exported ? held.written : held.fresh).push(lesson);
     by.set(lesson.skill, held);
@@ -93,7 +92,7 @@ export function heldBySkill<L extends { skill: string; exported: boolean }>(less
 function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings["lessons"]): string {
   const all = Object.values(skills ?? {});
   if (all.length === 0) return "None";
-  const held = heldBySkill(Object.values(lessons ?? {}), new Set(all.map((s) => s.name)));
+  const held = heldBySkill(Object.values(lessons ?? {}));
   const fresh = [...held.values()].reduce((n, h) => n + h.fresh.length, 0);
   return fresh > 0 ? `${plural(all.length, "skill")} · ${plural(fresh, "new lesson")}` : plural(all.length, "skill");
 }

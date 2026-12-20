@@ -988,6 +988,16 @@ impl Keys {
         hex(self.inner.signer.0.sign(message).as_ref())
     }
 
+    pub(crate) const GATEWAY_CONTEXT: &'static str = "foundry-gateway-v1";
+
+    pub(crate) fn sign_for_gateway(&self, request: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(Self::GATEWAY_CONTEXT.len() + 1 + request.len());
+        message.extend_from_slice(Self::GATEWAY_CONTEXT.as_bytes());
+        message.push(b'\n');
+        message.extend_from_slice(request);
+        self.inner.signer.0.sign(&message).as_ref().to_vec()
+    }
+
     /// Serves a link a peer opened, as [`Peers::accept`] does, once both ends have proved
     /// their keys and the link's first message, a hello, a relay or a call, names the machine
     /// proved. The link closes when that machine is revoked.
@@ -3245,6 +3255,57 @@ mod tests {
         let host = host(&h, &[joined.me()]);
         let mut conn = host.dialed_by(&joined).await.unwrap();
         served(&mut conn, joined.me()).await;
+    }
+
+    mod gateway_signing {
+        use super::*;
+
+        fn verifies(keys: &Keys, signature: &[u8], message: &[u8]) -> bool {
+            let public = unhex(keys.public_key().hex()).unwrap();
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+                .verify(message, signature)
+                .is_ok()
+        }
+
+        #[test]
+        fn the_signature_covers_the_gateway_context_then_the_request() {
+            let keys = machine_keys();
+            let signature = keys.sign_for_gateway(b"POST\n/x");
+            assert_eq!(signature.len(), 64);
+            assert!(verifies(&keys, &signature, b"foundry-gateway-v1\nPOST\n/x"));
+        }
+
+        #[test]
+        fn the_signature_is_no_link_proof_and_no_other_version() {
+            let keys = machine_keys();
+            let signature = keys.sign_for_gateway(b"POST\n/x");
+            assert!(!verifies(
+                &keys,
+                &signature,
+                b"foundry link proof\nPOST\n/x"
+            ));
+            assert!(!verifies(
+                &keys,
+                &signature,
+                b"foundry-gateway-v2\nPOST\n/x"
+            ));
+            assert!(!verifies(&keys, &signature, b"POST\n/x"));
+        }
+
+        #[test]
+        fn another_machines_key_does_not_verify_it() {
+            let signature = machine_keys().sign_for_gateway(b"r");
+            assert!(!verifies(
+                &machine_keys(),
+                &signature,
+                b"foundry-gateway-v1\nr"
+            ));
+        }
+
+        #[test]
+        fn the_context_is_the_one_the_spec_names() {
+            assert_eq!(Keys::GATEWAY_CONTEXT, "foundry-gateway-v1");
+        }
     }
 
     mod relay_turns {
