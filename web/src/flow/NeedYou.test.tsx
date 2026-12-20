@@ -1395,7 +1395,7 @@ describe("director on the need you card", () => {
       expect(secondary(within(card).getByRole("button", { name: "Edit" }))).toBe(true);
     });
 
-    it("Edit names the card in the address, which opens its peek, and posts nothing", async () => {
+    it("Edit names the card in the address as the one to open and to edit, and posts nothing", async () => {
       const daemon = fakeDaemon({});
       const { router } = await renderApp(
         <Shell.Provider value={noShell}>
@@ -1404,7 +1404,7 @@ describe("director on the need you card", () => {
         "/",
       );
       fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Edit" }));
-      await waitFor(() => expect(router.state.location.search).toEqual({ card: RUN }));
+      await waitFor(() => expect(router.state.location.search).toEqual({ card: RUN, edit: RUN }));
       expect(daemon.reads.filter((c) => c.method === "POST")).toEqual([]);
     });
 

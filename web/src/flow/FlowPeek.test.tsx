@@ -1796,6 +1796,64 @@ describe("flow peek director", () => {
       expect(learned(daemon)).toEqual([]);
     });
 
+    it("offers the learning once the edited send is answered, even when the draft turned sent while it was on its way", async () => {
+      let answer: (reply: Response) => void = () => {};
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(live.drawer()));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      live.swap(card({ ...drafted(), state: "sent", decision: "sent_edited" }));
+      expect(within(live.drawer()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+      await act(async () => answer(new Response(null, { status: 204 })));
+      await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
+    });
+
+    it("offers no learning when the card names no project to add it to", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const drawer = await peekAs({ ...card(drafted()), project: null });
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      await waitFor(() => expect(within(drawer).queryByRole("textbox", { name: "Edited answer" })).toBeNull());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(learningOf(drawer)).toBeNull();
+    });
+
+    it("opens the edit field when the address asks to edit this card", async () => {
+      fakeDaemon({});
+      await renderApp(
+        withFleet(
+          <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+            <Shell.Provider value={noShell}>
+              <FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} />
+            </Shell.Provider>
+          </FactoryContext.Provider>,
+          { connected: true },
+        ),
+        "/?edit=o__r__42__1",
+      );
+      expect(field(screen.getByRole("complementary")).value).toBe(ANSWER);
+    });
+
+    it("opens no edit field when the address asks to edit another card", async () => {
+      fakeDaemon({});
+      await renderApp(
+        withFleet(
+          <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+            <Shell.Provider value={noShell}>
+              <FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} />
+            </Shell.Provider>
+          </FactoryContext.Provider>,
+          { connected: true },
+        ),
+        "/?edit=o__r__7__1",
+      );
+      expect(within(screen.getByRole("complementary")).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
     it("offers no learning after an unchanged Send answer", async () => {
       const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
       const drawer = await peekAs(card(drafted()));
