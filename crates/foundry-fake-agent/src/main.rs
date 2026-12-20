@@ -20,10 +20,10 @@
 //!
 //! The end of the script exits 0.
 //!
-//! `wait_prompt` acts out Claude Code's input box: it turns bracketed paste on, as Claude Code
-//! does once its box takes keys, then reads one prompt, a bracketed paste and the Enter after
-//! it, or else one typed line. It prints `PROMPT=` and the prompt as a JSON string, and fires
-//! `UserPromptSubmit` with it as `prompt`.
+//! `wait_prompt` acts out Claude Code's raw-mode input box: it turns the terminal's echo and line
+//! editing off while it reads, and bracketed paste on, then reads one prompt, a bracketed paste
+//! and the Enter after it, or else one typed line. It prints `PROMPT=` and the prompt as a JSON
+//! string on a line of its own, and fires `UserPromptSubmit` with it as `prompt`.
 //!
 //! `wait_line` reads a prompt as `wait_prompt` does and prints `LINE=` and it as a JSON string,
 //! but fires no hook: it stands for a line Claude Code never reported as a prompt. With a
@@ -37,6 +37,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use clap::Parser;
+use nix::sys::termios::{self, LocalFlags, SetArg, SpecialCharacterIndices, Termios};
 use serde::Deserialize;
 
 /// Command line: the script, and the settings file Claude Code would have been given. The
@@ -135,11 +136,13 @@ fn run(cli: Cli) -> Result<u8, String> {
                 let _ = std::io::stdin().lock().read_line(&mut line);
             }
             Step::WaitPrompt => {
+                let quiet = Quiet::new();
                 print!("\x1b[?2004h");
                 let _ = std::io::stdout().flush();
                 let prompt = read_prompt().unwrap_or_default();
+                drop(quiet);
                 say(&format!(
-                    "PROMPT={}",
+                    "\nPROMPT={}",
                     serde_json::Value::from(prompt.as_str())
                 ));
                 let extra = BTreeMap::from([("prompt".to_string(), prompt.into())]);
@@ -159,6 +162,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 fire(&settings, "Notification", extra);
             }
             Step::WaitLine(start) => {
+                let _quiet = Quiet::new();
                 while let Some(line) = read_prompt() {
                     say(&format!("LINE={}", serde_json::Value::from(line.as_str())));
                     if line.starts_with(&start) {
@@ -184,12 +188,40 @@ fn run(cli: Cli) -> Result<u8, String> {
     Ok(0)
 }
 
+struct Quiet(Option<Termios>);
+
+impl Quiet {
+    fn new() -> Self {
+        let stdin = std::io::stdin();
+        let Ok(saved) = termios::tcgetattr(&stdin) else {
+            return Quiet(None);
+        };
+        let mut raw = saved.clone();
+        raw.local_flags
+            .remove(LocalFlags::ECHO | LocalFlags::ICANON);
+        raw.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
+        raw.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+        if termios::tcsetattr(&stdin, SetArg::TCSANOW, &raw).is_err() {
+            return Quiet(None);
+        }
+        Quiet(Some(saved))
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        if let Some(saved) = &self.0 {
+            let _ = termios::tcsetattr(std::io::stdin(), SetArg::TCSANOW, saved);
+        }
+    }
+}
+
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
 /// One prompt from stdin, as Claude Code's input box takes it: a bracketed paste with its
 /// newlines kept, up to the Enter after it, or else one typed line, which Enter ends. The
-/// terminal is left as it is, so Enter arrives as a newline. `None` at the end of the input.
+/// terminal still turns Enter's return into a newline. `None` at the end of the input.
 fn read_prompt() -> Option<String> {
     let mut stdin = std::io::stdin().lock();
     let mut read = Vec::new();

@@ -601,10 +601,8 @@ async fn a_first_prompt_waits_for_the_session_to_start_though_a_screen_before_it
     let shown = Shown::until(&f, id, |s| s.prompts().len() == 2).await;
     assert_eq!(shown.prompts(), ["yes", "fix the login"]);
     // The earlier screen's sign does not count for the box: the paste waits for the box's own.
-    let drawn = shown.text.find("BOX").unwrap();
-    let pasted = shown.text.find("[200~").unwrap();
     assert!(
-        drawn < pasted,
+        !shown.text.contains("[200~"),
         "typed before the box took input: {:?}",
         shown.text
     );
@@ -634,12 +632,10 @@ async fn a_first_prompt_waits_for_the_agent_to_take_input_though_the_session_sta
     let id = start_on(&f, "fix the login").await;
     let shown = Shown::until(&f, id, |s| s.prompts().len() == 1).await;
     assert_eq!(shown.prompts(), ["fix the login"]);
-    // The terminal echoes keys when they arrive, so the paste shows after what came before
-    // the agent took input.
-    let drawn = shown.text.find("DRAWN").unwrap();
-    let pasted = shown.text.find("[200~").unwrap();
+    // The terminal echoes keys that arrive before the agent takes input, and the agent reads
+    // with echo off, so a paste that waited for it shows nowhere.
     assert!(
-        drawn < pasted,
+        !shown.text.contains("[200~"),
         "typed before the agent took input: {:?}",
         shown.text
     );

@@ -9,8 +9,10 @@ use axum::{Json, Router};
 use foundry_proto::ids::MachineId;
 use serde::{Deserialize, Serialize};
 
+use super::actions::unprocessable_field;
 use super::{answered, edit_status, not_carried};
 use crate::attention::{Act, Acted, Attention, Refusal, Retry};
+use crate::factory::runs::directing;
 use crate::raise::Item;
 use crate::secrets::redact;
 use crate::sync::Peers;
@@ -76,6 +78,8 @@ async fn retry(
 #[derive(Serialize, Deserialize)]
 struct Carried {
     machine: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 async fn send(
@@ -84,7 +88,73 @@ async fn send(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    act(served, &headers, &id, Act::Send, &body).await
+    let carried = match carried(&headers, &body) {
+        Ok(carried) => carried,
+        Err(no_machine) => return no_machine.into_response(),
+    };
+    let typed = match &carried {
+        Some(carried) => Ok(carried.text.clone()),
+        None => typed(&body),
+    };
+    let asked = match typed.and_then(|text| text.map(|text| edited(&text)).transpose()) {
+        Ok(Some(text)) => Act::Edited(text),
+        Ok(None) => Act::Send,
+        Err(Unsent::Unreadable) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "the send body is not a JSON object, so nothing was sent".to_owned(),
+            );
+        }
+        Err(Unsent::Length) => {
+            return unprocessable_field(directing::edit_length(), "text").into_response();
+        }
+    };
+    act(served, &id, asked, carried.map(|carried| carried.machine)).await
+}
+
+enum Unsent {
+    Unreadable,
+    Length,
+}
+
+fn typed(body: &[u8]) -> Result<Option<String>, Unsent> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(body) else {
+        return Err(Unsent::Unreadable);
+    };
+    match fields.remove("text") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(Unsent::Length),
+    }
+}
+
+fn edited(text: &str) -> Result<String, Unsent> {
+    directing::trimmed_edit(text)
+        .map(str::to_owned)
+        .ok_or(Unsent::Length)
+}
+
+struct NoMachine;
+
+impl IntoResponse for NoMachine {
+    fn into_response(self) -> Response {
+        error(
+            StatusCode::BAD_REQUEST,
+            "a carried call names no machine it was made on, so nothing was changed".to_owned(),
+        )
+    }
+}
+
+fn carried(headers: &HeaderMap, body: &[u8]) -> Result<Option<Carried>, NoMachine> {
+    if !headers.contains_key(CARRIED) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<Carried>(body)
+        .map(Some)
+        .map_err(|_| NoMachine)
 }
 
 async fn leave(
@@ -93,34 +163,36 @@ async fn leave(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    act(served, &headers, &id, Act::Leave, &body).await
+    match carried(&headers, &body) {
+        Ok(carried) => {
+            act(
+                served,
+                &id,
+                Act::Leave,
+                carried.map(|carried| carried.machine),
+            )
+            .await
+        }
+        Err(no_machine) => no_machine.into_response(),
+    }
 }
 
-async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8]) -> Response {
-    let carried = headers.contains_key(CARRIED);
-    let machine = if carried {
-        match serde_json::from_slice::<Carried>(body) {
-            Ok(Carried { machine }) => machine,
-            Err(_) => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "a carried call names no machine it was made on, so nothing was changed"
-                        .to_owned(),
-                );
-            }
-        }
-    } else {
-        served.peers.me()
+async fn act(served: Served, id: &str, act: Act, carried: Option<MachineId>) -> Response {
+    let machine = carried.unwrap_or_else(|| served.peers.me());
+    let (route, text) = match &act {
+        Act::Send => ("send", None),
+        Act::Edited(text) => ("send", Some(text.clone())),
+        Act::Leave => ("leave", None),
     };
-    match served.attention.act(id, act, carried, machine).await {
+    match served
+        .attention
+        .act(id, act, carried.is_some(), machine)
+        .await
+    {
         Ok(Acted::Done) => StatusCode::NO_CONTENT.into_response(),
         Ok(Acted::Carry(acting)) => {
-            let route = match act {
-                Act::Send => "send",
-                Act::Leave => "leave",
-            };
             let path = format!("/api/attention/{id}/{route}");
-            let body = serde_json::to_vec(&Carried { machine }).unwrap_or_default();
+            let body = serde_json::to_vec(&Carried { machine, text }).unwrap_or_default();
             match served
                 .peers
                 .call(acting, &path, Some("application/json"), &body)
@@ -136,6 +208,9 @@ async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8
 
 fn refused(refusal: &Refusal) -> Response {
     let status = match refusal {
+        Refusal::Unprocessable { message, field } => {
+            return unprocessable_field(message.clone(), field).into_response();
+        }
         Refusal::Missing(_) => StatusCode::NOT_FOUND,
         Refusal::Conflict(_) => StatusCode::CONFLICT,
         Refusal::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,

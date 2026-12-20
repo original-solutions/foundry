@@ -6823,6 +6823,117 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 posts_nothing(&flow);
                             }
                         }
+
+                        mod director_token_missing {
+                            use super::*;
+                            use crate::factory::messages::DIRECTOR_TOKEN_WAITING;
+                            use std::sync::atomic::{AtomicU64, Ordering as Order};
+
+                            const MINUTE_MS: u64 = 60 * 1000;
+
+                            fn walled(flow: &mut Flow) -> Arc<AtomicU64> {
+                                let wall = Arc::new(AtomicU64::new(crate::wall::system_ms()));
+                                let read = wall.clone();
+                                flow.rig.ledger = flow
+                                    .rig
+                                    .ledger
+                                    .at(flow.rig.ledger.generation())
+                                    .with_wall(Arc::new(move || read.load(Order::SeqCst)));
+                                wall
+                            }
+
+                            fn later(wall: &AtomicU64, minutes: u64) {
+                                wall.fetch_add(minutes * MINUTE_MS, Order::SeqCst);
+                            }
+
+                            fn said(flow: &Flow) -> usize {
+                                flow.rig
+                                    .sim
+                                    .comments()
+                                    .iter()
+                                    .filter(|body| body.contains(DIRECTOR_TOKEN_WAITING))
+                                    .count()
+                            }
+
+                            fn asked_for(flow: &Flow) -> Ruling {
+                                let step =
+                                    building::advance(&flow.ruled().ctx(), &flow.run).unwrap();
+                                let BuildStep::Ruling(ruled @ Ruling::Ask(_)) = step else {
+                                    panic!("the stop did not ask for a ruling: {step:?}");
+                                };
+                                ruled
+                            }
+
+                            #[test]
+                            fn a_second_rulings_wait_of_30_minutes_says_it_once_more_on_its_own() {
+                                let mut flow = arbitrated();
+                                let wall = walled(&mut flow);
+                                flow.started();
+                                assert_eq!(
+                                    flow.finishes(ReviewState::Done, Some(two_found(1))),
+                                    sent_back_at(1)
+                                );
+                                fleet(&mut flow, 2, &[], None);
+                                says(&flow, STOP);
+                                missing(&mut flow);
+                                let first = asked_for(&flow);
+                                assert_eq!(rule_on(&flow, &first), GateStep::NotReady);
+                                later(&wall, 30);
+                                assert_eq!(rule_on(&flow, &first), GateStep::NotReady);
+                                assert_eq!(said(&flow), 1, "{:?}", flow.rig.sim.comments());
+                                assert_eq!(
+                                    step_count(&flow.rig, &flow.run, "ruling-secret-posted 1"),
+                                    1
+                                );
+
+                                flow = arbitrated_on(flow);
+                                flow.rig.worker.on_create(Ok(arb_ws(1)));
+                                assert_eq!(rule_on(&flow, &first), GateStep::Running);
+                                assert_eq!(arbiter_calls(&flow), 1);
+                                fleet(&mut flow, 2, &[1], None);
+                                assert_eq!(
+                                    ruled(&flow, "ruling F1 stands: the case is not covered"),
+                                    sent_back_at(1)
+                                );
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-saved 1 "), 1);
+
+                                fleet(&mut flow, 3, &[], None);
+                                says_only(
+                                    &flow,
+                                    "F2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck",
+                                );
+                                missing(&mut flow);
+                                let second = asked_for(&flow);
+                                let Ruling::Ask(asked) = &second else {
+                                    unreachable!()
+                                };
+                                assert_eq!(asked.ids, ["F2"]);
+                                assert_eq!(rule_on(&flow, &second), GateStep::NotReady);
+                                assert_eq!(
+                                    step_count(&flow.rig, &flow.run, "ruling-secret-waiting 2"),
+                                    1
+                                );
+                                later(&wall, 29);
+                                assert_eq!(rule_on(&flow, &second), GateStep::NotReady);
+                                assert_eq!(said(&flow), 1, "{:?}", flow.rig.sim.comments());
+                                later(&wall, 1);
+                                assert_eq!(rule_on(&flow, &second), GateStep::NotReady);
+                                assert_eq!(said(&flow), 2, "{:?}", flow.rig.sim.comments());
+                                assert_eq!(
+                                    step_count(&flow.rig, &flow.run, "ruling-secret-posted 2"),
+                                    1
+                                );
+                                assert_eq!(
+                                    step_count(&flow.rig, &flow.run, "ruling-secret-posted "),
+                                    2
+                                );
+                                later(&wall, 1);
+                                assert_eq!(rule_on(&flow, &second), GateStep::NotReady);
+                                assert_eq!(said(&flow), 2, "{:?}", flow.rig.sim.comments());
+                                assert_eq!(arbiter_calls(&flow), 1);
+                                still_building(&flow);
+                            }
+                        }
                     }
 
                     mod a_director_refused_before_the_resend {

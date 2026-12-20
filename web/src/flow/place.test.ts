@@ -386,6 +386,24 @@ describe("joins", () => {
     });
   });
 
+  describe("director_token_missing", () => {
+    it("joins the item to the card of the waiting run its id names, which moves to Need you", () => {
+      const id = `director_token_missing:${RUN}`;
+      const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item(id, { kind: "director_token_missing", project: "p1", issue_url: ISSUE })] });
+      expect(card(board, RUN).items.map((i) => i.id)).toEqual([id]);
+      expect(card(board, RUN).column).toBe("need");
+      expect(all(board)).toHaveLength(1);
+    });
+
+    it("makes an alert card of an item whose run has no card", () => {
+      const id = "director_token_missing:o__r__13__1";
+      const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item(id, { kind: "director_token_missing", project: "p1", issue_url: "https://github.com/o/r/issues/13" })] });
+      expect(card(board, id).kind).toBe("alert");
+      expect(card(board, id).column).toBe("need");
+      expect(card(board, RUN).items).toEqual([]);
+    });
+  });
+
   it("joins no item of another kind through its issue url", () => {
     const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item("foreign_claim:p1", { kind: "foreign_claim", project: "p1", issue_url: ISSUE })] });
     expect(card(board, "foreign_claim:p1").kind).toBe("alert");

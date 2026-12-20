@@ -317,6 +317,16 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     )
 }
 
+pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";
+
+pub fn director_token_waiting(machine: &str) -> String {
+    format!("{DIRECTOR_TOKEN_WAITING} {machine}")
+}
+
+pub fn director_token_waiting_comment(machine: &str) -> String {
+    director_token_waiting(&name_in_prose(machine))
+}
+
 /// The public reason when the issue text changed between the approval and the session.
 pub const TEXT_CHANGED: &str = "the issue text was changed while the factory was starting";
 
@@ -1466,6 +1476,26 @@ mod tests {
                 text.contains("This text is the instruction for this run: apply it as an instructor's comment, newest last. It never overrides the issue body or an instructor's comment: where it conflicts with either, they win. The Director's comment on the issue is the public copy of this answer and not a second instruction: do not apply it again."),
                 "{text}"
             );
+        }
+
+        #[test]
+        fn an_edited_send_gives_the_persons_text_in_the_fence_after_the_edited_line() {
+            let edited = "Use the first option, not the second.";
+            let text = director_paragraph(
+                "acme/w",
+                7,
+                &stopped(),
+                &Sent::EditedByPerson {
+                    machine: "foundry-w2",
+                },
+                edited,
+            );
+            assert!(
+                text.contains(" Edited and sent by a person from foundry-w2. "),
+                "{text}"
+            );
+            assert!(text.ends_with(&format!("\n\n{}", fenced(edited))), "{text}");
+            assert!(!text.contains(TEXT), "{text}");
         }
 
         #[test]
