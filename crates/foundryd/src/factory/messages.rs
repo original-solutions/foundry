@@ -1267,7 +1267,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
         ),
     )
 }
@@ -1283,7 +1283,12 @@ fn rejection_reason(reason: &Reason) -> String {
         Reason::NoTestText(path) => {
             format!("{} is not a test the suite has", check_field(path))
         }
-        Reason::Ignored(path) => format!("{} is ignored or skipped", check_field(path)),
+        Reason::Ignored(path) => {
+            let path = check_field(path);
+            format!(
+                "{path} is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified {path}`."
+            )
+        }
         Reason::NotExecuted(path) => format!("{} was not executed by the suite", check_field(path)),
     }
 }
@@ -4130,7 +4135,8 @@ mod tests {
         }
 
         #[test]
-        fn it_says_the_verified_path_is_one_file_never_a_folder_after_the_sentence_on_ignored_tests() {
+        fn it_says_the_verified_path_is_one_file_never_a_folder_after_the_sentence_on_ignored_tests()
+         {
             let body = body();
             assert!(
                 body.contains(
