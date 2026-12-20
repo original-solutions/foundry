@@ -692,7 +692,7 @@ impl Gate<'_, '_> {
         let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
             Ok(target) => target,
             Err(refused) => {
-                if refused.busy {
+                if refused.busy || refused.paused {
                     return self.waiting_for_room(
                         &now,
                         attempt,

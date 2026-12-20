@@ -5827,7 +5827,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                         #[test]
                         fn a_ruled_gate_with_every_machine_paused_waits_and_is_asked_once_one_is_unpaused()
-                        {
+                         {
                             let mut flow = arbitrated();
                             wrong(&mut flow);
                             let mut settings = shared();
@@ -6861,14 +6861,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                         #[test]
                         fn a_ruling_with_every_machine_paused_waits_and_is_asked_once_one_is_unpaused()
-                        {
+                         {
                             let mut flow = arbitrated();
                             let ruled = stopped(&mut flow);
                             fleet(&mut flow, 2, &[], None);
                             for _ in 0..4 {
                                 let step = rule_paused(&flow, &ruled);
                                 let GateStep::Waiting { reason } = step else {
-                                    panic!("a paused fleet did not keep the ruling waiting: {step:?}");
+                                    panic!(
+                                        "a paused fleet did not keep the ruling waiting: {step:?}"
+                                    );
                                 };
                                 assert!(
                                     reason.starts_with(

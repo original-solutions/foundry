@@ -511,6 +511,7 @@ mod tests {
             &served.samples(&[served.me, other]),
             &served.settings().limits,
             &online,
+            &BTreeSet::new(),
         );
         assert_eq!(placed, Ok(other));
     }
@@ -774,8 +775,12 @@ mod tests {
         served.sample(served.me, 0, 0.1, 100_000_000_000);
         served.sample(other, 3, 1.0, 0);
         let online = BTreeSet::from([served.me, other]);
-        let placed =
-            crate::placement::place(&served.samples(&[served.me, other]), &limits, &online);
+        let placed = crate::placement::place(
+            &served.samples(&[served.me, other]),
+            &limits,
+            &online,
+            &BTreeSet::new(),
+        );
         assert_eq!(placed, Ok(other));
     }
 
@@ -857,6 +862,7 @@ mod tests {
             &served.samples(&[served.me, other]),
             &served.settings().limits,
             &online,
+            &BTreeSet::new(),
         );
 
         assert_eq!(placed, Ok(other));
@@ -876,6 +882,7 @@ mod tests {
             &served.samples(&[served.me]),
             &served.settings().limits,
             &online,
+            &BTreeSet::new(),
         );
 
         assert_eq!(placed, Ok(served.me));
@@ -918,6 +925,7 @@ mod tests {
             &served.samples(&[served.me]),
             &served.settings().limits,
             &online,
+            &BTreeSet::new(),
         ) else {
             panic!("a machine at its limit was placed");
         };

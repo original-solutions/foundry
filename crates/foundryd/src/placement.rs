@@ -101,6 +101,7 @@ pub struct Reason {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
     Offline,
+    Paused,
     /// Every limit its newest sample is at or over, in the order sessions, load, disk.
     Over(Vec<Over>),
 }
@@ -116,6 +117,7 @@ impl Reason {
     fn what(&self, name: &str) -> String {
         match &self.why {
             Why::Offline => "offline".to_owned(),
+            Why::Paused => "paused".to_owned(),
             Why::Over(_) => self.over(name).join(", "),
         }
     }
@@ -143,9 +145,13 @@ fn passed_over(
     sample: &Record<MachineSample>,
     limits: &BTreeMap<MachineId, Limits>,
     online: &BTreeSet<MachineId>,
+    paused: &BTreeSet<MachineId>,
 ) -> Option<Why> {
     if !online.contains(&sample.owner) {
         return Some(Why::Offline);
+    }
+    if paused.contains(&sample.owner) {
+        return Some(Why::Paused);
     }
     let over: Vec<Over> = limits
         .get(&sample.owner)
@@ -165,11 +171,12 @@ pub fn place(
     samples: &[Record<MachineSample>],
     limits: &BTreeMap<MachineId, Limits>,
     online: &BTreeSet<MachineId>,
+    paused: &BTreeSet<MachineId>,
 ) -> Result<MachineId, Vec<Reason>> {
     let mut reasons = Vec::new();
     let mut best: Option<&Record<MachineSample>> = None;
     for sample in samples {
-        match passed_over(sample, limits, online) {
+        match passed_over(sample, limits, online, paused) {
             Some(why) => reasons.push(Reason {
                 machine: sample.owner,
                 why,
@@ -200,6 +207,7 @@ pub enum Room {
     Room,
     Full { over: Vec<String> },
     Offline,
+    Paused,
     Unknown,
 }
 
@@ -213,7 +221,8 @@ pub struct Preview {
 
 fn preview(me: MachineId, view: &View) -> Preview {
     let limits = &view.settings.limits;
-    let pick = place(&view.samples, limits, &view.online).ok();
+    let paused = &view.settings.paused;
+    let pick = place(&view.samples, limits, &view.online, paused).ok();
     let mut room: BTreeMap<MachineId, Room> = view
         .settings
         .machines
@@ -224,7 +233,7 @@ fn preview(me: MachineId, view: &View) -> Preview {
     let mut reasons = Vec::new();
     for sample in &view.samples {
         let machine = sample.owner;
-        let shown = match passed_over(sample, limits, &view.online) {
+        let shown = match passed_over(sample, limits, &view.online, paused) {
             _ if pick == Some(machine) => Room::Pick,
             None => Room::Room,
             Some(why) => {
@@ -233,6 +242,7 @@ fn preview(me: MachineId, view: &View) -> Preview {
                 reasons.push(reason.text(&name));
                 match reason.why {
                     Why::Offline => Room::Offline,
+                    Why::Paused => Room::Paused,
                     Why::Over(_) => Room::Full {
                         over: reason.over(&name),
                     },
@@ -576,7 +586,12 @@ impl Queue {
                 s
             })
             .collect();
-        match place(&candidates, &view.settings.limits, &view.online) {
+        match place(
+            &candidates,
+            &view.settings.limits,
+            &view.online,
+            &view.settings.paused,
+        ) {
             Ok(machine) => {
                 let id = Uuid::new_v4();
                 pending.push(Pending {
@@ -1161,7 +1176,10 @@ mod tests {
                 .iter()
                 .map(|m| (m.id, m.name.as_str()))
                 .collect();
-            match (place(&samples, &limits, &online), case.pick) {
+            match (
+                place(&samples, &limits, &online, &BTreeSet::new()),
+                case.pick,
+            ) {
                 (Ok(picked), Some(wanted)) => assert_eq!(picked, wanted, "{}", case.about),
                 (Err(reasons), None) => {
                     assert_eq!(texts(&reasons, &names), case.reasons, "{}", case.about)
@@ -1267,7 +1285,12 @@ mod tests {
         let samples = [sample(a, 1, 0.6), sample(b, 3, 0.2), sample(c, 0, 1.4)];
         // c has the fewest sessions but is over its load limit.
         assert_eq!(
-            place(&samples, &limited(&[a, b, c]), &all(&[a, b, c])),
+            place(
+                &samples,
+                &limited(&[a, b, c]),
+                &all(&[a, b, c]),
+                &BTreeSet::new()
+            ),
             Ok(b)
         );
     }
@@ -1279,7 +1302,10 @@ mod tests {
             [sample(a, 3, 0.5), sample(b, 1, 0.5)],
             [sample(b, 1, 0.5), sample(a, 3, 0.5)],
         ] {
-            assert_eq!(place(&samples, &limited(&[a, b]), &all(&[a, b])), Ok(b));
+            assert_eq!(
+                place(&samples, &limited(&[a, b]), &all(&[a, b]), &BTreeSet::new()),
+                Ok(b)
+            );
         }
     }
 
@@ -1287,9 +1313,18 @@ mod tests {
     fn an_offline_machine_is_never_picked() {
         let [a, b] = [MachineId::random(), MachineId::random()];
         let samples = [sample(a, 0, 0.0), sample(b, 2, 0.9)];
-        assert_eq!(place(&samples, &limited(&[a, b]), &all(&[b])), Ok(b));
+        assert_eq!(
+            place(&samples, &limited(&[a, b]), &all(&[b]), &BTreeSet::new()),
+            Ok(b)
+        );
         let names = BTreeMap::from([(a, "old-mini"), (b, "vps")]);
-        let refused = place(&samples[..1], &limited(&[a, b]), &all(&[b])).unwrap_err();
+        let refused = place(
+            &samples[..1],
+            &limited(&[a, b]),
+            &all(&[b]),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
         assert_eq!(texts(&refused, &names), ["old-mini: offline"]);
     }
 
@@ -1298,7 +1333,10 @@ mod tests {
         let [a, b] = [MachineId::random(), MachineId::random()];
         // a has no limits in the settings, so even 40 sessions at load 9 are not over any.
         let samples = [sample(a, 40, 9.0), sample(b, 5, 2.0)];
-        assert_eq!(place(&samples, &limited(&[b]), &all(&[a, b])), Ok(a));
+        assert_eq!(
+            place(&samples, &limited(&[b]), &all(&[a, b]), &BTreeSet::new()),
+            Ok(a)
+        );
     }
 
     #[test]
@@ -1314,7 +1352,13 @@ mod tests {
             sample(vps, 4, 1.5),
             sample(mini, 0, 0.1),
         ];
-        let refused = place(&samples, &limited(&[mac, vps, mini]), &all(&[mac, vps])).unwrap_err();
+        let refused = place(
+            &samples,
+            &limited(&[mac, vps, mini]),
+            &all(&[mac, vps]),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
         assert_eq!(
             texts(&refused, &names),
             [
@@ -1328,7 +1372,7 @@ mod tests {
     #[test]
     fn no_machine_at_all_gives_no_machine_and_no_reason() {
         assert_eq!(
-            place(&[], &BTreeMap::new(), &BTreeSet::new()),
+            place(&[], &BTreeMap::new(), &BTreeSet::new(), &BTreeSet::new()),
             Err(Vec::new())
         );
     }

@@ -275,6 +275,8 @@ pub struct Kept {
     pub name: String,
 }
 
+pub const MACHINES_PAUSED: &str = "every machine that can take it is paused: ";
+
 /// Why no machine can take a claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
@@ -286,6 +288,7 @@ pub struct Refused {
     /// There was a refusal, and every one of them was a machine kept for a stronger project.
     pub all_kept: bool,
     pub busy: bool,
+    pub paused: bool,
     pub gates: usize,
     pub all_gates: bool,
 }
@@ -345,13 +348,19 @@ pub enum Need {
     Director,
 }
 
-pub fn could_take(view: &dyn FleetView, login: &str, need: Need) -> Vec<MachineId> {
+pub fn could_take(
+    view: &dyn FleetView,
+    paused: &BTreeSet<MachineId>,
+    login: &str,
+    need: Need,
+) -> Vec<MachineId> {
     newest(view.samples())
         .iter()
         .map(|sample| sample.owner)
         .filter(|machine| {
             let target = Target::Machine(*machine);
             view.online(target)
+                && !paused.contains(machine)
                 && not_held(view.held(target), view.protocol(target), login, need).is_none()
         })
         .collect()
@@ -413,10 +422,12 @@ fn pick(
     let mut kept_on: BTreeMap<MachineId, Vec<String>> = BTreeMap::new();
     let mut candidates = Vec::new();
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
+    let mut held_back = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
         if avoid.contains(&machine) {
+            held_back = true;
             refused.insert(
                 machine,
                 format!(
@@ -444,7 +455,10 @@ fn pick(
                 machine,
                 format!("{}: {why}", settings.machine_name(machine)),
             );
-        } else if online && for_gates.machines.contains(&machine) {
+        } else if online
+            && for_gates.machines.contains(&machine)
+            && !settings.paused.contains(&machine)
+        {
             refused.insert(
                 machine,
                 format!(
@@ -462,6 +476,7 @@ fn pick(
                     names.join(", ")
                 ),
             );
+            held_back = true;
             kept_on.insert(machine, names);
         } else {
             let mut sample = sample.clone();
@@ -476,7 +491,7 @@ fn pick(
         .collect();
     let mut passing = Vec::new();
     let reasons = loop {
-        match placement::place(&candidates, limits, &online) {
+        match placement::place(&candidates, limits, &online, &settings.paused) {
             Ok(machine) => {
                 passing.push(machine);
                 if !matches!(need, Need::Run) {
@@ -503,8 +518,9 @@ fn pick(
                         Over::Disk { .. } => false,
                     })
             }
-            placement::Why::Offline => false,
+            placement::Why::Offline | placement::Why::Paused => false,
         });
+    let paused = !held_back && paused_or_busy(&reasons);
     for reason in reasons {
         refused.insert(
             reason.machine,
@@ -534,7 +550,28 @@ fn pick(
         reasons,
         kept_for: kept_names,
         busy,
+        paused,
     })
+}
+
+fn paused_or_busy(reasons: &[placement::Reason]) -> bool {
+    let mut any_paused = false;
+    for reason in reasons {
+        match &reason.why {
+            placement::Why::Paused => any_paused = true,
+            placement::Why::Over(over) if !over.is_empty() => {
+                for over in over {
+                    match over {
+                        Over::Sessions { limit: 0, .. } => any_paused = true,
+                        Over::Sessions { .. } | Over::Load { .. } => {}
+                        Over::Disk { .. } => return false,
+                    }
+                }
+            }
+            placement::Why::Over(_) | placement::Why::Offline => return false,
+        }
+    }
+    any_paused
 }
 
 /// Of `passing`, in the order of [`placement::place`], the machine that lists the fewest distinct
@@ -2496,7 +2533,10 @@ mod tests {
             assert!(!held.review && !held.skill);
             let view = one(mac, 0, held, ARBITER_SINCE);
             assert_eq!(arbiter(&view, &settings), Ok(mac));
-            assert_eq!(could_take(&view, LOGIN, Need::Arbiter), vec![mac]);
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter),
+                vec![mac]
+            );
         }
 
         #[test]
@@ -2531,7 +2571,7 @@ mod tests {
                     "mac: its protocol is not known, so it may be below ARBITER_SINCE".to_owned()
                 ])
             );
-            assert!(could_take(&view, LOGIN, Need::Arbiter).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter).is_empty());
         }
     }
 
@@ -2620,10 +2660,13 @@ mod tests {
                     "mac: its protocol is not known, so it may be below DIRECTOR_SINCE".to_owned()
                 ])
             );
-            assert!(could_take(&view, LOGIN, Need::Director).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
             let current = one(mac, 0, plain(), DIRECTOR_SINCE);
             assert_eq!(director(&current, &settings), Ok(mac));
-            assert_eq!(could_take(&current, LOGIN, Need::Director), vec![mac]);
+            assert_eq!(
+                could_take(&current, &BTreeSet::new(), LOGIN, Need::Director),
+                vec![mac]
+            );
         }
 
         #[test]
@@ -2691,14 +2734,17 @@ mod tests {
             };
             assert!(hosted.online(Target::Host(HostKind::Vims)));
             assert!(director(&hosted, &settings).is_err());
-            assert!(could_take(&hosted, LOGIN, Need::Director).is_empty());
+            assert!(could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
             let fleet = one(mac, 0, plain(), DIRECTOR_SINCE);
             let hosted = HostedView {
                 fleet: &fleet,
                 host: Some((HostKind::Vims, &host)),
             };
             assert_eq!(director(&hosted, &settings), Ok(mac));
-            assert_eq!(could_take(&hosted, LOGIN, Need::Director), vec![mac]);
+            assert_eq!(
+                could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director),
+                vec![mac]
+            );
         }
     }
 
@@ -2781,9 +2827,8 @@ mod tests {
                 assert!(!refused.busy, "{need:?}");
                 assert_eq!(refused.reasons, ["mac: paused", "vps: paused"], "{need:?}");
             }
-            let refused =
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                    .unwrap_err();
+            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                .unwrap_err();
             assert!(refused.paused && !refused.busy);
         }
 
@@ -2891,10 +2936,7 @@ mod tests {
                 .build();
             let refused = checked(&view, &settings, Need::Gate).unwrap_err();
             assert!(refused.paused);
-            assert_eq!(
-                refused.reasons,
-                ["mac: paused", "vps: no token for rawphp"]
-            );
+            assert_eq!(refused.reasons, ["mac: paused", "vps: no token for rawphp"]);
         }
 
         #[test]

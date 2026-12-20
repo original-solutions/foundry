@@ -8414,7 +8414,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
-        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED))
     }
 
     fn waits(why: &str) -> Option<HostState> {
@@ -9211,7 +9211,7 @@ mod room_once_claimable {
     }
 
     fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
-        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED))
     }
 
     #[test]
@@ -11160,7 +11160,9 @@ mod director {
                 let (name, reason) = state_of(&rig, &run).expect("a record");
                 assert_eq!(name, "waiting");
                 assert!(
-                    reason.as_deref().is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
+                    reason
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
                     "{reason:?}"
                 );
                 assert!(sends(&rig).is_empty());
@@ -11199,7 +11201,9 @@ mod director {
                 let (name, reason) = state_of(&rig, &run).expect("a record");
                 assert_eq!(name, "waiting");
                 assert!(
-                    reason.as_deref().is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
+                    reason
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
                     "{reason:?}"
                 );
                 assert!(sends(&rig).is_empty());
@@ -24907,7 +24911,7 @@ mod overflow {
         assert_eq!(targets(&rig), vec![VIMS]);
         assert_eq!(rig.worker.inner.rooms(), [false]);
         assert!(
-            waiting_reason(&report, 6).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 6).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
     }
@@ -24924,7 +24928,7 @@ mod overflow {
         assert_eq!(report.failed, None, "{report:?}");
         assert!(rig.claimed_issues().is_empty(), "{report:?}");
         assert!(
-            waiting_reason(&report, 5).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 5).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
         assert!(rig.book.waiting_pass(project_id()).is_some());
@@ -25026,7 +25030,7 @@ mod overflow {
         assert!(targets(&rig).is_empty());
         assert!(rig.worker.inner.rooms().is_empty());
         assert!(
-            waiting_reason(&report, 5).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 5).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
         assert!(rig.book.waiting_pass(project_id()).is_some());
@@ -25235,10 +25239,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
         rig.hub.ready(5);
         let report = rig.pass();
         let reason = waiting_reason(&report, 5).expect("the issue waits");
-        assert!(
-            reason.starts_with("no machine can take it now: "),
-            "{reason}"
-        );
+        assert!(reason.starts_with(placing::MACHINES_PAUSED), "{reason}");
         reason
     }
 
