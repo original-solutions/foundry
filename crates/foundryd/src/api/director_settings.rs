@@ -85,12 +85,6 @@ async fn save(
         words.insert(name.to_owned(), value);
     }
     let settings = DirectorSettings::from(words);
-    if settings.stuck_retry == StuckRetryMode::Send && settings.stuck_retry != kept.stuck_retry {
-        return Err(unprocessable_field(
-            "Sending retries with no person is not built yet.".to_owned(),
-            "stuck_retry",
-        ));
-    }
     match held
         .coordinator
         .edit(Edit::SetDirector {

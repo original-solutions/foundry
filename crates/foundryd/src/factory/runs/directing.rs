@@ -474,6 +474,7 @@ impl Director<'_> {
             .filter(|record| {
                 matches!(record.stop, DirectorStop::StuckRetry { .. })
                     && (record.state == DirectorState::Waiting
+                        || record.state == DirectorState::Held
                         || (record.state == DirectorState::Drafted && record.decision.is_none()))
             })
             .collect()
@@ -621,7 +622,7 @@ impl Director<'_> {
         let Some(draft) = draft.filter(|_| state == DirectorState::Waiting) else {
             return Ok(Ok(true));
         };
-        Ok(self.place(&records, run, draft))
+        Ok(self.place(&records, run, draft, self.settings.stuck_retry))
     }
 
     fn recover(
@@ -657,7 +658,10 @@ impl Director<'_> {
                 },
             )));
         }
-        Ok(self.place(&records, run, draft))
+        let DirectorStop::StuckRetry { mode } = own.record.stop else {
+            return Ok(Ok(false));
+        };
+        Ok(self.place(&records, run, draft, mode))
     }
 
     fn classified(&self, run: &RunId, seen: &Seen) -> Option<Option<DirectorDraft>> {
@@ -679,10 +683,15 @@ impl Director<'_> {
         records: &DirectorRecords,
         run: &RunId,
         draft: DirectorDraft,
+        mode: StuckRetryMode,
     ) -> Result<bool, DirectorRecordError> {
         let waiting = self.holding().map(|reason| self.tracker.hide(&reason));
+        let sends =
+            mode == StuckRetryMode::Send && self.settings.stuck_retry == StuckRetryMode::Send;
         let state = if waiting.is_some() {
             DirectorState::Waiting
+        } else if sends {
+            DirectorState::Held
         } else {
             DirectorState::Drafted
         };
@@ -1743,6 +1752,20 @@ pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     above.unwrap_or(0)
 }
 
+pub fn waits_for(checks: &[String], branch: Option<&str>) -> String {
+    let named: Vec<String> = checks.iter().map(|name| format!("`{name}`")).collect();
+    let names = match named.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let on = match branch {
+        Some(branch) => format!("`{branch}`"),
+        None => "the default branch".to_owned(),
+    };
+    format!("Waits for {names} to pass on {on}.")
+}
+
 pub fn not_sendable(record: &DirectorRecord) -> String {
     match &record.state {
         DirectorState::Left => WAS_LEFT.into(),
@@ -1765,14 +1788,14 @@ impl Desk<'_> {
             Ok(record) => record,
             Err(reason) => return Ok(Err(reason)),
         };
-        if record.state != DirectorState::Drafted {
+        if !matches!(record.state, DirectorState::Drafted | DirectorState::Held) {
             return Ok(Err(not_sendable(&record)));
         }
         let left = Move {
             decision: Some(DirectorDecision::Left { machine }),
             ..Move::to(DirectorState::Left)
         };
-        Ok(self.decide(run, left)?.map(drop))
+        Ok(self.decide(run, record.state.named(), left)?.map(drop))
     }
 
     pub fn send(
@@ -1809,7 +1832,7 @@ impl Desk<'_> {
             Ok(record) => record,
             Err(reason) => return Ok(Err(reason)),
         };
-        if record.state != DirectorState::Drafted {
+        if !matches!(record.state, DirectorState::Drafted | DirectorState::Held) {
             return Ok(Err(not_sendable(&record)));
         }
         let Some(draft) = record.draft.clone() else {
@@ -1845,7 +1868,7 @@ impl Desk<'_> {
             decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
-        let sending = match self.decide(run, sending)? {
+        let sending = match self.decide(run, record.state.named(), sending)? {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -1891,6 +1914,111 @@ impl Desk<'_> {
             })),
             _ => Ok(Ok(())),
         }
+    }
+
+    pub fn send_held(
+        &self,
+        run: &RunId,
+        events: &[RunEvent],
+        gate_in_ci: bool,
+    ) -> Result<(), LeaseLost> {
+        if !self
+            .record(run)
+            .is_ok_and(|record| record.state == DirectorState::Held)
+        {
+            return Ok(());
+        }
+        let Some(_flight) = self.sending.hold(self.me, run) else {
+            return Ok(());
+        };
+        self.guard.check()?;
+        let Ok(record) = self.record(run) else {
+            return Ok(());
+        };
+        let from = DirectorState::Held;
+        if record.state != from {
+            return Ok(());
+        }
+        let Some(DirectorDraft::Retry {
+            reason: retry,
+            checks,
+            ..
+        }) = record.draft.clone()
+        else {
+            self.settle(run, &from, Move::to(DirectorState::Drafted), None)?;
+            return Ok(());
+        };
+        let sends = matches!(
+            record.stop,
+            DirectorStop::StuckRetry {
+                mode: StuckRetryMode::Send
+            }
+        ) && self.settings.stuck_retry == StuckRetryMode::Send;
+        if self.settings.paused || !sends {
+            let reason = if self.settings.paused {
+                Some(PAUSED.to_owned())
+            } else if self.settings.stuck_retry == StuckRetryMode::Off {
+                Some(KIND_OFF.to_owned())
+            } else {
+                None
+            };
+            self.settle(run, &from, Move::to(DirectorState::Drafted), reason)?;
+            return Ok(());
+        }
+        if let Err(reason) = self.gate(&record.stop) {
+            self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+            return Ok(());
+        }
+        if !checks.is_empty() {
+            let (branch, passed) = self.passed_on_default(&checks, gate_in_ci);
+            if !passed {
+                let waits = waits_for(&checks, branch.as_deref());
+                self.settle(run, &from, Move::to(from.clone()), Some(waits))?;
+                return Ok(());
+            }
+        }
+        match self.read(&record, events, None) {
+            Ok(Read::Holds | Read::Landed) => {}
+            Ok(Read::Dead(reason)) => {
+                self.settle(
+                    run,
+                    &from,
+                    Move::to(DirectorState::Dead),
+                    Some(reason.into()),
+                )?;
+                return Ok(());
+            }
+            Err(reason) => {
+                self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+                return Ok(());
+            }
+        }
+        let sending = Move {
+            decision: Some(DirectorDecision::Director),
+            ..Move::to(DirectorState::Sending)
+        };
+        let Ok(sending) = self.decide(run, from.named(), sending)? else {
+            return Ok(());
+        };
+        let body =
+            director::retry_comment(run.issue(), run.attempt(), &retry, &director::Sent::Nobody);
+        self.post(&sending, events, &body)
+    }
+
+    fn passed_on_default(&self, checks: &[String], gate_in_ci: bool) -> (Option<String>, bool) {
+        let Ok(branch) = self.tracker.default_branch(self.repo) else {
+            return (None, false);
+        };
+        let read = self.tracker.branch_tip(self.repo, &branch).and_then(|tip| {
+            read_required_checks(self.tracker, self.repo, &tip, checks, gate_in_ci)
+        });
+        let passed = read.is_ok_and(|read| {
+            checks.iter().all(|name| {
+                read.iter()
+                    .any(|check| check.name == *name && check.state == CheckState::Passed)
+            })
+        });
+        (Some(branch), passed)
     }
 
     pub fn carry_on(&self, run: &RunId, events: &[RunEvent]) -> Result<(), LeaseLost> {
@@ -2210,11 +2338,16 @@ impl Desk<'_> {
         }
     }
 
-    fn decide(&self, run: &RunId, to: Move) -> Result<Result<DirectorRecord, String>, LeaseLost> {
+    fn decide(
+        &self,
+        run: &RunId,
+        from: DirectorStateName,
+        to: Move,
+    ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self
             .records
-            .move_to(run, DirectorState::Drafted.named(), to)
+            .move_to(run, from, to)
             .map_err(|error| match error {
                 DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
                     match self.record(run) {
