@@ -1653,12 +1653,12 @@ describe("flow peek director", () => {
       todo: "retry",
       retryable: true,
     };
-    const stuckCard = (draft: Draft | undefined): Placed => {
+    const stuckCard = (draft: Draft | undefined, retryable = true): Placed => {
       const up = heldUp({
         run: "o__r__42__1",
         kind: "stuck",
         reason: "Stuck: CI check test (6) failed on a test this pull request does not touch",
-        retryable: true,
+        retryable,
         ...(draft && { draft }),
       });
       return placed({
@@ -1669,7 +1669,7 @@ describe("flow peek director", () => {
         issueUrl: "https://github.com/o/r/issues/42",
         title: "Demo seed",
         run: { item: up, held: up.kind },
-        items: [stuckItem],
+        items: [{ ...stuckItem, retryable }],
         terminals: [],
         lead: undefined,
       });
@@ -1758,6 +1758,37 @@ describe("flow peek director", () => {
       await waitFor(() => expect(posted(daemon, "/api/attention/r1/leave")).toBe(true));
       await waitFor(() => expect(partOf(drawer)).toBeNull());
       expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it("shows no Director part and no Retry or Leave in the foot for a drafted retry on a run the factory does not mark retryable", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft(), false));
+      expect(partOf(drawer)).toBeNull();
+      expect(within(drawer).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: /^Retry/ })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it.each(["waiting", "drafting", "sending", "posted", "readied", "dead", "refused", "left_for_person"])("a %s retry draft shows the Director line and its reason, with no RETRY DRAFT, no rows and no Retry or Leave in the foot", async (state) => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ state, reason: `the ${state} reason` })));
+      const part = partOf(drawer)!;
+      expect(part.getAttribute("data-director-peek")).toBe(state);
+      const text = part.textContent!;
+      expect(text).toContain("Director");
+      expect(text).toContain(`the ${state} reason`);
+      expect(text).not.toContain("RETRY DRAFT");
+      expect(text).not.toContain(REASON);
+      expect(text).not.toContain("DRAFT ANSWER");
+      expect(rowsOf(part)).toEqual([]);
+      expect(within(drawer).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it.each(["left", "not_drafted"])("shows no Director part for a %s retry draft", async (state) => {
+      fakeDaemon({});
+      const drawer = await peekAs(stuckCard(retryDraft({ state })));
+      expect(partOf(drawer)).toBeNull();
     });
 
     it("shows no Director part and no Retry in the foot for a stuck card with no draft", async () => {

@@ -1524,9 +1524,9 @@ describe("director on the need you card", () => {
       expect((await within(card).findByRole("alert")).textContent).toBe("already sent");
     });
 
-    async function stuckToday() {
+    async function stuckToday(retryable = true) {
       fakeDaemon({});
-      const card = await showCard(stuck(undefined));
+      const card = await showCard(stuck(undefined, retryable));
       const shown = { html: htmlOf(card), actions: actionsOf(card) };
       cleanup();
       return shown;
@@ -1564,11 +1564,15 @@ describe("director on the need you card", () => {
       await waitFor(() => expect(posted(daemon, "/api/attention/r1/retry")).toBe(true));
     });
 
-    it("a drafted retry on a run the factory no longer marks retryable still offers Retry and Leave, and no today's Retry", async () => {
+    it("a drafted retry on a run the factory does not mark retryable leaves the stuck card exactly as it is today, with no Retry", async () => {
+      const before = await stuckToday(false);
       fakeDaemon({});
       const card = await showCard(stuck(retryDraft(), false));
-      expect(actionsOf(card)).toEqual(["Retry", "Changes", "Leave"]);
-      expect(within(card).getByRole("button", { name: RETRY_NAME })).toBeDefined();
+      expect(blockOf(card)).toBeNull();
+      expect(actionsOf(card)).toEqual(before.actions);
+      expect(htmlOf(card)).toBe(before.html);
+      expect(within(card).queryByRole("button", { name: RETRY_NAME })).toBeNull();
+      expect(within(card).queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 
