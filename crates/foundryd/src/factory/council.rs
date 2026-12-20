@@ -1519,7 +1519,7 @@ mod tests {
                     raised_on(PR + 1, CouncilKind::Review, "c5", "other pull request"),
                     raised_on(PR, CouncilKind::Review, "c2", "review"),
                     saved(1, &["c2"], &[], &[]),
-                    saved_on(PR, CouncilKind::Shadow, 1, &[], &["c2"], &["c2"]),
+                    saved_on(PR, CouncilKind::Shadow, 1, &[], &[], &["c2"]),
                     saved_on(PR + 1, CouncilKind::Review, 1, &[], &["c2"], &[]),
                 ],
             );
