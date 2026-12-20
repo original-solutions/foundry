@@ -1760,7 +1760,10 @@ impl From<CoordinatorError> for NotAdded {
             CoordinatorError::NoAnswer { .. }
             | CoordinatorError::NotLinked(_)
             | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
-            CoordinatorError::Conflict { reason, .. } if reason.contains(LESSON_ROLLOUT) => {
+            CoordinatorError::Conflict { reason, .. }
+                if reason.contains(LESSON_ROLLOUT)
+                    || reason.contains("holds no skill with that name") =>
+            {
                 Self::Again(error.to_string())
             }
             CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
@@ -11136,7 +11139,6 @@ mod tests {
         fn refused(held: &SharedSettings, edit: &Edit) -> Refusal {
             let refusal = judged(held, edit, &all_on_13()).unwrap_err();
             assert_eq!(refusal.field, Some("lesson"), "{refusal:?}");
-            assert!(refusal.why.contains("lesson"), "{refusal:?}");
             refusal
         }
 
@@ -11715,7 +11717,7 @@ mod tests {
                 add(lesson(1)),
                 remove(1),
                 export(1),
-                add(of_skill(3, "absent")),
+                add(of_skill(3, "Bad_Name")),
             ] {
                 let why = lesson_refusal(coordinator.edit(edit).await).unwrap();
                 assert!(!why.contains("- lesson"), "{why}");

@@ -75,11 +75,7 @@ fn seq(settings: &SharedSettings, id: LessonId) -> u64 {
 
 async fn list(State(lessons): State<Arc<Lessons>>) -> Result<Response, ApiError> {
     let settings = on_store(&lessons.store, |store| store.settings()).await?;
-    let mut held: Vec<&Lesson> = settings
-        .lessons
-        .values()
-        .filter(|lesson| settings.skills.values().any(|s| s.name == lesson.skill))
-        .collect();
+    let mut held: Vec<&Lesson> = settings.lessons.values().collect();
     held.sort_by_key(|lesson| (lesson.skill.as_str(), seq(&settings, lesson.id), lesson.id));
     let lessons = held
         .into_iter()
