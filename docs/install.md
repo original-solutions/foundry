@@ -265,6 +265,15 @@ The exit criterion asks for a gate pass rate and a stuck rate no worse than the 
 
 ### Check a `.dw/config.yml` before it merges
 
+A repo with no factory block yet can start from the one `foundryd factory init` prints. From the repo's root:
+
+```sh
+mkdir -p .dw
+foundryd factory init --login <login> --gate '<test command>' > .dw/config.yml
+```
+
+`<login>` is the GitHub login whose comments instruct the factory, and becomes the only entry of `instructors`. Repeat `--gate` for each command the gate runs, in order. `--base <branch>` names the branch runs start from, `main` when left out. The file has an empty `provision`, `limits` with `gate_retries: 2`, and `autonomy: pr`, and `factory check` accepts it. The command prints to stdout and writes no file, and reads no network, no secret and no file. Commit `.dw/config.yml` to the repo's default branch yourself: Foundry never commits it.
+
 Check that a repo's factory block will load, with the loader the factory itself uses, from the repo's root:
 
 ```sh

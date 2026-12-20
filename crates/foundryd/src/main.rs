@@ -4,9 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 use foundryd::factory::config;
 use foundryd::{daemon, dashboard, factory, join, secrets, service, status};
+use serde_yaml_ng::{Mapping, Value};
 
 #[path = "workspaces/review.rs"]
 mod review;
@@ -115,6 +117,68 @@ enum FactoryCommand {
         )]
         path: PathBuf,
     },
+    #[command(
+        about = "Print a starter `.dw/config.yml` to stdout, which `factory check` accepts",
+        long_about = "Print a starter `.dw/config.yml` to stdout, which `factory check` accepts. \
+            It names `--login` as the only instructor, runs each `--gate` command in the order \
+            given and starts from `--base`, with an empty `provision`, `limits.gate_retries` 2 and \
+            `autonomy: pr`, and every other limit left to its default. It writes no file: send \
+            stdout to `.dw/config.yml` and commit that file to the repo's default branch \
+            yourself.\n\n\
+            It reads no network, no secret and no file."
+    )]
+    Init {
+        #[arg(
+            long,
+            value_parser = NonEmptyStringValueParser::new(),
+            help = "The GitHub login whose comments instruct the factory, the only entry of `instructors`"
+        )]
+        login: String,
+        #[arg(
+            long,
+            required = true,
+            value_parser = NonEmptyStringValueParser::new(),
+            help = "A command the gate runs from the repo's root; repeat it for each command, in order"
+        )]
+        gate: Vec<String>,
+        #[arg(
+            long,
+            default_value = "main",
+            value_parser = NonEmptyStringValueParser::new(),
+            help = "The branch each run starts from and opens its pull request against"
+        )]
+        base: String,
+    },
+}
+
+fn starter_config(login: &str, gate: &[String], base: &str) -> Value {
+    let strings =
+        |items: &[String]| Value::Sequence(items.iter().cloned().map(Value::String).collect());
+    let mut limits = Mapping::new();
+    limits.insert("gate_retries".into(), 2.into());
+    let mut factory = Mapping::new();
+    factory.insert("instructors".into(), strings(&[login.to_owned()]));
+    factory.insert("base".into(), base.into());
+    factory.insert("provision".into(), Value::Sequence(Vec::new()));
+    factory.insert("gate".into(), strings(gate));
+    factory.insert("limits".into(), Value::Mapping(limits));
+    factory.insert("autonomy".into(), "pr".into());
+    let mut root = Mapping::new();
+    root.insert("factory".into(), Value::Mapping(factory));
+    Value::Mapping(root)
+}
+
+fn factory_init(login: &str, gate: &[String], base: &str) -> ExitCode {
+    match serde_yaml_ng::to_string(&starter_config(login, gate, base)) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(cause) => {
+            eprintln!("foundryd factory init: the file cannot be written as YAML: {cause}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn factory_check(path: &Path) -> ExitCode {
@@ -167,6 +231,9 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Check { path },
         } => factory_check(&path),
+        Command::Factory {
+            command: FactoryCommand::Init { login, gate, base },
+        } => factory_init(&login, &gate, &base),
         Command::ReviewRound { args } => review::command(&args),
     }
 }
