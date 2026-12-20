@@ -1826,6 +1826,17 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
     pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub claude: Option<ClaudeCode>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ClaudeCode {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2798,6 +2809,7 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            claude: None,
             hub: None,
             skipped: Vec::new(),
         }
@@ -3262,6 +3274,7 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                claude: None,
                 hub: None,
                 skipped: Vec::new(),
             }
@@ -3328,6 +3341,54 @@ pub(crate) mod tests {
             let keys: GatewayKeys =
                 serde_json::from_str(r#"{"key":true,"management":true,"url":"later"}"#).unwrap();
             assert_eq!(keys.url, GatewayUrlSource::None);
+        }
+    }
+
+    mod claude_code_version {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_claude_parses_as_none() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.claude, None);
+        }
+
+        #[test]
+        fn an_empty_claude_object_is_an_unknown_version() {
+            let held: MachineHeld =
+                serde_json::from_str(r#"{"logins":[],"skill":true,"claude":{}}"#).unwrap();
+            assert_eq!(held.claude, Some(ClaudeCode { version: None }));
+        }
+
+        #[test]
+        fn a_known_version_round_trips() {
+            let mut held = held();
+            held.claude = Some(ClaudeCode {
+                version: Some("2.1.322".into()),
+            });
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["claude"]["version"], "2.1.322");
+        }
+
+        #[test]
+        fn none_is_left_out_of_the_wire_form() {
+            let json = serde_json::to_value(held()).unwrap();
+            assert!(json.get("claude").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_key_from_a_later_build_inside_claude_still_parses() {
+            let held: MachineHeld = serde_json::from_str(
+                r#"{"logins":[],"skill":true,"claude":{"version":"2.2.0","later":1}}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                held.claude,
+                Some(ClaudeCode {
+                    version: Some("2.2.0".into())
+                })
+            );
         }
     }
 
