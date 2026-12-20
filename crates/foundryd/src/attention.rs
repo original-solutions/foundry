@@ -8487,4 +8487,52 @@ mod tests {
             assert!(json.get("title").is_some(), "{json}");
         }
     }
+
+    mod machine_pause {
+        use super::*;
+
+        fn overwritten_pause(kept: Option<SettingValue>, lost: Option<SettingValue>) -> Item {
+            let mut world = World::new();
+            let (me, peer) = (world.me, world.peer);
+            world.settings.overwritten.insert(
+                SettingKey::Paused(peer),
+                Overwritten {
+                    kept,
+                    lost,
+                    lost_stamp: Stamp { seq: 2, by: me },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = items.into_iter().next().unwrap();
+            assert_eq!(
+                item.id,
+                format!("setting_overwritten:{}", SettingKey::Paused(peer))
+            );
+            assert_eq!(item.machine, me);
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Two sides of a split both edited the pause of trilogy-mac")
+            );
+            item
+        }
+
+        #[test]
+        fn a_kept_pause_over_a_lost_unpause_reads_paused_and_unpaused() {
+            let item = overwritten_pause(Some(SettingValue::Paused), None);
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("kept paused; replaced unpaused, the edit made on this-mac")
+            );
+        }
+
+        #[test]
+        fn a_kept_unpause_over_a_lost_pause_reads_unpaused_and_paused() {
+            let item = overwritten_pause(None, Some(SettingValue::Paused));
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("kept unpaused; replaced paused, the edit made on this-mac")
+            );
+        }
+    }
 }

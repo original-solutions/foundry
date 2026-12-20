@@ -6951,7 +6951,7 @@ pub(crate) mod tests {
             settings.overwritten.insert(
                 key,
                 Overwritten {
-                    kept: Some(SettingValue::Paused(true)),
+                    kept: Some(SettingValue::Paused),
                     lost: None,
                     lost_stamp: Stamp { seq: 69, by: vps },
                 },
@@ -7002,6 +7002,17 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_pause_value_is_written_as_its_tag_alone_and_read_back() {
+            let json = serde_json::to_value(SettingValue::Paused).unwrap();
+            assert_eq!(json, serde_json::json!({ "setting": "paused" }));
+            assert_eq!(
+                serde_json::from_value::<SettingValue>(json).unwrap(),
+                SettingValue::Paused
+            );
+            assert_round_trip(&SettingValue::Paused);
+        }
+
+        #[test]
         fn pausing_sets_the_machine_s_pause_and_unpausing_removes_it() {
             let machine = MachineId(uuid::Uuid::from_u128(9));
             let key = StampKey::Setting(SettingKey::Paused(machine));
@@ -7010,7 +7021,7 @@ pub(crate) mod tests {
                 paused: true,
             };
             assert_eq!(pause.key(), key);
-            assert_eq!(pause.value(), EditValue::Sets(SettingValue::Paused(true)));
+            assert_eq!(pause.value(), EditValue::Sets(SettingValue::Paused));
             assert_round_trip(&pause);
             let unpause = Edit::SetPaused {
                 machine,
