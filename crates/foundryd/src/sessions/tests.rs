@@ -115,9 +115,30 @@ impl Fixture {
         with_key: bool,
         seen: impl FnOnce(Arc<Kept<Arc<MemorySecrets>>>) -> Arc<dyn Secrets>,
     ) -> Self {
+        Self::build_in(script, prefix, with_key, seen, Path::new("/tmp")).await
+    }
+
+    async fn in_dir(script: &str, parent: &Path) -> Self {
+        Self::build_in(
+            script,
+            "fs",
+            true,
+            |secrets| secrets as Arc<dyn Secrets>,
+            parent,
+        )
+        .await
+    }
+
+    async fn build_in(
+        script: &str,
+        prefix: &str,
+        with_key: bool,
+        seen: impl FnOnce(Arc<Kept<Arc<MemorySecrets>>>) -> Arc<dyn Secrets>,
+        parent: &Path,
+    ) -> Self {
         let data = tempfile::Builder::new()
             .prefix(prefix)
-            .tempdir_in("/tmp")
+            .tempdir_in(parent)
             .unwrap();
         let script_path = data.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
@@ -7076,6 +7097,45 @@ mod skills_hub {
                 !rules(&f, id, "additionalDirectories")
                     .iter()
                     .any(|dir| dir.ends_with("/foundry")),
+            );
+        }
+
+        #[tokio::test]
+        async fn a_data_dir_reached_through_a_link_gives_the_resolved_folder_in_the_prompt_and_grant()
+         {
+            let parent = tempfile::Builder::new()
+                .prefix("fl")
+                .tempdir_in("/tmp")
+                .unwrap();
+            std::fs::create_dir(parent.path().join("real")).unwrap();
+            std::os::unix::fs::symlink(parent.path().join("real"), parent.path().join("l"))
+                .unwrap();
+            let f = Fixture::in_dir(ARGS, &parent.path().join("l")).await;
+            hub_in(f.home.path());
+            f.sessions
+                .inner
+                .git_home
+                .set(f.home.path().to_path_buf())
+                .unwrap();
+
+            let id = f.start().await;
+
+            let folder = std::fs::canonicalize(crate::skills::folder(f.data.path(), id)).unwrap();
+            assert_ne!(folder, crate::skills::folder(f.data.path(), id));
+            let args = argv(&f, id).await;
+            assert_eq!(
+                flag_values(&args, "--append-system-prompt"),
+                [crate::lessons::lessons_prompt(&folder)]
+            );
+            assert!(
+                rules(&f, id, "allow")
+                    .contains(&format!("Edit(/{}/lessons/*.md)", folder.display())),
+                "{:?}",
+                rules(&f, id, "allow")
+            );
+            assert!(
+                rules(&f, id, "additionalDirectories")
+                    .contains(&folder.join("lessons").to_string_lossy().into_owned())
             );
         }
 
