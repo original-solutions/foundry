@@ -3137,6 +3137,30 @@ mod merge_from_the_board {
     }
 
     #[test]
+    fn squash_body_of_250_commits_says_github_lists_no_more() {
+        let many: Vec<String> = (1..=250).map(|n| format!("commit {n}")).collect();
+        let body = super::squash_body(many.iter().map(String::as_str));
+        assert!(body.contains("* commit 250\n\n"), "{body}");
+        assert!(body.ends_with(super::TRUNCATED_NOTE), "{body}");
+
+        let fewer: Vec<String> = (1..=249).map(|n| format!("commit {n}")).collect();
+        let body = super::squash_body(fewer.iter().map(String::as_str));
+        assert!(body.ends_with("* commit 249"), "{body}");
+        assert!(!body.contains(super::TRUNCATED_NOTE), "{body}");
+    }
+
+    #[test]
+    fn merge_pull_request_of_250_commits_merges_with_the_note() {
+        let many: Vec<String> = (1..=250).map(|n| format!("commit {n}")).collect();
+        let reply = commits_reply(&many.iter().map(String::as_str).collect::<Vec<_>>());
+        let fake = FakeTracker::answering([Answer::ok(reply), Answer::ok("")]);
+        fake.merge_pull_request(REPO, 9, SHA).unwrap();
+        let calls = fake.calls();
+        let body = calls[1].last().unwrap();
+        assert!(body.ends_with(super::TRUNCATED_NOTE), "{body}");
+    }
+
+    #[test]
     fn squash_body_drops_co_author_lines_in_any_case_and_indent_and_trims_trailing_blanks() {
         let messages = [
             "fix: one\r\n\r\n  CO-AUTHORED-BY: a <a@b>\r\nIssue: #1\r\n\r\n",
