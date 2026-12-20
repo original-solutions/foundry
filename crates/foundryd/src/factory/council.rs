@@ -754,9 +754,20 @@ mod tests {
     }
 
     fn saved(review: u32, open: &[&str], closed: &[&str], settled: &[&str]) -> Step {
+        saved_on(PR, CouncilKind::Review, review, open, closed, settled)
+    }
+
+    fn saved_on(
+        pr: u64,
+        kind: CouncilKind,
+        review: u32,
+        open: &[&str],
+        closed: &[&str],
+        settled: &[&str],
+    ) -> Step {
         Step::CouncilSaved {
-            pr: PR,
-            kind: CouncilKind::Review,
+            pr,
+            kind,
             review,
             head: HEAD.to_owned(),
             base: BASE.to_owned(),
@@ -1507,6 +1518,9 @@ mod tests {
                     raised_on(PR, CouncilKind::Shadow, "c7", "shadow"),
                     raised_on(PR + 1, CouncilKind::Review, "c5", "other pull request"),
                     raised_on(PR, CouncilKind::Review, "c2", "review"),
+                    saved(1, &["c2"], &[], &[]),
+                    saved_on(PR, CouncilKind::Shadow, 1, &[], &["c2"], &["c2"]),
+                    saved_on(PR + 1, CouncilKind::Review, 1, &[], &["c2"], &[]),
                 ],
             );
             let other_issue = RunId::new(REPO, ISSUE + 1, 1).unwrap();
@@ -1522,6 +1536,62 @@ mod tests {
             assert!(review.get("c7").is_none());
             assert!(shadow.get("c2").is_none());
             assert!(review.get("c5").is_none());
+            assert_eq!(review.get("c2").unwrap().state, State::Open);
+            assert_eq!(review.open(), owned(&["c2"]));
+        }
+
+        #[test]
+        fn a_finding_step_no_saved_step_lists_is_pending_never_open_and_keeps_its_number() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[raised("c1", "one"), saved(1, &["c1"], &[], &[])],
+            );
+            finish(&ledger, &attempt(1));
+            write(
+                &ledger,
+                &attempt(2),
+                &[raised("c2", "half written"), raised("c3", "also half")],
+            );
+            let record = read(&ledger, CouncilKind::Review);
+            assert_eq!(record.get("c2").unwrap().state, State::Pending);
+            assert_eq!(record.get("c3").unwrap().state, State::Pending);
+            assert_eq!(record.open(), owned(&["c1"]));
+            assert_eq!(record.next_free(), 4);
+            let ids = Ids::new(&record, &owned(&["c2"]));
+            assert_eq!(ids.earlier_open(), owned(&["c1"]));
+            assert!(!ids.allows("c2"));
+            assert!(!ids.allows("c3"));
+            let steps = complete(
+                &record,
+                &Completed {
+                    review: 2,
+                    head: HEAD.to_owned(),
+                    base: BASE.to_owned(),
+                    passed_in_turn_one: true,
+                    seats: vec![verdict(Vec::new(), Some(&[]))],
+                },
+            );
+            assert_eq!(
+                steps,
+                vec![Step::CouncilSaved {
+                    pr: PR,
+                    kind: CouncilKind::Review,
+                    review: 2,
+                    head: HEAD.to_owned(),
+                    base: BASE.to_owned(),
+                    clean: true,
+                    open: Vec::new(),
+                    closed: owned(&["c1"]),
+                    settled: Vec::new(),
+                }]
+            );
+            write(&ledger, &attempt(2), &[saved(2, &["c3"], &["c1"], &[])]);
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.get("c2").unwrap().state, State::Pending);
+            assert_eq!(after.get("c3").unwrap().state, State::Open);
+            assert_eq!(after.open(), owned(&["c3"]));
         }
 
         #[test]
@@ -1778,6 +1848,27 @@ mod tests {
                     id: "c2".to_owned(),
                     login: INSTRUCTOR.to_owned(),
                     reason: "out of scope: a later issue".to_owned(),
+                }]
+            );
+        }
+
+        #[test]
+        fn an_id_no_completed_review_listed_cannot_be_settled() {
+            let (_dir, ledger, _record, at) = one_open();
+            write(&ledger, &attempt(1), &[raised("c3", "half written")]);
+            let record = read(&ledger, CouncilKind::Review);
+            let comments = [comment(
+                INSTRUCTOR,
+                "User",
+                at + 10_000,
+                "settle c3: never posted\nsettle c1: fine",
+            )];
+            assert_eq!(
+                settles(&comments, &instructors(), &never(), &record),
+                vec![Settle {
+                    id: "c1".to_owned(),
+                    login: INSTRUCTOR.to_owned(),
+                    reason: "fine".to_owned(),
                 }]
             );
         }

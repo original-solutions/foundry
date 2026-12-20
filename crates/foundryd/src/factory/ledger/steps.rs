@@ -1861,9 +1861,10 @@ impl RoundKind {
 #[cfg(test)]
 mod tests {
     mod typed {
-        use super::super::{ReadResult, RoundKind, Step};
+        use super::super::{CouncilKind, CouncilSettle, CouncilSite, ReadResult, RoundKind, Step};
         use super::super::{
-            director_forms, end_forms, gate_forms, launch_forms, round_forms, send_forms,
+            council_forms, director_forms, end_forms, gate_forms, launch_forms, round_forms,
+            send_forms,
         };
         use foundry_proto::ids::SessionId;
 
@@ -2001,7 +2002,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 109);
+            assert_eq!(distinct.len(), 111);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2024,6 +2025,9 @@ mod tests {
                 .chain(director_forms::ACCEPTED)
                 .chain(director_forms::LENIENT)
                 .chain(director_forms::REJECTED)
+                .chain(council_forms::ACCEPTED)
+                .chain(council_forms::LENIENT)
+                .chain(council_forms::REJECTED)
             {
                 assert!(names.contains(tag), "{tag}: {text:?}");
             }
@@ -2036,6 +2040,7 @@ mod tests {
                         .chain(launch_forms::ACCEPTED)
                         .chain(send_forms::ACCEPTED)
                         .chain(director_forms::ACCEPTED)
+                        .chain(council_forms::ACCEPTED)
                         .any(|(tag, _)| tag == name),
                     "{name}"
                 );
@@ -2050,7 +2055,40 @@ mod tests {
             steps.extend(turn_read_and_claim_examples());
             steps.extend(launch_examples());
             steps.extend(send_examples());
+            steps.extend(council_examples());
             steps
+        }
+
+        fn council_examples() -> Vec<Step> {
+            let head = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".to_owned();
+            vec![
+                Step::CouncilFinding {
+                    pr: 7,
+                    kind: CouncilKind::Review,
+                    id: "c1".into(),
+                    head: head.clone(),
+                    site: Some(CouncilSite {
+                        path: "src/a.rs".into(),
+                        line: 3,
+                    }),
+                    text: "no test pins the retry".into(),
+                },
+                Step::CouncilSaved {
+                    pr: 7,
+                    kind: CouncilKind::Shadow,
+                    review: 2,
+                    head: head.clone(),
+                    base: head,
+                    clean: false,
+                    open: vec!["c2".into()],
+                    closed: vec!["c1".into()],
+                    settled: vec![CouncilSettle {
+                        id: "c3".into(),
+                        login: "octocat".into(),
+                        reason: "out of scope".into(),
+                    }],
+                },
+            ]
         }
 
         fn send_examples() -> Vec<Step> {
@@ -2467,6 +2505,7 @@ mod tests {
                 .chain(launch_forms::ACCEPTED)
                 .chain(send_forms::ACCEPTED)
                 .chain(director_forms::ACCEPTED)
+                .chain(council_forms::ACCEPTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(variant(&step), *name, "{text:?}");
@@ -2484,6 +2523,7 @@ mod tests {
                 .chain(launch_forms::LENIENT)
                 .chain(send_forms::LENIENT)
                 .chain(director_forms::LENIENT)
+                .chain(council_forms::LENIENT)
             {
                 assert_eq!(variant(&Step::parse(text)), *name, "{text:?}");
             }
@@ -2498,6 +2538,7 @@ mod tests {
                 .chain(launch_forms::REJECTED)
                 .chain(send_forms::REJECTED)
                 .chain(director_forms::REJECTED)
+                .chain(council_forms::REJECTED)
             {
                 let step = Step::parse(text);
                 assert_eq!(step, Step::Unknown((*text).to_owned()), "{text:?}");
@@ -2525,7 +2566,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 109);
+            assert_eq!(named.len(), 111);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4748,6 +4789,75 @@ pub(crate) mod director_forms {
 
     #[test]
     fn every_form_is_tagged_with_the_one_name_and_the_name_has_an_accepted_and_a_rejected_form() {
+        for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
+            assert!(NAMES.contains(tag), "{tag}: {text:?}");
+        }
+        for name in NAMES {
+            assert!(ACCEPTED.iter().any(|(tag, _)| tag == name), "{name}");
+            assert!(REJECTED.iter().any(|(tag, _)| tag == name), "{name}");
+        }
+    }
+}
+
+pub(crate) mod council_forms {
+    pub(crate) const NAMES: &[&str] = &["CouncilFinding", "CouncilSaved"];
+
+    pub(crate) const ACCEPTED: &[(&str, &str)] = &[
+        (
+            "CouncilFinding",
+            r#"council-finding 7 review c1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"site":{"path":"src/a.rs","line":3},"text":"no test pins the retry"}"#,
+        ),
+        (
+            "CouncilFinding",
+            r#"council-finding 12 shadow c30 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"site":null,"text":"the | split is lost"}"#,
+        ),
+        (
+            "CouncilSaved",
+            r#"council-saved 7 shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 {"clean":false,"open":["c2"],"closed":["c1"],"settled":[{"id":"c3","login":"octocat","reason":"out of scope"}]}"#,
+        ),
+        (
+            "CouncilSaved",
+            r#"council-saved 7 review 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 {"clean":true,"open":[],"closed":[],"settled":[]}"#,
+        ),
+    ];
+
+    pub(crate) const LENIENT: &[(&str, &str)] = &[
+        (
+            "CouncilFinding",
+            r#"council-finding 7 review c1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 { "text": "t", "site": { "line": 3, "path": "a.rs" } }"#,
+        ),
+        (
+            "CouncilSaved",
+            r#"council-saved 7 review 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 {"settled":[],"closed":["c1"],"open":[],"clean":false}"#,
+        ),
+    ];
+
+    pub(crate) const REJECTED: &[(&str, &str)] = &[
+        (
+            "CouncilFinding",
+            r#"council-finding 07 review c1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"site":null,"text":"t"}"#,
+        ),
+        (
+            "CouncilFinding",
+            "council-finding 7 review c1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "CouncilFinding",
+            r#"council-finding 7 review c0 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"site":null,"text":"t"}"#,
+        ),
+        (
+            "CouncilSaved",
+            r#"council-saved 7 gate 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 {"clean":false,"open":[],"closed":[],"settled":[]}"#,
+        ),
+        (
+            "CouncilSaved",
+            "council-saved 7 review 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 not json",
+        ),
+    ];
+
+    #[test]
+    fn every_form_is_tagged_with_one_of_the_two_names_and_every_name_has_an_accepted_and_a_rejected_form()
+     {
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
