@@ -473,12 +473,7 @@ const CANNOT_CHECK: &str = "The gateway cannot be checked";
 impl Source for Reader {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         let (title, detail, todo) = match self.health() {
-            None | Some(Health::Healthy) => return Vec::new(),
-            Some(Health::NotSet) => (
-                CANNOT_CHECK.to_owned(),
-                Some(format!("the secret {GATEWAY_MANAGEMENT} is not set")),
-                format!("Run `foundryd secret set {GATEWAY_MANAGEMENT}` on it"),
-            ),
+            None | Some(Health::Healthy | Health::NotSet) => return Vec::new(),
             Some(Health::KeyUnreadable) => (
                 CANNOT_CHECK.to_owned(),
                 Some(format!("the secret {GATEWAY_MANAGEMENT} could not be read")),
