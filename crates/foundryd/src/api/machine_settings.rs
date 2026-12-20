@@ -175,7 +175,7 @@ async fn clear(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
         return answer;
     }
     let Ok(Clear { name }) = serde_json::from_slice(&body) else {
-        return unreadable(r#"{"name": "gateway-url"}"#);
+        return unreadable(r#"{"name": "<gateway, gateway-management or gateway-url>"}"#);
     };
     if name == GATEWAY_URL && held.reader.install_set() {
         return error(
