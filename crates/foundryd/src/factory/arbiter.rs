@@ -16,13 +16,13 @@ const STANDS: &str = "Stands:";
 const FIELD: &str = " | ";
 const SHORTEST_FENCE: usize = 4;
 
-const NO_RULING: &str = "the arbiter gave no ruling for this finding";
-const RULED_TWICE: &str = "the arbiter gave more than one ruling for this finding";
+const NO_RULING: &str = "the Director gave no ruling for this finding";
+const RULED_TWICE: &str = "the Director gave more than one ruling for this finding";
 const NOT_A_FORM: &str =
-    "the arbiter's ruling line for this finding was not in one of the three forms";
-const NO_REASON: &str = "the arbiter's ruling for this finding gave no reason";
-const NOT_IN_COMMENT: &str = "the arbiter's comment gave no ruling for this finding";
-const TWICE_IN_COMMENT: &str = "the arbiter's comment gave more than one ruling for this finding";
+    "the Director's ruling line for this finding was not in one of the three forms";
+const NO_REASON: &str = "the Director's ruling for this finding gave no reason";
+const NOT_IN_COMMENT: &str = "the Director's comment gave no ruling for this finding";
+const TWICE_IN_COMMENT: &str = "the Director's comment gave more than one ruling for this finding";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -258,7 +258,7 @@ pub fn comment(run: &RunId, k: u32, head: &str, rulings: &[Ruling]) -> String {
     });
     let stands = lines(Verdict::Stands, &|id, reason| format!("- {id}: {reason}"));
     let mut text = format!(
-        "The factory arbiter ruled on findings the build session disputed, on commit {}.",
+        "The Director ruled on findings the build session disputed, on commit {}.",
         short_sha(head)
     );
     if !settled.is_empty() {
@@ -402,47 +402,44 @@ fn listed(rulings: &[Ruling]) -> String {
 
 pub fn ruled_again_text(earlier: &[Ruling]) -> String {
     format!(
-        "The build session disputed a finding the factory arbiter already ruled on in this run, and a finding the arbiter has ruled on cannot be disputed again. The earlier ruling:{}",
+        "The build session disputed a finding the Director already ruled on in this run, and a finding the Director has ruled on cannot be disputed again. The earlier ruling:{}",
         listed(earlier)
     )
 }
 
 pub fn unsure_text(rulings: &[Ruling]) -> String {
     format!(
-        "The factory arbiter could not settle every disputed finding, so nothing was settled.{}",
+        "The Director could not settle every disputed finding, so nothing was settled.{}",
         listed(rulings)
     )
 }
 
 fn failure_words(failure: &Failure) -> String {
     match failure {
-        Failure::NoMachine => "no machine could take the arbiter's session".to_string(),
-        Failure::NoLastMessage => "the arbiter's session ended with no last message".to_string(),
+        Failure::NoMachine => "no machine could take the Director's session".to_string(),
+        Failure::NoLastMessage => "the Director's session ended with no last message".to_string(),
         Failure::TimedOut => format!(
-            "the arbiter's session was stopped at {} minutes",
+            "the Director's session was stopped at {} minutes",
             TIME_LIMIT.as_secs() / 60
         ),
-        Failure::HeadMoved => "the pull request's head moved while the arbiter ruled".to_string(),
-        Failure::WorkspaceWritten => "the arbiter's session wrote to its workspace".to_string(),
-        Failure::TokenMissing => "the arbiter's token is missing".to_string(),
+        Failure::HeadMoved => "the pull request's head moved while the Director ruled".to_string(),
+        Failure::WorkspaceWritten => "the Director's session wrote to its workspace".to_string(),
+        Failure::TokenMissing => "the Director's token is missing".to_string(),
         Failure::MachineGone { machine } => format!(
-            "the arbiter's machine {} was unreachable for {} minutes",
+            "the Director's machine {} was unreachable for {} minutes",
             for_github(machine),
             MACHINE_GONE_AFTER.as_secs() / 60
         ),
         Failure::StateUnreadable => {
-            format!("the arbiter's session state could not be read for {UNSEEN_PASSES} passes")
+            format!("the Director's session state could not be read for {UNSEEN_PASSES} passes")
         }
-        Failure::WorkerLost => "the worker restarted and lost the arbiter's ruling".to_string(),
-        Failure::CommentRefused => "GitHub refused the arbiter's comment".to_string(),
+        Failure::WorkerLost => "the worker restarted and lost the Director's ruling".to_string(),
+        Failure::CommentRefused => "GitHub refused the Director's comment".to_string(),
     }
 }
 
 pub fn could_not_rule_text(failure: &Failure, posted: Option<&Posted>) -> String {
-    let mut text = format!(
-        "The factory arbiter could not rule: {}.",
-        failure_words(failure)
-    );
+    let mut text = format!("The Director could not rule: {}.", failure_words(failure));
     if let Some(posted) = posted {
         text.push(' ');
         text.push_str(&posted_text(posted));
@@ -452,7 +449,7 @@ pub fn could_not_rule_text(failure: &Failure, posted: Option<&Posted>) -> String
 
 pub fn posted_text(posted: &Posted) -> String {
     let from = if posted.logins.is_empty() {
-        "the arbiter".to_string()
+        "the Director".to_string()
     } else {
         posted
             .logins
@@ -462,7 +459,7 @@ pub fn posted_text(posted: &Posted) -> String {
             .join(" or ")
     };
     format!(
-        "The arbiter's comment may still have reached the pull request: check {} for a comment from {from} that settles a finding before you set the label back.",
+        "The Director's comment may still have reached the pull request: check {} for a comment from {from} that settles a finding before you set the label back.",
         for_github(&posted.pull_request),
     )
 }
