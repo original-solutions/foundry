@@ -1286,7 +1286,7 @@ fn rejection_reason(reason: &Reason) -> String {
         Reason::Ignored(path) => {
             let path = check_field(path);
             format!(
-                "{path} is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified {path}`."
+                "{path} is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified {path}`. If it asks for a test the suite runs, name a test file with no ignored or skipped test in it."
             )
         }
         Reason::NotExecuted(path) => format!("{} was not executed by the suite", check_field(path)),
