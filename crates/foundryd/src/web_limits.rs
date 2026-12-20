@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use foundry_proto::factory::{FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
-    MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+    MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES,
@@ -71,6 +71,7 @@ fn build() -> String {
             json!(DIRECTOR_SETTINGS_SINCE),
         ),
         ("LEARNINGS_SINCE", None, json!(LEARNINGS_SINCE)),
+        ("MACHINE_PAUSE_SINCE", None, json!(MACHINE_PAUSE_SINCE)),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),
@@ -391,6 +392,7 @@ mod setting_access {
             Family::Account => "ACCOUNTS_SINCE",
             Family::Director => "DIRECTOR_SETTINGS_SINCE",
             Family::Learning => "LEARNINGS_SINCE",
+            Family::Pause => "MACHINE_PAUSE_SINCE",
         }
     }
 
