@@ -1412,6 +1412,12 @@ describe("a long Need you reason", () => {
 });
 
 describe("director edit from the card", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
   const ANSWER = "1. Keep the bill amounts.\n2. Yes, reseed the Late tab too.";
   const held = heldUp({ run: "o__r__5__1", title: "five", kind: "needs_info", reason: "Run asked 2 questions", draft: { kind: "needs_info", state: "drafted", answer: { text: ANSWER, citations: [] } } });
   const asking: AttentionItem = { id: "ask:o__r__5__1", kind: "run_needs_info", project: "p1", machine: ME, machine_name: "studio", what: "Run needs info: o/r#5", todo: "answer it", terminal: null, issue_url: "https://github.com/o/r/issues/5", pr_url: null, retryable: false };
