@@ -172,6 +172,7 @@ fn sleep_ms_waits_at_least_that_long() {
 
 mod pasted_prompt {
     use super::*;
+    use nix::sys::termios::{self, LocalFlags};
     use std::io::{Read as _, Write as _};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -203,6 +204,7 @@ mod pasted_prompt {
         let script_path = dir.path().join("script.yaml");
         std::fs::write(&script_path, script).unwrap();
         let pty = nix::pty::openpty(None, None).unwrap();
+        let terminal = pty.slave.try_clone().unwrap();
         let mut child = Command::new(AGENT)
             .args(["--script".as_ref(), script_path.as_os_str()])
             .args(["--settings".as_ref(), settings.as_os_str()])
@@ -225,6 +227,15 @@ mod pasted_prompt {
         });
         let mut seen = Vec::new();
         screen_until(&chunks, &mut seen, |t| t.contains("\x1b[?2004h"));
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline
+            && termios::tcgetattr(&terminal).is_ok_and(|t| {
+                t.local_flags
+                    .contains(LocalFlags::ECHO | LocalFlags::ICANON)
+            })
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         std::thread::spawn(move || {
             let _ = master.write_all(&keys);
         });
