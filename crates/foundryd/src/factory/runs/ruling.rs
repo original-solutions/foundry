@@ -184,7 +184,10 @@ impl Log {
                     log.started.insert(k);
                     log.waiting = None;
                 }
-                Step::RulingSecretWaiting { k } => log.waiting = Some(k),
+                Step::RulingSecretWaiting { k } => {
+                    log.waiting = Some(k);
+                    log.queued = None;
+                }
                 Step::RulingSecretHeld { .. } => log.waiting = None,
                 Step::RulingLogin { k, login } => {
                     if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
