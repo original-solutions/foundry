@@ -3367,6 +3367,41 @@ mod the_launch {
             assert!(!stuck_comment(&rig).contains("factory-build"));
         }
 
+        mod skills_hub {
+            use super::*;
+
+            #[test]
+            fn a_start_refused_for_a_hub_with_no_factory_build_goes_stuck_with_why_and_is_not_placed_again()
+             {
+                let refusal = "this machine's skills hub has no factory-build";
+                let rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                rig.worker
+                    .on_start_session(Err(WorkerError::Failed(refusal.into())));
+                let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                    ClaimOutcome::Claimed { run } => run,
+                    other => panic!("{other:?}"),
+                };
+                let mut rig = rig;
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                assert!(matches!(pass(&rig, &run), StartStep::Stuck { .. }));
+                let stuck = rig
+                    .events(&run)
+                    .into_iter()
+                    .find(|e| e.event == "stuck")
+                    .unwrap();
+                let reason = stuck.data["reason"].as_str().unwrap();
+                assert!(reason.contains(refusal), "{reason}");
+                assert!(rig.finished(&run));
+                assert_eq!(start_sessions(&rig).len(), 1);
+                let after = calls(&rig);
+                pass(&rig, &run);
+                assert_eq!(calls(&rig), after, "a stuck run is not placed again");
+                assert_eq!(start_sessions(&rig).len(), 1);
+            }
+        }
+
         #[test]
         fn a_first_launch_that_never_went_out_has_no_such_note() {
             let rig = Rig::new();

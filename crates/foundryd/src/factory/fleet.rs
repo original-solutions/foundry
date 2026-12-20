@@ -767,6 +767,24 @@ mod tests {
         ));
     }
 
+    mod skills_hub {
+        use super::*;
+
+        #[test]
+        fn a_start_refused_for_a_hub_with_no_factory_build_fails_with_the_machine_s_words() {
+            let said = serde_json::json!({
+                "error": "this machine's skills hub has no factory-build"
+            })
+            .to_string();
+            assert_eq!(
+                created_id(&answer(503, &said)),
+                Err(WorkerError::Failed(
+                    "this machine's skills hub has no factory-build".into()
+                ))
+            );
+        }
+    }
+
     #[test]
     fn a_send_answers_the_count_or_the_refusal_with_its_reason() {
         assert_eq!(sent(Ok(answer(200, r#"{"prompts":3}"#))), Ok(3));
