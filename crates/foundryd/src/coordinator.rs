@@ -7129,6 +7129,25 @@ mod tests {
             )
         }
 
+        mod skills_hub {
+            use super::*;
+
+            #[test]
+            fn the_rewrite_of_a_plugin_prompt_is_accepted_with_only_its_prompt_changed() {
+                let mut held = sched(1);
+                held.prompt = "/foundry:weekly-deps now".into();
+                let edit = change(1, "opus", "/weekly-deps now", at(9));
+                let out = made(&holding(std::slice::from_ref(&held)), &edit);
+                assert_eq!(
+                    out,
+                    Schedule {
+                        prompt: "/weekly-deps now".into(),
+                        ..held
+                    }
+                );
+            }
+        }
+
         #[test]
         fn a_change_of_a_schedule_this_copy_does_not_hold_is_refused() {
             let edit = change(1, "sonnet", "Triage.", at(15));
