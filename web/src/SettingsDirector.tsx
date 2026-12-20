@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
-import { addLearning, changeLearning, directorCounts, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
+import { addLearning, changeLearning, directorCounts, directorCountsKey as countsKey, directorDefaults, directorLearningsKey as learningsKey, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
 import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
 import type { DirectorCount } from "./generated/rest";
@@ -182,7 +182,6 @@ function Count({ count }: { count: DirectorCount | undefined }) {
   );
 }
 
-const countsKey = ["director-counts"];
 
 function Form({ saved, send, access, counted, between }: { saved: DirectorSettings; send: Send; access: Access; counted: { project: string; seq: number } | undefined; between: ReactNode }) {
   const id = useId();
@@ -299,7 +298,6 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
 }
 
 const SHOWN = 20;
-const learningsKey = ["director-learnings"];
 
 function Learnings({ project, removed, seq, access }: { project: string; removed: boolean; seq: number; access: Access }) {
   const client = useQueryClient();

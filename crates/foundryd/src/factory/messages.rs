@@ -1469,6 +1469,26 @@ mod tests {
         }
 
         #[test]
+        fn an_edited_send_gives_the_persons_text_in_the_fence_after_the_edited_line() {
+            let edited = "Use the first option, not the second.";
+            let text = director_paragraph(
+                "acme/w",
+                7,
+                &stopped(),
+                &Sent::EditedByPerson {
+                    machine: "foundry-w2",
+                },
+                edited,
+            );
+            assert!(
+                text.contains(" Edited and sent by a person from foundry-w2. "),
+                "{text}"
+            );
+            assert!(text.ends_with(&format!("\n\n{}", fenced(edited))), "{text}");
+            assert!(!text.contains(TEXT), "{text}");
+        }
+
+        #[test]
         fn caps_the_text_like_an_instructor_s_comment() {
             let long = "a".repeat(INSTRUCTION_LIMIT + 5);
             let text = director_paragraph(

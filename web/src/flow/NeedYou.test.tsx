@@ -1113,10 +1113,10 @@ describe("director on the need you card", () => {
     expect(blockOf(card)!.textContent).toContain("GitHub answered 502");
   });
 
-  it("offers Send answer as the primary button and Leave beside it, and no Changes", async () => {
+  it("offers Send answer as the primary button, then Edit and Leave, and no Changes", async () => {
     fakeDaemon({});
     const card = await showCard(asked(drafted()));
-    expect(actionsOf(card)).toEqual(["Send answer", "Leave"]);
+    expect(actionsOf(card)).toEqual(["Send answer", "Edit", "Leave"]);
     expect(primary(within(card).getByRole("button", { name: "Send answer" }))).toBe(true);
     expect(secondary(within(card).getByRole("button", { name: "Leave" }))).toBe(true);
   });
@@ -1379,6 +1379,41 @@ describe("director on the need you card", () => {
     const card = await showCard(asked(undefined));
     expect(blockOf(card)).toBeNull();
     expect(actionsOf(card)).toEqual(["Changes"]);
+  });
+
+  describe("director edit", () => {
+    const retry = () =>
+      heldCard(
+        heldUp({ run: RUN, kind: "stuck", reason: "Stuck: CI check test (6) failed", retryable: true, draft: { kind: "stuck_retry", state: "drafted", retry: { reason: "failing on main too", checks: ["test (6)"], commit: "1ab261f" } } }),
+        [item("run_stuck", { id: "r1", retryable: true, issue_url: "https://github.com/o/r/issues/42" })],
+      );
+
+    it("puts Edit between Send answer and Leave as a secondary button", async () => {
+      fakeDaemon({});
+      const card = await showCard(asked(drafted()));
+      expect(actionsOf(card)).toEqual(["Send answer", "Edit", "Leave"]);
+      expect(secondary(within(card).getByRole("button", { name: "Edit" }))).toBe(true);
+    });
+
+    it("Edit names the card in the address as the one to open and to edit, and posts nothing", async () => {
+      const daemon = fakeDaemon({});
+      const { router } = await renderApp(
+        <Shell.Provider value={noShell}>
+          <FlowCard card={asked(drafted())} now={NOW} projects={projects} machines={[]} typical={undefined} />
+        </Shell.Provider>,
+        "/",
+      );
+      fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Edit" }));
+      await waitFor(() => expect(router.state.location.search).toEqual({ card: RUN, edit: RUN }));
+      expect(daemon.reads.filter((c) => c.method === "POST")).toEqual([]);
+    });
+
+    it("offers no Edit on a retry draft", async () => {
+      fakeDaemon({});
+      const card = await showCard(retry());
+      expect(within(card).getByRole("button", { name: "Retry, and post the Director's reason" })).toBeDefined();
+      expect(within(card).queryByRole("button", { name: "Edit" })).toBeNull();
+    });
   });
 
   describe("the retry draft", () => {

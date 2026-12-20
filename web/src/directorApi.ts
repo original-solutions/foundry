@@ -1,9 +1,13 @@
 import { get, post, refused } from "./api";
 import { DIRECTOR_DEFAULTS } from "./generated/limits";
-import type { DirectorCounts, DirectorLearnings } from "./generated/rest";
+import type { DirectorCounts, DirectorLearningAdded, DirectorLearnings } from "./generated/rest";
 import type { DirectorLearning, DirectorSettings } from "./generated/wire";
 
 export const directorDefaults: DirectorSettings = DIRECTOR_DEFAULTS;
+
+export const directorCountsKey = ["director-counts"];
+
+export const directorLearningsKey = ["director-learnings"];
 
 export async function saveDirector(settings: DirectorSettings, loaded: DirectorSettings): Promise<DirectorSettings> {
   const { status, json } = await post("/api/director/settings", { ...settings, loaded });
@@ -20,9 +24,10 @@ export async function listLearnings(project: string): Promise<DirectorLearning[]
   return Array.isArray(json.learnings) ? (json.learnings as DirectorLearnings["learnings"]) : [];
 }
 
-export async function addLearning(project: string, text: string, id: string): Promise<void> {
+export async function addLearning(project: string, text: string, id: string): Promise<DirectorLearningAdded["number"]> {
   const { status, json } = await post("/api/director/learnings", { project, text, id });
   if (status !== 200) throw refused(status, json);
+  return typeof json.number === "number" ? json.number : undefined;
 }
 
 export async function changeLearning(project: string, number: number, text: string): Promise<void> {
