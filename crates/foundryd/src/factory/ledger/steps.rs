@@ -382,6 +382,7 @@ pub enum Step {
         ms: u64,
         result: Option<ReadResult>,
     },
+    ConflictsAsked,
     ClaimMoved {
         machine: String,
     },
@@ -566,6 +567,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
         ("result-line-reminded", None) => Some(Step::ResultLineReminded),
         ("claim-assigning", None) => Some(Step::ClaimAssigning),
+        ("resolve-conflicts-asked", None) => Some(Step::ConflictsAsked),
         (_, None) => None,
         ("send-intent", Some(rest)) => {
             let (key, count) = rest.rsplit_once(' ')?;
@@ -1519,6 +1521,7 @@ impl fmt::Display for Step {
                     Some(ReadResult::Found) => f.write_str(" found"),
                 }
             }
+            Step::ConflictsAsked => f.write_str("resolve-conflicts-asked"),
             Step::ClaimMoved { machine } => write!(f, "claim-moved {machine}"),
             Step::ClaimMovedGivenUp { machine } => write!(f, "claim-moved-given-up {machine}"),
             Step::LaunchSending => f.write_str("launch-sending"),
@@ -1755,6 +1758,7 @@ mod tests {
                 Step::ResumeTurnWaiting { .. } => "ResumeTurnWaiting",
                 Step::ResumeTurnShown { .. } => "ResumeTurnShown",
                 Step::FeedbackRead { .. } => "FeedbackRead",
+                Step::ConflictsAsked => "ConflictsAsked",
                 Step::ClaimMoved { .. } => "ClaimMoved",
                 Step::ClaimMovedGivenUp { .. } => "ClaimMovedGivenUp",
                 Step::LaunchSending => "LaunchSending",
@@ -1808,7 +1812,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 109);
+            assert_eq!(distinct.len(), 110);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2069,6 +2073,7 @@ mod tests {
                     ms: 0,
                     result: Some(ReadResult::Found),
                 },
+                Step::ConflictsAsked,
                 Step::ClaimMoved {
                     machine: machine.into(),
                 },
@@ -2332,7 +2337,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 109);
+            assert_eq!(named.len(), 110);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3700,6 +3705,7 @@ pub(crate) mod round_forms {
         "ResumeTurnWaiting",
         "ResumeTurnShown",
         "FeedbackRead",
+        "ConflictsAsked",
         "ClaimMoved",
         "ClaimMovedGivenUp",
     ];
@@ -3867,6 +3873,7 @@ pub(crate) mod round_forms {
         ("FeedbackRead", "feedback-read 1 600000 found"),
         ("FeedbackRead", "feedback-read 2 59000"),
         ("FeedbackRead", "feedback-read 0 18446744073709551615"),
+        ("ConflictsAsked", "resolve-conflicts-asked"),
         (
             "ClaimMoved",
             "claim-moved 6321ff09-b303-4af7-8813-1bad1aa02f83",
@@ -4072,6 +4079,10 @@ pub(crate) mod round_forms {
             "ResumeTurnShown",
             "resume-turn-shown 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d 1 ",
         ),
+        ("ConflictsAsked", "resolve-conflicts-asked "),
+        ("ConflictsAsked", "resolve-conflicts-asked x"),
+        ("ConflictsAsked", "resolve-conflicts-askedx"),
+        ("ConflictsAsked", "resolve-conflicts"),
         ("FeedbackRead", "feedback-read"),
         ("FeedbackRead", "feedback-read "),
         ("FeedbackRead", "feedback-read 1"),
@@ -4094,8 +4105,8 @@ pub(crate) mod round_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_sixteen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 16);
+    fn every_form_is_tagged_with_one_of_the_seventeen_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 17);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

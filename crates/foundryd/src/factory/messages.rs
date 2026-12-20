@@ -1036,6 +1036,13 @@ pub fn merge_conflict_text(base: &str, paths: &[String]) -> String {
     text
 }
 
+pub fn resolve_conflicts_text(base: &str) -> String {
+    let branch = one_line(base, NAME_LIMIT);
+    format!(
+        "This pull request conflicts with its base branch {branch}. Fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}), resolve every conflict, run the tests the conflicted files touch, and push to the same branch."
+    )
+}
+
 /// Why the gate failed: a command failed, or the branch conflicts with `base` on `paths`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GateFailure {
@@ -1072,6 +1079,7 @@ pub enum FeedbackKind {
     Review { state: String },
     PrComment,
     IssueComment,
+    Conflict,
 }
 
 /// A review's comment on a line of the diff, or on a file when `line` is `None`.
@@ -1105,6 +1113,7 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         },
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
+        FeedbackKind::Conflict => "request to resolve a merge conflict",
     }
 }
 

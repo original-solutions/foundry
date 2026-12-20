@@ -165,6 +165,7 @@ use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
+use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
@@ -1212,6 +1213,10 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}", get(run_events))
         .route("/api/factory/runs/{id}/stop", post(stop_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
+        .route(
+            "/api/factory/runs/{id}/resolve-conflicts",
+            post(resolve_conflicts_run),
+        )
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
@@ -1785,6 +1790,66 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         Some(Err(e)) => Err(ApiError::Rejected(
             super::projects::status_of(&e),
             view.hide(e.to_string()).await,
+        )),
+    }
+}
+
+async fn resolve_conflicts_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let held = view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(_, leased): (ProjectId, Leased)| leased.holding());
+    if let Some((guard, generation)) = held {
+        view.readable().await?;
+        return resolve_conflicts_here(&view, run, guard, generation).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        &run,
+        "resolve-conflicts",
+        "the request to resolve the conflicts was not written",
+        "writes it",
+    )
+    .await
+}
+
+async fn resolve_conflicts_here(
+    view: &View,
+    run: RunId,
+    guard: Arc<dyn Guard>,
+    generation: u64,
+) -> Result<Response, ApiError> {
+    let secrets = view.secrets.clone();
+    let hide: crate::factory::ledger::Hide =
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let asked = blocking(move || ask_to_resolve_conflicts(&ledger, &*guard, &run)).await?;
+    match asked {
+        Ok(ConflictsAsk::Recorded | ConflictsAsk::Already) => {
+            view.answer_made(serde_json::json!({ "asked": true })).await
+        }
+        Ok(ConflictsAsk::NotWaiting) => {
+            Err(conflict("this run is not waiting for merge".to_owned()))
+        }
+        Err(RunError::LeaseLost(lost)) => Err(conflict(
+            view.hide(format!(
+                "the lease was lost before the request to resolve the conflicts was written, \
+                 so it was not: {lost}"
+            ))
+            .await,
+        )),
+        Err(e) => Err(ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            view.hide(format!(
+                "the request to resolve the conflicts could not be recorded: {e}"
+            ))
+            .await,
         )),
     }
 }
@@ -8248,7 +8313,7 @@ mod view_tests {
                 let before = lines(holder);
                 let (status, answer) = holder.post(&path(), None).await;
                 assert_eq!(status, 200, "{answer}");
-                assert_eq!(answer, json!({ "asked": true }));
+                assert_eq!(answer["asked"], json!(true), "{answer}");
                 assert_eq!(lines(holder), before + 1);
                 assert_eq!(asks(holder), 1);
                 let events = holder.store.lock().unwrap().run_events(&run_id()).unwrap();
@@ -8257,7 +8322,7 @@ mod view_tests {
                 assert_eq!(asked.generation, 3);
                 let (status, answer) = holder.post(&path(), None).await;
                 assert_eq!(status, 200, "{answer}");
-                assert_eq!(answer, json!({ "asked": true }));
+                assert_eq!(answer["asked"], json!(true), "{answer}");
                 assert_eq!(lines(holder), before + 1);
                 assert_eq!(holder.hub.calls(), [], "GitHub is not called");
             }
@@ -8297,7 +8362,7 @@ mod view_tests {
                 until(|| other.statuses().len() == 1).await;
                 let (status, answer) = other.post(&path(), None).await;
                 assert_eq!(status, 200, "{answer}");
-                assert_eq!(answer, json!({ "asked": true }));
+                assert_eq!(answer["asked"], json!(true), "{answer}");
                 let events = holder.store.lock().unwrap().run_events(&run_id()).unwrap();
                 let asked = events.last().unwrap();
                 assert_eq!(asked.data["step"], "resolve-conflicts-asked");

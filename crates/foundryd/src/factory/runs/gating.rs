@@ -1574,6 +1574,7 @@ impl Log {
             | Step::ResumeTurnWaiting { .. }
             | Step::ResumeTurnShown { .. }
             | Step::FeedbackRead { .. }
+            | Step::ConflictsAsked
             | Step::ClaimMoved { .. }
             | Step::ClaimMovedGivenUp { .. }
             | Step::LaunchSending

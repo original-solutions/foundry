@@ -278,7 +278,12 @@ fn target(path: &str) -> Option<Target> {
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
         }
-        ["factory", "runs", run, "stop" | "merge"] => {
+        [
+            "factory",
+            "runs",
+            run,
+            "stop" | "merge" | "resolve-conflicts",
+        ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }

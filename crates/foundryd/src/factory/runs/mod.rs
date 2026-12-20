@@ -235,6 +235,7 @@ struct Kept {
     activity: Option<KeptRead<()>>,
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
+    conflicting: bool,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -326,8 +327,14 @@ impl RunReads {
             .is_some_and(|at| now.saturating_sub(at) < every)
     }
 
-    pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration) {
-        self.runs.entry(run.clone()).or_default().pull_request = Some(now);
+    pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration, conflicting: bool) {
+        let kept = self.runs.entry(run.clone()).or_default();
+        kept.pull_request = Some(now);
+        kept.conflicting = conflicting;
+    }
+
+    pub(crate) fn conflicting(&self, run: &RunId) -> bool {
+        self.runs.get(run).is_some_and(|kept| kept.conflicting)
     }
 }
 

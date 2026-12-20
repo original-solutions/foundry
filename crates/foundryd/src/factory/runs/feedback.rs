@@ -310,18 +310,76 @@ use crate::factory::github::read::{
     InlineComment as ItemInline, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
+use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::{ReadResult, RoundKind, Step};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
-use crate::factory::worker::Target;
+use crate::factory::worker::{Guard, Target};
 use crate::sessions::factory::{BODY_PATH, SendRefused};
 
 /// Why a round that has feedback does not start when every run slot is held.
 pub const NO_SLOT: &str = "no run slot is free";
 /// Why a round does not start when placement gives no reason of its own.
 pub const NO_MACHINE: &str = "no machine can take the round";
+
+const CONFLICTS_ITEM: &str = "resolve-conflicts";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictsAsk {
+    Recorded,
+    Already,
+    NotWaiting,
+}
+
+pub fn ask_to_resolve_conflicts(
+    ledger: &Ledger,
+    guard: &dyn Guard,
+    run: &RunId,
+) -> Result<ConflictsAsk, RunError> {
+    let events = ledger.read(run)?;
+    if events.is_empty() {
+        return Ok(ConflictsAsk::NotWaiting);
+    }
+    let seen = read_progress(&events);
+    if seen.finished {
+        return Ok(ConflictsAsk::NotWaiting);
+    }
+    let under_way = Round::read(&events).is_some_and(|round| {
+        round.items.iter().any(|item| item == CONFLICTS_ITEM)
+            && (round_pending(&events) || seen.state == Some(State::Building))
+    });
+    if conflicts_pending(&events) || under_way {
+        return Ok(ConflictsAsk::Already);
+    }
+    if seen.state != Some(State::PrOpen) {
+        return Ok(ConflictsAsk::NotWaiting);
+    }
+    guard.check()?;
+    ledger.write(
+        run,
+        &Event::StepChanged {
+            step: Step::ConflictsAsked.to_string(),
+        },
+        &Cause::new(CauseStep::Operator, CONFLICTS_ITEM),
+    )?;
+    Ok(ConflictsAsk::Recorded)
+}
+
+fn conflicts_pending(events: &[RunEvent]) -> bool {
+    let asked = events.iter().rposition(|event| {
+        step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
+    });
+    let decided = events
+        .iter()
+        .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING);
+    match (asked, decided) {
+        (Some(asked), Some(decided)) => asked > decided,
+        (asked, None) => asked.is_some(),
+        (None, Some(_)) => false,
+    }
+}
 
 /// How far before the start of the last clean read the next read pages back. GitHub's clock can
 /// differ from ours and a read can lag behind a write, so a review submitted just before that
@@ -1154,12 +1212,14 @@ fn read_and_decide(
     let generation = ctx.held()?;
     let now = clock_ms(ctx);
     let log = ReadLog::read(events);
+    let asked = conflicts_pending(events);
+    let due = log.due(generation, now, ctx.settings.fleet.feedback_seconds);
     let mut early = None;
-    if !log.due(generation, now, ctx.settings.fleet.feedback_seconds) {
+    if !due {
         // A read that found feedback for a round that could not start is not made again before
         // it is due: the slot and the placement are looked at, with no call to GitHub, and the
         // round is read now on the first pass it can start.
-        if !log.found {
+        if !log.found && !asked {
             return Ok(FeedbackStep::None);
         }
         match room_to_start(ctx, seen, shared, slots, reserved) {
@@ -1171,28 +1231,40 @@ fn read_and_decide(
     let pr_since = second_before(reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
     let floor = second_before(reached_ms.max(clean_floor));
-    let items = match new_feedback(ctx, run, seen, last.pr, &since, &pr_since, &floor) {
-        Ok(items) => items,
-        // A read that fails waits for the next one too.
-        Err(error) => {
-            let _ = record_read(ctx, run, generation, now, None);
-            return Err(error);
+    let read = due || log.found;
+    let items = if read {
+        match new_feedback(ctx, run, seen, last.pr, &since, &pr_since, &floor) {
+            Ok(items) => items,
+            // A read that fails waits for the next one too.
+            Err(error) => {
+                let _ = record_read(ctx, run, generation, now, None);
+                return Err(error);
+            }
         }
+    } else {
+        Vec::new()
     };
-    if items.is_empty() {
+    if read && items.is_empty() {
         record_read(ctx, run, generation, now, Some(ReadResult::Clean))?;
-        return Ok(FeedbackStep::None);
+        if !asked {
+            return Ok(FeedbackStep::None);
+        }
     }
     // A round that cannot start writes the read's step and nothing else: the items are not
     // kept, and are read again when the next read is due or a slot and a machine are free.
+    let found = read && !items.is_empty();
     let placed = match early.map_or_else(|| room_to_start(ctx, seen, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
         Err(reason) => {
-            record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
+            if found {
+                record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
+            }
             return Ok(FeedbackStep::Waiting { reason });
         }
     };
-    record_read(ctx, run, generation, now, None)?;
+    if found {
+        record_read(ctx, run, generation, now, None)?;
+    }
 
     let issue = run.issue();
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
@@ -1231,7 +1303,20 @@ fn read_and_decide(
     };
     slots.runs_free = slots.runs_free.saturating_sub(1);
     let n = seen.feedback_relaunches + 1;
-    let converted: Vec<messages::Feedback> = items.iter().map(to_message).collect();
+    let mut converted: Vec<messages::Feedback> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    if asked {
+        converted.push(messages::Feedback {
+            author: "foundry".into(),
+            kind: messages::FeedbackKind::Conflict,
+            body: messages::resolve_conflicts_text(&pull.base_ref),
+            inline: vec![],
+            inline_unread: 0,
+        });
+        ids.push(CONFLICTS_ITEM.into());
+    }
+    converted.extend(items.iter().map(to_message));
+    ids.extend(items.iter().map(|item| item.id.clone()));
     let first = messages::reviewed(
         messages::feedback(
             ctx.repo(),
@@ -1247,7 +1332,7 @@ fn read_and_decide(
     let round = Round {
         n,
         branch: pull.head_ref.clone(),
-        items: items.iter().map(|item| item.id.clone()).collect(),
+        items: ids,
         message: first.body.unwrap_or_default(),
         ..Round::default()
     };

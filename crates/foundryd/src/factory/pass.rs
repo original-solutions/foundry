@@ -2637,6 +2637,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,
                         gate_machine: gate_work.machine,
+                        conflict: state == Some(State::PrOpen)
+                            && self
+                                .memo
+                                .reads
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .conflicting(&run),
                         run,
                     });
                 }
@@ -3291,7 +3298,6 @@ pub(crate) mod testing {
         pub(crate) hidden: Vec<String>,
         pub(crate) tips: BTreeMap<String, String>,
         pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
-        /// What `pr view` answers as `mergeable`, by pull request; `MERGEABLE` when absent.
         pub(crate) mergeable: BTreeMap<u64, String>,
     }
 

@@ -191,6 +191,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReconcileArchived { .. }
         | Step::ReconcileLeft { .. }
         | Step::FeedbackRead { .. }
+        | Step::ConflictsAsked
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
         | Step::StuckCommenting { .. }

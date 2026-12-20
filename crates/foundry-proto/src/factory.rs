@@ -1370,6 +1370,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2473,6 +2476,7 @@ pub(crate) mod tests {
                 limits_minutes: None,
                 stop_requested: false,
                 gate_machine: None,
+                conflict: false,
             }],
             held_up: vec![
                 HeldUp {
