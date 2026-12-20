@@ -1879,7 +1879,7 @@ pub(crate) mod testing {
 
     use super::*;
     use crate::clock::FakeClock;
-    use crate::factory::config::Limits;
+    use crate::factory::config::{Autonomy, Limits, MergeConfig, Review};
     use crate::factory::github::fake::Op;
     pub use crate::factory::github::fake::approval_history;
     use crate::factory::github::{
@@ -2661,6 +2661,13 @@ pub(crate) mod testing {
             required_checks: vec![],
             gate_in_ci: false,
             review_gate: false,
+            review: Review::Off,
+            autonomy: Autonomy::Pr,
+            merge: MergeConfig {
+                max_lines: 400,
+                protected: vec![],
+            },
+            merge_notes: vec![],
             arbiter_set: false,
             limits: Limits {
                 minutes: 90,
