@@ -659,4 +659,42 @@ describe("MachineKept", () => {
       await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
     });
   });
+
+  describe("clear confirmation focus", () => {
+    const both = held({ gateway: { key: true, management: true } });
+    const open = (lower: string) => {
+      const opener = screen.getByRole("button", { name: `Clear ${lower}` });
+      opener.focus();
+      fireEvent.click(opener);
+    };
+
+    it("moves focus to Cancel when the confirmation opens, and Cancel reads the warning", async () => {
+      await show({ held: both });
+      open("gateway key");
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      const cancel = within(key).getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      const warning = "Clear the gateway key on laptop? New sessions there will not start until a new key is stored.";
+      expect(document.getElementById(cancel.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
+      const confirm = within(key).getByRole("button", { name: "Confirm clear gateway key" });
+      expect(document.getElementById(confirm.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
+    });
+
+    it("returns focus to the row's Clear button on Cancel", async () => {
+      await show({ held: both });
+      open("gateway management key");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Clear gateway management key" }));
+    });
+
+    it("puts focus on the row's key field once the clear is confirmed, while Clear waits for the answer", async () => {
+      const answer = pending504();
+      await show({ held: both });
+      open("gateway key");
+      fireEvent.click(screen.getByRole("button", { name: "Confirm clear gateway key" }));
+      expect(document.activeElement).toBe(screen.getByLabelText("New gateway key"));
+      await act(async () => answer());
+      await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+  });
 });
