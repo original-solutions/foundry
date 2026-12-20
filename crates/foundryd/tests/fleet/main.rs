@@ -473,6 +473,13 @@ pub fn run_child(
     configure: impl FnOnce(&mut Command),
 ) {
     let full = test_path(module, name);
+    let build = home.join(".claude/skills/factory-build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(
+        build.join("SKILL.md"),
+        "---\nname: factory-build\ndescription: builds an issue\n---\n",
+    )
+    .unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
