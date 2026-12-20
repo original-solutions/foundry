@@ -4336,7 +4336,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 &Step::RulingRequested {
                                     k: 1,
                                     head: HEAD.into(),
-                                    machine: "-".into(),
+                                    machine: ruling::FOUND.into(),
                                     ids: vec!["F1".into()],
                                 },
                                 &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
@@ -4369,7 +4369,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                     }],
                                 },
                                 &if part {
-                                    Cause::new(CauseStep::Gate, "ruling-saved").label("part")
+                                    Cause::new(CauseStep::Gate, "ruling-saved")
+                                        .label(ruling::PART_LABEL)
                                 } else {
                                     Cause::new(CauseStep::Gate, "ruling-saved")
                                 },

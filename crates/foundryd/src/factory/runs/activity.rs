@@ -22,90 +22,43 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
 }
 
 pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
-    let steps: Vec<(&RunEvent, Step)> = events
-        .iter()
-        .filter_map(|event| Some((event, Step::parse(&step_text(event)?))))
-        .collect();
-    let (at, (event, k, machine, ids)) =
-        steps
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(at, (event, step))| match step {
-                Step::RulingRequested {
-                    k, machine, ids, ..
-                } => Some((at, (*event, *k, machine, ids))),
-                _ => None,
-            })?;
-    let login = steps.iter().rev().find_map(|(_, step)| match step {
-        Step::RulingLogin { k: at, login } if *at == k => Some(login.clone()),
-        _ => None,
-    });
-    let saved = |k: u32| {
-        steps.iter().rev().find_map(|(_, step)| match step {
-            Step::RulingSaved {
-                k: at,
-                comment,
-                rulings,
-            } if *at == k => Some((rulings, comment.as_ref())),
-            _ => None,
+    let card = ruling::card(events)?;
+    let (at, event) = events.iter().enumerate().rev().find(|(_, event)| {
+        step_text(event)
+            .is_some_and(|text| matches!(Step::parse(&text), Step::RulingRequested { .. }))
+    })?;
+    let findings: Vec<RunRulingFinding> = card
+        .rulings
+        .unwrap_or_default()
+        .into_iter()
+        .map(|ruling| RunRulingFinding {
+            id: ruling.id,
+            ruling: ruled_text(ruling.ruling).to_owned(),
+            reason: ruling.reason,
         })
-    };
-    let found = ruling::found_part(events, k).and_then(|found| {
-        let ids = steps.iter().rev().find_map(|(_, step)| match step {
-            Step::RulingRequested { k: at, ids, .. } if *at == found => Some(ids),
-            _ => None,
-        })?;
-        Some((ids, saved(found)?))
-    });
-    let (findings, comment) = saved(k).map_or((Vec::new(), None), |(rulings, comment)| {
-        let found = found.map(|(_, (rulings, comment))| (rulings.as_slice(), comment));
-        let findings = found
-            .map(|(rulings, _)| rulings)
-            .unwrap_or_default()
-            .iter()
-            .chain(rulings)
-            .map(|ruling| RunRulingFinding {
-                id: ruling.id.clone(),
-                ruling: ruled_text(ruling.ruling).to_owned(),
-                reason: ruling.reason.clone(),
-            })
-            .collect();
-        let comment = comment
-            .or(found.and_then(|(_, comment)| comment))
-            .filter(|url| crate::git_auth::github_page(url))
-            .cloned();
-        (findings, comment)
-    });
+        .collect();
     let could_not_rule = findings.is_empty()
-        && steps[at..].iter().any(|(_, step)| {
+        && events[at..].iter().filter_map(step_text).any(|text| {
             matches!(
-                step,
+                Step::parse(&text),
                 Step::StuckCommenting { .. } | Step::StuckStop { .. } | Step::StuckDetail { .. }
             )
         });
-    let (machine, workspace) = if ruling::is_found(machine) {
-        (String::new(), String::new())
-    } else {
-        (
-            machine.clone(),
-            crate::factory::gate::arbiter_name(&event.run, k),
-        )
+    let (machine, workspace) = match card.machine {
+        Some(machine) => (
+            machine,
+            crate::factory::gate::arbiter_name(&event.run, card.k),
+        ),
+        None => (String::new(), String::new()),
     };
     Some(RunRuling {
-        k,
-        ids: found
-            .map(|(found, _)| found.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .chain(ids)
-            .cloned()
-            .collect(),
+        k: card.k,
+        ids: card.ids,
         machine,
         workspace,
-        login,
+        login: card.login,
         findings,
-        comment,
+        comment: card.comment.filter(|url| crate::git_auth::github_page(url)),
         could_not_rule,
     })
 }
@@ -831,7 +784,7 @@ mod arbiter_ruling {
             Step::RulingRequested {
                 k,
                 head: HEAD.into(),
-                machine: "-".into(),
+                machine: crate::factory::runs::ruling::FOUND.into(),
                 ids: ids.iter().map(|id| (*id).to_owned()).collect(),
             }
         }
@@ -909,7 +862,7 @@ mod arbiter_ruling {
                     &Step::RulingRequested {
                         k: 1,
                         head: "0".repeat(40),
-                        machine: "-".into(),
+                        machine: crate::factory::runs::ruling::FOUND.into(),
                         ids: vec!["f1".into()],
                     },
                 ),

@@ -85,13 +85,42 @@ pub fn arbiter_settled(events: &[RunEvent], round: u32) -> u64 {
 struct Ask {
     k: u32,
     head: String,
-    machine: String,
+    from: Source,
     ids: Vec<String>,
     login: Option<String>,
     turn: Option<u64>,
 }
 
-const FOUND: &str = "-";
+pub(super) const FOUND: &str = "-";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    Arbiter(String),
+    Found,
+}
+
+impl Source {
+    fn read(machine: String) -> Source {
+        if machine == FOUND {
+            Source::Found
+        } else {
+            Source::Arbiter(machine)
+        }
+    }
+
+    fn machine(&self) -> Option<&str> {
+        match self {
+            Source::Arbiter(machine) => Some(machine),
+            Source::Found => None,
+        }
+    }
+}
+
+impl Ask {
+    fn is_found(&self) -> bool {
+        self.from == Source::Found
+    }
+}
 
 type Saved = (Option<String>, Vec<StepRuling>);
 
@@ -134,7 +163,7 @@ pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
 
 const QUEUED_LABEL: &str = "ruling";
 const ABSENT_LABEL: &str = "out of view";
-const PART_LABEL: &str = "part";
+pub(super) const PART_LABEL: &str = "part";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -157,9 +186,11 @@ impl Log {
             if resume_interrupted(event) {
                 log.queued = None;
                 log.waiting = None;
-                if log.asks.last().is_some_and(|ask| {
-                    log.saved.contains_key(&ask.k) && !log.part.contains(&ask.k)
-                }) {
+                if log
+                    .asks
+                    .last()
+                    .is_some_and(|ask| log.saved.contains_key(&ask.k) && !log.part.contains(&ask.k))
+                {
                     log.read_after_ask = true;
                 }
                 continue;
@@ -177,7 +208,7 @@ impl Log {
                     log.asks.push(Ask {
                         k,
                         head,
-                        machine,
+                        from: Source::read(machine),
                         ids,
                         login: None,
                         turn: asked_turn(event),
@@ -273,7 +304,7 @@ impl Log {
 
     fn found_for(&self, ask: &Ask) -> Option<(&Ask, &Saved)> {
         let found = self.asks.iter().rev().find(|found| found.k + 1 == ask.k)?;
-        if found.machine != FOUND
+        if !found.is_found()
             || found.turn != ask.turn
             || !found.head.eq_ignore_ascii_case(&ask.head)
         {
@@ -323,7 +354,7 @@ impl Log {
 
     fn unsaved_arbiter_ask(&self) -> Option<&Ask> {
         self.owned()
-            .filter(|ask| ask.machine != FOUND && !self.saved.contains_key(&ask.k))
+            .filter(|ask| !ask.is_found() && !self.saved.contains_key(&ask.k))
     }
 
     fn rulings(&self) -> Vec<arbiter::Ruling> {
@@ -387,14 +418,35 @@ fn step_of(event: &RunEvent) -> Option<Step> {
     step_text(event).map(|text| Step::parse(&text))
 }
 
-pub(super) fn is_found(machine: &str) -> bool {
-    machine == FOUND
+pub(super) struct Card {
+    pub(super) k: u32,
+    pub(super) machine: Option<String>,
+    pub(super) ids: Vec<String>,
+    pub(super) login: Option<String>,
+    pub(super) rulings: Option<Vec<StepRuling>>,
+    pub(super) comment: Option<String>,
 }
 
-pub(super) fn found_part(events: &[RunEvent], k: u32) -> Option<u32> {
+pub(super) fn card(events: &[RunEvent]) -> Option<Card> {
     let log = Log::read(events);
-    let ask = log.asks.iter().rev().find(|ask| ask.k == k)?;
-    log.found_for(ask).map(|(found, _)| found.k)
+    let ask = log.asks.last()?;
+    let (found_ids, found_rulings, found_comment) = match log.found_for(ask) {
+        Some((found, (comment, rulings))) => {
+            (found.ids.as_slice(), rulings.as_slice(), comment.as_ref())
+        }
+        None => (&[][..], &[][..], None),
+    };
+    let saved = log.saved.get(&ask.k);
+    Some(Card {
+        k: ask.k,
+        machine: ask.from.machine().map(str::to_owned),
+        ids: found_ids.iter().chain(&ask.ids).cloned().collect(),
+        login: ask.login.clone(),
+        rulings: saved.map(|(_, rulings)| found_rulings.iter().chain(rulings).cloned().collect()),
+        comment: saved
+            .and_then(|(comment, _)| comment.as_ref().or(found_comment))
+            .cloned(),
+    })
 }
 
 pub(super) fn saved_of(events: &[RunEvent], at: usize) -> Option<(u32, bool)> {
@@ -518,7 +570,7 @@ pub fn dispute(
         return Ok(Dispute::None);
     }
     let failed = log.asks.iter().any(|ask| {
-        ask.machine != FOUND
+        !ask.is_found()
             && !log.saved.contains_key(&ask.k)
             && ask.ids.iter().any(|id| disputed.contains(id))
     });
@@ -621,7 +673,7 @@ pub fn advance(
         url: last.url,
     };
     match (owned, ruling) {
-        (Some(ask), _) if ask.machine == FOUND => {
+        (Some(ask), _) if ask.is_found() => {
             arbiter.found_owned(&seen, &log, shared, slots, room, &ask)
         }
         (Some(ask), _) => arbiter.owned(&seen, &log, &ask),
@@ -759,13 +811,13 @@ impl Arbiter<'_, '_> {
             return self.refused(&why);
         }
         let reusing = log.owned().filter(|ask| {
-            ask.machine == FOUND
+            ask.is_found()
                 && ask.head.eq_ignore_ascii_case(&pull.head_sha)
                 && log.saved.contains_key(&ask.k)
         });
         let first_on_head = !log.asks.iter().any(|ask| {
             ask.head.eq_ignore_ascii_case(&pull.head_sha)
-                && (ask.machine != FOUND || log.saved.contains_key(&ask.k))
+                && (!ask.is_found() || log.saved.contains_key(&ask.k))
         });
         let earlier = match reusing {
             Some(found) => log.saved.get(&found.k).map(|(comment, rulings)| {
@@ -911,7 +963,7 @@ impl Arbiter<'_, '_> {
         let found = Ask {
             k: log.next_k(),
             head: head.to_owned(),
-            machine: FOUND.to_owned(),
+            from: Source::Found,
             ids: rulings.iter().map(|ruling| ruling.id.clone()).collect(),
             login: None,
             turn: Some(self.turn),
@@ -921,7 +973,7 @@ impl Arbiter<'_, '_> {
             &Step::RulingRequested {
                 k: found.k,
                 head: found.head.clone(),
-                machine: found.machine.clone(),
+                machine: FOUND.to_owned(),
                 ids: found.ids.clone(),
             },
             &self
@@ -1201,9 +1253,10 @@ impl Arbiter<'_, '_> {
             return self.ends(log, ask, comment.as_deref(), &rulings);
         }
         let target: Target = ask
-            .machine
-            .parse()
-            .map_err(|_| RunError::Invalid("the ruling's machine is not on record".into()))?;
+            .from
+            .machine()
+            .and_then(|machine| machine.parse().ok())
+            .ok_or_else(|| RunError::Invalid("the ruling's machine is not on record".into()))?;
         if let Some(why) = ended(self.ctx) {
             return self.stopping(log, ask, target, why);
         }
