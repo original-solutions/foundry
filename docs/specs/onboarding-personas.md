@@ -127,7 +127,7 @@ OP-T1 to OP-T6, then J1 to J3 pass in Tier A and once in Tier B, and Tom's runbo
 | ID | Change | Notes |
 |----|--------|-------|
 | OP8 | A recipe in `docs/guide/` for a provider's Anthropic-compatible endpoint as the machine's gateway: URL, key, model names | the gateway is for upstreams the person may call (ai-accounts A12) |
-| OP9 | A fleet-wide **Director model** in Settings → Director, default `fable`, using the ModelPicker with Custom | amends settings-clarity SC4, SC5, SC7, director D3, arbiter A3, director-thread P2 and P4, and the AGENTS.md invariant; builds after #1864. Try Claude Code's model-alias variables first, if one covers `fable` |
+| OP9 | A fleet-wide **Director model** in Settings → Director, default `fable`, using the ModelPicker with Custom. Kept by Tom, 2026-12-20 | amends settings-clarity SC4, SC5, SC7, director D3, arbiter A3, director-thread P2 and P4, and the AGENTS.md invariant; builds after #1864. Try Claude Code's model-alias variables first, if one covers `fable` |
 | OP10 | Scoped session credentials keeps a static gateway key as a supported key mode | settled: [scoped-session-credentials.md](scoped-session-credentials.md) SK7 now says `static` stays in every release |
 
 J4 and J5 pass.

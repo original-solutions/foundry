@@ -4,7 +4,7 @@ Product: Foundry. A change to P2's gate, and to P2b's decision that the review i
 
 Status: approved 2026-12-03, from Tom's gate order. Gemini and Grok reviewed it over five rounds. Claude's seat failed twice and was dropped. Sol was not called. Both seats that answered said the draft was ready to approve, and Tom set it approved. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (draft) changes this spec (`review: council` and `review: shadow` turn it on, G5, G6, G9, and the factory merging under CN8); see its Amends.
+Pending amendment: [council.md](council.md) (approved) changes this spec (`review: council` and `review: shadow` turn it on, G5, G6, G9, and the factory merging under CN8); see its Amends.
 
 ## Why
 

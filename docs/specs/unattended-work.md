@@ -18,7 +18,7 @@ For factory runs, much of that answer already exists:
 - `limits.minutes` time-boxes a run, and a run that overruns ends `factory:stuck` with a reason posted;
 - the attention list raises "Run stuck", "Run needs info" and "Gate could not run";
 - every step is a `run_event` in the ledger;
-- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. [council.md](council.md) (draft) CN8 adds the one exception: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence.
+- the factory never merges unasked and never closes an issue. A person may merge a gated run's pull request from the Flow board. [council.md](council.md) (approved) CN8 adds the one exception: a project with `review: council` and `autonomy: merge` on its default branch, after CN11's evidence.
 
 For scheduled sessions, almost none of it exists:
 
@@ -58,7 +58,7 @@ In:
 Out:
 
 - Any change to how a factory run gates, gets stuck or retries. Those are P2's, `ci-gate.md`'s and `gate-session.md`'s.
-- Merging, except under [council.md](council.md) (draft) CN8. Otherwise unattended work never merges at any size or confidence (B1). A size threshold alone was considered and rejected here; council.md's conditions, checked in code after shadow evidence (CN11), are what replace it for a project that turns them on.
+- Merging, except under [council.md](council.md) (approved) CN8. Otherwise unattended work never merges at any size or confidence (B1). A size threshold alone was considered and rejected here; council.md's conditions, checked in code after shadow evidence (CN11), are what replace it for a project that turns them on.
 - Storing message history. The trail holds lifecycle events and a path to Claude Code's transcript, never text from it.
 - Mobile push, email, or a hosted relay. The webhook is the one outside channel. A person can point it at anything that takes a JSON post.
 - Paging escalation, on-call rotation, or acknowledgement. The digest's reader owns it.
@@ -118,7 +118,7 @@ What unattended work never does without a person. Each bound names what holds it
 
 | # | Never | Held by |
 |---|---|---|
-| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge on its own. Pending [council.md](council.md) (draft): `autonomy` also accepts `merge`, which loads only with `review: council` and merges only under CN8. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this |
+| B1 | Merges a pull request unasked | Foundry's code: `factory.autonomy` accepts only `pr` (`factory/config.rs`), and no factory path calls a merge on its own. Pending [council.md](council.md) (approved): `autonomy` also accepts `merge`, which loads only with `review: council` and merges only under CN8. The one merge call is `POST /api/factory/runs/{id}/merge`, pinned to the commit the gate passed on. No factory path sends it: the Flow board sends it when a person presses `Merge` on a Ready for merge card and confirms it (`flow-board.md`). The route checks the run, not who calls it, so any caller that reaches the daemon's API (its Tailscale address or localhost) can make the same merge; the confirm dialog guards only the board's press. `gate-session.md`: "A person merges it, on GitHub or from the Flow board, or closes the issue". No size or confidence threshold changes this |
 | B2 | Closes an issue | Foundry's code: the factory moves labels and comments, and closes nothing. `gate-session.md`, as B1 |
 | B3 | Marks a pull request ready, or moves it to `factory:pr-open`, before it is gated | `ci-gate.md` and `gate-session.md`: ready only once every gate has passed on one commit |
 | B4 | Runs pull request code beside a GitHub token | P2 G5, P2c V6: the gate's terminal gets no token |

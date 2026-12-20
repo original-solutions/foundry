@@ -4,7 +4,7 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: amended 2026-12-14, building. Drafted by Claude on 2026-12-09 from Tom's brief in #1186. Amended on 2026-12-14 from Tom's decisions that day, against `main` at `ca1e77a3a`: Vims is overflow only, so the choice of Vims alone goes; a project shows one Factory switch and no pause; and there is no cap per project. It changes P2 (`docs/specs/P2-factory.md`), P2c (`docs/specs/P2c-vims-host.md`), and P2e (`docs/specs/P2e-vims-pool.md`), and cites pool pressure (`docs/specs/pool-pressure.md`), which it leaves unchanged. Each rule it changes is cited where it changes it. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (draft) CN8 never merges a run built on Vims and stops a merge while the Factory switch reads Off; see its Amends.
+Pending amendment: [council.md](council.md) (approved) CN8 never merges a run built on Vims and stops a merge while the Factory switch reads Off; see its Amends.
 
 ## Why
 

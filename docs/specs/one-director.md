@@ -4,7 +4,7 @@ Product: Foundry. A change to [director.md](director.md) and [arbiter.md](arbite
 
 Status: approved 2026-12-19 by Tom, version 6. Drafted by Claude from Tom's decisions in chat, against `main` at `9e2b8bf63`. The council (claude, gemini, grok, astra and glmu) settled its shape over five rounds on 2026-12-19 and then read version 1 as written: version 2 had the text fixes that reading found and moved the thread to its own spec, as every seat asked, and version 3 has the corrections their reading of version 2 found (see "Where the council stands"). Version 4 adds six points from a review by the session that wrote the settings-clarity spec, made after the council's last round: where the wait's clock is recorded, what a long wait costs, when the mode may be turned on, the wire rule for the mode, issue #1848, and a note for an ignored key. Version 5 is aligned with the settings-clarity spec (PR #1851), point by point with its author: see "Fits with". Version 6 answers three review findings on M6 and M7, each checked against the code: how a stop is acknowledged before a post, which marker a replacement ruling searches for, and a resend to a machine paused since. Cut into issues the same day: see "Cut". See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (draft) CN11 changes M2: rulings need the effective `review` to be `review-gate` or `shadow`; see its Amends.
+Pending amendment: [council.md](council.md) (approved) CN11 changes M2: rulings need the effective `review` to be `review-gate` or `shadow`; see its Amends.
 
 ## Why
 

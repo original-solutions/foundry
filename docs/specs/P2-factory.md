@@ -4,7 +4,7 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved 2026-11-22, after six revisions the same day from reviews against P1's code on `main` (v0.2.0). See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (draft) CN8 makes `autonomy` accept `merge`; see its Amends.
+Pending amendment: [council.md](council.md) (approved) CN8 makes `autonomy` accept `merge`; see its Amends.
 
 ## Why
 

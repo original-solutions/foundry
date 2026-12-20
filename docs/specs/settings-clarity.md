@@ -4,7 +4,7 @@ Product: Foundry. A change to P3's Settings: every setting that shapes a run say
 
 Status: approved 2026-12-19 by Tom. Written on 2026-12-19 against `main` at `35ce223d9`. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendments: [council.md](council.md) (draft) adds Settings → Council and changes SC4, SC5, SC10 and SC16; [onboarding-personas.md](onboarding-personas.md) (draft) OP9 proposes a Director model setting that would change SC4, SC5 and SC7, which Tom has not yet decided. See each one's Amends or phase.
+Pending amendments: [council.md](council.md) (approved) adds Settings → Council and changes SC4, SC5, SC10 and SC16; [onboarding-personas.md](onboarding-personas.md) (draft) OP9 proposes a Director model setting, kept by Tom on 2026-12-20, that will change SC4, SC5 and SC7 when it is built. See each one's Amends or phase.
 
 - **Sources.** It weighs 16 ideas taken from the settings of two other agent-control apps, T3 Code (`pingdotgg/t3code`) and Cloudroom (`davidondrej/cloudroom`). Each idea was checked against Foundry's code.
 - **Council.** The same day, a council of five models (Claude, Gemini, Grok, Astra, GLMu) settled three calls unanimously over two rounds:

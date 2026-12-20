@@ -4,7 +4,7 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved by Tom 2026-12-20, version 4. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendments: [council.md](council.md) (draft) adds council seats to the sessions MS1 and MS9 leave out; [onboarding-personas.md](onboarding-personas.md) (draft) OP2 ends the quoted MS3 and MS8 reasons with the install command for `factory-build`.
+Pending amendments: [council.md](council.md) (approved) adds council seats to the sessions MS1 and MS9 leave out; [onboarding-personas.md](onboarding-personas.md) (draft) OP2 ends the quoted MS3 and MS8 reasons with the install command for `factory-build`.
 
 Version 2 changes:
 

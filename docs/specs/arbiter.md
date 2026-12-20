@@ -4,7 +4,7 @@ Product: Foundry. A change to P2b's review stage and to the gate session's send-
 
 Status: approved 2026-12-14 by Tom. Drafted from Tom's decisions in chat on 2026-12-14 (issue #1448), against `main` at `63169ccc`. Rows A1 to A12 are those decisions; rows A13 onward choose the mechanisms they leave open, each from a path `gate-session.md` or `P2b-review-stage.md` already specifies. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (draft) changes A1 (rulings need the effective `review` to be `review-gate` or `shadow`), A14 and the Risks line that relies on a person merging; see its Amends. [onboarding-personas.md](onboarding-personas.md) (draft) OP9 proposes a Director model setting in place of A3's `fable`, which Tom has not yet decided.
+Pending amendment: [council.md](council.md) (approved) changes A1 (rulings need the effective `review` to be `review-gate` or `shadow`), A14 and the Risks line that relies on a person merging; see its Amends. [onboarding-personas.md](onboarding-personas.md) (draft) OP9 proposes a Director model setting in place of A3's `fable`, kept by Tom on 2026-12-20; it changes A3 when it is built.
 
 ## Why
 
