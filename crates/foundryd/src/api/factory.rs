@@ -8292,6 +8292,29 @@ mod view_tests {
                 format!("/api/factory/runs/{}/resolve-conflicts", run_id())
             }
 
+            fn waiting_run(machine: &Served, generation: u64) {
+                building_run(machine, generation);
+                write(
+                    machine,
+                    generation,
+                    Event::SessionLaunched {
+                        thread_id: "00000000-0000-0000-0000-0000000005e6".into(),
+                        worktree: Some("/tmp/fac-8-1".into()),
+                        branch: Some("fac/8-1".into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: None,
+                        base: Some("main".into()),
+                        title: None,
+                    },
+                    Cause::new(CauseStep::Pass, "launched"),
+                );
+                passed(machine, generation, HEAD);
+                pr_opened(machine, generation);
+                made_ready(machine, generation);
+            }
+
             fn asks(machine: &Served) -> usize {
                 machine
                     .store
@@ -8309,7 +8332,7 @@ mod view_tests {
                 let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
                 let holder = &fleet[0];
                 held(holder, 3);
-                ready_run(holder, 3, Some(HEAD));
+                waiting_run(holder, 3);
                 let before = lines(holder);
                 let (status, answer) = holder.post(&path(), None).await;
                 assert_eq!(status, 200, "{answer}");
@@ -8358,7 +8381,7 @@ mod view_tests {
                 let (holder, other) = (&fleet[0], &fleet[1]);
                 held(holder, 3);
                 holder.write_status(holding(3, 4));
-                ready_run(holder, 3, Some(HEAD));
+                waiting_run(holder, 3);
                 until(|| other.statuses().len() == 1).await;
                 let (status, answer) = other.post(&path(), None).await;
                 assert_eq!(status, 200, "{answer}");
@@ -8392,7 +8415,7 @@ mod view_tests {
                 );
                 held(second, 1);
                 second.write_status(holding(1, 1));
-                ready_run(second, 1, Some(HEAD));
+                waiting_run(second, 1);
                 until(|| first.statuses().len() == 1).await;
                 let (status, body) = first.send("POST", &path(), None, &[(CARRIED, "1")]).await;
                 assert_eq!(status, 409, "{body}");

@@ -25,27 +25,26 @@
 //!    `feedback-read <generation> <ms>`, with ` clean` after it when the read found nothing new and
 //!    ` found` when it found feedback no round could start on (step 4). A read is due when no such
 //!    step is on record, when the newest is of another lease generation or above the clock now, or
-//!    when `feedback_seconds` have passed since it. A pass that finds nothing due writes and reads
-//!    nothing. A read that fails writes its step too. GitHub is asked from one second before each
-//!    start: the issue's comments from `pr_open_since`, the pull request's from the gate's pass
-//!    (review-gate posts its round between the two). Reviews are paged back only to the newest
-//!    clean read's event time less a minute. An item the ledger names (`feedback_sent`;
-//!    `comment_forwarded` and `comment-dropped` for an issue comment), or an issue comment whose
-//!    forward may have typed, is never read as new, and an edit keeps its id.
-//! 4. **A round starts only when it can.** With feedback found, a run slot must be free
-//!    (`slots.runs_free > 0`, which the round takes: two runs in one pass do not both take the
-//!    last) and `placing::place_run` must have a machine (which the round reserves in
-//!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`],
-//!    or the placement's own, or [`NO_MACHINE`]), and nothing is written on GitHub; the one
-//!    line in the ledger is the read's step, ` found` (a read that found feedback is no
-//!    clean read, so the floor does not move). The issue stays `pr-open` and the wait adds
-//!    nothing to `Seen::worked_ms` (which counts `triage` and `building` only). The items are
-//!    not kept, and GitHub is not asked on every pass while the round waits (the spec's "every
-//!    `feedback_seconds`"): on a pass where no read is due and the newest read is a found one,
-//!    the slot and the placement are looked at first, with no call to GitHub and nothing
-//!    written, and the pass is `Waiting` with the reason again; on the first pass a slot and a
-//!    machine are free the feedback is read at once, though no read is due, and the round
-//!    starts. When a read is due the feedback is read again, and a found read is written again
+//!    when `feedback_seconds` have passed since it. A pass with no read due and no request pending
+//!    (step 4) writes and reads nothing. A read that fails writes its step too. GitHub is asked
+//!    from one second before each start: the issue's comments from `pr_open_since`, the pull
+//!    request's from the gate's pass (review-gate posts its round between the two). Reviews are
+//!    paged back only to the newest clean read's event time less a minute. An item the ledger names
+//!    (`feedback_sent`; `comment_forwarded` and `comment-dropped` for an issue comment), or an issue
+//!    comment whose forward may have typed, is never read as new, and an edit keeps its id.
+//! 4. **A round starts only when it can.** Feedback found, or a pending request to resolve
+//!    conflicts (a `resolve-conflicts-asked` step after the newest `feedback_relaunching` that
+//!    names it, which counts as feedback found with no read, and whose merge-the-base item is first
+//!    in the round), needs a free run slot (`slots.runs_free > 0`, which the round takes: two runs
+//!    in one pass do not both take the last) and a machine from `placing::place_run` (reserved in
+//!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`], the
+//!    placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is
+//!    a read's ` found` step (none for a request alone; a found read is no clean read, so the floor
+//!    does not move). The issue stays `pr-open` and the wait adds nothing to `Seen::worked_ms`.
+//!    The items are not kept. While the round waits and no read is due, each pass looks at the slot
+//!    and the placement first, with no call to GitHub and nothing written; on the first pass with
+//!    room a found read is made again at once and a request alone is decided with no read. When a
+//!    read is due the feedback is read again, and a found read is written again
 //!    if the round still cannot start. Then, as the runner does, the pull request is read (merged or closed ends the run with `end_run`), the
 //!    issue (closed: `abandon`), the issue text against the approval (a text a person who is not
 //!    an instructor changed, one that cannot be judged and a run with no recorded approval are
@@ -353,7 +352,7 @@ pub fn ask_to_resolve_conflicts(
     if conflicts_pending(&events) || under_way {
         return Ok(ConflictsAsk::Already);
     }
-    if seen.state != Some(State::PrOpen) {
+    if !waiting_for_feedback(&seen) {
         return Ok(ConflictsAsk::NotWaiting);
     }
     guard.check()?;
@@ -371,14 +370,38 @@ fn conflicts_pending(events: &[RunEvent]) -> bool {
     let asked = events.iter().rposition(|event| {
         step_text(event).is_some_and(|text| Step::parse(&text) == Step::ConflictsAsked)
     });
-    let decided = events
-        .iter()
-        .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING);
+    let decided = events.iter().rposition(|event| {
+        event.event == names::FEEDBACK_RELAUNCHING
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::FeedbackRelaunching { items, .. })
+                    if items.iter().any(|item| item == CONFLICTS_ITEM)
+            )
+    });
     match (asked, decided) {
         (Some(asked), Some(decided)) => asked > decided,
         (asked, None) => asked.is_some(),
         (None, Some(_)) => false,
     }
+}
+
+fn regating(seen: &Seen) -> bool {
+    seen.regating
+        || seen
+            .relaunch
+            .as_ref()
+            .is_some_and(|relaunch| matches!(relaunch.fixes, Fixes::Regate { .. }))
+}
+
+fn waiting_for_feedback(seen: &Seen) -> bool {
+    seen.thread_id.is_some()
+        && seen.last_pr.is_some()
+        && seen.stuck.is_none()
+        && seen.stuck_stop.is_none()
+        && seen.state == Some(State::PrOpen)
+        && !regating(seen)
+        && seen.pr_open_since.is_some()
+        && seen.pr_open_reached_ms.is_some()
 }
 
 /// How far before the start of the last clean read the next read pages back. GitHub's clock can
@@ -1179,12 +1202,7 @@ pub fn advance(
     if seen.state != Some(State::PrOpen) {
         return Ok(FeedbackStep::None);
     }
-    // A re-gate is the gate's, and the feedback waits for it to settle.
-    let regate = seen
-        .relaunch
-        .as_ref()
-        .is_some_and(|relaunch| matches!(relaunch.fixes, Fixes::Regate { .. }));
-    if seen.regating || regate {
+    if regating(&seen) {
         return Ok(FeedbackStep::None);
     }
     let (Some(since_ms), Some(reached_ms)) = (seen.pr_open_since, seen.pr_open_reached_ms) else {
@@ -1216,9 +1234,9 @@ fn read_and_decide(
     let due = log.due(generation, now, ctx.settings.fleet.feedback_seconds);
     let mut early = None;
     if !due {
-        // A read that found feedback for a round that could not start is not made again before
-        // it is due: the slot and the placement are looked at, with no call to GitHub, and the
-        // round is read now on the first pass it can start.
+        // Before a read is due, a found read or a pending request only looks for room, with no
+        // call to GitHub; the first pass with room reads a found read again, and decides a
+        // request alone with no read.
         if !log.found && !asked {
             return Ok(FeedbackStep::None);
         }
@@ -1284,7 +1302,7 @@ fn read_and_decide(
     if let Some((code, reason)) = text_stop(ctx, issue, seen)? {
         return stuck(ctx, run, &mut at, code, Stop::new(reason));
     }
-    if !is_safe_branch_name(&pull.head_ref) {
+    if !is_safe_branch_name(&pull.head_ref) || (asked && !is_safe_branch_name(&pull.base_ref)) {
         let stop = Stop {
             reason: LAUNCH_FAILED.into(),
             detail: Some(BRANCH_REFUSED.into()),
@@ -1338,6 +1356,7 @@ fn read_and_decide(
     };
     ctx.held()?;
     record_decision(ctx, run, &round)?;
+    ctx.reads().forget_pull_request(run);
     note_step(
         ctx,
         run,
@@ -4140,6 +4159,123 @@ mod tests {
                 world.steps_of("resolve-conflicts"),
                 ["resolve-conflicts-asked", "resolve-conflicts-asked"]
             );
+        }
+
+        #[test]
+        fn a_request_on_a_pull_request_whose_base_is_not_a_plain_name_goes_stuck_with_no_round() {
+            for base in ["main;curl|sh", "-x", "has space", "ünï", "a..b", ""] {
+                let world = on_base(base);
+                assert_eq!(ask(&world), ConflictsAsk::Recorded, "{base:?}");
+                assert_eq!(
+                    world.go(),
+                    FeedbackStep::Stuck {
+                        reason: BRANCH_REFUSED.into()
+                    },
+                    "{base:?}"
+                );
+                assert!(world.decisions().is_empty(), "{base:?}");
+                assert!(world.rig.worker.calls().is_empty(), "{base:?}");
+                assert_eq!(world.labels(), ["factory:stuck"], "{base:?}");
+            }
+            let reviewed = on_base("main;curl|sh");
+            reviewed.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            assert!(matches!(
+                reviewed.go(),
+                FeedbackStep::Decided { items: 1, .. }
+            ));
+        }
+
+        #[test]
+        fn a_request_for_a_pr_open_run_that_is_stuck_or_re_gating_is_refused_and_starts_no_round() {
+            let stuck = World::new();
+            stuck.rig.write(
+                &stuck.run,
+                Event::Stuck {
+                    reason: "x".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            let stuck_stop = World::new();
+            stuck_stop.rig.step(
+                &stuck_stop.run,
+                "stuck-stop {\"code\":\"launch-failed\",\"stop\":{\"reason\":\"x\"}}",
+            );
+            let regating = World::new();
+            regating.rig.write(
+                &regating.run,
+                Event::GateRegate {
+                    sha: HEAD.into(),
+                    base_sha: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432".into(),
+                    previous_base_sha: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into(),
+                    conflict: true,
+                },
+            );
+            let relaunching = World::new();
+            relaunching.rig.write(
+                &relaunching.run,
+                Event::RegateRelaunching {
+                    attempt: 2,
+                    branch: BRANCH.into(),
+                    message: "boom".into(),
+                },
+            );
+            for (name, world) in [
+                ("stuck", stuck),
+                ("stuck-stop", stuck_stop),
+                ("regating", regating),
+                ("relaunching", relaunching),
+            ] {
+                assert_eq!(world.seen().state, Some(State::PrOpen), "{name}");
+                let count = world.count();
+                assert_eq!(ask(&world), ConflictsAsk::NotWaiting, "{name}");
+                assert_eq!(world.count(), count, "{name}");
+                assert!(world.steps_of("resolve-conflicts").is_empty(), "{name}");
+                let _ = world.go();
+                assert!(world.decisions().is_empty(), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_request_written_while_a_round_without_it_was_decided_starts_the_next_round() {
+            let world = World::new();
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            world.rig.write(
+                &world.run,
+                Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: BRANCH.into(),
+                    items: vec!["review:11".into()],
+                    message: "Please rename it.".into(),
+                },
+            );
+            world.rig.moved(&world.run, State::PrOpen, State::Building);
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            world.rig.write(
+                &world.run,
+                Event::SessionLaunched {
+                    thread_id: round_session().to_string(),
+                    worktree: Some(fresh().to_string()),
+                    branch: Some(BRANCH.into()),
+                    model_instance: None,
+                    model: Some("opus".into()),
+                    model_options: None,
+                    resumed_from: None::<ResumedFrom>,
+                    base: Some("main".into()),
+                    title: None,
+                },
+            );
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            assert_eq!(ask(&world), ConflictsAsk::Already);
+            assert!(matches!(
+                world.go(),
+                FeedbackStep::Decided {
+                    round: 2,
+                    items: 1,
+                    ..
+                }
+            ));
+            assert_eq!(world.decisions()[1]["items"], json!(["resolve-conflicts"]));
         }
     }
 

@@ -333,6 +333,13 @@ impl RunReads {
         kept.conflicting = conflicting;
     }
 
+    pub(super) fn forget_pull_request(&mut self, run: &RunId) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.pull_request = None;
+            kept.conflicting = false;
+        }
+    }
+
     pub(crate) fn conflicting(&self, run: &RunId) -> bool {
         self.runs.get(run).is_some_and(|kept| kept.conflicting)
     }
