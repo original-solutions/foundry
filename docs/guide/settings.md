@@ -54,7 +54,7 @@ The settings every project's factory runs with: **Claim new issues**, **When the
 
 ## Director
 
-The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft. [The Director](../specs/director.md) says what it does.
+The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself. [The Director](../specs/director.md) says what it does.
 
 **Pause Director** is a switch at the top. It saves the moment you press it, not through the bar: while it is on, drafts stay, nothing is sent, no label is moved and no ruling is asked. A retry held under **Send** when Pause is turned on, or when **Stuck** leaves **Send**, becomes a drafted retry that a person sends or leaves. If the save fails, the switch goes back and the reason shows beside it.
 
