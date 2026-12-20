@@ -157,6 +157,8 @@ pub const HOLD: Duration = Duration::from_secs(30);
 /// Two ticks further apart than this by [`crate::clock`] mean the machine slept between them.
 pub const GAP: Duration = Duration::from_secs(30);
 
+const REWRITE_TRIES: u32 = 24 * 60 * 60 / EVERY.as_secs() as u32;
+
 /// Fires each due schedule while this machine acts, for as long as the daemon runs ([`self`]).
 /// `wall` is the wall clock the coordinator judges schedule edits by.
 pub async fn run(
@@ -287,6 +289,7 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
     // The schedules whose zone did not load, each logged once.
     let mut lost = BTreeSet::new();
     let mut rewrote = false;
+    let mut tries = 0;
     loop {
         every.tick().await;
         let (at, read) = (Instant::now(), clock.now());
@@ -308,7 +311,15 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
             }
         };
         if !rewrote {
+            tries += 1;
             rewrote = drop_plugin_prefix(&here, &mut settings).await;
+            if !rewrote && tries >= REWRITE_TRIES {
+                rewrote = true;
+                tracing::warn!(
+                    "schedules: a day of passes did not map every /foundry: prompt, so the rest \
+                     are left as they are until the next start"
+                );
+            }
         }
         // A sleep moves the clock that counts through it and not tokio time; a slow edit moves
         // both.
@@ -929,6 +940,8 @@ mod firing {
         prompts: Mutex<Vec<Option<String>>>,
         unheld: AtomicBool,
         unchanged: AtomicBool,
+        refusing: AtomicBool,
+        held_reads: AtomicU64,
     }
 
     impl Here for Arc<Switched> {
@@ -965,6 +978,7 @@ mod firing {
         async fn helds(
             &self,
         ) -> Result<BTreeMap<MachineId, foundry_proto::factory::MachineHeld>, StoreError> {
+            self.held_reads.fetch_add(1, Ordering::SeqCst);
             if self.unheld.swap(false, Ordering::SeqCst) {
                 return Err(StoreError::TooLarge {
                     what: "a test's held read",
@@ -976,7 +990,8 @@ mod firing {
 
         async fn change(&self, edit: foundry_proto::settings::Edit) -> Result<(), NotFired> {
             self.order.lock().unwrap().push("change");
-            if self.unchanged.swap(false, Ordering::SeqCst) {
+            if self.unchanged.swap(false, Ordering::SeqCst) || self.refusing.load(Ordering::SeqCst)
+            {
                 return Err(NotFired::from(CoordinatorError::NoAnswer {
                     acting: self.live.me(),
                 }));
@@ -1083,6 +1098,8 @@ mod firing {
                 prompts: Mutex::new(Vec::new()),
                 unheld: AtomicBool::new(false),
                 unchanged: AtomicBool::new(false),
+                refusing: AtomicBool::new(false),
+                held_reads: AtomicU64::new(0),
             });
             let looping = tokio::spawn(run_with(
                 Arc::clone(&here),
@@ -1413,6 +1430,89 @@ mod firing {
             let changes = rig.here.changes.lock().unwrap();
             assert_eq!(changes.len(), 1);
             assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
+        }
+
+        mod bounded_retry {
+            use super::*;
+
+            fn unreported(rig: &Rig) -> MachineId {
+                let late = MachineId::random();
+                rig.here
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .insert(late, MachineHeld::default());
+                late
+            }
+
+            fn reads(rig: &Rig) -> u64 {
+                rig.here.held_reads.load(Ordering::SeqCst)
+            }
+
+            #[test]
+            fn the_rewrite_is_tried_for_a_day_of_passes() {
+                assert_eq!(u64::from(REWRITE_TRIES) * EVERY.as_secs(), 24 * 60 * 60);
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn a_hub_reported_by_the_last_try_is_still_mapped() {
+                let rig = Rig::start(
+                    &[with_prompt(1, "/foundry:weekly-deps now")],
+                    ms(SLOT) - 60 * 60_000,
+                );
+                let late = unreported(&rig);
+                pass(PAST_THE_HOLD + TICK * (REWRITE_TRIES - 2)).await;
+                assert_eq!(reads(&rig), u64::from(REWRITE_TRIES - 1));
+                assert!(rig.here.changes.lock().unwrap().is_empty());
+                rig.here
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .insert(late, held(vec![hub("weekly-deps", None)]));
+                pass(TICK).await;
+                let changes = rig.here.changes.lock().unwrap();
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn after_a_day_of_tries_an_unmatched_prompt_is_left_for_a_later_start() {
+                let rig = Rig::start(
+                    &[with_prompt(1, "/foundry:weekly-deps now")],
+                    ms(SLOT) - 60 * 60_000,
+                );
+                let late = unreported(&rig);
+                pass(PAST_THE_HOLD + TICK * (REWRITE_TRIES - 1)).await;
+                assert_eq!(reads(&rig), u64::from(REWRITE_TRIES));
+                rig.here
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .insert(late, held(vec![hub("weekly-deps", None)]));
+                pass(TICK * 6).await;
+                assert!(rig.here.changes.lock().unwrap().is_empty());
+                assert_eq!(reads(&rig), u64::from(REWRITE_TRIES));
+            }
+
+            #[tokio::test(start_paused = true)]
+            async fn after_a_day_of_refused_rewrites_the_rewrite_stops() {
+                let rig = Rig::start(
+                    &[with_prompt(1, "/foundry:weekly-deps now")],
+                    ms(SLOT) - 60 * 60_000,
+                );
+                rig.here
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+                rig.here.refusing.store(true, Ordering::SeqCst);
+                pass(PAST_THE_HOLD + TICK * (REWRITE_TRIES - 1)).await;
+                assert_eq!(reads(&rig), u64::from(REWRITE_TRIES));
+                rig.here.refusing.store(false, Ordering::SeqCst);
+                pass(TICK * 6).await;
+                assert!(rig.here.changes.lock().unwrap().is_empty());
+                assert_eq!(reads(&rig), u64::from(REWRITE_TRIES));
+            }
         }
 
         #[tokio::test(start_paused = true)]
