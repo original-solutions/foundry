@@ -777,6 +777,7 @@ mod gateway_url_clear {
             for name in ["`gateway`", "`gateway-management`", "`gateway-url`"] {
                 assert!(help.contains(name), "{name}: {help}");
             }
+            assert!(!help.contains("only `gateway-url`"), "{help}");
         }
     }
 
