@@ -1501,7 +1501,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_healthy_claude_is_started_again_only_after_an_hour() {
+        async fn a_healthy_claude_is_started_again_only_after_five_minutes() {
             let dir = tempfile::tempdir().unwrap();
             let path = counted(dir.path(), "2.1.330 (Claude Code)");
             let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
@@ -1513,9 +1513,34 @@ mod tests {
             let_a_check_run();
             assert_eq!(calls(rig.dir.path()), 1, "one read in the first minute");
 
-            pass(&rig, CLAUDE_READ_EVERY).await;
+            pass(&rig, Duration::from_secs(4 * 60)).await;
             wait_for(|| calls(rig.dir.path()) == 2).await;
-            assert_eq!(calls(rig.dir.path()), 2, "read again after an hour");
+            assert_eq!(calls(rig.dir.path()), 2, "read again after five minutes");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_version_switched_behind_an_unchanged_shim_is_read_within_five_minutes() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("target");
+            std::fs::write(&target, "#!/bin/sh\necho '2.1.322 (Claude Code)'\n").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let shim = script(dir.path(), &format!("exec '{}'", target.display()));
+            let (rig, _lists) = rig_with(dir, None, vec![shim.display().to_string()]);
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            std::fs::write(&target, "#!/bin/sh\necho '2.1.300 (Claude Code)'\n").unwrap();
+            let_a_check_run();
+            pass(&rig, Duration::from_secs(5 * 60)).await;
+            let_a_check_run();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.300")
+            );
         }
 
         #[tokio::test(start_paused = true)]
@@ -1695,6 +1720,29 @@ mod tests {
                 let before = claude_binary(&command, None);
                 assert_eq!(claude_binary(&command, None), before);
                 script(dir.path(), "echo '2.2.0 (Claude Code)' upgraded");
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_file_swapped_in_with_the_same_size_and_modification_time_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.322 (Claude Code)'");
+                let first = std::fs::metadata(&path).unwrap();
+                let modified = first.modified().unwrap();
+                let command = [path.display().to_string()];
+                let before = claude_binary(&command, None);
+                let staged = dir.path().join("staged");
+                executable(&staged, "echo '2.1.399 (Claude Code)'");
+                std::fs::File::options()
+                    .write(true)
+                    .open(&staged)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+                std::fs::rename(&staged, &path).unwrap();
+                let after = std::fs::metadata(&path).unwrap();
+                assert_eq!(after.modified().unwrap(), modified);
+                assert_eq!(after.len(), first.len());
                 assert_ne!(claude_binary(&command, None), before);
             }
 
