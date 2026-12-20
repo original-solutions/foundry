@@ -3670,12 +3670,14 @@ mod arbiter {
             let (api, _held, id) = held(dir.path());
             answer(&api, Worker::Arbiter(id), start(|_| {})).await;
             assert!(api.arbiters.running(id, HEAD));
+            let ended = api.sessions.factory_ends(id);
 
             let (status, said) = answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
 
             assert_eq!(status, StatusCode::OK, "{said}");
             assert_eq!(stop_said(&said), "before_post", "{said}");
             assert!(!api.arbiters.running(id, HEAD));
+            assert_eq!(api.sessions.factory_ends(id), ended + 1);
             assert!(!said.contains(TOKEN), "{said}");
         }
 

@@ -1603,6 +1603,19 @@ mod tests {
         }
 
         #[test]
+        fn an_arbiter_stop_is_the_stop_route_with_no_body() {
+            let id = uuid::Uuid::from_u128(0x56);
+
+            assert_eq!(
+                arbiter_stop_request(WorkspaceId(id)),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/arbiter/stop"),
+                    body: None,
+                }
+            );
+        }
+
+        #[test]
         fn a_started_ruling_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
             assert_eq!(arbiter_started(&answer(202, "")), Ok(()));
             assert_eq!(

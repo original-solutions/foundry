@@ -1752,6 +1752,41 @@ mod tests {
             assert_eq!(rig.posts(), 1);
         }
 
+        fn job(rig: &Rig, phase: Phase) -> (Job, Arc<Mutex<Phase>>) {
+            let phase = Arc::new(Mutex::new(phase));
+            let job = Job {
+                workspace: WS,
+                start: rig.start(),
+                host: rig.host.clone(),
+                gh: rig.rulings.gh.clone(),
+                look_every: rig.rulings.look_every,
+                limit: rig.rulings.limit,
+                stopped: Arc::new(AtomicBool::new(false)),
+                phase: phase.clone(),
+            };
+            (job, phase)
+        }
+
+        #[test]
+        fn a_job_whose_phase_is_stopped_declines_its_post_before_its_stop_flag_is_set() {
+            let rig = rig(Script::RunsOn);
+            let (job, phase) = job(&rig, Phase::Stopped);
+
+            assert!(!job.begin_post());
+
+            assert_eq!(*lock(&phase), Phase::Stopped);
+        }
+
+        #[test]
+        fn a_job_still_ruling_with_no_stop_begins_its_post() {
+            let rig = rig(Script::RunsOn);
+            let (job, phase) = job(&rig, Phase::Ruling);
+
+            assert!(job.begin_post());
+
+            assert_eq!(*lock(&phase), Phase::Posting);
+        }
+
         #[tokio::test]
         async fn a_workspace_with_no_ruling_answers_before_post_so_the_factory_searches() {
             let rig = rig(Script::RunsOn);
