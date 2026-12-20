@@ -2732,6 +2732,7 @@ mod api_key_helper {
         runs: usize,
         refused: bool,
         at: Instant,
+        body: u64,
     }
 
     impl Call {
@@ -2845,6 +2846,7 @@ mod api_key_helper {
             runs: lines_of(&stub.runs).len(),
             refused,
             at: Instant::now(),
+            body: fingerprint(&body),
         });
         if refused {
             let body = serde_json::json!({
@@ -2869,6 +2871,13 @@ mod api_key_helper {
         tokio::task::spawn_blocking(move || forward(&upstream, &method, &target, &headers, &body))
             .await
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+    }
+
+    fn fingerprint(body: &Bytes) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        body.hash(&mut hasher);
+        hasher.finish()
     }
 
     fn forward(
@@ -3144,12 +3153,19 @@ mod api_key_helper {
         };
         run.wait_for(0, "SessionStart", STARTUP);
         let after_refusal = |calls: &[Call]| {
-            calls
+            let refused = calls.iter().find(|c| c.refused)?;
+            let later: Vec<&Call> = calls
                 .iter()
                 .skip_while(|c| !c.refused)
                 .skip(1)
-                .find(|c| c.to_model())
-                .cloned()
+                .filter(|c| c.to_model())
+                .collect();
+            later
+                .iter()
+                .find(|c| c.body == refused.body)
+                .map(|c| (*c, true))
+                .or_else(|| later.first().map(|c| (*c, false)))
+                .map(|(c, retry)| (c.clone(), retry))
         };
         let mut turns = Vec::new();
         for _ in 0..2 {
@@ -3169,7 +3185,7 @@ mod api_key_helper {
             .find(|c| c.refused)
             .cloned()
             .expect("the stub refused no model call");
-        let next = after_refusal(&calls).unwrap_or_else(|| {
+        let (next, retry) = after_refusal(&calls).unwrap_or_else(|| {
             panic!(
                 "no model call came after the 401, in {} turns ended {turns:?}\nscreen:\n{}",
                 turns.len(),
@@ -3178,8 +3194,13 @@ mod api_key_helper {
         });
         let again = next.runs > refused.runs;
         eprintln!(
-            "claude_contract: after a 401 the helper ran again before the next call: {} (runs at the 401: {}, at the next call: {}, {:?} later, in turn {} of {turns:?}); the next call sent {}",
+            "claude_contract: after a 401 the helper ran again before the next call: {} (the next call is {}; runs at the 401: {}, at the next call: {}, {:?} later, in turn {} of {turns:?}); the next call sent {}",
             if again { "yes" } else { "no" },
+            if retry {
+                "the refused request sent again"
+            } else {
+                "a different request, as none was sent again"
+            },
             refused.runs,
             next.runs,
             next.at - refused.at,
