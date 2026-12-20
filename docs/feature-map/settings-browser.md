@@ -53,4 +53,4 @@ Preconditions:
 - `/settings` itself lands on the `Factory` page, not on a browser setting.
 - The three switches' stored value is `foundry.notify` (`{"cards":true,"desktop":false,"away":true}` after any click) and `foundry.theme` is `dark` or `light`; both are absent until a first change, so Cleanup leaves them at the defaults rather than absent.
 - The theme help line reads `Switch to light theme in the jump palette (<key>)` and flips with the theme, so match it by pattern.
-- `Settings` appears twice on the page once the fresh app's fleet alert shows. Scope the top-bar link to role `banner`.
+- `Settings` appears twice on the page while a fleet alert shows (the fresh app has none). Scope the top-bar link to role `banner`.
