@@ -1081,7 +1081,12 @@ impl Arbiter<'_, '_> {
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
-            Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
+            Err(error) => self.could_not_rule(
+                &Failure::Refused {
+                    said: self.ctx.hide(&error.into_reason()),
+                },
+                None,
+            ),
         }
     }
 

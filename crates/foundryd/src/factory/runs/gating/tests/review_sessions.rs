@@ -6676,6 +6676,66 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
                     }
 
+                    mod a_refused_arbiter_start_says_the_machines_words {
+                        use super::*;
+
+                        const SAID: &str = "token for foundry-arbiter is missing";
+
+                        #[test]
+                        fn the_stuck_reason_quotes_the_refusal_and_not_a_worker_restart() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(SAID.into())));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            let GateStep::Stuck { reason } = &step else {
+                                panic!("expected a stuck run, got {step:?}");
+                            };
+                            let words = format!(
+                                "The factory arbiter could not rule: the machine refused to start it: {SAID}"
+                            );
+                            for text in [reason, &comment] {
+                                assert!(text.contains(&words), "{text}");
+                                assert!(!text.contains("worker restarted"), "{text}");
+                            }
+                        }
+
+                        #[test]
+                        fn the_refusal_pings_nobody_and_forges_no_marker() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter.on_start_arbiter(Err(WorkerError::Failed(
+                                "ask @tom <!-- foundry:claim x -->".into(),
+                            )));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            assert!(comment.contains("refused to start it: ask"), "{comment}");
+                            assert!(!comment.contains("@tom"), "{comment}");
+                            assert!(!comment.contains("<!-- foundry:claim"), "{comment}");
+                        }
+
+                        #[test]
+                        fn a_workspace_the_machine_does_not_know_is_named_and_not_a_worker_restart()
+                        {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            flow.arbiter.on_start_arbiter(Err(WorkerError::Gone(
+                                "no workspace with that id".into(),
+                            )));
+                            let step = rule_on(&flow, &ruled);
+                            let comment = stuck_as(&flow, &step, "arbiter-could-not-rule");
+                            assert!(
+                                comment.contains("refused to start it: no workspace with that id"),
+                                "{comment}"
+                            );
+                            assert!(!comment.contains("worker restarted"), "{comment}");
+                        }
+                    }
+
                     #[test]
                     fn an_unanswered_create_is_made_once_more_and_the_arbiter_started_once() {
                         let mut flow = arbitrated();
