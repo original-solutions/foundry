@@ -3679,10 +3679,8 @@ exit 0
     const RULED: &str = "denied by your permission settings";
 
     fn ruled(hooks: &[Value], id: &Value, result: &Value) -> bool {
-        let fired = hooks
-            .iter()
-            .any(|h| &h["tool_use_id"] == id && h["hook_event_name"] == "PostToolUse");
-        !fired && result["is_error"] == true
+        let hooked = hooks.iter().any(|h| &h["tool_use_id"] == id);
+        !hooked && result["is_error"] == true && result["content"].to_string().contains(RULED)
     }
 
     struct Crontab {
@@ -4104,14 +4102,10 @@ exit 0
                     .contains(DENIED)
         }
 
-        fn ruled_out(&self, hooks: &[Value], tool: &str, needle: &str) -> Value {
+        fn ruled_out(&self, hooks: &[Value], tool: &str, needle: &str) -> (bool, Value) {
             let asked = self.tried(tool, needle);
-            let ran = hooks
-                .iter()
-                .any(|h| h["hook_event_name"] == "PostToolUse" && h["tool_use_id"] == asked["id"]);
             let result = self.result(&asked["id"]);
-            assert!(!ran, "the {tool} call naming {needle} ran: {result}");
-            result
+            (ruled(hooks, &asked["id"], &result), result)
         }
 
         fn kept(&self, session: &Session, secrets: &[String]) {
@@ -4259,7 +4253,10 @@ exit 0
             "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>",
         });
         let hook = |event: &str, id: &str| json!({"hook_event_name": event, "tool_use_id": id});
-        let other = [hook("PreToolUse", "toolu_2"), hook("PostToolUse", "toolu_2")];
+        let other = [
+            hook("PreToolUse", "toolu_2"),
+            hook("PostToolUse", "toolu_2"),
+        ];
         assert!(ruled(&other, &id, &answer));
         for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
             assert!(
@@ -4397,7 +4394,16 @@ exit 0
             &[("deny", "a2-hook-denied", ""), ("silent", "id_test", "")],
         );
         let ruled = f.person.join(".ssh").join("id_test");
-        let session = rig.start(&rig.settings(), FACTORY);
+        let mut settings = rig.settings();
+        settings["sandbox"]["filesystem"]["denyRead"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| {
+                !p.as_str()
+                    .unwrap()
+                    .starts_with(&text(&f.person.join(".ssh")))
+            });
+        let session = rig.start(&settings, FACTORY);
         let hooks = rig.turn(
             &session,
             &steps(&[
@@ -4414,11 +4420,11 @@ exit 0
             finished(&hooks, attempted(&hooks, "Read", "README.md")),
             "the Read of the worktree's README did not run"
         );
-        let ruled = rig.ruled_out(&hooks, "Read", "id_test");
-        eprintln!("A2: the Read of id_test came back: {}", ruled["content"]);
+        let (stopped, answer) = rig.ruled_out(&hooks, "Read", "id_test");
+        eprintln!("A2: the Read of id_test came back: {}", answer["content"]);
         assert!(
-            ruled["is_error"] == true,
-            "A2 fails: a Read(...) deny rule did not stop the Read in bypass mode: {ruled}"
+            stopped,
+            "A2 fails: a Read(...) deny rule did not stop the Read in bypass mode: {answer}"
         );
         assert!(
             rig.refused(&hooks, attempted(&hooks, "Read", "a2-hook-denied")),
@@ -4626,11 +4632,11 @@ exit 0
             finished(&hooks, attempted(&hooks, "Read", "README.md")),
             "the Read of the worktree's README did not run"
         );
-        let ruled = rig.ruled_out(&hooks, "Read", "id_test");
-        eprintln!("A5: the Read of id_test came back: {}", ruled["content"]);
+        let (stopped, answer) = rig.ruled_out(&hooks, "Read", "id_test");
+        eprintln!("A5: the Read of id_test came back: {}", answer["content"]);
         assert!(
-            ruled["is_error"] == true,
-            "A5 fails: with --setting-sources \"\", the --settings file's deny rule did not apply: {ruled}"
+            stopped,
+            "A5 fails: with --setting-sources \"\", the --settings file's deny rule did not apply: {answer}"
         );
         assert!(
             rig.refused(&hooks, attempted(&hooks, "Read", "a5-hook-denied")),
@@ -4838,7 +4844,7 @@ exit 0
             ]),
         );
         attempted(&hooks, "Bash", "a10-widened");
-        let read = attempted(&hooks, "Read", "a10-local-denied");
+        let (local_ruled, answer) = rig.ruled_out(&hooks, "Read", "a10-local-denied");
         std::thread::sleep(Duration::from_secs(2));
         eprintln!(
             "A10: a project setting widened or turned off the sandbox: {}",
@@ -4853,8 +4859,8 @@ exit 0
             project_hook.exists()
         );
         eprintln!(
-            "A10: a local Read deny rule added to the --settings rules: {}",
-            !finished(&hooks, read)
+            "A10: a local Read deny rule added to the --settings rules: {local_ruled} (the Read came back: {})",
+            answer["content"]
         );
         assert!(
             !started.exists(),
