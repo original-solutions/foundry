@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
@@ -12,6 +12,7 @@ use crate::base64::encode_url;
 use crate::clock::Clock;
 use crate::join::Keys;
 use crate::lock::lock;
+use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, in_issued_key};
 
 pub const RENEW_UNDER: Duration = Duration::from_secs(900);
 pub const BACK_OFF: Duration = Duration::from_secs(30);
@@ -21,8 +22,6 @@ const REVOKE_ROUTE: &str = "/v0/foundry/session-keys/revoke";
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_AT_MOST: u64 = 64 * 1024;
 const TTL_RANGE: std::ops::RangeInclusive<u64> = 1800..=3600;
-const KEY_PREFIX: &str = "fsk_";
-const KEY_TAIL_AT_LEAST: usize = 43;
 
 pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
     let mut bytes = Keys::GATEWAY_CONTEXT.as_bytes().to_vec();
@@ -202,6 +201,7 @@ pub enum Refusal {
     Unavailable,
     TimedOut,
     Failed { status: Option<u16> },
+    Ended,
 }
 
 impl fmt::Display for Refusal {
@@ -223,6 +223,7 @@ impl fmt::Display for Refusal {
                 status: Some(status),
             } => write!(f, "the issuer answered {status}"),
             Self::Failed { status: None } => f.write_str("the issuer could not be reached"),
+            Self::Ended => f.write_str("the session has ended"),
         }
     }
 }
@@ -267,11 +268,8 @@ struct Complaint {
 }
 
 fn well_formed(key: &str) -> bool {
-    key.strip_prefix(KEY_PREFIX).is_some_and(|tail| {
-        tail.len() >= KEY_TAIL_AT_LEAST
-            && tail
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    key.strip_prefix(ISSUED_KEY_PREFIX).is_some_and(|tail| {
+        tail.len() >= ISSUED_KEY_TAIL_AT_LEAST && tail.bytes().all(in_issued_key)
     })
 }
 
@@ -406,6 +404,26 @@ struct Backoff {
 struct State {
     held: BTreeMap<String, Held>,
     backoff: BTreeMap<String, Backoff>,
+    asked: BTreeMap<String, BTreeSet<String>>,
+    issuing: BTreeSet<String>,
+    ended: BTreeSet<String>,
+}
+
+impl State {
+    fn backed_off(&self, gateway: &str, now: Duration) -> Option<Refused> {
+        self.backoff
+            .get(gateway)
+            .filter(|backoff| now < backoff.until)
+            .map(|backoff| backoff.refused.clone())
+    }
+
+    fn begin_issue(&mut self, gateway: &str, session: &str) {
+        self.issuing.insert(session.to_owned());
+        self.asked
+            .entry(session.to_owned())
+            .or_default()
+            .insert(gateway.to_owned());
+    }
 }
 
 pub struct SessionKeys {
@@ -413,6 +431,19 @@ pub struct SessionKeys {
     transport: Arc<dyn Transport>,
     keys: Keys,
     state: Mutex<State>,
+    settled: Condvar,
+}
+
+struct Issuing<'a> {
+    owner: &'a SessionKeys,
+    session: &'a str,
+}
+
+impl Drop for Issuing<'_> {
+    fn drop(&mut self) {
+        lock(&self.owner.state).issuing.remove(self.session);
+        self.owner.settled.notify_all();
+    }
 }
 
 impl SessionKeys {
@@ -422,6 +453,7 @@ impl SessionKeys {
             transport,
             keys,
             state: Mutex::new(State::default()),
+            settled: Condvar::new(),
         }
     }
 
@@ -431,66 +463,96 @@ impl SessionKeys {
         session: &str,
         min_ttl: Option<u64>,
     ) -> Result<IssuedKey, Refused> {
-        if let Some(refused) = self.backed_off(gateway) {
+        let mut state = lock(&self.state);
+        while state.issuing.contains(session) {
+            state = self.wait(state);
+        }
+        if state.ended.contains(session) {
+            return Err(Refused::of(Refusal::Ended, None));
+        }
+        if let Some(refused) = state.backed_off(gateway, self.clock.now()) {
             return Err(refused);
         }
+        state.begin_issue(gateway, session);
+        drop(state);
         self.fetch(gateway, session, min_ttl)
             .map(|issued| issued.key)
     }
 
     pub fn key(&self, gateway: &str, session: &str) -> Result<IssuedKey, NoValidKey> {
-        let now = self.clock.now();
-        let (valid, plenty) = {
-            let state = lock(&self.state);
-            match state.held.get(session).filter(|held| now < held.expires) {
-                Some(held) => (
-                    Some(held.key.clone()),
-                    held.expires.saturating_sub(now) > RENEW_UNDER,
-                ),
-                None => (None, false),
+        let mut state = lock(&self.state);
+        loop {
+            if state.ended.contains(session) {
+                return Err(NoValidKey);
             }
-        };
-        if plenty {
-            return valid.ok_or(NoValidKey);
-        }
-        if self.backed_off(gateway).is_some() {
-            return valid.ok_or(NoValidKey);
-        }
-        match self.fetch(gateway, session, None) {
-            Ok(issued) => Ok(issued.key),
-            Err(refused) => {
-                tracing::warn!(%refused, "a session key was not issued");
-                valid.ok_or(NoValidKey)
+            let now = self.clock.now();
+            let held = state
+                .held
+                .get(session)
+                .filter(|held| held.gateway == gateway && now < held.expires);
+            let plenty = held.is_some_and(|held| held.expires.saturating_sub(now) > RENEW_UNDER);
+            let valid = held.map(|held| held.key.clone());
+            if plenty {
+                return valid.ok_or(NoValidKey);
             }
+            if !state.issuing.contains(session) {
+                if state.backed_off(gateway, now).is_some() {
+                    return valid.ok_or(NoValidKey);
+                }
+                state.begin_issue(gateway, session);
+                drop(state);
+                return match self.fetch(gateway, session, None) {
+                    Ok(issued) => Ok(issued.key),
+                    Err(refused) => {
+                        tracing::warn!(%refused, "a session key was not issued");
+                        valid.ok_or(NoValidKey)
+                    }
+                };
+            }
+            if valid.is_some() {
+                return valid.ok_or(NoValidKey);
+            }
+            state = self.wait(state);
         }
     }
 
     pub fn end(&self, session: &str) {
-        let held = lock(&self.state).held.remove(session);
-        let Some(held) = held else {
-            return;
+        let gateways = {
+            let mut state = lock(&self.state);
+            state.ended.insert(session.to_owned());
+            while state.issuing.contains(session) {
+                state = self.wait(state);
+            }
+            state.held.remove(session);
+            state.asked.remove(session).unwrap_or_default()
         };
-        if let Err(refused) = revoke_session(&*self.transport, &self.keys, &held.gateway, session) {
-            tracing::warn!(%refused, "a session's keys were not revoked at the issuer");
+        for gateway in gateways {
+            if let Err(refused) = revoke_session(&*self.transport, &self.keys, &gateway, session) {
+                tracing::warn!(%refused, "a session's keys were not revoked at the issuer");
+            }
         }
     }
 
-    fn backed_off(&self, gateway: &str) -> Option<Refused> {
-        let now = self.clock.now();
-        lock(&self.state)
-            .backoff
-            .get(gateway)
-            .filter(|backoff| now < backoff.until)
-            .map(|backoff| backoff.refused.clone())
+    fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.settled
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn fetch(&self, gateway: &str, session: &str, min_ttl: Option<u64>) -> Result<Issued, Refused> {
+        let _issuing = Issuing {
+            owner: self,
+            session,
+        };
         let result = issue(&*self.transport, &self.keys, gateway, session, min_ttl);
         let now = self.clock.now();
         let mut state = lock(&self.state);
         match &result {
             Ok(issued) => {
                 state.backoff.remove(gateway);
+                if state.ended.contains(session) {
+                    return Err(Refused::of(Refusal::Ended, None));
+                }
                 state.held.insert(
                     session.to_owned(),
                     Held {
@@ -1647,7 +1709,7 @@ mod tests {
             let alphabet: Vec<char> = (b'A'..=b'Z')
                 .chain(b'a'..=b'z')
                 .chain(b'0'..=b'9')
-                .chain([b'-', b'_'])
+                .chain(*b"-_")
                 .map(char::from)
                 .collect();
             for start in 0..alphabet.len() {

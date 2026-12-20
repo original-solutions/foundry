@@ -64,16 +64,20 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+pub(crate) const ISSUED_KEY_PREFIX: &str = "fsk_";
+pub(crate) const ISSUED_KEY_TAIL_AT_LEAST: usize = 43;
+
+pub(crate) fn in_issued_key(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
 fn issued_keys_hidden(text: &str) -> String {
-    const PREFIX: &str = "fsk_";
-    const AT_LEAST: usize = 43;
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(PREFIX) {
-        let (before, after) = rest.split_at(at + PREFIX.len());
-        let run = after.bytes().take_while(|b| word(*b)).count();
-        if run >= AT_LEAST {
+    while let Some(at) = rest.find(ISSUED_KEY_PREFIX) {
+        let (before, after) = rest.split_at(at + ISSUED_KEY_PREFIX.len());
+        let run = after.bytes().take_while(|b| in_issued_key(*b)).count();
+        if run >= ISSUED_KEY_TAIL_AT_LEAST {
             out.push_str(&before[..at]);
             out.push_str("***");
             rest = &after[run..];
