@@ -26,7 +26,10 @@ export const withLatest = (records: AnyRecord[], latest: LatestSamples): AnyReco
 const shown = (r: AnyRecord) => !((r.kind === "session" && sessionEnded(r.body.state)) || (r.kind === "terminal" && r.body.state === "exited"));
 
 export function kept(records: AnyRecord[]): AnyRecord[] {
-  const left = records.filter(shown);
+  const sessions = records.filter((r) => r.kind === "session" && shown(r));
+  const used = new Set<string>();
+  for (const r of sessions) if (r.kind === "session") used.add(r.body.terminal);
+  const left = records.filter((r) => shown(r) || (r.kind === "terminal" && used.has(r.body.id)));
   const named = new Set<string>();
   for (const r of left) if (r.kind === "session" || r.kind === "terminal") named.add(r.body.workspace);
   return left.filter((r) => r.kind !== "workspace" || !r.deleted || named.has(r.body.id));
@@ -42,19 +45,21 @@ export function keep(state: FleetState, at: number, latest: LatestSamples = {}) 
 
 export function recall(): Remembered | undefined {
   const read = readStoredJson(MEMORY_KEY);
-  const kept = read && typeof read === "object" ? (read as { v?: unknown; at?: unknown; records?: unknown; settings?: unknown }) : undefined;
-  if (kept?.v !== VERSION || typeof kept.at !== "number" || !Array.isArray(kept.records) || typeof kept.settings !== "object" || !kept.settings) return undefined;
-  return { at: kept.at, records: kept.records as AnyRecord[], settings: kept.settings as SharedSettings };
+  const stored = read && typeof read === "object" ? (read as { v?: unknown; at?: unknown; records?: unknown; settings?: unknown }) : undefined;
+  if (stored?.v !== VERSION || typeof stored.at !== "number" || !Array.isArray(stored.records) || typeof stored.settings !== "object" || !stored.settings) return undefined;
+  return { at: stored.at, records: stored.records as AnyRecord[], settings: stored.settings as SharedSettings };
 }
 
 interface Written {
-  records: AnyRecord[];
-  settings: SharedSettings;
+  records?: AnyRecord[];
+  settings?: SharedSettings;
   at: number;
 }
 
-const same = (written: Written | undefined, records: AnyRecord[], settings: SharedSettings) =>
-  !!written && written.settings === settings && written.records.length === records.length && written.records.every((r, i) => r === records[i]);
+function same(written: Written | undefined, records: AnyRecord[], settings: SharedSettings) {
+  const before = written?.records;
+  return !!before && written.settings === settings && before.length === records.length && before.every((r, i) => r === records[i]);
+}
 
 export function useMemory(state: FleetState, live: boolean, telemetry?: TelemetryStore): Remembered | undefined {
   const [memory] = useState(recall);
@@ -68,8 +73,8 @@ export function useMemory(state: FleetState, live: boolean, telemetry?: Telemetr
     if (!now.live || !now.state.synced) return;
     const at = Date.now();
     const records = kept(now.state.records);
-    remember(records, now.state.settings, at, now.telemetry?.getSnapshot().latest);
-    written.current = { records, settings: now.state.settings, at };
+    const stored = remember(records, now.state.settings, at, now.telemetry?.getSnapshot().latest);
+    written.current = stored ? { records, settings: now.state.settings, at } : { at };
   });
   useEffect(() => {
     latest.current = { state, live, telemetry };
