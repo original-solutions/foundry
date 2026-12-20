@@ -1508,3 +1508,110 @@ mod tests {
         assert!(matches!(got, Err(Unreached::Failed)));
     }
 }
+
+#[cfg(test)]
+mod issued_keys_hidden_by_form {
+    use crate::secrets::{Hider, MemorySecrets, Secrets, hide_known, redact};
+
+    fn key(shape: &str, length: usize) -> String {
+        let tail: String = shape.chars().cycle().take(length).collect();
+        format!("fsk_{tail}")
+    }
+
+    fn letters_only() -> String {
+        key("abcDEF_-ghiJKL", 43)
+    }
+
+    fn mixed() -> String {
+        key("aB3_-xY9Qz", 43)
+    }
+
+    #[test]
+    fn redact_hides_a_key_with_no_digits() {
+        let held = letters_only();
+        let shown = redact(&format!("the key is {held} ok"));
+        assert!(!shown.contains(&held[4..]), "{shown}");
+        assert_eq!(shown, "the key is *** ok");
+    }
+
+    #[test]
+    fn redact_hides_a_mixed_key() {
+        let held = mixed();
+        assert_eq!(redact(&held), "***");
+        assert_eq!(redact(&format!("[{held}]")), "[***]");
+    }
+
+    #[test]
+    fn redact_hides_the_whole_run_of_a_longer_key() {
+        let held = key("abcDEF_-ghiJKL", 60);
+        assert_eq!(redact(&held), "***");
+        assert_eq!(redact(&format!("{held} after")), "*** after");
+    }
+
+    #[test]
+    fn redact_hides_a_key_next_to_punctuation() {
+        let held = letters_only();
+        assert_eq!(redact(&format!("key={held},")), "key=***,");
+        assert_eq!(redact(&format!("(\"{held}\")")), "(\"***\")");
+        assert_eq!(redact(&format!("{held}.")), "***.");
+    }
+
+    #[test]
+    fn redact_hides_two_keys_in_one_text() {
+        let (one, two) = (letters_only(), mixed());
+        assert_eq!(redact(&format!("{one} and {two}")), "*** and ***");
+    }
+
+    #[test]
+    fn redact_leaves_a_key_one_character_short() {
+        let short = key("abcDEF_-ghiJKL", 42);
+        assert_eq!(redact(&short), short);
+    }
+
+    #[test]
+    fn redact_leaves_other_text_with_the_prefix_alone() {
+        assert_eq!(redact("fsk_"), "fsk_");
+        assert_eq!(redact("fsk_ and fsk_a"), "fsk_ and fsk_a");
+        assert_eq!(redact("xfsk"), "xfsk");
+    }
+
+    #[test]
+    fn redact_still_hides_a_url_password_beside_a_key() {
+        let held = letters_only();
+        let shown = redact(&format!("https://bot:pw@host/x {held}"));
+        assert_eq!(shown, "https://***@host/x ***");
+    }
+
+    #[test]
+    fn a_hider_with_no_values_hides_a_key() {
+        let hider = Hider::from_values(&[]);
+        let held = mixed();
+        assert_eq!(hider.hide(&format!("a {held} b")), "a *** b");
+        let held = letters_only();
+        assert_eq!(hider.hide(&format!("a {held} b")), "a *** b");
+        let long = format!("{} {held} {}", "word ".repeat(4000), "tail ".repeat(4000));
+        assert!(!hider.hide(&long).contains(&held[4..]));
+    }
+
+    #[test]
+    fn a_hider_with_values_hides_a_key_it_does_not_hold() {
+        let held = letters_only();
+        let hider = Hider::from_values(&["sk-something-else".to_owned()]);
+        let long = format!("{} {held} {}", "word ".repeat(4000), "tail ".repeat(4000));
+        assert!(!hider.hide(&long).contains(&held[4..]));
+        assert!(!hider.hide(&format!("x {held}")).contains(&held[4..]));
+    }
+
+    #[test]
+    fn hide_known_hides_a_key_the_store_does_not_hold() {
+        let store = MemorySecrets::default();
+        store.set("gateway", "sk-gateway-key").unwrap();
+        for held in [letters_only(), mixed()] {
+            let shown = hide_known(&format!("failed with {held} here"), &store);
+            assert!(!shown.contains(&held[4..]), "{shown}");
+            assert_eq!(shown, "failed with *** here");
+        }
+        let empty = MemorySecrets::default();
+        assert_eq!(hide_known(&letters_only(), &empty), "***");
+    }
+}
