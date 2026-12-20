@@ -380,6 +380,16 @@ fn step_of(event: &RunEvent) -> Option<Step> {
     step_text(event).map(|text| Step::parse(&text))
 }
 
+pub(super) fn is_found(machine: &str) -> bool {
+    machine == FOUND
+}
+
+pub(super) fn found_part(events: &[RunEvent], k: u32) -> Option<u32> {
+    let log = Log::read(events);
+    let ask = log.asks.iter().rev().find(|ask| ask.k == k)?;
+    log.found_for(ask).map(|(found, _)| found.k)
+}
+
 pub(super) fn saved_of(events: &[RunEvent], at: usize) -> Option<(u32, bool)> {
     let Step::RulingSaved { k, .. } = step_of(events.get(at)?)? else {
         return None;
