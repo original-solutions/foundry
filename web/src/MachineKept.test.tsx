@@ -569,44 +569,92 @@ describe("MachineKept", () => {
       expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
     });
 
+    const clear = (lower: string) => {
+      fireEvent.click(screen.getByRole("button", { name: `Clear ${lower}` }));
+      fireEvent.click(screen.getByRole("button", { name: `Confirm clear ${lower}` }));
+    };
+    const cleared = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/secrets/clear"));
+
+    it("asks before it clears the gateway key and sends nothing until the clear is confirmed", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      expect(cleared()).toHaveLength(0);
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      expect(within(key).getByText("Clear the gateway key on laptop? New sessions there will not start until a new key is stored.")).toBeTruthy();
+      expect(within(key).getByRole("button", { name: "Confirm clear gateway key" }).textContent).toBe("Clear");
+      fireEvent.click(within(key).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByText(/^Clear the gateway key on laptop\?/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Clear gateway key" })).toBeTruthy();
+      expect(cleared()).toHaveLength(0);
+    });
+
+    it("asks before it clears the gateway management key", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      expect(cleared()).toHaveLength(0);
+      const management = screen.getByRole("group", { name: "Gateway management key" });
+      expect(within(management).getByText("Clear the gateway management key on laptop? It cannot be restored, only replaced.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
+    });
+
     it("clears the gateway key through the clear call the gateway URL uses", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show({ held: both });
-      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      clear("gateway key");
       await screen.findByText("Gateway key cleared.");
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway" } }]);
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
     });
 
     it("clears the gateway management key through the same call", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show({ held: both });
-      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      clear("gateway management key");
       await screen.findByText("Gateway management key cleared.");
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-management" } }]);
     });
 
     it("shows a refused clear's own text and not the success line", async () => {
-      mockFetch(json(400, { error: "only gateway-url can be cleared" }));
+      mockFetch(json(403, { error: "laptop does not take key changes from this machine" }));
       await show({ held: both });
-      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
-      expect((await screen.findByRole("alert")).textContent).toBe("only gateway-url can be cleared");
+      clear("gateway key");
+      expect((await screen.findByRole("alert")).textContent).toBe("laptop does not take key changes from this machine");
       expect(screen.queryByText("Gateway key cleared.")).toBeNull();
+    });
+
+    it("says a machine that refuses the clear while its install sets the gateway URL needs a newer Foundry", async () => {
+      mockFetch(json(409, { error: "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here" }));
+      await show({ held: both });
+      clear("gateway key");
+      expect((await screen.findByRole("alert")).textContent).toBe("Changing this from here needs a newer Foundry on laptop.");
+    });
+
+    it("says a machine that clears only the gateway URL needs a newer Foundry, and names an update it has ready", async () => {
+      mockFetch(json(400, { error: "only gateway-url can be cleared" }));
+      await show({ machine: laptop("0.9.0"), held: both });
+      clear("gateway management key");
+      expect((await screen.findByRole("alert")).textContent).toBe("Changing this from here needs a newer Foundry on laptop. Install the update above.");
     });
 
     it("reports a 504 on Clear as an unconfirmed clear", async () => {
       mockFetch(json(504, { error: "link dropped" }));
       await show({ held: both });
-      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      clear("gateway management key");
       expect((await screen.findByRole("alert")).textContent).toBe("Clear could not be confirmed. Check laptop's page once it reports again.");
     });
 
-    it("sends one clear for two clicks before the answer", async () => {
+    it("sends one clear for two confirms before the answer", async () => {
       const answer = pending504();
       await show({ held: both });
-      const clear = screen.getByRole("button", { name: "Clear gateway key" });
-      fireEvent.click(clear);
-      fireEvent.click(clear);
-      expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/secrets/clear"))).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      const confirm = screen.getByRole("button", { name: "Confirm clear gateway key" });
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect((screen.getByRole("button", { name: "Clear gateway key" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(cleared()).toHaveLength(1);
       await act(async () => answer());
       await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
     });
