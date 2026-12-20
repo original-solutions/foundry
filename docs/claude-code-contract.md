@@ -251,3 +251,17 @@ Probes with `claude -p --permission-mode default` on the same version, one edit 
 | the lessons file a symlink to a file outside the plugin, with an `Edit` rule on that file | the Read is refused, as the target is outside every granted folder |
 
 The same `Edit` rule form on a path outside the plugin is allowed, so the lessons file moved there (#767, decided 2026-12-05).
+
+## A Console login
+
+`docs/specs/onboarding-personas.md` has a persona, PB, whose only credential is an Anthropic Console account. PB signs in through **Add Claude account** by choosing the Console login in `claude auth login`, and Foundry holds no API key (ADR 0112). The account code needs only `loggedIn`, `email` and `orgId` from `claude auth status --json` (A3 of `docs/specs/ai-accounts.md`), and a missing `subscriptionType` or `planTier` gives an empty plan, which the row hides.
+
+`a_signed_in_account_directory_reports_logged_in_with_an_email_and_an_org_id` (`crates/foundryd/tests/claude_contract.rs`, `mod account_directories`) is the PB contract when `FOUNDRY_CONTRACT_ACCOUNT_A` names a config directory signed in through the Console login:
+
+```text
+FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_ACCOUNT_A=<dir> cargo test -p foundryd --test claude_contract -- --ignored a_signed_in_account_directory_reports_logged_in_with_an_email_and_an_org_id --nocapture
+```
+
+To sign the directory in, run `CLAUDE_CONFIG_DIR=<dir> claude auth login` and choose the Console login. The run counts only when its output has the line `claude_contract: FOUNDRY_CONTRACT_ACCOUNT_A is signed in as ***@<domain>`. The test also reports `ok` when it does not run, with `FOUNDRY_CONTRACT` not `1` or `FOUNDRY_CONTRACT_ACCOUNT_A` unset or empty: a `claude_contract: skipped` line means it checked nothing. If the test finds no `email` or no `orgId`, a Console login is not an identity as A3 defines it, and PB cannot use Foundry until the spec says otherwise: say so on #1932 rather than changing the identity rule.
+
+This run has not been made yet. A build machine has no Console login, so the pull request that added this section uses `Refs #1932`, not `Closes`. A person runs it, records here the version, the result and the field names `auth status --json` printed (values masked), and closes #1932. `CLAUDE_CONFIG_DIR=<dir> claude auth status --json | jq -r 'keys[]'` prints the names with no values.
