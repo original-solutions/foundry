@@ -756,6 +756,40 @@ pub fn mark_pr_draft<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<(), 
     }
 }
 
+#[derive(Deserialize)]
+struct PullCommit {
+    commit: CommitText,
+}
+
+#[derive(Deserialize)]
+struct CommitText {
+    message: String,
+}
+
+fn squash_body<'a>(messages: impl IntoIterator<Item = &'a str>) -> String {
+    messages
+        .into_iter()
+        .map(|message| {
+            let mut lines: Vec<&str> = message
+                .lines()
+                .filter(|line| !is_co_author_line(line))
+                .collect();
+            while lines.last().is_some_and(|line| line.trim().is_empty()) {
+                lines.pop();
+            }
+            format!("* {}", lines.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn is_co_author_line(line: &str) -> bool {
+    const TRAILER: &str = "co-authored-by:";
+    line.trim_start()
+        .get(..TRAILER.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(TRAILER))
+}
+
 pub fn merge_pull_request<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -765,11 +799,20 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
     if !text::is_commit_id(sha) {
         return Err(invalid_argument(sha, "a full commit id"));
     }
+    let read = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/commits?per_page=100"),
+        "--paginate".into(),
+    ];
+    let commits: Vec<PullCommit> = gh_pages(gh, &read, "JSON arrays of commits")?;
+    let body = squash_body(commits.iter().map(|row| row.commit.message.as_str()));
     let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
     args.extend([
         "--squash".to_owned(),
         "--match-head-commit".to_owned(),
         sha.to_owned(),
+        "--body".to_owned(),
+        body,
     ]);
     let Err(original) = call(gh, &args) else {
         return Ok(());
