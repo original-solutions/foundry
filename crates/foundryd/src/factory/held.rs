@@ -53,8 +53,6 @@ pub const REWRITE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// the clock.
 const POLL: Duration = Duration::from_millis(100);
 
-const SKILL: &str = "factory-build";
-
 #[derive(Default)]
 struct HubWatch {
     path: Option<PathBuf>,
@@ -126,18 +124,7 @@ pub async fn run(
 }
 
 pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
-    Some(service_home(home)?.join(REVIEW_LINK))
-}
-
-pub(crate) fn service_home(home: Option<OsString>) -> Option<PathBuf> {
-    home.filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(passwd_home)
-}
-
-fn passwd_home() -> Option<PathBuf> {
-    let user = nix::unistd::User::from_uid(nix::unistd::getuid()).ok()??;
-    (!user.dir.as_os_str().is_empty()).then_some(user.dir)
+    Some(crate::skills::hub::service_home(home)?.join(REVIEW_LINK))
 }
 
 /// [`run`] with the skill file and the clock given.
@@ -303,7 +290,7 @@ fn check(
         let listing = path.as_deref().and_then(|path| hub.check(path));
         let has = listing
             .as_ref()
-            .is_some_and(|listing| listing.skills.iter().any(|found| found.skill.name == SKILL));
+            .is_some_and(|listing| listing.has(crate::skills::hub::FACTORY_BUILD));
         (listing, seen.note(has))
     };
     let held = MachineHeld {

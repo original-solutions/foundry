@@ -651,6 +651,7 @@ impl Inner {
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
+            let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
             let worktree = worktree.to_path_buf();
             let marked = factory.map(|f| {
@@ -672,7 +673,8 @@ impl Inner {
                     claude::allow_read(&mut json, path);
                 }
                 let seen = if sees_hub {
-                    claude::hub_seen(&data, hub_home)?
+                    let listed = listed.or_else(|| crate::skills::hub::find(hub_home));
+                    claude::hub_seen(&data, listed)?
                 } else {
                     None
                 };
@@ -1363,7 +1365,8 @@ impl Inner {
 
     async fn stage_hub(&self) {
         let (data, home) = (self.data.clone(), self.hub_home());
-        let staged = blocking(move || claude::hub_seen(&data, home)).await;
+        let staged =
+            blocking(move || claude::hub_seen(&data, crate::skills::hub::find(home))).await;
         if let Err(error) = staged.and_then(|staged| staged) {
             tracing::warn!(%error, "the skills hub was not staged at start");
         }

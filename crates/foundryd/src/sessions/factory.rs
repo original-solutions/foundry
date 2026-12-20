@@ -129,6 +129,7 @@ pub(super) struct FactoryLaunch {
     /// The body of the first message, written to a file in the session's folder.
     pub first_body: Option<String>,
     pub args: FactoryArgs,
+    pub hub: Option<crate::skills::hub::Listed>,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -761,25 +762,20 @@ impl Sessions {
             let secrets = inner.secrets.get().cloned();
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
-            let hub = crate::skills::hub::path(inner.hub_home());
-            let env = blocking(move || {
+            let hub_home = inner.hub_home();
+            let (env, hub) = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
-                let held = hub
-                    .and_then(|hub| crate::skills::hub::list(&hub))
-                    .is_some_and(|listing| {
-                        listing
-                            .skills
-                            .iter()
-                            .any(|found| found.skill.name == "factory-build")
-                    });
-                if !held {
-                    return Err(SessionError::Refused(
-                        "this machine's skills hub has no factory-build".into(),
-                    ));
-                }
+                let hub = crate::skills::hub::find(hub_home)
+                    .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
+                let Some(hub) = hub else {
+                    return Err(SessionError::Refused(format!(
+                        "this machine's skills hub has no {}",
+                        crate::skills::hub::FACTORY_BUILD
+                    )));
+                };
                 match secrets {
-                    Some(secrets) => factory_env(secrets.as_ref(), &login, &data),
+                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
                     None => Err(crate::git_auth::NoToken::Unset { login }.into()),
                 }
             })
@@ -791,6 +787,7 @@ impl Sessions {
                 generation,
                 first_body,
                 args: FactoryArgs::Local,
+                hub: Some(hub),
             };
             inner
                 .start(
@@ -882,6 +879,7 @@ impl Sessions {
                 generation,
                 first_body,
                 args,
+                hub: None,
             };
             inner
                 .start_kind(
@@ -2031,6 +2029,26 @@ exec "$agent" "$@""#;
             .unwrap_err();
         assert!(!format!("{refused} {refused:?}").contains(TOKEN));
         assert!(!Logged::everywhere().text().contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_local_factory_start_lists_the_hub_once_for_the_check_and_the_stage() {
+        let f = Fx::new(ENV_SCRIPT).await;
+        let hub = f.git_home.path().join(".claude/skills");
+        let skill = hub.join(crate::skills::hub::FACTORY_BUILD);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
+        let before = crate::skills::hub::times_listed(&hub);
+
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        let seen = f
+            .shown(id, |t| value(t, "FOUNDRY_GIT_TOKEN=").is_some())
+            .await;
+
+        assert!(args(&seen).iter().any(|a| a == "--add-dir"), "{seen}");
+        assert_eq!(crate::skills::hub::times_listed(&hub) - before, 1);
     }
 
     #[tokio::test]

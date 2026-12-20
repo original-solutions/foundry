@@ -356,52 +356,26 @@ pub(super) fn hub_flag(args: Option<FactoryArgs>, other_account: bool) -> bool {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct HubSeen {
-    pub stage: PathBuf,
-    pub folders: Vec<PathBuf>,
-    pub sources: Vec<PathBuf>,
-    pub skills: Vec<crate::skills::hub::Found>,
-}
-
 pub(super) fn hub_seen(
     data_dir: &Path,
-    home: Option<std::ffi::OsString>,
-) -> Result<Option<HubSeen>, SessionError> {
-    let Some(hub) = crate::skills::hub::path(home) else {
+    hub: Option<crate::skills::hub::Listed>,
+) -> Result<Option<crate::skills::hub::Seen>, SessionError> {
+    let Some(hub) = hub else {
         return Ok(None);
     };
-    let Some(listing) = crate::skills::hub::list(&hub) else {
-        return Ok(None);
-    };
-    let stage = crate::skills::hub::stage(data_dir, &hub).map_err(|source| SessionError::Io {
-        what: format!("{}: stage the skills hub", data_dir.display()),
-        source,
-    })?;
-    let mut folders = vec![stage.clone(), hub.clone()];
-    if let Ok(resolved) = std::fs::canonicalize(&hub) {
-        folders.push(resolved);
-    }
-    let staged = stage.join(".claude/skills");
-    if !folders.contains(&staged) {
-        folders.push(staged);
-    }
-    folders.dedup();
-    let mut sources: Vec<PathBuf> = Vec::new();
-    for found in &listing.skills {
-        if !sources.contains(&found.source) {
-            sources.push(found.source.clone());
-        }
-    }
-    Ok(Some(HubSeen {
-        stage,
-        folders,
-        sources,
-        skills: listing.skills,
-    }))
+    crate::skills::hub::see(data_dir, hub)
+        .map(Some)
+        .map_err(|source| SessionError::Io {
+            what: format!("{}: stage the skills hub", data_dir.display()),
+            source,
+        })
 }
 
-pub(super) fn hub_permissions(settings: &mut Value, seen: &HubSeen, worktree: &Path) {
+pub(super) fn hub_permissions(
+    settings: &mut Value,
+    seen: &crate::skills::hub::Seen,
+    worktree: &Path,
+) {
     let tree = std::fs::canonicalize(worktree)
         .unwrap_or_else(|_| worktree.to_path_buf())
         .ancestors()
@@ -1973,6 +1947,10 @@ mod tests {
             elsewhere: PathBuf,
         }
 
+        fn find(home: &Path) -> Option<crate::skills::hub::Listed> {
+            crate::skills::hub::find(Some(home.as_os_str().to_owned()))
+        }
+
         fn hub() -> Hub {
             let dir = tempfile::tempdir().unwrap();
             let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -2025,22 +2003,20 @@ mod tests {
         #[test]
         fn no_hub_means_nothing_is_staged() {
             let h = hub();
-            let none = hub_seen(&h.data, Some(h.root.join("nowhere").into())).unwrap();
+            let none = hub_seen(&h.data, find(&h.root.join("nowhere"))).unwrap();
             assert!(none.is_none());
             assert!(!h.data.join("hub-stage").exists());
-            std::fs::write(h.root.join("file"), "x").unwrap();
             std::fs::create_dir_all(h.root.join("filehome/.claude")).unwrap();
             std::fs::write(h.root.join("filehome/.claude/skills"), "x").unwrap();
-            let file = hub_seen(&h.data, Some(h.root.join("filehome").into())).unwrap();
+            let file = hub_seen(&h.data, find(&h.root.join("filehome"))).unwrap();
             assert!(file.is_none());
+            assert!(!h.data.join("hub-stage").exists());
         }
 
         #[test]
         fn the_hub_paths_are_the_stage_the_hub_both_ways_and_each_source_but_never_a_parent() {
             let h = hub();
-            let seen = hub_seen(&h.data, Some(h.home.clone().into()))
-                .unwrap()
-                .unwrap();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
             let stage = std::fs::canonicalize(&h.data).unwrap().join("hub-stage");
             assert_eq!(seen.stage, stage);
             let hub = h.home.join(".claude/skills");
@@ -2090,9 +2066,7 @@ mod tests {
         #[test]
         fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
             let h = hub();
-            let seen = hub_seen(&h.data, Some(h.home.clone().into()))
-                .unwrap()
-                .unwrap();
+            let seen = hub_seen(&h.data, find(&h.home)).unwrap().unwrap();
             std::fs::write(h.elsewhere.join(".git"), "gitdir: x").unwrap();
             let worktree = h.elsewhere.join("trees/one");
             std::fs::create_dir_all(&worktree).unwrap();

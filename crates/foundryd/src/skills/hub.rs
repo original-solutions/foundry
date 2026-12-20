@@ -8,14 +8,71 @@ use std::path::{Path, PathBuf};
 use foundry_proto::factory::HubSkill;
 use foundry_proto::settings::{SKILL_DESCRIPTION_MAX, skill_name_ok};
 
-use crate::factory::held::service_home;
 use crate::file_stamp::FileStamp;
 
 const HUB: &str = ".claude/skills";
 pub const STAGE: &str = "hub-stage";
+pub const FACTORY_BUILD: &str = "factory-build";
+
+pub fn service_home(home: Option<OsString>) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(passwd_home)
+}
+
+fn passwd_home() -> Option<PathBuf> {
+    let user = nix::unistd::User::from_uid(nix::unistd::getuid()).ok()??;
+    (!user.dir.as_os_str().is_empty()).then_some(user.dir)
+}
 
 pub fn path(home: Option<OsString>) -> Option<PathBuf> {
     Some(service_home(home)?.join(HUB))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub path: PathBuf,
+    pub listing: Listing,
+}
+
+pub fn find(home: Option<OsString>) -> Option<Listed> {
+    let path = path(home)?;
+    let listing = list(&path)?;
+    Some(Listed { path, listing })
+}
+
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub stage: PathBuf,
+    pub folders: Vec<PathBuf>,
+    pub sources: Vec<PathBuf>,
+    pub skills: Vec<Found>,
+}
+
+pub fn see(data_dir: &Path, listed: Listed) -> io::Result<Seen> {
+    let Listed { path: hub, listing } = listed;
+    let stage = stage(data_dir, &hub)?;
+    let mut folders = vec![stage.clone(), hub.clone()];
+    if let Ok(resolved) = fs::canonicalize(&hub) {
+        folders.push(resolved);
+    }
+    let staged = stage.join(HUB);
+    if !folders.contains(&staged) {
+        folders.push(staged);
+    }
+    folders.dedup();
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for found in &listing.skills {
+        if !sources.contains(&found.source) {
+            sources.push(found.source.clone());
+        }
+    }
+    Ok(Seen {
+        stage,
+        folders,
+        sources,
+        skills: listing.skills,
+    })
 }
 
 pub fn stage(data_dir: &Path, hub: &Path) -> io::Result<PathBuf> {
@@ -70,7 +127,31 @@ pub struct Hub {
     pub parses: usize,
 }
 
+impl Listing {
+    pub fn has(&self, name: &str) -> bool {
+        self.skills.iter().any(|found| found.skill.name == name)
+    }
+}
+
+#[cfg(test)]
+static LISTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn times_listed(hub: &Path) -> usize {
+    LISTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|listed| *listed == hub)
+        .count()
+}
+
 pub fn list(hub: &Path) -> Option<Listing> {
+    #[cfg(test)]
+    LISTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(hub.to_path_buf());
     Hub::default().check(hub)
 }
 
@@ -203,6 +284,94 @@ mod tests {
 
     mod skills_hub {
         use super::*;
+
+        fn linked_hub(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+            let (home, real, elsewhere) = (
+                root.join("home"),
+                root.join("real-hub"),
+                root.join("elsewhere"),
+            );
+            skill(&real, "plain", &described("plain", "d"));
+            skill(&elsewhere, "linked", &described("linked", "d"));
+            symlink(elsewhere.join("linked"), real.join("linked")).unwrap();
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            symlink(&real, home.join(".claude/skills")).unwrap();
+            (home, real, elsewhere)
+        }
+
+        #[test]
+        fn the_factory_build_name_is_the_one_a_listing_is_asked_for() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            skill(
+                &home.join(".claude/skills"),
+                "other",
+                &described("other", "d"),
+            );
+            let found = find(Some(home.clone().into())).unwrap();
+            assert_eq!(found.path, home.join(".claude/skills"));
+            assert!(!found.listing.has(FACTORY_BUILD));
+            assert!(found.listing.has("other"));
+
+            skill(
+                &home.join(".claude/skills"),
+                FACTORY_BUILD,
+                "# Factory build",
+            );
+            assert!(
+                find(Some(home.into()))
+                    .unwrap()
+                    .listing
+                    .has("factory-build")
+            );
+        }
+
+        #[test]
+        fn find_is_none_with_no_hub_or_a_hub_that_is_a_file() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(find(Some(dir.path().join("nowhere").into())).is_none());
+            let home = dir.path().join("filehome");
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            std::fs::write(home.join(".claude/skills"), "x").unwrap();
+            assert!(find(Some(home.into())).is_none());
+        }
+
+        #[test]
+        fn the_service_home_is_home_unless_it_is_empty() {
+            assert_eq!(
+                service_home(Some("/home/svc".into())),
+                Some(PathBuf::from("/home/svc"))
+            );
+            assert_eq!(service_home(Some("".into())), service_home(None));
+        }
+
+        #[test]
+        fn seeing_a_hub_stages_it_and_names_the_stage_the_hub_both_ways_and_each_source() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let (home, real, elsewhere) = linked_hub(&root);
+            let data = root.join("data");
+
+            let seen = see(&data, find(Some(home.clone().into())).unwrap()).unwrap();
+
+            let stage = std::fs::canonicalize(&data).unwrap().join(STAGE);
+            assert_eq!(seen.stage, stage);
+            let hub = home.join(".claude/skills");
+            for path in [&stage, &hub, &real] {
+                assert!(seen.folders.contains(path), "{path:?} {:?}", seen.folders);
+            }
+            assert_eq!(
+                std::fs::read_link(stage.join(".claude/skills")).unwrap(),
+                hub
+            );
+            assert_eq!(seen.sources, [elsewhere.join("linked"), real.join("plain")]);
+            let names: Vec<_> = seen.skills.iter().map(|f| f.skill.name.as_str()).collect();
+            assert_eq!(names, ["linked", "plain"]);
+            for parent in [&home, &home.join(".claude"), &root, &elsewhere] {
+                assert!(!seen.folders.contains(parent), "{parent:?}");
+                assert!(!seen.sources.contains(parent), "{parent:?}");
+            }
+        }
 
         #[test]
         fn path_is_the_claude_skills_folder_under_the_service_home() {
