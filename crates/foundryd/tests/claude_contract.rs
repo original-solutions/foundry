@@ -64,37 +64,14 @@ use foundryd::store::Store;
 use foundryd::terminals::Terminals;
 use serde_json::Value;
 
+#[path = "contract_model.rs"]
+mod contract_model;
+
 /// The model the session runs, as `sessions` passes one.
 fn model() -> String {
-    model_from(std::env::var("FOUNDRY_CONTRACT_MODEL").ok())
+    contract_model::model_from(std::env::var("FOUNDRY_CONTRACT_MODEL").ok())
 }
 
-fn model_from(set: Option<String>) -> String {
-    set.filter(|model| !model.is_empty())
-        .unwrap_or_else(|| "sonnet".to_string())
-}
-
-mod contract_model {
-    use super::model_from;
-
-    #[test]
-    fn the_model_is_sonnet_when_foundry_contract_model_is_unset() {
-        assert_eq!(model_from(None), "sonnet");
-    }
-
-    #[test]
-    fn the_model_is_sonnet_when_foundry_contract_model_is_empty() {
-        assert_eq!(model_from(Some(String::new())), "sonnet");
-    }
-
-    #[test]
-    fn the_model_is_the_one_foundry_contract_model_names() {
-        assert_eq!(
-            model_from(Some("glm-4.6".to_string())),
-            "glm-4.6".to_string()
-        );
-    }
-}
 /// How long Claude Code may take to start and post `SessionStart`.
 const STARTUP: Duration = Duration::from_secs(60);
 /// How long one turn may take to post the hook a step waits for.
