@@ -2808,9 +2808,9 @@ mod hub {
         let stage_x = h
             .data
             .path()
-            .join("hub-stage")
             .canonicalize()
             .unwrap()
+            .join("hub-stage")
             .join(".claude/skills/x");
         let resolved_x = root.join("sources/x");
         let targets = [
