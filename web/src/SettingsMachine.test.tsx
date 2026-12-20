@@ -113,11 +113,13 @@ describe("SettingsMachine", () => {
     expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
   });
 
-  it("says Paused (Max sessions 0) beside the limits, which gates still come, and how to resume, for a machine whose session limit is 0", async () => {
+  it("says Paused (Max sessions 0) beside the limits, that every gate still comes and the switch stops it, and how to resume, for a machine whose session limit is 0", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
-    expect(shared.textContent).toContain("Placement starts no new runs, Director sessions or gates of projects with review_gate on here, but other gates still come. To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(shared.textContent).not.toContain("review_gate on");
+    expect(shared.textContent).not.toContain("Max load per core");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
@@ -1093,12 +1095,12 @@ describe("machine pause", () => {
     expect(within(section()).getByText("Taking work")).toBeDefined();
   });
 
-  it("says on the pause row that placement does not act on the pause yet, and how to keep runs and gates off now", async () => {
+  it("says on the pause row what a paused machine takes and keeps", async () => {
     await show(OTHER);
     const text = section().textContent;
-    expect(text).toContain("The pause marks laptop paused on the machines board and in Settings, and leaves its limits as they are.");
-    expect(text).toContain("Placement does not act on it yet, so new runs and gates still come here: to keep them off now, set Max sessions to 0 and Max load per core below its load.");
-    expect(text).not.toContain("starts no new factory run");
+    expect(text).toContain("A paused laptop takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.");
+    expect(text).not.toContain("does not act");
+    expect(text).not.toContain("Max load per core");
   });
 
   describe("after a press", () => {
