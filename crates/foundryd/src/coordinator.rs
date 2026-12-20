@@ -11165,6 +11165,25 @@ mod tests {
         }
 
         #[test]
+        fn a_copy_from_a_peer_below_machine_pause_since_that_differs_only_by_the_pause_merges_to_the_held_copy()
+         {
+            let held = numbered(&limited(), &pause(true), id(A));
+            let copy = held.for_protocol(BEFORE_PAUSE);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, BEFORE_PAUSE, copy);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn a_pause_with_no_stamp_is_kept_by_a_merge() {
+            let mut paused = limited();
+            paused.paused.insert(id(B));
+            let out = merged(&paused, &limited());
+            assert_eq!(out.paused, [id(B)].into());
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
         fn a_removal_in_a_copy_from_a_peer_below_machine_pause_since_still_clears_the_pause() {
             let held = numbered(&limited(), &pause(true), id(A));
             let copy = numbered(
