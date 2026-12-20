@@ -1190,10 +1190,10 @@ describe("SettingsSkills lessons", () => {
     expect(screen.queryByText(/lesson/)).toBeNull();
   });
 
-  it("skips lessons whose skill is not held", async () => {
+  it("counts a fresh lesson whose skill the library does not hold", async () => {
     lessonServer([held(1, "gone", "- a"), held(2, "review", "- b")]);
     await open([skill("k1", "review")]);
-    expect(await screen.findByText(BAND("1 new lesson", "1 skill"))).toBeDefined();
+    expect(await screen.findByText(BAND("2 new lessons", "2 skills"))).toBeDefined();
     expect(rowOf("review").textContent).toContain("1 new lesson");
   });
 

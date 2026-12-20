@@ -1676,7 +1676,6 @@ mod tests {
         async fn a_final_refusal_drops_the_add_and_the_next_is_sent() {
             for reason in [
                 "holds a lesson with that id, or held one that was removed",
-                "holds no skill with that name to add a lesson to",
                 "the skill already holds 50 lessons",
             ] {
                 a_final_refusal_drops_the_add(NotAdded::Refused(format!(

@@ -606,7 +606,7 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn the_list_holds_the_lessons_of_held_skills_by_skill_then_stamp_then_id() {
+        async fn the_list_holds_every_lesson_by_skill_then_stamp_then_id() {
             let foundry = ProjectId::random();
             let served = Served::new(move |me, s| {
                 hold_skill(s, "beta-skill");
@@ -648,7 +648,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 ids,
-                [3, 9, 1, 2].map(|n| id(n).to_string()).to_vec(),
+                [3, 9, 1, 2, 4].map(|n| id(n).to_string()).to_vec(),
                 "{body}"
             );
             assert_eq!(lessons[0]["project_name"], "foundry");
@@ -661,6 +661,29 @@ mod tests {
             assert_eq!(lessons[1]["exported"], true);
             assert_eq!(lessons[1]["project_name"], Value::Null);
             assert_eq!(lessons[3]["project_name"], Value::Null);
+            assert_eq!(lessons[4]["skill"], "gone-skill");
+        }
+
+        mod lessons_for_any_skill {
+            use super::*;
+
+            #[tokio::test]
+            async fn the_list_holds_a_lesson_whose_skill_no_setting_holds() {
+                let served = Served::new(|me, s| {
+                    hold(
+                        s,
+                        lesson(4, "gone-skill", "- orphan", false),
+                        Stamp { seq: 1, by: me },
+                    );
+                })
+                .await;
+                let (status, body) = served.get("/api/lessons").await;
+                assert_eq!(status, 200, "{body}");
+                let body: Value = serde_json::from_str(&body).unwrap();
+                let lessons = body["lessons"].as_array().unwrap();
+                assert_eq!(lessons.len(), 1, "{body}");
+                assert_eq!(lessons[0]["skill"], "gone-skill");
+            }
         }
 
         #[tokio::test]

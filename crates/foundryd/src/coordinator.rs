@@ -11187,18 +11187,41 @@ mod tests {
         }
 
         #[test]
-        fn an_add_for_a_skill_this_copy_does_not_hold_is_refused() {
+        fn an_add_for_a_skill_whose_name_does_not_fit_is_refused() {
             let held = holding(&[]);
-            refused(&held, &add(of_skill(1, "absent")));
             refused(&held, &add(of_skill(1, "Weekly-Deps")));
             refused(&held, &add(of_skill(1, "")));
-            let none = with_skills(&[]);
-            refused(&none, &add(lesson(1)));
-            let mut removed = holding(&[]);
-            removed.skills.clear();
-            assert!(!removed.stamps.is_empty());
-            refused(&removed, &add(lesson(1)));
+            refused(&held, &add(of_skill(1, "Bad_Name")));
             assert!(judged(&held, &add(of_skill(1, "other")), &all_on_13()).is_ok());
+        }
+
+        mod lessons_for_any_skill {
+            use super::*;
+
+            #[test]
+            fn an_add_for_a_skill_no_setting_holds_is_accepted_when_the_name_fits() {
+                let held = holding(&[]);
+                assert!(judged(&held, &add(of_skill(1, "absent")), &all_on_13()).is_ok());
+                assert!(judged(&with_skills(&[]), &add(lesson(1)), &all_on_13()).is_ok());
+                let mut removed = holding(&[]);
+                removed.skills.clear();
+                assert!(judged(&removed, &add(lesson(1)), &all_on_13()).is_ok());
+            }
+
+            #[test]
+            fn an_add_with_a_bad_name_is_refused_with_the_name_text() {
+                let refusal = refused(&holding(&[]), &add(of_skill(1, "Bad_Name")));
+                assert_eq!(
+                    refusal.why,
+                    "the skill name is not 1 to 64 lowercase letters, digits and hyphens"
+                );
+            }
+
+            #[test]
+            fn the_cap_of_50_applies_to_a_skill_no_setting_holds() {
+                let held = holding(&fifty("absent", 1));
+                refused(&held, &add(of_skill(200, "absent")));
+            }
         }
 
         #[test]
@@ -15108,6 +15131,20 @@ mod lessons_edits {
                 "{acting} cannot add a lesson while the protocol of machine {machine} is not known"
             ),
         ] {
+            let sorted = NotAdded::from(conflict(reason.clone()));
+            assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
+        }
+    }
+
+    mod lessons_for_any_skill {
+        use super::*;
+
+        #[test]
+        fn an_older_acting_coordinators_no_skill_refusal_is_waited_out() {
+            let reason = format!(
+                "{} holds no skill with that name to add a lesson to",
+                MachineId::random()
+            );
             let sorted = NotAdded::from(conflict(reason.clone()));
             assert!(matches!(sorted, NotAdded::Again(_)), "{reason}");
         }
