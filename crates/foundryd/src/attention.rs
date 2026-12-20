@@ -80,6 +80,7 @@ use foundry_proto::factory::{
     ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
     Day, DirectorSettings, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp,
@@ -90,8 +91,11 @@ use foundry_proto::state::{SessionState, TerminalState};
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
+use crate::factory::messages::{
+    MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
+};
 use crate::factory::runs::building::SESSION_WAITING;
+use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
@@ -826,6 +830,21 @@ fn factory_items(
             item.project = Some(project.id);
             items.push(item);
         }
+        for run in &status.director_token_missing {
+            let mut item = fleet.item_detailed(
+                Kind::DirectorTokenMissing,
+                run,
+                writer,
+                "Director's token is missing".to_owned(),
+                director_token_waiting(&fleet.name(writer)),
+                "Set the token of the project's Director login on that machine in Settings → \
+                 Machines; the ruling is asked on the next pass once the coordinator holds it"
+                    .to_owned(),
+            );
+            item.issue_url = Some(issue_url(run));
+            item.project = Some(project.id);
+            items.push(item);
+        }
         for claim in &status.foreign {
             let mut item = fleet.item(
                 Kind::ForeignClaim,
@@ -1421,6 +1440,10 @@ pub enum Refusal {
     NoAnswer(String),
     Upstream(String),
     Failed(String),
+    Unprocessable {
+        message: String,
+        field: &'static str,
+    },
     Edit(CoordinatorError),
 }
 
@@ -1432,7 +1455,8 @@ impl fmt::Display for Refusal {
             | Refusal::Unavailable(message)
             | Refusal::NoAnswer(message)
             | Refusal::Upstream(message)
-            | Refusal::Failed(message) => f.write_str(message),
+            | Refusal::Failed(message)
+            | Refusal::Unprocessable { message, .. } => f.write_str(message),
             Refusal::Edit(error) => write!(f, "{error}"),
         }
     }
@@ -1536,9 +1560,10 @@ pub enum Acted {
     Carry(MachineId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Send,
+    Edited(String),
     Leave,
 }
 
@@ -1577,7 +1602,16 @@ impl Attention {
                     .to_owned(),
             ));
         };
-        if act == Act::Send && item.kind == Kind::RunStuck && !item.retryable {
+        if matches!(act, Act::Edited(_)) && item.kind == Kind::RunStuck {
+            return Err(Refusal::Unprocessable {
+                message: NO_TEXT_TO_EDIT.to_owned(),
+                field: "text",
+            });
+        }
+        if matches!(act, Act::Send | Act::Edited(_))
+            && item.kind == Kind::RunStuck
+            && !item.retryable
+        {
             return Err(Refusal::Conflict(format!(
                 "the factory does not mark the run of {} retryable, so its retry draft is not \
                  sent and nothing was changed: review the issue text, then apply factory:ready \
@@ -1592,7 +1626,25 @@ impl Attention {
             .map_err(|e| Refusal::Failed(e.to_string()))?;
         match acting_for(acting, self.me, carried) {
             Acting::Here => {}
-            Acting::Carry(acting) => return Ok(Acted::Carry(acting)),
+            Acting::Carry(acting) => {
+                if matches!(act, Act::Edited(_))
+                    && self
+                        .peers
+                        .protocols()
+                        .get(&acting)
+                        .is_some_and(|speaks| *speaks < EDITED_SEND_SINCE)
+                {
+                    let name = on_store(&self.store, |store| store.settings())
+                        .await
+                        .map_err(|e| Refusal::Failed(e.to_string()))?
+                        .machine_name(acting);
+                    return Err(Refusal::Unavailable(format!(
+                        "{name} runs an older Foundry, which cannot send an edited answer, so \
+                         nothing was sent: send the draft as it stands, or update {name}"
+                    )));
+                }
+                return Ok(Acted::Carry(acting));
+            }
             Acting::NoLonger => {
                 return Err(Refusal::Unavailable(
                     "this machine no longer acts as coordinator, so nothing was changed; try again"
@@ -3581,7 +3633,10 @@ mod tests {
                 for (_, act) in acts() {
                     let (served, id) =
                         at_desk(Some(desk(None)), HeldUpKind::NeedsInfo, MachineId::random()).await;
-                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    let acted = served
+                        .attention
+                        .act(&id, act.clone(), false, served.me)
+                        .await;
                     assert!(matches!(acted, Ok(Acted::Done)), "{acted:?}");
 
                     let peer = MachineId::random();
@@ -3769,6 +3824,290 @@ mod tests {
                     let (status, body) = served.call("POST", &path(&id, "leave")).await;
                     assert_eq!(status, 204, "{body}");
                     assert_eq!(desk.acts.lock().unwrap().len(), 1);
+                }
+            }
+
+            mod edited {
+                use super::*;
+
+                fn typed(text: &str) -> String {
+                    serde_json::json!({ "text": text }).to_string()
+                }
+
+                fn json() -> String {
+                    "Content-Type: application/json\r\n".to_owned()
+                }
+
+                #[tokio::test]
+                async fn a_send_with_text_records_the_trimmed_text_as_an_edited_send() {
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, "send"),
+                            &json(),
+                            &typed("  Use the staging bucket.\n"),
+                        )
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(
+                        *desk.acts.lock().unwrap(),
+                        [(
+                            run(12),
+                            Act::Edited("Use the staging bucket.".to_owned()),
+                            served.me,
+                            "forge-mac".to_owned()
+                        )]
+                    );
+                }
+
+                #[tokio::test]
+                async fn a_send_without_text_still_sends_the_draft() {
+                    for body in [
+                        String::new(),
+                        "{}".to_owned(),
+                        r#"{"text":null}"#.to_owned(),
+                    ] {
+                        let desk = desk(None);
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
+                        let (status, answer) = served
+                            .request("POST", &path(&id, "send"), &json(), &body)
+                            .await;
+                        assert_eq!(status, 204, "{body:?}: {answer}");
+                        assert_eq!(
+                            *desk.acts.lock().unwrap(),
+                            [(run(12), Act::Send, served.me, "forge-mac".to_owned())],
+                            "{body:?}"
+                        );
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_422_naming_text()
+                 {
+                    let long = "a".repeat(crate::factory::director::ANSWER_LIMIT + 1);
+                    for text in ["", "   \n\t ", long.as_str()] {
+                        let desk = desk(None);
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
+                        let (status, body) = served
+                            .request("POST", &path(&id, "send"), &json(), &typed(text))
+                            .await;
+                        assert_eq!(status, 422, "{body}");
+                        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(body["field"], "text", "{body}");
+                        assert!(body["error"].as_str().unwrap().contains("text"), "{body}");
+                        assert!(desk.acts.lock().unwrap().is_empty());
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_text_of_exactly_the_limit_after_trimming_is_sent() {
+                    let text =
+                        format!("  {}  ", "é".repeat(crate::factory::director::ANSWER_LIMIT));
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed(&text))
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(desk.acts.lock().unwrap().len(), 1);
+                }
+
+                #[tokio::test]
+                async fn a_send_with_text_for_a_retry_draft_is_422_saying_a_retry_has_no_text_to_edit()
+                 {
+                    let desk = desk(None);
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::Stuck, MachineId::random()).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed("Retry it now."))
+                        .await;
+                    assert_eq!(status, 422, "{body}");
+                    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(body["field"], "text", "{body}");
+                    assert!(
+                        body["error"]
+                            .as_str()
+                            .unwrap()
+                            .contains("a retry has no text to edit"),
+                        "{body}"
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn an_unreadable_send_body_is_400_and_sends_nothing() {
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), "not json")
+                        .await;
+                    assert_eq!(status, 400, "{body}");
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn a_carried_edited_send_records_the_text_its_body_carries() {
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let body = serde_json::json!({ "machine": peer, "text": "Use staging." });
+                    let (status, answer) = served
+                        .request("POST", &path(&id, "send"), &marked(), &body.to_string())
+                        .await;
+                    assert_eq!(status, 204, "{answer}");
+                    assert_eq!(
+                        *desk.acts.lock().unwrap(),
+                        [(
+                            run(12),
+                            Act::Edited("Use staging.".to_owned()),
+                            peer,
+                            "trilogy-mac".to_owned()
+                        )]
+                    );
+                }
+
+                #[tokio::test]
+                async fn an_edited_send_for_an_acting_peer_is_carried_with_its_text() {
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(Bodies {
+                            status: 204,
+                            calls: calls.clone(),
+                        }),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering(peer, numbered).await;
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, "send"),
+                            &json(),
+                            &typed(" Use staging. "),
+                        )
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    let calls = calls.lock().unwrap();
+                    assert_eq!(calls.len(), 1);
+                    let (carried_path, _, sent) = &calls[0];
+                    assert_eq!(*carried_path, path(&id, "send"));
+                    let sent: serde_json::Value = serde_json::from_slice(sent).unwrap();
+                    assert_eq!(
+                        sent,
+                        serde_json::json!({ "machine": served.me, "text": "Use staging." })
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                async fn carrying_to(
+                    peer: MachineId,
+                    speaks: u16,
+                ) -> (Served, String, Arc<Desk>, Arc<Mutex<Vec<Call>>>) {
+                    let desk = desk(None);
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(Bodies {
+                            status: 204,
+                            calls: calls.clone(),
+                        }),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering_at(peer, numbered, speaks).await;
+                    (served, id, desk, calls)
+                }
+
+                #[tokio::test]
+                async fn an_edited_send_for_an_acting_peer_on_an_older_foundry_is_503_and_carries_nothing()
+                 {
+                    use foundry_proto::messages::EDITED_SEND_SINCE;
+                    let peer = MachineId::random();
+                    let (served, id, desk, calls) = carrying_to(peer, EDITED_SEND_SINCE - 1).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed("Use staging."))
+                        .await;
+                    assert_eq!(status, 503, "{body}");
+                    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let error = body["error"].as_str().unwrap();
+                    assert!(error.contains("trilogy-mac"), "{error}");
+                    assert!(error.contains("older Foundry"), "{error}");
+                    assert!(error.contains("nothing was sent"), "{error}");
+                    assert!(calls.lock().unwrap().is_empty());
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn a_plain_send_for_an_acting_peer_on_an_older_foundry_is_still_carried() {
+                    use foundry_proto::messages::EDITED_SEND_SINCE;
+                    let peer = MachineId::random();
+                    let (served, id, _, calls) = carrying_to(peer, EDITED_SEND_SINCE - 1).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), "")
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(calls.lock().unwrap().len(), 1);
+                }
+
+                #[tokio::test]
+                async fn a_carried_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_422_naming_text()
+                 {
+                    let long = "a".repeat(crate::factory::director::ANSWER_LIMIT + 1);
+                    for text in ["", "  \n ", long.as_str()] {
+                        let peer = MachineId::random();
+                        let desk = desk(None);
+                        let (served, id) =
+                            at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                        let body = serde_json::json!({ "machine": peer, "text": text });
+                        let (status, answer) = served
+                            .request("POST", &path(&id, "send"), &marked(), &body.to_string())
+                            .await;
+                        assert_eq!(status, 422, "{answer}");
+                        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                        assert_eq!(answer["field"], "text", "{answer}");
+                        assert!(desk.acts.lock().unwrap().is_empty());
+                    }
                 }
             }
         }
@@ -4933,6 +5272,59 @@ mod tests {
         assert!(world.of(Kind::GateInfra).is_empty());
     }
 
+    mod director_token_missing {
+        use super::*;
+
+        #[test]
+        fn a_run_waiting_long_for_the_directors_token_raises_an_item_naming_the_writer() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            let items = world.of(Kind::DirectorTokenMissing);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.id, format!("director_token_missing:{}", run(30)));
+            assert_eq!(item.kind.to_string(), "director_token_missing");
+            assert_eq!(item.machine, world.peer);
+            assert_eq!(item.title.as_deref(), Some("Director's token is missing"));
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("Waiting: the Director's token is not set on trilogy-mac")
+            );
+            assert_eq!(
+                item.issue_url.as_deref(),
+                Some("https://github.com/o/foundry/issues/30")
+            );
+            assert_eq!(item.project, Some(project));
+            assert!(item.todo.contains("Settings"), "{}", item.todo);
+            assert!(!item.retryable);
+        }
+
+        #[test]
+        fn the_item_goes_when_the_wait_ends() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            assert_eq!(world.of(Kind::DirectorTokenMissing).len(), 1);
+            world.status(world.peer, holding(project, 3, 8));
+            assert!(world.of(Kind::DirectorTokenMissing).is_empty());
+        }
+
+        #[test]
+        fn a_project_whose_factory_is_off_raises_no_item() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            assert!(world.of(Kind::DirectorTokenMissing).is_empty());
+        }
+    }
+
     mod run_notes_and_gate_detail {
         use foundry_proto::factory::GateInfraDetail;
 
@@ -5709,6 +6101,10 @@ mod tests {
         /// Opens a link from `peer` that stays open, is heard from, and answers every edit it is
         /// sent with `outcome`, as an acting coordinator on this build would.
         async fn answering(&self, peer: MachineId, outcome: Outcome) {
+            self.answering_at(peer, outcome, PROTOCOL).await;
+        }
+
+        async fn answering_at(&self, peer: MachineId, outcome: Outcome, speaks: u16) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -5716,13 +6112,13 @@ mod tests {
             });
             let Conn { send, mut recv } = theirs;
             let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
+                protocol: speaks,
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
             };
             let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
+                protocol: speaks,
                 records: Vec::new(),
             };
             for message in [hello, nothing] {
@@ -5737,7 +6133,7 @@ mod tests {
                         continue;
                     };
                     let answer = PeerMessage::Answer {
-                        protocol: PROTOCOL,
+                        protocol: speaks,
                         id,
                         outcome: outcome.clone(),
                     };

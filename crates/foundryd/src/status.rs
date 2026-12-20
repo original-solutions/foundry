@@ -745,6 +745,7 @@ mod tests {
             typical_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
+            director_token_missing: vec![],
         });
         serde_json::json!({
             "id": id,

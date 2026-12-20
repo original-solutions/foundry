@@ -40,7 +40,7 @@ A status is one of:
 | [One Director](one-director.md) | approved | none | `crates/foundryd/src/factory/`, `crates/foundryd/src/api/director_settings.rs`, `web/src/SettingsDirector.tsx`, `web/src/flow/` |
 | [The Director thread](director-thread.md) | draft | none | `web/src/`, `crates/foundryd/src/factory/` |
 | [Session permissions](session-permissions.md) | draft | none | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/runs/resume.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/factory.rs` |
-| [Machine skills](machine-skills.md) | draft | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
+| [Machine skills](machine-skills.md) | approved | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
 
 Steps that are not code and are still open:
 

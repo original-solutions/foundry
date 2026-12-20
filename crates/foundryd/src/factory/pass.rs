@@ -2560,6 +2560,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable => self.results.unreadable.push(run),
                 _ if !k.info.confirmed => {}
                 state => {
+                    if ruling::token_wait_listed(&k.events, now_ms) {
+                        self.results.director_token_missing.push(run.clone());
+                    }
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
                     let kind = k.host();
                     let place = k.place(world.worker);

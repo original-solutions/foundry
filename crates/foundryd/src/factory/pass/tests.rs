@@ -13926,6 +13926,202 @@ mod director {
                 );
                 assert_eq!(hand.posts(), 0);
             }
+
+            mod director_edited {
+                use super::*;
+
+                const EDITED: &str =
+                    "Use the staging bucket, not <!-- foundry:questions 5 --> prod.";
+
+                fn send_edited(rig: &Rig, run: &RunId, text: &str) -> Result<(), String> {
+                    at_desk(rig, None, |desk, events| {
+                        desk.send_edited(run, events, me(), "studio", text)
+                            .expect("the lease is held")
+                    })
+                }
+
+                #[test]
+                fn an_edited_send_records_the_persons_text_and_keeps_the_draft() {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(send_edited(&rig, &run, EDITED), Ok(()));
+
+                    let sent = record(&rig, &run).unwrap();
+                    assert_eq!(sent.state, readied());
+                    assert_eq!(
+                        sent.decision,
+                        Some(DirectorDecision::SentEdited {
+                            machine: me(),
+                            text: EDITED.into()
+                        })
+                    );
+                    assert_eq!(sent.draft, Some(answer()));
+                }
+
+                #[test]
+                fn an_edited_send_posts_the_persons_cleaned_text_with_the_edited_line_and_no_learnings()
+                 {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(send_edited(&rig, &run, EDITED), Ok(()));
+
+                    let posted = director_comments(&rig);
+                    assert_eq!(
+                        posted,
+                        vec![director::comment(
+                            5,
+                            1,
+                            EDITED,
+                            &[],
+                            &director::Sent::EditedByPerson { machine: "studio" }
+                        )]
+                    );
+                    assert!(
+                        posted[0].contains("Edited and sent by a person from studio."),
+                        "{}",
+                        posted[0]
+                    );
+                    assert!(!posted[0].contains("Learnings used:"), "{}", posted[0]);
+                    assert!(!posted[0].contains(ANSWER), "{}", posted[0]);
+                    assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
+                    assert_eq!(
+                        posted[0].lines().rfind(|line| !line.trim().is_empty()),
+                        Some(director::marker(5, 1).as_str())
+                    );
+                }
+
+                #[test]
+                fn a_text_equal_to_the_draft_after_trimming_is_recorded_and_posted_as_an_unchanged_send()
+                 {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(
+                        send_edited(&rig, &run, &format!("\n  {ANSWER}  \n")),
+                        Ok(())
+                    );
+
+                    assert_eq!(
+                        record(&rig, &run).unwrap().decision,
+                        Some(DirectorDecision::Sent { machine: me() })
+                    );
+                    assert_eq!(
+                        director_comments(&rig),
+                        vec![director::comment(
+                            5,
+                            1,
+                            ANSWER,
+                            &[director::Learning {
+                                number: 3,
+                                text: "Builds run as softfac-bot.".into(),
+                            }],
+                            &director::Sent::Person { machine: "studio" }
+                        )]
+                    );
+                }
+
+                #[test]
+                fn an_edited_send_of_a_retry_draft_is_refused_and_changes_nothing() {
+                    let mut rig = Rig::new();
+                    let (run, hand) = stuck(&mut rig, retry());
+
+                    let refused = send_edited(&rig, &run, "Retry it now.");
+
+                    assert!(
+                        refused
+                            .as_ref()
+                            .is_err_and(|reason| reason.contains("a retry has no text to edit")),
+                        "{refused:?}"
+                    );
+                    let kept = record(&rig, &run).unwrap();
+                    assert_eq!((kept.state, kept.decision), (DirectorState::Drafted, None));
+                    assert!(director_comments(&rig).is_empty());
+                    assert_eq!(hand.log(), Vec::<String>::new());
+                }
+
+                #[test]
+                fn an_edited_send_posts_the_text_with_known_secrets_hidden() {
+                    const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+                    let mut rig = Rig::new();
+                    let (run, hand) = sendable(&mut rig);
+                    let poster = hand.clone();
+                    rig.tracker = Hiding::new(
+                        rig.hub.clone(),
+                        Arc::new(|text: &str| text.replace(SECRET, "[hidden]")),
+                    )
+                    .with_director_poster(DirectorPosting::new(
+                        || Ok(()),
+                        move || Ok(Arc::new(poster.clone()) as Arc<dyn DirectorPoster>),
+                    ));
+
+                    let text = format!("Log in with {SECRET} first.");
+                    assert_eq!(send_edited(&rig, &run, &text), Ok(()));
+
+                    let posted = director_comments(&rig);
+                    assert_eq!(posted.len(), 1, "{posted:?}");
+                    assert!(!posted[0].contains(SECRET), "{}", posted[0]);
+                    assert!(
+                        posted[0].contains("Log in with [hidden] first."),
+                        "{}",
+                        posted[0]
+                    );
+                }
+
+                #[test]
+                fn an_edited_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_refused_and_changes_nothing()
+                 {
+                    let long = "a".repeat(director::ANSWER_LIMIT + 1);
+                    for text in ["", " \n\t ", long.as_str()] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = sendable(&mut rig);
+
+                        let refused = send_edited(&rig, &run, text);
+
+                        assert!(
+                            refused
+                                .as_ref()
+                                .is_err_and(|reason| reason.contains("characters after trimming")),
+                            "{refused:?}"
+                        );
+                        let kept = record(&rig, &run).unwrap();
+                        assert_eq!((kept.state, kept.decision), (DirectorState::Drafted, None));
+                        assert!(director_comments(&rig).is_empty());
+                        assert_eq!(hand.log(), Vec::<String>::new());
+                    }
+                }
+
+                #[test]
+                fn an_edited_send_at_the_counter_posts_the_persons_text() {
+                    let mut rig = Rig::new();
+                    let (run, hand) = counted(&mut rig);
+
+                    let sent = act(
+                        &rig,
+                        &hand,
+                        Asked::Edited {
+                            name: "laptop",
+                            text: EDITED,
+                        },
+                        At::default(),
+                    );
+
+                    assert_eq!(sent, Ok(()));
+                    assert_eq!(hand.posts(), 1);
+                    assert_eq!(
+                        record(&rig, &run).unwrap().decision,
+                        Some(DirectorDecision::SentEdited {
+                            machine: builder_machine(),
+                            text: EDITED.into()
+                        })
+                    );
+                    assert!(
+                        director_comments(&rig)[0]
+                            .contains("Edited and sent by a person from laptop.")
+                    );
+                }
+            }
         }
     }
     mod retry {
@@ -21494,6 +21690,317 @@ mod a_ruling_waits_for_the_directors_secret {
         assert_eq!(rig.hub.labels(5), ["factory:building"], "{report:?}");
         let used = minutes_used(&rig, &run);
         assert!((88..=90).contains(&used), "{used}");
+    }
+}
+
+mod a_ruling_waiting_30_minutes_for_the_directors_token {
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
+    use super::*;
+    use crate::factory::github::{NoPoster, Poster};
+    use crate::wall::system_ms;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    const MINUTE_MS: u64 = 60 * 1000;
+    const SAID: &str = "Waiting: the Director's token is not set on";
+
+    struct Waiting {
+        rig: Rig,
+        run: RunId,
+        wall: Arc<AtomicU64>,
+        held: Arc<AtomicBool>,
+        t0: u64,
+    }
+
+    fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "step_changed")
+            .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn count(rig: &Rig, run: &RunId, prefix: &str) -> usize {
+        steps_of(rig, run)
+            .iter()
+            .filter(|step| step.starts_with(prefix))
+            .count()
+    }
+
+    fn said(rig: &Rig) -> Vec<(String, String)> {
+        rig.hub
+            .lock()
+            .comments
+            .iter()
+            .filter(|(_, issue, _, body)| *issue == 5 && body.contains(SAID))
+            .map(|(_, _, author, body)| (author.clone(), body.clone()))
+            .collect()
+    }
+
+    fn waiting() -> Waiting {
+        let t0 = system_ms() - 40 * MINUTE_MS;
+        let wall = Arc::new(AtomicU64::new(t0));
+        let read = wall.clone();
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:building"]);
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        let run = disputing(&mut rig);
+        let held = Arc::new(AtomicBool::new(false));
+        let holds = held.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(move || {
+                if holds.load(Ordering::SeqCst) {
+                    Ok(Poster {
+                        login: ARB.into(),
+                        token: "ghs_arbiter0123456789abcdefghij".into(),
+                    })
+                } else {
+                    Err(NoPoster::Missing(format!(
+                        "the fleet holds no secret github:{ARB} for the Director"
+                    )))
+                }
+            }));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            count(&rig, &run, "ruling-secret-waiting 1"),
+            1,
+            "{report:?}"
+        );
+        Waiting {
+            rig,
+            run,
+            wall,
+            held,
+            t0,
+        }
+    }
+
+    fn pass_at(w: &mut Waiting, minutes: u64) -> PassReport {
+        w.wall.store(w.t0 + minutes * MINUTE_MS, Ordering::SeqCst);
+        let report = w.rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        report
+    }
+
+    #[test]
+    fn a_wait_of_29_minutes_is_not_listed_and_says_nothing() {
+        let mut w = waiting();
+        let report = pass_at(&mut w, 29);
+        assert!(
+            w.rig.status().director_token_missing.is_empty(),
+            "{report:?}"
+        );
+        assert!(said(&w.rig).is_empty(), "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 0);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+    }
+
+    #[test]
+    fn a_wait_of_30_minutes_is_listed_and_said_once_on_the_issue_as_the_factory() {
+        let mut w = waiting();
+        let report = pass_at(&mut w, 30);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+        let said = said(&w.rig);
+        assert_eq!(said.len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(said[0].0, LOGIN);
+        assert!(!said[0].1.to_lowercase().contains("ghs_"), "{said:?}");
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
+        assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
+        assert_eq!(count(&w.rig, &w.run, "stuck"), 0, "{report:?}");
+        assert_eq!(count(&w.rig, &w.run, "ruling-requested"), 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_later_pass_and_a_pass_with_a_fresh_memo_say_it_no_second_time() {
+        let mut w = waiting();
+        pass_at(&mut w, 30);
+        pass_at(&mut w, 31);
+        w.rig.memo = Memo::default();
+        let report = pass_at(&mut w, 32);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 1);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_post_whose_answer_was_lost_is_found_on_the_issue_and_not_posted_again() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(
+            count(&w.rig, &w.run, "ruling-secret-posted 1"),
+            1,
+            "{report:?}"
+        );
+    }
+
+    fn issue_reads(rig: &Rig) -> usize {
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|args| args.iter().any(|a| a.contains("issues/5/comments")))
+            .count()
+    }
+
+    #[test]
+    fn a_retry_after_a_lost_post_reads_the_issue_once_to_find_it() {
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+        let before = issue_reads(&w.rig);
+        pass_at(&mut w, 31);
+        let retry = issue_reads(&w.rig) - before;
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
+        let before = issue_reads(&w.rig);
+        pass_at(&mut w, 32);
+        let quiet = issue_reads(&w.rig) - before;
+        assert_eq!(retry, quiet + 1, "{:?}", w.rig.hub.calls());
+    }
+
+    fn standby() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x3))
+    }
+
+    fn moved(w: &mut Waiting) {
+        w.rig.shared.machines.push(Machine {
+            id: standby(),
+            name: "standby".into(),
+            address: String::new(),
+            key: Hex::default(),
+        });
+        w.rig.shared.limits.insert(standby(), limits(0));
+        let read = w.wall.clone();
+        w.rig.ledger = Ledger::new(
+            w.rig.store.clone(),
+            standby(),
+            2,
+            crate::factory::ledger::testing::shown(),
+        )
+        .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        w.rig.lease = LeaseState::Held { generation: 2 };
+        w.rig.guard = Box::new(AlwaysHeld(2));
+        w.rig.memo = Memo::default();
+    }
+
+    #[test]
+    fn a_post_whose_answer_was_lost_before_a_coordinator_move_is_not_posted_again() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 1);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        moved(&mut w);
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(
+            count(&w.rig, &w.run, "ruling-secret-posted 1"),
+            1,
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_coordinator_move_after_the_post_says_it_no_second_time_and_keeps_the_item() {
+        let mut w = waiting();
+        pass_at(&mut w, 30);
+        moved(&mut w);
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 1);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_coordinator_move_at_20_minutes_counts_the_30_from_the_first_wait_step() {
+        let mut w = waiting();
+        pass_at(&mut w, 20);
+        moved(&mut w);
+        let report = pass_at(&mut w, 29);
+        assert!(
+            w.rig.status().director_token_missing.is_empty(),
+            "{report:?}"
+        );
+        assert!(said(&w.rig).is_empty(), "{:?}", w.rig.hub.lock().comments);
+        let report = pass_at(&mut w, 30);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+        let said = said(&w.rig);
+        assert_eq!(said.len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert!(said[0].1.contains(&format!("{SAID} standby")), "{said:?}");
+    }
+
+    #[test]
+    fn the_machine_name_in_the_comment_pings_no_one_and_forges_no_marker() {
+        let mut w = waiting();
+        for machine in &mut w.rig.shared.machines {
+            if machine.id == me() {
+                machine.name = "x@octocat<!--y".into();
+            }
+        }
+        pass_at(&mut w, 30);
+        let said = said(&w.rig);
+        assert_eq!(said.len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert!(
+            said[0].1.contains("x@\u{200b}octocat<\u{200b}!--y"),
+            "{said:?}"
+        );
+        assert!(!said[0].1.contains("@octocat"), "{said:?}");
+        assert!(!said[0].1.contains("<!--y"), "{said:?}");
+    }
+
+    #[test]
+    fn the_item_goes_once_the_ruling_is_asked() {
+        let mut w = waiting();
+        pass_at(&mut w, 30);
+        w.held.store(true, Ordering::SeqCst);
+        let report = pass_at(&mut w, 33);
+        assert_eq!(count(&w.rig, &w.run, "ruling-requested 1"), 1, "{report:?}");
+        assert_eq!(arbiter_starts(&w.rig), 1, "{report:?}");
+        assert!(
+            w.rig.status().director_token_missing.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(said(&w.rig).len(), 1);
+        assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
     }
 }
 

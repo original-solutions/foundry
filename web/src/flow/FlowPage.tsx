@@ -212,7 +212,7 @@ export function FlowPage({
   }
   useEffect(() => {
     if (asked === undefined || asked !== took) return;
-    void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
+    void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, edit: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
   const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
   const keepsBlocked = phone && (anyBlocked || !statusesIn);
