@@ -1753,6 +1753,89 @@ describe("flow card merge", () => {
   });
 });
 
+describe("a Ready for merge card whose pull request conflicts", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const ready = (extra: Partial<LiveRun> = {}) =>
+    runCard(liveRun({ run: "o__r__42__1", title: "Fix login", step: "pr-open", pr_url: PR, ...extra }), "merge", { prUrl: PR });
+  const meta = (card: HTMLElement) => card.querySelector("[data-meta]") as HTMLElement;
+  const left = (card: HTMLElement) => meta(card).firstElementChild as HTMLElement;
+  const resolveButton = (card: HTMLElement) => within(card).getByRole("button", { name: "Resolve conflicts" });
+
+  it("shows · conflicts in err after · gate passed on its meta's left side", () => {
+    const card = show(ready({ conflict: true }));
+    expect(left(card).textContent).toBe("foundry-studio · gate passed · conflicts");
+    expect(within(left(card)).getByText("· conflicts").className).toContain("text-(--flow-err)");
+  });
+
+  it.each([
+    ["conflict false", { conflict: false }],
+    ["no conflict", {}],
+  ] as [string, Partial<LiveRun>][])("keeps its meta as it was with %s", (_name, extra) => {
+    const card = show(ready(extra));
+    expect(left(card).textContent).toBe("foundry-studio · gate passed");
+    expect(within(card).queryByText(/conflicts/)).toBeNull();
+  });
+
+  it("shows Resolve conflicts in accent with the pull request arrow icon in place of Merge, and keeps Open PR", () => {
+    const card = show(ready({ conflict: true }));
+    const resolve = resolveButton(card);
+    for (const look of ["bg-(--flow-accent)", "text-(--flow-on-accent)", "h-[26px]", "max-md:h-10", "max-md:flex-1"]) expect(resolve.className).toContain(look);
+    expect(resolve.querySelector("svg[data-icon='git-pull-request-arrow']")).not.toBeNull();
+    expect(within(card).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(card).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+  });
+
+  it.each([
+    ["conflict false", { conflict: false }],
+    ["no conflict", {}],
+  ] as [string, Partial<LiveRun>][])("shows Merge and no Resolve conflicts with %s", (_name, extra) => {
+    const card = show(ready(extra));
+    expect(within(card).getByRole("button", { name: "Merge" })).toBeDefined();
+    expect(within(card).queryByRole("button", { name: "Resolve conflicts" })).toBeNull();
+  });
+
+  it("posts the resolve-conflicts route at once with no dialog, then reads Session asked and cannot be pressed again", async () => {
+    const daemon = fakeDaemon({}, json(200, { asked: true }));
+    const card = show(ready({ conflict: true }));
+    fireEvent.click(resolveButton(card));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const asked = await within(card).findByRole("button", { name: "Session asked" });
+    expect((asked as HTMLButtonElement).disabled).toBe(true);
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", "/api/factory/runs/o__r__42__1/resolve-conflicts"]]);
+    fireEvent.click(asked);
+    expect(daemon.calls).toHaveLength(1);
+  });
+
+  it("reads Resolving… and is disabled while the post is unanswered, then Session asked once it answers 200", async () => {
+    let answer: (reply: Response) => void = () => {};
+    fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+    const card = show(ready({ conflict: true }));
+    fireEvent.click(resolveButton(card));
+    const sending = await within(card).findByRole("button", { name: "Resolving…" });
+    expect((sending as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).queryByRole("button", { name: "Resolve conflicts" })).toBeNull();
+    answer(json(200, { asked: true }));
+    const asked = await within(card).findByRole("button", { name: "Session asked" });
+    expect((asked as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).queryByRole("button", { name: "Resolving…" })).toBeNull();
+  });
+
+  it("shows a refusal in the card's alert line in err, and Resolve conflicts can be pressed again", async () => {
+    const daemon = fakeDaemon({}, json(409, { error: "this run is not waiting for merge" }), json(200, { asked: true }));
+    const card = show(ready({ conflict: true }));
+    fireEvent.click(resolveButton(card));
+    const alert = await within(card).findByRole("alert");
+    expect(alert.textContent).toContain("this run is not waiting for merge");
+    expect(alert.className).toContain("text-(--flow-err)");
+    const again = resolveButton(card) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    fireEvent.click(again);
+    await within(card).findByRole("button", { name: "Session asked" });
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(daemon.calls.map((c) => c.url)).toEqual(["/api/factory/runs/o__r__42__1/resolve-conflicts", "/api/factory/runs/o__r__42__1/resolve-conflicts"]);
+  });
+});
+
 describe("flow filter chip", () => {
   beforeEach(() => clearFlowFilter());
 
