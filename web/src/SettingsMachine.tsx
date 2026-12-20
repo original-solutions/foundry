@@ -66,7 +66,7 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
     <Section id={id} title="Pause" land="pause" className="pb-[0.5px]">
       <Row
         label="Pause this machine"
-        help={`The pause marks ${machine.name} paused on the machines board and in Settings, and leaves its limits as they are. Placement does not act on it yet, so new runs and gates still come here: to keep them off now, set Max sessions to 0 and Max load per core below its load.`}
+        help={`A paused ${machine.name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`}
         note={
           error && (
             <p role="alert" className="mt-1 text-xs text-red-400">
@@ -209,7 +209,7 @@ function Shared({ machine }: { machine: MachineView }) {
       {sessionsPaused(machine.limits) && (
         <p className="mt-1 text-xs text-amber-300">
           <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused (Max sessions 0)</span>
-          Placement starts no new runs, Director sessions or gates of projects with review_gate on here, but other gates still come. To resume, set Max sessions back to what it was, or clear the limits.
+          Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.
         </p>
       )}
       <div className="mt-2">
