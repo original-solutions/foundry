@@ -109,12 +109,11 @@ impl Remote {
 
     fn cloned(&self, head: &mut SourceHead) -> PathBuf {
         let src = self.root.join("src");
-        if let SourceHead::Imported { branch, commit } = &*head {
+        if let SourceHead::Imported { branch, .. } = &*head {
             git(
                 &self.root,
-                &["clone", "-q", "--no-checkout", "remote.git", "src"],
+                &["clone", "-q", "-b", branch, "remote.git", "src"],
             );
-            git(&src, &["checkout", "-q", "-B", branch, commit]);
             *head = SourceHead::Cloned;
         }
         src
