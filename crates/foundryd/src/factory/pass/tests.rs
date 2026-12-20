@@ -13701,6 +13701,7 @@ mod director {
                 Pending,
                 Missing,
                 Unreadable,
+                Failing,
                 PassedWithLintPending,
             }
 
@@ -13735,6 +13736,7 @@ mod director {
                         Check::Pending => runs(vec![run("test", "in_progress", None)]),
                         Check::Missing => runs(Vec::new()),
                         Check::Unreadable => Err(timeout()),
+                        Check::Failing => runs(vec![run("test", "completed", Some("failure"))]),
                         Check::PassedWithLintPending => runs(vec![
                             run("test", "completed", Some("success")),
                             run("lint", "in_progress", None),
@@ -13952,8 +13954,14 @@ mod director {
             }
 
             #[test]
-            fn a_checks_retry_is_held_while_its_check_is_pending_missing_or_unreadable_on_main() {
-                for check in [Check::Pending, Check::Missing, Check::Unreadable] {
+            fn a_checks_retry_is_held_while_its_check_is_pending_missing_unreadable_or_failing_on_main()
+             {
+                for check in [
+                    Check::Pending,
+                    Check::Missing,
+                    Check::Unreadable,
+                    Check::Failing,
+                ] {
                     let mut rig = Rig::new();
                     let sends = held_on_checks(&mut rig);
                     sends.checks(check);
@@ -13982,6 +13990,33 @@ mod director {
                         })
                     );
                 }
+            }
+
+            #[test]
+            fn a_held_retry_whose_checks_on_main_cannot_be_read_stays_held_and_says_so_in_the_log()
+            {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Unreadable);
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some(WAITS.into())))
+                );
+                nothing_sent(&rig, &sends);
+                let warned = logged
+                    .warnings()
+                    .into_iter()
+                    .filter(|line| {
+                        line.contains(&sends.run.to_string())
+                            && line.contains("the checks a held retry waits for could not be read")
+                    })
+                    .count();
+                assert_eq!(warned, 1, "{}", logged.text());
             }
 
             #[test]

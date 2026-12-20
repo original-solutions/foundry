@@ -3914,6 +3914,7 @@ mod tests {
 
         mod director_sends_retries {
             use super::*;
+            use crate::factory::runs::directing::{Desk, Sending, waits_for};
 
             fn sending() -> Rig {
                 let mut rig = Rig::new();
@@ -4005,6 +4006,63 @@ mod tests {
                 let held = rig.record().unwrap().record;
                 assert_eq!(held.state, DirectorState::Held);
                 assert_eq!(held.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_held_retry_whose_default_branch_cannot_be_read_waits_on_the_default_branch_and_says_so_in_the_log()
+             {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                rig.hub.fail(Op::DefaultBranch, 1);
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+
+                let records = rig.records();
+                let sending = Sending::default();
+                let desk = Desk {
+                    repo: REPO,
+                    me: rig.me,
+                    sending: &sending,
+                    guard: &AlwaysHeld(5),
+                    tracker: &rig.hub,
+                    records: &records,
+                    settings: &rig.settings,
+                    refusal: None,
+                    instructors: &[],
+                    bot: None,
+                };
+                desk.send_held(&run(), &[], false).unwrap();
+
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(
+                    held.reason.as_deref(),
+                    Some("Waits for `test` to pass on the default branch.")
+                );
+                assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+                assert!(
+                    logged.warnings().iter().any(|line| {
+                        line.contains(&run().to_string())
+                            && line.contains(
+                                "the default branch a held retry waits on could not be read",
+                            )
+                    }),
+                    "{}",
+                    logged.text()
+                );
+            }
+
+            #[test]
+            fn what_a_held_retry_waits_for_names_each_check_and_the_branch_or_the_default_branch() {
+                let checks = ["test".to_string(), "lint".into(), "build".into()];
+                assert_eq!(
+                    waits_for(&checks, Some("main")),
+                    "Waits for `test`, `lint` and `build` to pass on `main`."
+                );
+                assert_eq!(
+                    waits_for(&checks[..1], None),
+                    "Waits for `test` to pass on the default branch."
+                );
             }
 
             #[test]
