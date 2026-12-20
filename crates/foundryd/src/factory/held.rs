@@ -1122,6 +1122,104 @@ mod tests {
             }
         }
     }
+    mod session_keys {
+        use foundry_proto::factory::{KeysMode, SessionKeys};
+
+        use super::*;
+        use crate::secrets::{GATEWAY_URL, MemorySecrets};
+
+        const STORED: &str = "http://stored-unique.test/gateway";
+        const INSTALL: &str = "http://install-unique.test/gateway";
+        const MODES: [KeysMode; 3] = [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static];
+
+        fn keys_of(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+        ) -> Option<SessionKeys> {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            check(
+                &store,
+                MachineId::random(),
+                secrets,
+                None,
+                false,
+                install,
+                keys,
+                None,
+            )
+            .unwrap()
+            .session_keys
+        }
+
+        fn reported(mode: KeysMode) -> Option<SessionKeys> {
+            Some(SessionKeys {
+                mode,
+                epoch: None,
+                refused: None,
+            })
+        }
+
+        #[test]
+        fn a_machine_with_an_install_url_reports_its_mode_with_no_epoch_and_no_refusal() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, Some(INSTALL), mode), reported(mode));
+            }
+        }
+
+        #[test]
+        fn a_machine_with_a_stored_url_reports_its_mode() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), reported(mode));
+            }
+        }
+
+        #[test]
+        fn a_machine_with_no_gateway_url_reports_none_in_every_mode() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), None);
+                assert_eq!(keys_of(&secrets, Some(""), mode), None);
+            }
+            secrets.set(GATEWAY_URL, "").unwrap();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), None);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_loop_writes_the_mode_into_the_record() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let me = MachineId::random();
+            let task = tokio::spawn(run_with(
+                store.clone(),
+                me,
+                Arc::new(MemorySecrets::default()),
+                Some(INSTALL.to_owned()),
+                KeysMode::Issued,
+                None,
+                None,
+                Arc::new(FakeClock::new()),
+            ));
+            let read = || {
+                store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .held(me)
+                    .unwrap()
+            };
+            wait_for(|| read().is_some()).await;
+            task.abort();
+            assert_eq!(read().unwrap().session_keys, reported(KeysMode::Issued));
+        }
+    }
     mod review {
         use std::os::unix::fs::PermissionsExt;
 

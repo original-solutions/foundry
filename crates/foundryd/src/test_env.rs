@@ -167,4 +167,13 @@ mod tests {
             assert!(!carried(OsStr::new(name)), "{name}");
         }
     }
+
+    mod gateway_keys {
+        use super::*;
+
+        #[test]
+        fn the_key_mode_is_a_build_sessions_variable() {
+            assert!(carried(OsStr::new("FOUNDRY_GATEWAY_KEYS")));
+        }
+    }
 }

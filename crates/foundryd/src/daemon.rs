@@ -1701,7 +1701,7 @@ mod tests {
 
         #[test]
         fn a_store_that_cannot_be_read_is_logged_as_sessions_refused_not_as_their_own_login() {
-            let said = start_said(Err(unreadable()), Ok(None));
+            let said = start_said(Err(unreadable()), Some(Ok(None)));
             assert_eq!(
                 said,
                 Some((
@@ -1717,7 +1717,7 @@ mod tests {
         #[test]
         fn no_url_anywhere_is_logged_as_their_own_login() {
             assert_eq!(
-                start_said(Ok(None), Ok(None)),
+                start_said(Ok(None), Some(Ok(None))),
                 Some((
                     tracing::Level::INFO,
                     "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
@@ -1729,7 +1729,7 @@ mod tests {
         #[test]
         fn a_key_with_no_url_is_logged_as_unused() {
             assert_eq!(
-                start_said(Ok(None), Ok(Some("k".to_owned()))),
+                start_said(Ok(None), Some(Ok(Some("k".to_owned())))),
                 Some((
                     tracing::Level::WARN,
                     format!(
@@ -1744,7 +1744,7 @@ mod tests {
             assert_eq!(
                 start_said(
                     Ok(Some("http://127.0.0.1:9".to_owned())),
-                    Ok(Some("k".to_owned()))
+                    Some(Ok(Some("k".to_owned())))
                 ),
                 None
             );
@@ -1765,7 +1765,160 @@ mod tests {
             let url =
                 crate::gateway::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
             assert_eq!(
-                start_said(url, Ok(None)).map(|(level, _)| level),
+                start_said(url, Some(Ok(None))).map(|(level, _)| level),
+                Some(tracing::Level::INFO)
+            );
+        }
+    }
+
+    mod gateway_keys {
+        use std::ffi::OsString;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use foundry_proto::factory::KeysMode;
+
+        use super::*;
+
+        const PORT: u16 = 17_434;
+        const URL: &str = "http://127.0.0.1:9/gateway";
+
+        struct NoGatewayRead {
+            inner: secrets::MemorySecrets,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl Secrets for NoGatewayRead {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == GATEWAY {
+                    self.reads.fetch_add(1, Ordering::SeqCst);
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("/home/x/secrets.json"),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(&self, name: &str, edit: secrets::Edit<'_>) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.inner.names()
+            }
+        }
+
+        fn mode_of(value: &str) -> Result<KeysMode, DaemonError> {
+            keys_mode(Some(OsString::from(value)))
+        }
+
+        async fn started(keys: KeysMode) -> (Result<Node, DaemonError>, usize, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let reads = Arc::new(AtomicUsize::new(0));
+            let logged = crate::test_log::Logged::default();
+            let node = {
+                let _capture = logged.capture();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(NoGatewayRead {
+                        inner: secrets::MemorySecrets::default(),
+                        reads: reads.clone(),
+                    }),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    seams: Seams::default(),
+                })
+                .await
+            };
+            (node, reads.load(Ordering::SeqCst), logged.text())
+        }
+
+        #[test]
+        fn each_of_the_three_values_names_its_mode() {
+            assert_eq!(mode_of("issued").unwrap(), KeysMode::Issued);
+            assert_eq!(mode_of("issued-or-static").unwrap(), KeysMode::IssuedOrStatic);
+            assert_eq!(mode_of("static").unwrap(), KeysMode::Static);
+        }
+
+        #[test]
+        fn absent_and_empty_are_static() {
+            assert_eq!(keys_mode(None).unwrap(), KeysMode::Static);
+            assert_eq!(mode_of("").unwrap(), KeysMode::Static);
+        }
+
+        #[test]
+        fn a_typo_stops_the_start_with_a_line_naming_the_variable_and_the_three_values() {
+            for typo in ["isued", "issued_or_static", "Issued", " static"] {
+                let error = mode_of(typo).expect_err(typo).to_string();
+                for named in ["FOUNDRY_GATEWAY_KEYS", "issued", "issued-or-static", "static"] {
+                    assert!(error.contains(named), "{typo}: {error}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_line_for_a_typo_never_repeats_the_value() {
+            let error = mode_of("sk-pasted-by-mistake").unwrap_err().to_string();
+            assert!(!error.contains("sk-pasted"), "{error}");
+        }
+
+        #[test]
+        fn a_value_that_is_not_unicode_stops_the_start() {
+            use std::os::unix::ffi::OsStringExt;
+            let value = OsString::from_vec(vec![0x69, 0xff]);
+            assert!(keys_mode(Some(value)).is_err());
+        }
+
+        #[tokio::test]
+        async fn an_issued_start_reads_no_gateway_secret_and_starts_on_a_store_that_fails_it() {
+            let (node, reads, text) = started(KeysMode::Issued).await;
+            assert!(node.is_ok(), "{:?}", node.err());
+            assert_eq!(reads, 0, "{text}");
+            assert!(!text.contains("WARN"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn a_static_start_reads_the_gateway_secret_as_today() {
+            for keys in [KeysMode::Static, KeysMode::IssuedOrStatic] {
+                let (node, reads, text) = started(keys).await;
+                assert!(node.is_ok(), "{:?}", node.err());
+                assert!(reads > 0, "{keys:?}");
+                assert!(
+                    text.contains(&format!("sessions cannot start: the secret {GATEWAY} cannot be read")),
+                    "{keys:?}: {text}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_start_logs_the_mode() {
+            for (keys, said) in [
+                (KeysMode::Issued, "issued"),
+                (KeysMode::IssuedOrStatic, "issued-or-static"),
+                (KeysMode::Static, "static"),
+            ] {
+                let (_, _, text) = started(keys).await;
+                let line = format!("gateway key mode: {said} (FOUNDRY_GATEWAY_KEYS)");
+                assert!(text.contains(&line), "{keys:?}: {text}");
+            }
+        }
+
+        #[test]
+        fn an_issued_start_with_a_url_logs_nothing_about_the_key() {
+            assert_eq!(start_said(Ok(Some(URL.to_owned())), None), None);
+        }
+
+        #[test]
+        fn an_issued_start_with_no_url_runs_on_their_own_login() {
+            assert_eq!(
+                start_said(Ok(None), None).map(|(level, _)| level),
                 Some(tracing::Level::INFO)
             );
         }
@@ -1785,6 +1938,7 @@ mod tests {
                 holder: home.join("foundry-holder"),
                 claude_json: home.join(".claude.json"),
                 gateway_url: None,
+                gateway_keys: KeysMode::Static,
                 clock: clock::system(),
                 seams: Seams::default(),
             })
@@ -1805,6 +1959,7 @@ mod tests {
                 holder: home.join("foundry-holder"),
                 claude_json: home.join(".claude.json"),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                gateway_keys: KeysMode::Static,
                 clock: clock::system(),
                 seams: Seams::default(),
             })
