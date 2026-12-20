@@ -1726,6 +1726,83 @@ pub(crate) mod tests {
         }
     }
 
+    mod schedule_effort {
+        use super::*;
+
+        #[test]
+        fn a_schedule_with_an_effort_writes_it_and_reads_it_back() {
+            let mut held = schedule(ProjectId::random());
+            held.effort = Some("high".into());
+            let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["effort"], "high", "{written}");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_with_no_effort_writes_no_effort_key() {
+            let held = schedule(ProjectId::random());
+            assert_eq!(held.effort, None);
+            let written = serde_json::to_value(&held).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
+        }
+
+        #[test]
+        fn a_schedule_written_before_the_effort_reads_with_none() {
+            let held = schedule(ProjectId::random());
+            let mut written = serde_json::to_value(&held).unwrap();
+            written.as_object_mut().unwrap().remove("effort");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read.effort, None);
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_change_carries_its_effort_and_one_without_reads_with_none() {
+            let change = Edit::ChangeSchedule {
+                id: ScheduleId::random(),
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                effort: Some("max".into()),
+            };
+            let written = serde_json::to_value(&change).unwrap();
+            assert_eq!(written["effort"], "max", "{written}");
+            assert_eq!(
+                serde_json::from_value::<Edit>(written.clone()).unwrap(),
+                change
+            );
+            let mut older = written;
+            older.as_object_mut().unwrap().remove("effort");
+            let Edit::ChangeSchedule { effort, .. } = serde_json::from_value(older).unwrap() else {
+                panic!("not a schedule change");
+            };
+            assert_eq!(effort, None);
+            let Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                ..
+            } = change
+            else {
+                unreachable!()
+            };
+            let none = Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                effort: None,
+            };
+            let written = serde_json::to_value(&none).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
+        }
+    }
+
     mod removed_machines {
         use super::*;
 

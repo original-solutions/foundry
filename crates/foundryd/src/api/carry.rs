@@ -1221,6 +1221,37 @@ mod tests {
         }
     }
 
+    mod schedule_effort {
+        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL};
+
+        use super::*;
+
+        #[test]
+        fn a_placed_start_carries_its_effort_only_to_a_peer_that_takes_one() {
+            assert_eq!(
+                start_body("sonnet", Some("Fix it."), Some("high"), Some(PROTOCOL)),
+                serde_json::json!({"model": "sonnet", "prompt": "Fix it.", "effort": "high"})
+            );
+            assert_eq!(
+                start_body("sonnet", None, Some("high"), None),
+                serde_json::json!({"model": "sonnet", "effort": "high"})
+            );
+            assert_eq!(
+                start_body(
+                    "sonnet",
+                    Some("Fix it."),
+                    Some("high"),
+                    Some(ACCOUNTS_SINCE - 1)
+                ),
+                serde_json::json!({"model": "sonnet", "prompt": "Fix it."})
+            );
+            assert_eq!(
+                start_body("sonnet", None, None, Some(PROTOCOL)),
+                serde_json::json!({"model": "sonnet"})
+            );
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;

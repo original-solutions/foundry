@@ -1019,4 +1019,129 @@ mod tests {
             );
         }
     }
+
+    mod schedule_effort {
+        use super::*;
+
+        fn field_of(body: &str) -> Value {
+            let json: Value = serde_json::from_str(body).unwrap();
+            json["field"].clone()
+        }
+
+        async fn holding(effort: Option<&str>) -> (Served, ScheduleId) {
+            let p = project("foundry");
+            let mut mine = held(p.id, "nightly", false);
+            mine.effort = effort.map(str::to_owned);
+            let id = mine.id;
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            (served, id)
+        }
+
+        fn change_to(effort: Option<&str>) -> Value {
+            let mut body = json!({
+                "model": "sonnet",
+                "prompt": "bump the lockfile",
+                "when": { "every": "day", "hour": 9, "minute": 0 },
+            });
+            if let Some(effort) = effort {
+                body["effort"] = json!(effort);
+            }
+            body
+        }
+
+        #[tokio::test]
+        async fn a_create_with_an_effort_stores_it_and_one_without_stores_none() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let mut asked = request(id);
+            asked["effort"] = json!("high");
+            let (status, body) = served.post("/api/schedules", Some(asked)).await;
+            assert_eq!(status, 201, "{body}");
+            let stored = served.settings().schedules[&id_of(&body)].clone();
+            assert_eq!(stored.effort.as_deref(), Some("high"));
+
+            let mut plain = request(id);
+            plain["name"] = json!("plain");
+            let (status, body) = served.post("/api/schedules", Some(plain)).await;
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(served.settings().schedules[&id_of(&body)].effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_create_with_an_unknown_effort_is_422_naming_the_field_and_stores_nothing() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let mut asked = request(id);
+            asked["effort"] = json!("hihg");
+            let (status, body) = served.post("/api/schedules", Some(asked)).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(field_of(&body), "effort", "{body}");
+            assert!(served.settings().schedules.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_change_without_an_effort_keeps_the_stored_one() {
+            let (served, id) = holding(Some("high")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "bump the lockfile");
+            assert_eq!(stored.effort.as_deref(), Some("high"));
+        }
+
+        #[tokio::test]
+        async fn a_change_with_a_blank_effort_clears_it() {
+            let (served, id) = holding(Some("high")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(Some("")))).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(served.settings().schedules[&id].effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_change_to_each_known_effort_sets_it() {
+            let (served, id) = holding(None).await;
+            let path = format!("/api/schedules/{id}/change");
+            for effort in foundry_proto::settings::EFFORTS {
+                let (status, body) = served.post(&path, Some(change_to(Some(effort)))).await;
+                assert_eq!(status, 204, "{effort}: {body}");
+                assert_eq!(
+                    served.settings().schedules[&id].effort.as_deref(),
+                    Some(effort)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_to_an_unknown_effort_is_422_naming_the_field_and_keeps_the_stored_one() {
+            let (served, id) = holding(Some("low")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(Some("hihg")))).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(field_of(&body), "effort", "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.effort.as_deref(), Some("low"));
+            assert_eq!(stored.prompt, "update the dependencies");
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_blocks_no_change_that_leaves_it_alone() {
+            let (served, id) = holding(Some("hihg")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let (status, body) = served.post(&path, Some(change_to(Some("hihg")))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.effort.as_deref(), Some("hihg"));
+            assert_eq!(stored.prompt, "bump the lockfile");
+        }
+    }
 }

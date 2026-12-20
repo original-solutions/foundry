@@ -1973,6 +1973,101 @@ mod firing {
         assert_eq!(text.matches("Mars/Olympus_Mons").count(), 1, "{text}");
         assert!(!text.contains("marmalade"), "{text}");
     }
+
+    mod schedule_effort {
+        use foundry_proto::factory::{HubSkill, MachineHeld};
+        use foundry_proto::settings::Edit;
+
+        use super::*;
+
+        struct Recording {
+            inner: Arc<Switched>,
+            placed: Arc<Mutex<Vec<Want>>>,
+        }
+
+        impl Here for Recording {
+            fn me(&self) -> MachineId {
+                self.inner.me()
+            }
+            async fn acting(&self) -> Result<MachineId, StoreError> {
+                self.inner.acting().await
+            }
+            async fn settings(&self) -> Result<SharedSettings, StoreError> {
+                self.inner.settings().await
+            }
+            async fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
+                self.inner.helds().await
+            }
+            async fn change(&self, edit: Edit) -> Result<(), NotFired> {
+                self.inner.change(edit).await
+            }
+            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
+                self.inner.fired(id, slot).await
+            }
+            fn place(&self, want: Want) {
+                self.placed.lock().unwrap().push(want);
+            }
+        }
+
+        async fn placed_effort(effort: Option<&str>) -> Option<String> {
+            let placed = Arc::new(Mutex::new(Vec::<Want>::new()));
+            let mut s = daily(1, 1, "nightly-deps");
+            s.effort = effort.map(str::to_owned);
+            let rig = Rig::start(&[s], ms(SLOT) + 30_000);
+            rig.looping.abort();
+            let recording = Recording {
+                inner: Arc::clone(&rig.here),
+                placed: placed.clone(),
+            };
+            let looping = tokio::spawn(run_with(
+                recording,
+                Arc::clone(&rig.wall) as Arc<dyn WallClock>,
+                Arc::clone(&rig.sleep) as Arc<dyn crate::clock::Clock>,
+            ));
+            pass(PAST_THE_HOLD).await;
+            looping.abort();
+            let placed = placed.lock().unwrap();
+            assert_eq!(placed.len(), 1);
+            placed[0].effort.clone()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_schedule_places_its_start_with_its_effort() {
+            assert_eq!(placed_effort(Some("high")).await.as_deref(), Some("high"));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_schedule_with_no_effort_places_its_start_with_none() {
+            assert_eq!(placed_effort(None).await, None);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_hub_rewrite_of_the_prompt_keeps_the_schedules_effort() {
+            let mut s = daily(1, 1, "job-1");
+            s.prompt = "/foundry:weekly-deps now".into();
+            s.effort = Some("max".into());
+            let rig = Rig::start(&[s], ms(SLOT) + 30_000);
+            rig.here.hubs.lock().unwrap().insert(
+                MachineId::random(),
+                MachineHeld {
+                    hub: Some(vec![HubSkill {
+                        name: "weekly-deps".into(),
+                        description: String::new(),
+                        alias: None,
+                    }]),
+                    ..MachineHeld::default()
+                },
+            );
+            pass(PAST_THE_HOLD).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            let Edit::ChangeSchedule { prompt, effort, .. } = &changes[0] else {
+                panic!("not a schedule change: {:?}", changes[0]);
+            };
+            assert_eq!(prompt, "/weekly-deps now");
+            assert_eq!(effort.as_deref(), Some("max"));
+        }
+    }
 }
 
 #[cfg(test)]

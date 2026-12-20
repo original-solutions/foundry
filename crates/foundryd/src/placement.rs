@@ -2076,3 +2076,75 @@ mod machine_pause {
         assert_eq!(reasons, ["studio: paused", "laptop: paused"]);
     }
 }
+
+#[cfg(test)]
+mod schedule_effort {
+    use super::*;
+
+    struct Records {
+        store: Arc<Mutex<Store>>,
+        efforts: Mutex<Vec<Option<String>>>,
+    }
+
+    impl Makes for Records {
+        fn store(&self) -> &Arc<Mutex<Store>> {
+            &self.store
+        }
+
+        fn online(&self) -> BTreeSet<MachineId> {
+            BTreeSet::new()
+        }
+
+        fn create_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: ProjectId,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Created, CallError>> {
+            Box::pin(async { panic!("start never sends a create") })
+        }
+
+        fn start_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: WorkspaceId,
+            _: &'a str,
+            _: Option<&'a str>,
+            effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Started, CallError>> {
+            self.efforts.lock().unwrap().push(effort.map(str::to_owned));
+            Box::pin(async { Ok(Ok(())) })
+        }
+    }
+
+    fn want(effort: Option<&str>) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: "fix".into(),
+            model: "opus".into(),
+            prompt: Some("Fix the login page.".into()),
+            effort: effort.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_placed_start_carries_the_wants_effort_and_none_when_it_has_none() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path().join("foundry.db")).unwrap();
+        let api = Records {
+            store: Arc::new(Mutex::new(store)),
+            efforts: Mutex::new(Vec::new()),
+        };
+        for effort in [Some("high"), None] {
+            let made = Ok(Created::Made(WorkspaceId::random()));
+            let outcome = start(&api, &want(effort), MachineId::random(), "vps", made).await;
+            assert!(matches!(outcome, Outcome::Placed), "{outcome:?}");
+        }
+        assert_eq!(
+            *api.efforts.lock().unwrap(),
+            [Some("high".to_owned()), None]
+        );
+    }
+}
