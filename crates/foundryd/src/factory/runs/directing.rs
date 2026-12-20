@@ -4008,6 +4008,30 @@ mod tests {
             }
 
             #[test]
+            fn a_waiting_record_first_written_under_send_is_drafted_once_recovered_under_draft() {
+                let mut rig = Rig::new();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.settings.stuck_retry = StuckRetryMode::Draft;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let drafted = rig.record().unwrap().record;
+                assert_eq!(drafted.state, DirectorState::Drafted);
+                assert_eq!(drafted.draft, Some(the_test_retry()));
+            }
+
+            #[test]
             fn a_waiting_record_first_written_under_draft_is_drafted_once_recovered_under_send() {
                 let mut rig = Rig::new();
                 rig.records()

@@ -13695,32 +13695,44 @@ mod director {
                 Pending,
                 Missing,
                 Unreadable,
+                PassedWithLintPending,
             }
 
             struct Checked {
                 hub: Arc<Hub>,
                 check: Arc<Mutex<Check>>,
+                comments_fail: Arc<Mutex<bool>>,
             }
 
             impl Gh for Checked {
                 fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                    if *self.comments_fail.lock().unwrap()
+                        && args.iter().any(|arg| arg.contains("issues/5/comments"))
+                    {
+                        return Err(timeout());
+                    }
                     if !args.iter().any(|arg| arg.contains("/check-runs")) {
                         return self.hub.gh(args);
                     }
-                    let run = |status: &str, conclusion: Option<&str>| {
-                        serde_json::json!([{
-                            "name": "test",
+                    let run = |name: &str, status: &str, conclusion: Option<&str>| {
+                        serde_json::json!({
+                            "name": name,
                             "status": status,
                             "conclusion": conclusion,
                             "html_url": null,
-                        }])
-                        .to_string()
+                        })
                     };
+                    let runs =
+                        |runs: Vec<serde_json::Value>| Ok(serde_json::json!(runs).to_string());
                     match *self.check.lock().unwrap() {
-                        Check::Passed => Ok(run("completed", Some("success"))),
-                        Check::Pending => Ok(run("in_progress", None)),
-                        Check::Missing => Ok("[]".into()),
+                        Check::Passed => runs(vec![run("test", "completed", Some("success"))]),
+                        Check::Pending => runs(vec![run("test", "in_progress", None)]),
+                        Check::Missing => runs(Vec::new()),
                         Check::Unreadable => Err(timeout()),
+                        Check::PassedWithLintPending => runs(vec![
+                            run("test", "completed", Some("success")),
+                            run("lint", "in_progress", None),
+                        ]),
                     }
                 }
 
@@ -13733,11 +13745,16 @@ mod director {
                 run: RunId,
                 hand: Hand,
                 check: Arc<Mutex<Check>>,
+                comments_fail: Arc<Mutex<bool>>,
             }
 
             impl Sends {
                 fn checks(&self, check: Check) {
                     *self.check.lock().unwrap() = check;
+                }
+
+                fn comments_fail(&self) {
+                    *self.comments_fail.lock().unwrap() = true;
                 }
             }
 
@@ -13745,11 +13762,13 @@ mod director {
                 rig.shared.director.stuck_retry = StuckRetryMode::Send;
                 rig.fleet_settings(|f| f.max_gates = 0);
                 let check = Arc::new(Mutex::new(Check::Passed));
+                let comments_fail = Arc::new(Mutex::new(false));
                 let hand = hand(
                     rig,
                     Arc::new(Checked {
                         hub: rig.hub.clone(),
                         check: check.clone(),
+                        comments_fail: comments_fail.clone(),
                     }),
                 );
                 rig.hub.issue(5, &["factory:stuck"]);
@@ -13759,7 +13778,12 @@ mod director {
                     "**Factory status:** stuck: the model's server failed\n\n<!-- foundry:held 5 -->",
                 );
                 let run = stuck_on_a_server_error(rig, 5);
-                Sends { run, hand, check }
+                Sends {
+                    run,
+                    hand,
+                    check,
+                    comments_fail,
+                }
             }
 
             fn checks_retry() -> DirectorDraft {
@@ -13771,19 +13795,27 @@ mod director {
             }
 
             fn held_on_checks(rig: &mut Rig) -> Sends {
+                held_with(rig, StuckRetryMode::Send, checks_retry())
+            }
+
+            fn held_with(rig: &mut Rig, mode: StuckRetryMode, draft: DirectorDraft) -> Sends {
                 let sends = sends(rig);
                 put(
                     rig,
                     me(),
                     DirectorRecord {
-                        stop: DirectorStop::StuckRetry {
-                            mode: StuckRetryMode::Send,
-                        },
-                        draft: Some(checks_retry()),
+                        stop: DirectorStop::StuckRetry { mode },
+                        draft: Some(draft),
                         ..held(&sends.run, 1, DirectorState::Held)
                     },
                 );
                 sends
+            }
+
+            fn nothing_sent(rig: &Rig, sends: &Sends) {
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(rig).is_empty());
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
             }
 
             fn sent_by_nobody(reason: &str) -> Vec<String> {
@@ -13990,6 +14022,82 @@ mod director {
                 assert_eq!(sends.hand.log(), Vec::<String>::new());
                 assert!(director_comments(&rig).is_empty());
                 assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+            }
+
+            #[test]
+            fn a_held_retry_first_written_under_draft_is_drafted_and_not_sent_under_send() {
+                let mut rig = Rig::new();
+                let sends = held_with(&mut rig, StuckRetryMode::Draft, checks_retry());
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_whose_check_passes_stays_held_while_the_director_cannot_post() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                let checked = Arc::new(Checked {
+                    hub: rig.hub.clone(),
+                    check: sends.check.clone(),
+                    comments_fail: sends.comments_fail.clone(),
+                });
+                rig.tracker = Hiding::new(checked, Arc::new(|text: &str| text.to_string()))
+                    .with_director_poster(DirectorPosting::new(
+                        || Err(refused(true)),
+                        || Err(refused(true)),
+                    ));
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some("the App is not installed on the repo".into())))
+                );
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_whose_check_passes_stays_held_while_its_issue_cannot_be_read() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.comments_fail();
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some(timeout().to_string())))
+                );
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_waits_while_any_one_of_its_checks_has_not_passed_on_main() {
+                let mut rig = Rig::new();
+                let sends = held_with(
+                    &mut rig,
+                    StuckRetryMode::Send,
+                    DirectorDraft::Retry {
+                        reason: CHECKS_FAILED.into(),
+                        checks: vec!["test".into(), "lint".into()],
+                        default_commit: Some(SHA.into()),
+                    },
+                );
+                sends.checks(Check::PassedWithLintPending);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some((
+                        "held",
+                        Some("Waits for `test` and `lint` to pass on `main`.".into())
+                    ))
+                );
+                nothing_sent(&rig, &sends);
             }
 
             #[test]
