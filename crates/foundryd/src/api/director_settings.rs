@@ -879,9 +879,9 @@ mod tests {
             assert_eq!(served.settings().director, paused);
 
             body["stuck_retry"] = "send".into();
-            let (error, named) = served.refused(body.clone()).await;
-            assert_eq!(named, "stuck_retry");
-            assert_eq!(error, "Sending retries with no person is not built yet.");
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(served.settings().director.stuck_retry, StuckRetryMode::Send);
 
             let held_send = DirectorSettings::new(
                 NeedsInfoMode::Off,
@@ -1604,7 +1604,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn sending_retries_is_422_naming_stuck_retry_and_leaves_the_settings_as_they_were() {
+        async fn sending_retries_saves_from_off_or_draft() {
             let served = Served::new().await;
             for from in [StuckRetryMode::Off, StuckRetryMode::Draft] {
                 let held = DirectorSettings::new(
@@ -1615,13 +1615,14 @@ mod tests {
                     DisputedFindingMode::Off,
                 );
                 served.hold(held.clone());
-                let (error, named) = served.refused(whole("stuck_retry", "send".into())).await;
-                assert_eq!(named, "stuck_retry", "{from:?}");
+                let (status, answer) = served.post(&whole("stuck_retry", "send".into())).await;
+                assert_eq!(status, 200, "{from:?}: {answer}");
+                assert_eq!(answer["settings"]["stuck_retry"], "send", "{answer}");
                 assert_eq!(
-                    error, "Sending retries with no person is not built yet.",
+                    served.settings().director.stuck_retry,
+                    StuckRetryMode::Send,
                     "{from:?}"
                 );
-                assert_eq!(served.settings().director, held, "{from:?}");
             }
         }
     }
@@ -1920,6 +1921,45 @@ mod tests {
             assert_eq!(served.counts(&ProjectId::random().to_string()).await.0, 404);
             let (status, _) = served.counts("not-a-project").await;
             assert!((400..500).contains(&status), "{status}");
+        }
+
+        mod director_sends_retries {
+            use super::*;
+
+            #[tokio::test]
+            async fn send_is_saved_for_stuck_retry_with_none_of_twenty_unchanged() {
+                let served = Served::new().await;
+                let project = served.project_of("acme/demo");
+                for issue in 1..=20 {
+                    served.stopped("acme/demo", issue, STUCK_RETRY, edited());
+                }
+                assert_eq!(served.counted(project).await["stuck_retry"], count(20, 0));
+                let (status, answer) = served.post(&whole("stuck_retry", "send".into())).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["settings"]["stuck_retry"], "send", "{answer}");
+                assert_eq!(served.settings().director.stuck_retry, StuckRetryMode::Send);
+            }
+
+            #[tokio::test]
+            async fn send_is_still_refused_for_needs_info_under_the_most_permissive_settings() {
+                let served = Served::new().await;
+                served.hold(DirectorSettings::new(
+                    NeedsInfoMode::Draft,
+                    StuckRetryMode::Send,
+                    AnswersPerIssue::new(AnswersPerIssue::LAST).unwrap(),
+                    false,
+                    DisputedFindingMode::Rule,
+                ));
+                let held = served.settings().director;
+                let mut body = whole("needs_info", "send".into());
+                body["stuck_retry"] = "send".into();
+                body["answers_per_issue"] = AnswersPerIssue::LAST.into();
+                body["disputed_finding"] = "rule".into();
+                let (error, named) = served.refused(body).await;
+                assert_eq!(named, "needs_info", "{error}");
+                assert!(error.contains("off or draft"), "{error}");
+                assert_eq!(served.settings().director, held);
+            }
         }
 
         #[tokio::test]

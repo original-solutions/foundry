@@ -3504,6 +3504,55 @@ mod tests {
                 )
             }
 
+            mod director_held {
+                use super::*;
+                use foundry_proto::factory::{HeldDraft, HeldDraftKind, HeldRetry};
+
+                fn held_retry() -> HeldUp {
+                    HeldUp {
+                        draft: Some(HeldDraft {
+                            kind: HeldDraftKind::StuckRetry,
+                            state: "held".into(),
+                            reason: Some("Waits for `test` to pass on `main`.".into()),
+                            retry: Some(HeldRetry {
+                                reason: "`test` is failing on `main` too, at `0123456`.".into(),
+                                checks: vec!["test".into()],
+                                commit: Some("0123456".into()),
+                            }),
+                            ..HeldDraft::default()
+                        }),
+                        ..held_up(12, HeldUpKind::Stuck, "no")
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_send_or_leave_on_a_held_retry_reaches_the_desk_as_on_a_drafted_one() {
+                    for (route, act) in acts() {
+                        let desk = desk(None);
+                        let peer = MachineId::random();
+                        let (served, id) = served_desking(
+                            None,
+                            Some(desk.clone() as Arc<dyn Desking>),
+                            Arc::new(NoDial),
+                            held_retry(),
+                            move |me, settings| {
+                                settings.machines =
+                                    named(&[(me, "forge-mac"), (peer, "trilogy-mac")]);
+                                settings.priority = vec![me, peer];
+                            },
+                        )
+                        .await;
+                        let (status, body) = served.call("POST", &path(&id, route)).await;
+                        assert_eq!(status, 204, "{route}: {body}");
+                        assert_eq!(
+                            *desk.acts.lock().unwrap(),
+                            [(run(12), act, served.me, "forge-mac".to_owned())],
+                            "{route}"
+                        );
+                    }
+                }
+            }
+
             #[tokio::test]
             async fn a_send_or_leave_made_on_the_coordinator_records_this_machine_by_name_and_answers_204()
              {

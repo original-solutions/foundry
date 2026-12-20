@@ -3778,5 +3778,204 @@ mod tests {
                 .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Sending);
         }
+
+        mod director_sends_retries {
+            use super::*;
+
+            fn sending() -> Rig {
+                let mut rig = Rig::new();
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig
+            }
+
+            #[test]
+            fn under_send_a_fitting_stop_is_held_for_the_director_with_its_mode() {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(held.reason, None);
+                assert_eq!(
+                    held.stop,
+                    DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Send
+                    }
+                );
+                assert_eq!(held.draft, Some(the_test_retry()));
+                assert_eq!(held.decision, None);
+            }
+
+            #[test]
+            fn a_draft_written_under_draft_stays_a_persons_once_the_mode_is_send() {
+                let mut rig = Rig::new();
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                let version = rig.record().unwrap().version;
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig.retry(&seen);
+                let kept = rig.record().unwrap();
+                assert_eq!(kept.version, version);
+                assert_eq!(kept.record.state, DirectorState::Drafted);
+                assert_eq!(
+                    kept.record.stop,
+                    DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft
+                    }
+                );
+            }
+
+            #[test]
+            fn a_draft_first_written_waiting_under_pause_is_a_persons_once_pause_lifts() {
+                let mut rig = sending();
+                rig.settings.paused = true;
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
+                rig.settings.paused = false;
+                rig.retry(&seen);
+                let drafted = rig.record().unwrap().record;
+                assert_eq!(drafted.state, DirectorState::Drafted);
+                assert_eq!(drafted.reason, None);
+                assert_eq!(drafted.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_draft_first_written_waiting_on_a_refused_login_is_a_persons_once_it_clears() {
+                let mut rig = sending();
+                rig.refusal = Some("The director login is an instructor.".into());
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
+                rig.refusal = None;
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            }
+
+            #[test]
+            fn a_waiting_record_with_no_draft_under_send_is_held_once_recovered() {
+                let rig = sending();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(held.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_waiting_record_first_written_under_draft_is_drafted_once_recovered_under_send() {
+                let mut rig = Rig::new();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Draft,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            }
+
+            #[test]
+            fn a_held_retry_is_one_of_the_retries_and_dies_once_its_issue_leaves_factory_stuck() {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap();
+                let director = rig.director();
+                let retries = director.retries(std::slice::from_ref(&held));
+                assert_eq!(retries, vec![held.record.clone()]);
+                director
+                    .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
+                    .unwrap();
+                let dead = rig.record().unwrap().record;
+                assert_eq!(dead.state, DirectorState::Dead);
+                assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
+            }
+
+            #[test]
+            fn under_send_the_answers_per_issue_limit_still_leaves_the_stop_for_a_person() {
+                let mut rig = sending();
+                rig.settings.answers_per_issue = AnswersPerIssue::new(1).unwrap();
+                let first = RunId::new(REPO, 5, 1).unwrap();
+                rig.records()
+                    .write(New {
+                        run: first.clone(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Waiting,
+                        Move {
+                            draft: Some(retry(SERVER_FAILED, &[], None)),
+                            ..Move::to(DirectorState::Held)
+                        },
+                    )
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Held,
+                        Move {
+                            decision: Some(foundry_proto::factory::DirectorDecision::Director),
+                            ..Move::to(DirectorState::Sending)
+                        },
+                    )
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Sending,
+                        Move {
+                            comment: Some(
+                                "https://github.com/acme/app/issues/5#issuecomment-1".into(),
+                            ),
+                            ..Move::to(DirectorState::Posted)
+                        },
+                    )
+                    .unwrap();
+                let second = RunId::new(REPO, 5, 2).unwrap();
+                rig.retry_at(&second, &stopped(StuckCode::SessionStuck, None));
+                let left = rig
+                    .store
+                    .lock()
+                    .unwrap()
+                    .director_record(&second)
+                    .unwrap()
+                    .unwrap()
+                    .record;
+                assert_eq!(left.state, DirectorState::LeftForPerson);
+                assert_eq!(left.reason.as_deref(), Some(ANSWERED));
+            }
+        }
     }
 }
