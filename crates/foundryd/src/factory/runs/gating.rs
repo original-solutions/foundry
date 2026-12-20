@@ -1734,7 +1734,9 @@ impl Log {
             | Step::RulingSecretWaiting { .. }
             | Step::RulingSecretHeld { .. }
             | Step::RulingSecretCommenting { .. }
-            | Step::RulingSecretPosted { .. } => {}
+            | Step::RulingSecretPosted { .. }
+            | Step::CouncilFinding { .. }
+            | Step::CouncilSaved { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

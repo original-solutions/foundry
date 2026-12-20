@@ -209,6 +209,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ClaimRepairedReleased
         | Step::RulingSaved { .. }
         | Step::RulingGateRequested { .. }
+        | Step::CouncilFinding { .. }
+        | Step::CouncilSaved { .. }
         | Step::Unknown(_) => None,
     }
 }
