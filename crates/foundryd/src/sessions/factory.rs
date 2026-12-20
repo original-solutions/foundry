@@ -761,9 +761,23 @@ impl Sessions {
             let secrets = inner.secrets.get().cloned();
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
+            let hub = crate::skills::hub::path(inner.hub_home());
             let env = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
+                let held = hub
+                    .and_then(|hub| crate::skills::hub::list(&hub))
+                    .is_some_and(|listing| {
+                        listing
+                            .skills
+                            .iter()
+                            .any(|found| found.skill.name == "factory-build")
+                    });
+                if !held {
+                    return Err(SessionError::Refused(
+                        "this machine's skills hub has no factory-build".into(),
+                    ));
+                }
                 match secrets {
                     Some(secrets) => factory_env(secrets.as_ref(), &login, &data),
                     None => Err(crate::git_auth::NoToken::Unset { login }.into()),
@@ -2106,7 +2120,7 @@ exec "$agent" "$@""#;
             .map(|e| e.file_name())
             .collect();
         staged.sort();
-        assert_eq!(staged, ["factory-build"]);
+        assert_eq!(staged, ["kept"]);
     }
 
     #[tokio::test]
@@ -4693,11 +4707,10 @@ exec "$agent" "$@""#;
             .await;
         let args = args(&seen);
         assert!(args.contains(&"--model".to_string()), "{args:?}");
-        let factory_flags: Vec<String> =
-            claude::local_factory_args("high", Some(Path::new("/data/factory-skill")))
-                .into_iter()
-                .filter(|a| a.starts_with("--"))
-                .collect();
+        let factory_flags: Vec<String> = claude::local_factory_args("high")
+            .into_iter()
+            .filter(|a| a.starts_with("--"))
+            .collect();
         assert!(!args.iter().any(|a| factory_flags.contains(a)), "{args:?}");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
@@ -6007,7 +6020,10 @@ exec "$agent" "$@""#;
         use super::*;
 
         fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+            let mut settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
+            settings.as_object_mut().unwrap().remove("permissions");
+            settings
         }
 
         fn curl_of(f: &Fx, id: SessionId) -> PathBuf {
@@ -7021,9 +7037,7 @@ exec "$agent" "$@""#;
             let project = ProjectId::random();
             let stage = stage_of(&f);
             let hub = f.git_home.path().join(".claude/skills");
-            let built = f
-                .start_factory(WorkspaceId::random(), project)
-                .await;
+            let built = f.start_factory(WorkspaceId::random(), project).await;
             let gated = f
                 .sessions
                 .start_gate_session(
@@ -7048,7 +7062,11 @@ exec "$agent" "$@""#;
                     "{settings}"
                 );
             }
-            assert!(trusted(&f, &stage), "{:?}", std::fs::read_to_string(&f.config.claude_json));
+            assert!(
+                trusted(&f, &stage),
+                "{:?}",
+                std::fs::read_to_string(&f.config.claude_json)
+            );
 
             let g = Fx::new(SCRIPT).await;
             let review = g

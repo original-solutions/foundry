@@ -55,8 +55,6 @@ const POLL: Duration = Duration::from_millis(100);
 
 const SKILL: &str = "factory-build";
 
-const SKILL_FILE: &str = ".claude/skills/factory-build/SKILL.md";
-
 #[derive(Default)]
 struct HubWatch {
     path: Option<PathBuf>,
@@ -129,12 +127,6 @@ pub async fn run(
 
 pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
     Some(service_home(home)?.join(REVIEW_LINK))
-}
-
-/// The skill file of the service user: under `home`, or when that is unset or empty under the
-/// home the password database gives. `None` when neither is known.
-pub fn skill_file(home: Option<OsString>) -> Option<PathBuf> {
-    Some(service_home(home)?.join(SKILL_FILE))
 }
 
 pub(crate) fn service_home(home: Option<OsString>) -> Option<PathBuf> {
@@ -1835,30 +1827,6 @@ mod tests {
                 review_link(Some("/home/svc".into())),
                 Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
             );
-        }
-    }
-
-    #[test]
-    fn skill_file_is_under_the_given_home() {
-        assert_eq!(
-            skill_file(Some("/home/svc".into())),
-            Some(Path::new("/home/svc/.claude/skills/factory-build/SKILL.md").to_path_buf())
-        );
-    }
-
-    #[test]
-    fn skill_file_with_an_empty_home_never_uses_the_empty_string() {
-        assert_eq!(skill_file(Some("".into())), skill_file(None));
-        let has_home = nix::unistd::User::from_uid(nix::unistd::getuid())
-            .ok()
-            .flatten()
-            .is_some_and(|user| !user.dir.as_os_str().is_empty());
-        if has_home {
-            let path = skill_file(None).expect("the test user has a passwd entry");
-            assert!(path.is_absolute(), "{}", path.display());
-            assert!(path.ends_with(".claude/skills/factory-build/SKILL.md"));
-        } else {
-            assert_eq!(skill_file(None), None);
         }
     }
 }

@@ -662,13 +662,9 @@ impl Inner {
             let given = given.clone();
             let data = self.data.clone();
             let skills_folder = delivery.map(|delivery| delivery.folder);
-            let skill_file = factory.and_then(|_| {
-                crate::factory::held::skill_file(
-                    self.git_home()
-                        .map(Into::into)
-                        .or_else(|| std::env::var_os("HOME")),
-                )
-            });
+            let sees_hub = claude::sees_hub(factory.map(|f| f.args));
+            let hub_home = self.hub_home();
+            let worktree = worktree.to_path_buf();
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -691,6 +687,14 @@ impl Inner {
                     claude::allow_skills(&mut json, folder);
                     claude::allow_lessons(&mut json, folder);
                 }
+                let seen = if sees_hub {
+                    claude::hub_seen(&data, hub_home)?
+                } else {
+                    None
+                };
+                if let Some(seen) = &seen {
+                    claude::hub_permissions(&mut json, seen, &worktree);
+                }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
                 // daemon reads it back to go on hiding what the session was given.
@@ -698,6 +702,7 @@ impl Inner {
                 if let Some((path, body)) = &prompt_body {
                     claude::write_new_private(path, body.as_bytes())?;
                 }
+                let stage = seen.map(|seen| seen.stage);
                 match marked {
                     Some((folder, project, body, hider)) => {
                         let body_path = factory::write_files(
@@ -708,15 +713,14 @@ impl Inner {
                             &hider,
                             gate,
                         )?;
-                        let stage = claude::stage_factory_skill(&data, skill_file.as_deref())?;
                         Ok((body_path, stage))
                     }
-                    None => Ok((None, None)),
+                    None => Ok((None, stage)),
                 }
             })
             .await
         };
-        let (body_path, skill_stage) = match written.and_then(|r| r) {
+        let (body_path, hub_stage) = match written.and_then(|r| r) {
             Ok(paths) => paths,
             Err(error) => {
                 self.discard(id).await;
@@ -736,7 +740,10 @@ impl Inner {
                 || self.config.claude_json.clone(),
                 |dir| dir.join(".claude.json"),
             );
-            let (me, worktree, stage) = (self.clone(), worktree.to_path_buf(), skill_stage.clone());
+            let stage = hub_stage
+                .clone()
+                .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some()));
+            let (me, worktree) = (self.clone(), worktree.to_path_buf());
             blocking(move || {
                 claude::mark_trusted_locked(&me.trust, &json, &worktree)?;
                 if let Some(stage) = &stage {
@@ -827,7 +834,9 @@ impl Inner {
                 factory,
                 plugin.as_deref(),
                 lessons_prompt,
-                skill_stage.as_deref(),
+                hub_stage
+                    .as_deref()
+                    .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some())),
                 resume.map(|resume| resume.conversation.as_str()),
                 account.as_deref(),
                 choice.effort.as_deref(),
@@ -902,6 +911,7 @@ impl Inner {
     /// session left out would be refused and counted for the daemon's whole run. Any other
     /// failure would fail the same way every time, and the daemon must still start.
     async fn adopt(self: &Arc<Self>) {
+        self.stage_hub().await;
         // Before the store is read, so a store that fails still leaves the marks known.
         if self.adopt_marks().await {
             self.ensure_sweeper();
@@ -1339,19 +1349,34 @@ impl Inner {
         }
         if let Some(factory) = factory {
             argv.extend(match factory.args {
-                factory::FactoryArgs::Local => {
-                    claude::local_factory_args(&factory.effort, skill_stage)
-                }
+                factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
                 factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
                 factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
             });
             env.extend(factory.env.iter().cloned());
+        }
+        if let Some(stage) = skill_stage {
+            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
         }
         let terminal = self
             .terminals
             .start(workspace, worktree, &argv, &env)
             .await?;
         Ok((terminal, floor))
+    }
+
+    fn hub_home(&self) -> Option<std::ffi::OsString> {
+        self.git_home()
+            .map(Into::into)
+            .or_else(|| std::env::var_os("HOME"))
+    }
+
+    async fn stage_hub(&self) {
+        let (data, home) = (self.data.clone(), self.hub_home());
+        let staged = blocking(move || claude::hub_seen(&data, home)).await;
+        if let Err(error) = staged.and_then(|staged| staged) {
+            tracing::warn!(%error, "the skills hub was not staged at start");
+        }
     }
 
     fn live(&self, id: SessionId) -> Option<Arc<Live>> {

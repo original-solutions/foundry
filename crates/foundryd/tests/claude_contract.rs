@@ -603,10 +603,11 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         !lists_skill(&listed, DECOY_SKILL),
         "the user skill {DECOY_SKILL} reached the factory session:\n{listed}"
     );
-    let home_skill = foundryd::factory::held::skill_file(std::env::var_os("HOME"));
+    let home_skill = foundryd::skills::hub::path(std::env::var_os("HOME"))
+        .map(|hub| hub.join("factory-build/SKILL.md"));
     if home_skill.as_deref().is_some_and(Path::is_file) {
         assert!(
-            data.join("factory-skill/.claude/skills/factory-build/SKILL.md")
+            data.join("hub-stage/.claude/skills/factory-build/SKILL.md")
                 .is_file(),
             "factory-build is not staged under the data folder"
         );

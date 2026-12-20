@@ -2963,6 +2963,11 @@ mod field_lessons {
     #[tokio::test]
     async fn a_session_with_skills_gets_the_lessons_prompt_naming_its_folder_and_one_edit_rule() {
         let f = Fixture::new(ARGS).await;
+        f.sessions
+            .inner
+            .git_home
+            .set(f.home.path().to_path_buf())
+            .unwrap();
         with_triage(&f);
 
         let id = f.start().await;
@@ -2998,6 +3003,11 @@ mod field_lessons {
     #[tokio::test]
     async fn the_edit_rule_sits_beside_the_read_rule_of_a_long_first_prompt() {
         let f = Fixture::new("- wait_input\n").await;
+        f.sessions
+            .inner
+            .git_home
+            .set(f.home.path().to_path_buf())
+            .unwrap();
         with_triage(&f);
 
         let id = f
@@ -3027,6 +3037,11 @@ mod field_lessons {
     #[tokio::test]
     async fn with_no_skills_there_is_no_prompt_and_no_rule() {
         let f = Fixture::new(ARGS).await;
+        f.sessions
+            .inner
+            .git_home
+            .set(f.home.path().to_path_buf())
+            .unwrap();
 
         let id = f.start().await;
 
@@ -7170,7 +7185,11 @@ mod skills_hub {
         std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
         let home = tempfile::tempdir().unwrap();
         let hub = hub_in(home.path());
-        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+        f.sessions
+            .inner
+            .git_home
+            .set(home.path().to_path_buf())
+            .unwrap();
 
         let id = chosen(&f, StartChoice::default()).await.unwrap();
 
@@ -7191,7 +7210,11 @@ mod skills_hub {
         let record = account(&f, "a@example.com", AccountStatus::Ready);
         let home = tempfile::tempdir().unwrap();
         hub_in(home.path());
-        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+        f.sessions
+            .inner
+            .git_home
+            .set(home.path().to_path_buf())
+            .unwrap();
 
         let id = chosen(&f, StartChoice::default()).await.unwrap();
 
@@ -7218,7 +7241,11 @@ mod skills_hub {
         held_login(&mut f, None);
         account(&f, "a@example.com", AccountStatus::Ready);
         let home = tempfile::tempdir().unwrap();
-        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+        f.sessions
+            .inner
+            .git_home
+            .set(home.path().to_path_buf())
+            .unwrap();
 
         let id = chosen(&f, StartChoice::default()).await.unwrap();
 
