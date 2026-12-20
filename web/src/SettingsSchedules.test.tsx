@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
@@ -591,6 +591,39 @@ describe("SettingsSchedules setting access", () => {
     expect((within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  it("refuses Save in an open Edit and turns off Remove schedule in an open confirm once the acting coordinator turns too old, and a click sends nothing", async () => {
+    let lower: () => void = () => {};
+    function Shifting() {
+      const [coordinator, setCoordinator] = useState(SCHEDULES_SINCE);
+      useEffect(() => {
+        lower = () => setCoordinator(SCHEDULES_SINCE - 1);
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
+      return <SettingsSchedules {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
+    }
+    const calls = mockFetch(listed(active, orphan));
+    await renderApp(<Shifting />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: "Edit Bump the deps" }));
+    fireEvent.change(within(on).getByLabelText("Time"), { target: { value: "10:15" } });
+    const gone = row("Summarise the week");
+    fireEvent.click(within(gone).getByRole("button", { name: "Remove Summarise the week" }));
+    expect((within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(false);
+
+    act(() => lower());
+    expect(within(on).getByText(reason)).toBeDefined();
+    const save = within(on).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    const confirm = within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 });
 

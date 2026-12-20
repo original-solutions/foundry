@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "./api";
 import { emptyState, type MachineView } from "./fleet";
@@ -1429,6 +1429,42 @@ describe("SettingsSkills setting access", () => {
     expect(discard.disabled).toBe(true);
     fireEvent.click(write);
     fireEvent.click(discard);
+    expect(server.posts()).toEqual([]);
+  });
+
+  it("turns off Remove skill, Discard lesson and Import already open once the acting coordinator turns too old, and a click sends nothing", async () => {
+    let lower: () => void = () => {};
+    function Shifting() {
+      const [coordinator, setCoordinator] = useState(LESSONS_SINCE);
+      useEffect(() => {
+        lower = () => setCoordinator(SKILLS_SINCE - 1);
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings({ skills: { k1: skill("k1", "review"), k2: skill("k2", "lint") } }), protocol: 33, protocols: { [PEER]: coordinator } };
+      return <SettingsSkills {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
+    }
+    picker(dir("lib", { one: { "SKILL.md": skillText("one") } }));
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    await renderApp(<Shifting />);
+    await screen.findByText(BAND("2 new lessons", "2 skills"));
+    await add();
+    expect(((await screen.findByRole("button", { name: /^Import/ })) as HTMLButtonElement).disabled).toBe(false);
+    const review = rowOf("review");
+    fireEvent.click(within(review).getByRole("button", { name: "Remove review" }));
+    fireEvent.click(within(review).getByRole("button", { name: "Show lessons for review" }));
+    fireEvent.click(within(within(review).getByRole("list", { name: "New lessons" })).getByRole("button", { name: "Discard" }));
+    expect((within(review).getByRole("button", { name: "Remove skill" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(review).getByRole("button", { name: "Discard lesson" }) as HTMLButtonElement).disabled).toBe(false);
+
+    act(() => lower());
+    const removeSkill = within(review).getByRole("button", { name: "Remove skill" }) as HTMLButtonElement;
+    const discardLesson = within(review).getByRole("button", { name: "Discard lesson" }) as HTMLButtonElement;
+    const importIt = screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement;
+    expect(removeSkill.disabled).toBe(true);
+    expect(discardLesson.disabled).toBe(true);
+    expect(importIt.disabled).toBe(true);
+    fireEvent.click(removeSkill);
+    fireEvent.click(discardLesson);
+    fireEvent.click(importIt);
     expect(server.posts()).toEqual([]);
   });
 });
