@@ -26,6 +26,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
+use crate::file_stamp::FileStamp;
 use crate::process::{self, Ran};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
@@ -68,7 +69,7 @@ pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
-const CLAUDE_READ_EVERY: Duration = Duration::from_secs(60 * 60);
+const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
@@ -150,7 +151,13 @@ pub(crate) async fn run_with(
     let mut claude_read = ClaudeRead::default();
     let search = std::env::var_os("PATH");
     let started = clock.now();
-    claude_read.begun(claude_binary(&claude, search.as_deref()));
+    claude_read.begun({
+        let (claude, search) = (claude.clone(), search.clone());
+        tokio::task::spawn_blocking(move || claude_binary(&claude, search.as_deref()))
+            .await
+            .ok()
+            .flatten()
+    });
     let mut reading = Some(read_in_background(&claude, &clock));
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
@@ -168,13 +175,6 @@ pub(crate) async fn run_with(
         let checked = clock.now();
         if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
             claude_read.read(joined(done.await), checked);
-        }
-        if reading.is_none() {
-            let found = claude_binary(&claude, search.as_deref());
-            if claude_read.due(checked, &found) {
-                claude_read.begun(found);
-                reading = Some(read_in_background(&claude, &clock));
-            }
         }
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
@@ -196,7 +196,7 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, skill, link, probed, last, claude_code) = (
+        let (store, secrets, install, skill, link, probed, last, claude_code, command, path) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
@@ -205,6 +205,8 @@ pub(crate) async fn run_with(
             probed.clone(),
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
+            claude.clone(),
+            search.clone(),
         );
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -229,11 +231,15 @@ pub(crate) async fn run_with(
                 last,
                 Some(claude_code),
             );
-            (review, held)
+            (review, held, claude_binary(&command, path.as_deref()))
         })
         .await
-        .map(|(review, held)| {
+        .map(|(review, held, found)| {
             note_review(&mut unable, review);
+            if reading.is_none() && claude_read.due(checked, &found) {
+                claude_read.begun(found);
+                reading = Some(read_in_background(&claude, &clock));
+            }
             held
         }) {
             Ok(Ok(held)) => {
@@ -264,7 +270,22 @@ pub(crate) async fn run_with(
                 .as_ref()
                 .is_some_and(tokio::task::JoinHandle::is_finished)
         {
-            tokio::time::sleep(POLL).await;
+            let Some(read) = reading.as_mut() else {
+                tokio::time::sleep(POLL).await;
+                continue;
+            };
+            let done = tokio::select! {
+                done = read => Some(done),
+                () = tokio::time::sleep(POLL) => None,
+            };
+            if let Some(done) = done {
+                let before = claude_read.held();
+                claude_read.read(joined(done), clock.now());
+                reading = None;
+                if claude_read.held() != before {
+                    break;
+                }
+            }
         }
     }
 }
@@ -423,8 +444,7 @@ fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, St
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Binary {
     path: PathBuf,
-    modified: Option<std::time::SystemTime>,
-    len: u64,
+    stamp: FileStamp,
 }
 
 fn claude_binary(claude: &[String], search: Option<&OsStr>) -> Option<Binary> {
@@ -440,8 +460,7 @@ fn claude_binary(claude: &[String], search: Option<&OsStr>) -> Option<Binary> {
     let path = std::fs::canonicalize(candidate).ok()?;
     let metadata = std::fs::metadata(&path).ok()?;
     Some(Binary {
-        modified: metadata.modified().ok(),
-        len: metadata.len(),
+        stamp: FileStamp::of(&metadata),
         path,
     })
 }
@@ -1850,7 +1869,7 @@ mod tests {
             }
 
             #[test]
-            fn after_a_good_read_the_next_is_due_an_hour_later() {
+            fn after_a_good_read_the_next_is_due_five_minutes_later() {
                 let mut read = ClaudeRead::default();
                 read.read(Ok(ClaudeVersion(2, 1, 322)), 10 * SECOND);
                 assert!(!read.due(10 * SECOND + CLAUDE_READ_EVERY - SECOND, &None));
@@ -1868,18 +1887,21 @@ mod tests {
 
             #[test]
             fn a_changed_binary_is_due_at_once() {
-                let found = |len| {
+                let dir = tempfile::tempdir().unwrap();
+                let found = |name: &str| {
+                    let file = dir.path().join(name);
+                    std::fs::write(&file, "claude").unwrap();
                     Some(Binary {
                         path: PathBuf::from("/usr/local/bin/claude"),
-                        modified: None,
-                        len,
+                        stamp: FileStamp::of(&std::fs::metadata(&file).unwrap()),
                     })
                 };
+                let (first, second) = (found("first"), found("second"));
                 let mut read = ClaudeRead::default();
-                read.begun(found(1));
+                read.begun(first.clone());
                 read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
-                assert!(!read.due(5 * SECOND, &found(1)));
-                assert!(read.due(5 * SECOND, &found(2)));
+                assert!(!read.due(5 * SECOND, &first));
+                assert!(read.due(5 * SECOND, &second));
                 assert!(read.due(5 * SECOND, &None));
             }
 
