@@ -563,6 +563,14 @@ pub struct DirectorRecord {
     pub comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DirectorDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<DirectorDecided>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DirectorDecided {
+    pub generation: u64,
+    pub version: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -5987,6 +5995,7 @@ pub(crate) mod tests {
                 draft: None,
                 comment: None,
                 decision: None,
+                decided: None,
             }
         }
 
@@ -6095,7 +6104,7 @@ pub(crate) mod tests {
         #[test]
         fn what_is_empty_is_left_out_and_reads_back_as_empty() {
             let json = serde_json::to_value(record()).unwrap();
-            for key in ["reason", "draft", "comment", "decision"] {
+            for key in ["reason", "draft", "comment", "decision", "decided"] {
                 assert!(json.get(key).is_none(), "{key} in {json}");
             }
             let read: DirectorRecord = serde_json::from_value(json).unwrap();
@@ -6164,6 +6173,72 @@ pub(crate) mod tests {
                     ..record()
                 };
                 assert_round_trip(&record);
+            }
+        }
+
+        mod the_decided_position {
+            use super::*;
+
+            #[test]
+            fn a_decided_record_writes_the_generation_and_version_of_its_decision_and_reads_them_back()
+             {
+                let record = DirectorRecord {
+                    generation: 4,
+                    state: DirectorState::Readied { attempt: 2 },
+                    draft: Some(answer()),
+                    decision: Some(DirectorDecision::Sent {
+                        machine: MachineId::random(),
+                    }),
+                    decided: Some(DirectorDecided {
+                        generation: 3,
+                        version: 41,
+                    }),
+                    ..record()
+                };
+                let json = serde_json::to_value(&record).unwrap();
+                assert_eq!(json["decided"]["generation"], 3, "{json}");
+                assert_eq!(json["decided"]["version"], 41, "{json}");
+                assert_eq!(json["generation"], 4, "{json}");
+                assert_round_trip(&record);
+                assert_round_trip(&FactoryRecord {
+                    owner: MachineId::random(),
+                    version: 52,
+                    body: FactoryBody::Director(record),
+                });
+            }
+
+            #[test]
+            fn a_decided_record_from_an_older_build_reads_with_no_position() {
+                let mut json = serde_json::to_value(DirectorRecord {
+                    state: DirectorState::Left,
+                    draft: Some(answer()),
+                    decision: Some(DirectorDecision::Left {
+                        machine: MachineId::random(),
+                    }),
+                    ..record()
+                })
+                .unwrap();
+                json.as_object_mut().unwrap().remove("decided");
+                let read: DirectorRecord = serde_json::from_value(json).unwrap();
+                assert_eq!(read.decided, None);
+            }
+
+            #[test]
+            fn positions_order_by_generation_then_version() {
+                let early = DirectorDecided {
+                    generation: 1,
+                    version: 90,
+                };
+                let later_version = DirectorDecided {
+                    generation: 1,
+                    version: 91,
+                };
+                let later_generation = DirectorDecided {
+                    generation: 2,
+                    version: 3,
+                };
+                assert!(early < later_version);
+                assert!(later_version < later_generation);
             }
         }
 

@@ -1689,6 +1689,7 @@ mod tests {
                     draft: None,
                     comment: None,
                     decision: None,
+                    decided: None,
                 }),
             }
         }
