@@ -263,6 +263,18 @@ For the runner, pick `--since` so its window holds its last 30 runs. `retro` pri
 
 The exit criterion asks for a gate pass rate and a stuck rate no worse than the runner's. `retro` prints no gate pass rate. Its nearest line is `reached pr-open without a person`: the share of runs that passed the gate and reached `pr-open` before any question or stop. Foundry passes when that share is no lower than the runner's and its `stuck` share is no higher.
 
+### Check a `.dw/config.yml` before it merges
+
+Check that a repo's factory block will load, with the loader the factory itself uses, from the repo's root:
+
+```sh
+foundryd factory check
+```
+
+It checks `.dw/config.yml`, or the file named after `check`. Each problem prints as `<file>: <field>: <message>`, such as `.dw/config.yml: factory.limits.stuck_rounds: must be an integer of at least 0`, and the check exits 1. A file it cannot read prints `<path>: cannot be read` and exits 1. A key the factory reads and ignores, `factory.owner` or `factory.arbiter`, prints a note and leaves the exit code alone. The check exits 0 when the file loads.
+
+It cannot check rules that compare the file with the fleet's settings, such as a project's logins against its `instructors`. It reads no network and no secret.
+
 ## Updates
 
 A running service looks for a newer release tag every 10 minutes. It downloads and verifies a newer release on its own, and then waits: the release installs only once someone installs it from the UI, in **Settings → Machines** or on the machine's own page there, and only on the machines picked there. A hand install still works as described in the sections above, and clears any release waiting on that machine.

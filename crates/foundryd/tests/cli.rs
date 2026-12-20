@@ -736,11 +736,21 @@ mod gateway_url_clear {
 mod factory_check {
     use super::*;
 
+    const BLOCK: &str = "factory:
+  instructors: [tomkaczocha]
+  base: main
+  provision: [cargo fetch]
+  gate: [cargo test]
+  autonomy: pr
+";
+
     const LOADS: &str = "factory:
   instructors: [tomkaczocha]
   base: main
   provision: [cargo fetch]
   gate: [cargo test]
+  autonomy: pr
+  limits: { minutes: 90, gate_retries: 2 }
 ";
 
     fn root() -> std::path::PathBuf {
@@ -791,7 +801,8 @@ mod factory_check {
 
     #[test]
     fn a_negative_stuck_rounds_exits_1_and_prints_the_loaders_error() {
-        let text = format!("{LOADS}  limits: {{ stuck_rounds: -1 }}\n");
+        let text =
+            format!("{BLOCK}  limits: {{ minutes: 90, gate_retries: 2, stuck_rounds: -1 }}\n");
         let expected = foundryd::factory::config::parse(&text)
             .unwrap_err()
             .errors
@@ -913,7 +924,7 @@ mod factory_check {
     #[test]
     fn a_note_does_not_hide_an_error() {
         let out = check_file(&format!(
-            "{LOADS}  owner: foundry-w1\n  limits: {{ stuck_rounds: -1 }}\n"
+            "{BLOCK}  owner: foundry-w1\n  limits: {{ minutes: 90, gate_retries: 2, stuck_rounds: -1 }}\n"
         ));
 
         assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);

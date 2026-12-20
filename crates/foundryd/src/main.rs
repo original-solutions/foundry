@@ -1,10 +1,11 @@
 //! `foundryd`: the command line. Each command calls the module that owns it; one whose plan task
 //! is not done yet exits 2.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use foundryd::factory::config;
 use foundryd::{daemon, dashboard, factory, join, secrets, service, status};
 
 #[path = "workspaces/review.rs"]
@@ -46,7 +47,7 @@ enum Command {
         #[command(subcommand)]
         command: GithubCommand,
     },
-    /// The factory's runs.
+    /// The factory's runs, and a check of a repo's `.dw/config.yml`.
     Factory {
         #[command(subcommand)]
         command: FactoryCommand,
@@ -97,6 +98,48 @@ enum FactoryCommand {
         /// The directory to write into.
         dir: PathBuf,
     },
+    #[command(
+        about = "Check that a `.dw/config.yml` loads, with the loader the factory itself uses",
+        long_about = "Check that a `.dw/config.yml` loads, with the loader the factory itself uses. \
+            Each problem prints as `<file>: <field>: <message>`, and the check exits 1 when any \
+            prints. Each key the factory reads and ignores prints a note, which leaves the exit \
+            code alone. The check exits 0 when the file loads.\n\n\
+            It cannot check rules that compare the file with the fleet's settings, such as a \
+            project's logins against its `instructors`. It reads no network and no secret."
+    )]
+    Check {
+        #[arg(
+            default_value = config::PATH,
+            help = "The file to check"
+        )]
+        path: PathBuf,
+    },
+}
+
+fn factory_check(path: &Path) -> ExitCode {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        eprintln!("{}: cannot be read", path.display());
+        return ExitCode::FAILURE;
+    };
+    match config::parse(&text) {
+        Ok(loaded) => {
+            if loaded.owner_set {
+                println!("note: factory.owner: is ignored; the lease decides which machine acts");
+            }
+            if loaded.arbiter_set {
+                println!(
+                    "note: factory.arbiter: is ignored; turn rulings on in Settings → Director"
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(refused) => {
+            for error in &refused.errors {
+                eprintln!("{error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -119,6 +162,9 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Export { dir },
         } => factory::ledger::export::command(&dir),
+        Command::Factory {
+            command: FactoryCommand::Check { path },
+        } => factory_check(&path),
         Command::ReviewRound { args } => review::command(&args),
     }
 }
