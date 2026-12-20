@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
@@ -6,7 +6,7 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, dangerButton, field, fieldLook, primaryButton } from "./Modal";
+import { button, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
@@ -277,6 +277,19 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
   if (confirming && !(editable && clearable && flag)) setConfirming(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const keyField = useRef<HTMLInputElement>(null);
+  const wasConfirming = useRef(false);
+  const warning = useId();
+  useEffect(() => {
+    if (confirming) cancelRef.current?.focus();
+    else if (wasConfirming.current && lostFocus()) {
+      const clear = clearRef.current;
+      (clear && !clear.disabled ? clear : keyField.current)?.focus();
+    }
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
   const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
@@ -304,6 +317,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
       {editable && (
         <div className="mt-1 flex gap-2">
           <input
+            ref={keyField}
             className={`w-full rounded ${fieldLook} px-2 py-1 text-sm`}
             type="password"
             autoComplete="new-password"
@@ -319,6 +333,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
           </button>
           {clearable && flag && !confirming && (
             <button
+              ref={clearRef}
               type="button"
               className={button}
               aria-label={`Clear ${lower}`}
@@ -335,14 +350,17 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
       )}
       {editable && clearable && flag && confirming && (
         <div className="mt-1 flex flex-wrap items-center gap-2">
-          <span className="text-amber-200">{clearWarning(lower, machine.name, name)}</span>
-          <button type="button" className={button} onClick={() => setConfirming(false)}>
+          <span id={warning} className="text-amber-200">
+            {clearWarning(lower, machine.name, name)}
+          </span>
+          <button ref={cancelRef} type="button" className={button} aria-describedby={warning} onClick={() => setConfirming(false)}>
             Cancel
           </button>
           <button
             type="button"
             className={dangerButton}
             aria-label={`Confirm clear ${lower}`}
+            aria-describedby={warning}
             disabled={send.pending}
             onClick={() => {
               setConfirming(false);
