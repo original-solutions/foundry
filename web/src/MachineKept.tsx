@@ -1,12 +1,12 @@
-import { useState, type ReactNode } from "react";
-import type { Capabilities, MachineHeld } from "./api";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
-import { failure, setDefaultLogin, storeSecret } from "./machineSecrets";
+import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, field, fieldLook, primaryButton } from "./Modal";
+import { button, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
@@ -18,14 +18,14 @@ type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 function useSend(name: string) {
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Result>(null);
-  async function run(clear: () => void, call: () => Promise<string>) {
+  async function run(clear: () => void, call: () => Promise<string>, verb: "save" | "clear" = "save") {
     setPending(true);
     setResult(null);
     clear();
     try {
       setResult({ text: await call(), tone: "ok" });
     } catch (error) {
-      setResult(failure(error, name, "save"));
+      setResult(failure(error, name, verb));
     } finally {
       setPending(false);
     }
@@ -218,8 +218,8 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
   return (
     <Sub title="Keys">
       <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} />
-        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} />
+        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable />
+        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable />
       </div>
     </Sub>
   );
@@ -257,10 +257,39 @@ function Older({ machine }: { machine: MachineView }) {
   );
 }
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean }) {
+const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
+
+async function clearKey(machine: MachineView, name: string) {
+  try {
+    await clearSecret(machine.id, name);
+  } catch (error) {
+    if (error instanceof ApiError && OLDER_REFUSALS.includes(error.message)) throw new ApiError(olderText(machine), error.status);
+    throw error;
+  }
+}
+
+const clearWarning = (lower: string, machine: string, name: string) =>
+  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
+
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean }) {
   const [value, setValue] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
+  if (confirming && !(editable && clearable && flag)) setConfirming(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const keyField = useRef<HTMLInputElement>(null);
+  const wasConfirming = useRef(false);
+  const warning = useId();
+  useEffect(() => {
+    if (confirming) cancelRef.current?.focus();
+    else if (wasConfirming.current && lostFocus()) {
+      const clear = clearRef.current;
+      (clear && !clear.disabled ? clear : keyField.current)?.focus();
+    }
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
   const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
@@ -288,6 +317,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
       {editable && (
         <div className="mt-1 flex gap-2">
           <input
+            ref={keyField}
             className={`w-full rounded ${fieldLook} px-2 py-1 text-sm`}
             type="password"
             autoComplete="new-password"
@@ -300,6 +330,51 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
           />
           <button type="submit" className={button} aria-label={`${verb} ${lower}`} disabled={!value || send.pending}>
             {verb}
+          </button>
+          {clearable && flag && !confirming && (
+            <button
+              ref={clearRef}
+              type="button"
+              className={button}
+              aria-label={`Clear ${lower}`}
+              disabled={send.pending}
+              onClick={() => {
+                send.forget();
+                setConfirming(true);
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+      {editable && clearable && flag && confirming && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <span id={warning} className="text-amber-200">
+            {clearWarning(lower, machine.name, name)}
+          </span>
+          <button ref={cancelRef} type="button" className={button} aria-describedby={warning} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={dangerButton}
+            aria-label={`Confirm clear ${lower}`}
+            aria-describedby={warning}
+            disabled={send.pending}
+            onClick={() => {
+              setConfirming(false);
+              void send.run(
+                () => setValue(""),
+                async () => {
+                  await clearKey(machine, name);
+                  return `${title} cleared.`;
+                },
+                "clear",
+              );
+            }}
+          >
+            Clear
           </button>
         </div>
       )}

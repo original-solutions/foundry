@@ -204,7 +204,7 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 }
 
 fn clearable(name: &str) -> bool {
-    name == GATEWAY_URL
+    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
 /// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
@@ -1205,7 +1205,7 @@ pub enum StoreError {
     Control,
     #[error("the gateway URL must be an http or https URL with a host, on one line")]
     NotUrl,
-    #[error("only {GATEWAY_URL} can be cleared")]
+    #[error("only {GATEWAY}, {GATEWAY_MANAGEMENT} and {GATEWAY_URL} can be cleared")]
     NotClearable,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
@@ -1326,7 +1326,7 @@ pub fn clear_command(name: &str) -> ExitCode {
     };
     match cleared {
         Ok(()) => {
-            println!("foundryd secret clear {name}: cleared; no restart is needed");
+            println!("{}", cleared_message(name));
             ExitCode::SUCCESS
         }
         Err(StoreError::Store(why)) => {
@@ -1337,6 +1337,17 @@ pub fn clear_command(name: &str) -> ExitCode {
             eprintln!("foundryd secret clear: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn cleared_message(name: &str) -> String {
+    if name == GATEWAY_MANAGEMENT {
+        format!(
+            "foundryd secret clear {name}: cleared; a running foundryd keeps checking the gateway \
+             with a management key it already holds until its next restart"
+        )
+    } else {
+        format!("foundryd secret clear {name}: cleared; no restart is needed")
     }
 }
 
@@ -4343,13 +4354,16 @@ mod gateway_url {
     fn a_clear_empties_the_gateway_url_and_refuses_any_other_name() {
         let secrets = MemorySecrets::default();
         secrets.set(GATEWAY_URL, "http://gw.test").unwrap();
-        secrets.set(GATEWAY, "sk-kept").unwrap();
-        for name in [GATEWAY, "github:octocat", "nope"] {
+        secrets.set("vims", "v-kept").unwrap();
+        for name in ["vims", "github:octocat", "nope"] {
             let refused = clear_value(&secrets, name).unwrap_err();
             assert!(matches!(refused, StoreError::NotClearable), "{name}");
-            assert_eq!(refused.to_string(), "only gateway-url can be cleared");
+            assert_eq!(
+                refused.to_string(),
+                "only gateway, gateway-management and gateway-url can be cleared"
+            );
         }
-        assert_eq!(secrets.get(GATEWAY).unwrap().as_deref(), Some("sk-kept"));
+        assert_eq!(secrets.get("vims").unwrap().as_deref(), Some("v-kept"));
         clear_value(&secrets, GATEWAY_URL).unwrap();
         assert_eq!(secrets.get(GATEWAY_URL).unwrap().as_deref(), Some(""));
     }
@@ -4493,6 +4507,9 @@ mod gateway_url {
         );
     }
 }
+
+#[cfg(test)]
+mod clearing_gateway_keys_tests;
 
 #[cfg(test)]
 mod perf_secrets_cache {

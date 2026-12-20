@@ -306,10 +306,21 @@ fn check(
         skipped: listing.map(|listing| listing.skipped).unwrap_or_default(),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
-        gateway: names.as_ref().map(|names| GatewayKeys {
-            key: names.iter().any(|name| name == secrets::GATEWAY),
-            management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
-            url,
+        gateway: names.as_ref().and_then(|names| {
+            let set = |key: &str| {
+                if !names.iter().any(|name| name == key) {
+                    return Some(false);
+                }
+                secrets
+                    .get(key)
+                    .ok()
+                    .map(|value| value.is_some_and(|value| !value.is_empty()))
+            };
+            Some(GatewayKeys {
+                key: set(secrets::GATEWAY)?,
+                management: set(secrets::GATEWAY_MANAGEMENT)?,
+                url,
+            })
         }),
         vims: names.as_ref().map(|names| {
             names
@@ -1237,6 +1248,98 @@ mod tests {
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
                 assert!(!json.contains("unique.test"), "{json}");
+            }
+        }
+    }
+    mod clearing_gateway_keys {
+        use super::*;
+        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
+
+        fn keys_of(secrets: &MemorySecrets) -> (bool, bool) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            let keys = check(
+                &store,
+                MachineId::random(),
+                secrets,
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap()
+            .gateway
+            .unwrap();
+            (keys.key, keys.management)
+        }
+
+        #[test]
+        fn a_cleared_gateway_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+            assert_eq!(keys_of(&secrets), (true, true));
+            secrets.set(GATEWAY, "").unwrap();
+            assert_eq!(keys_of(&secrets), (false, true));
+        }
+
+        #[test]
+        fn a_cleared_management_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
+            assert_eq!(keys_of(&secrets), (true, false));
+        }
+
+        struct KeyUnreadable {
+            inner: MemorySecrets,
+            key: &'static str,
+        }
+
+        impl Secrets for KeyUnreadable {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == self.key {
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("secrets.json"),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.inner.names()
+            }
+        }
+
+        #[test]
+        fn a_gateway_key_that_cannot_be_read_leaves_both_keys_unknown() {
+            for key in [GATEWAY, GATEWAY_MANAGEMENT] {
+                let inner = MemorySecrets::default();
+                inner.set(GATEWAY, "sk-1").unwrap();
+                inner.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+                let secrets = KeyUnreadable { inner, key };
+                let dir = tempfile::tempdir().unwrap();
+                let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+                let held = check(
+                    &store,
+                    MachineId::random(),
+                    &secrets,
+                    None,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(held.gateway, None, "{key}");
             }
         }
     }
