@@ -193,13 +193,14 @@ function directorDraft(card: Placed): HeldDraft | undefined {
   const draft = heldDraft(card);
   const kind = draftKind(draft);
   if (!draft || !kind) return undefined;
-  if (draft.state === "drafted" && !card.items.some((one) => one.kind === kind.item && kind.offered(one))) return undefined;
+  const offered = kind.offered;
+  if (draft.state === "drafted" && offered && !card.items.some((one) => one.kind === kind.item && offered(one))) return undefined;
   return draft;
 }
 
 const answering = (item: AttentionItem, shown: HeldDraft | undefined): boolean => {
   const kind = draftKind(shown);
-  return shown?.state === "drafted" && kind !== undefined && item.kind === kind.item && kind.offered(item);
+  return shown?.state === "drafted" && kind !== undefined && item.kind === kind.item && (kind.offered?.(item) ?? true);
 };
 
 function changesAct(card: Placed, item: AttentionItem | undefined, primary?: boolean): Offered | undefined {
@@ -464,7 +465,7 @@ const DRAFT_SAID: Partial<Record<string, string>> = { left_for_person: "Left for
 
 interface DraftKind {
   item: AttentionKind;
-  offered: (item: AttentionItem) => boolean;
+  offered?: (item: AttentionItem) => boolean;
   head: string;
   named: string;
   body: (draft: HeldDraft) => string | undefined;
@@ -483,7 +484,6 @@ interface DraftKind {
 const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
   needs_info: {
     item: "run_needs_info",
-    offered: () => true,
     head: "DRAFT ANSWER",
     named: "Director's draft answer",
     body: (draft) => draft.answer?.text,

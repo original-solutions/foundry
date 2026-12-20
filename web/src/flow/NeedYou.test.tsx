@@ -1070,6 +1070,18 @@ describe("director on the need you card", () => {
   const blockOf = (card: HTMLElement) => card.querySelector("[data-director]") as HTMLElement | null;
   const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
 
+  it("still shows a drafted answer with not sent, and no Send answer or Leave, on a card whose run_needs_info item has not arrived", async () => {
+    fakeDaemon({});
+    const card = await showCard(heldCard(heldUp({ run: RUN, kind: "needs_info", reason: "Seeded bills exceed advised funding", draft: drafted() }), []));
+    const block = blockOf(card)!;
+    expect(block.getAttribute("data-director")).toBe("drafted");
+    expect(block.textContent).toContain("DIRECTOR · DRAFT ANSWER");
+    expect(block.textContent).toContain(ANSWER);
+    expect(block.textContent).toContain("not sent");
+    expect(within(card).queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Leave" })).toBeNull();
+  });
+
   it("shows a drafted answer under the reason, headed DIRECTOR · DRAFT ANSWER, with the learnings it cites and not sent", async () => {
     fakeDaemon({});
     const card = await showCard(asked(drafted()));

@@ -1445,6 +1445,14 @@ describe("flow peek director", () => {
     expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
   });
 
+  it("still shows the drafted answer on a card whose run_needs_info item has not arrived", async () => {
+    const drawer = await peekAs({ ...card(drafted()), items: [] });
+    const part = partOf(drawer)!;
+    expect(part.getAttribute("data-director-peek")).toBe("drafted");
+    expect(part.textContent).toContain("DRAFT ANSWER");
+    expect(part.textContent).toContain(ANSWER);
+  });
+
   it("leaves out Sends as when the project names no director login", async () => {
     const drawer = await peekAs(card(drafted()), null);
     expect(partOf(drawer)!.textContent).not.toContain("Sends as");
