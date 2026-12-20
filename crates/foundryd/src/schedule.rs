@@ -356,6 +356,8 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> 
         .filter_map(|h| h.hub.as_ref())
         .flatten()
         .collect();
+    let reported = !held.is_empty() && held.values().all(|h| h.hub.is_some());
+    let mut refused = false;
     for s in settings.schedules.values_mut() {
         let Some(prompt) = rewritten(&s.prompt, &hubs) else {
             continue;
@@ -368,13 +370,20 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> 
         };
         match here.change(edit).await {
             Ok(()) => s.prompt = prompt,
-            Err(error) => tracing::warn!(
-                "schedule {}: its prompt could not be rewritten: {error}",
-                s.id
-            ),
+            Err(error) => {
+                refused = true;
+                tracing::warn!(
+                    "schedule {}: its prompt could not be rewritten: {error}",
+                    s.id
+                );
+            }
         }
     }
-    true
+    let open = settings
+        .schedules
+        .values()
+        .any(|s| s.prompt.starts_with("/foundry:"));
+    !refused && (reported || !open)
 }
 
 /// Fires each schedule in `settings` with a slot due at `now`: not paused, its project held,
@@ -919,6 +928,7 @@ mod firing {
         order: Mutex<Vec<&'static str>>,
         prompts: Mutex<Vec<Option<String>>>,
         unheld: AtomicBool,
+        unchanged: AtomicBool,
     }
 
     impl Here for Arc<Switched> {
@@ -966,6 +976,11 @@ mod firing {
 
         async fn change(&self, edit: foundry_proto::settings::Edit) -> Result<(), NotFired> {
             self.order.lock().unwrap().push("change");
+            if self.unchanged.swap(false, Ordering::SeqCst) {
+                return Err(NotFired::from(CoordinatorError::NoAnswer {
+                    acting: self.live.me(),
+                }));
+            }
             self.changes.lock().unwrap().push(edit);
             Ok(())
         }
@@ -1067,6 +1082,7 @@ mod firing {
                 order: Mutex::new(Vec::new()),
                 prompts: Mutex::new(Vec::new()),
                 unheld: AtomicBool::new(false),
+                unchanged: AtomicBool::new(false),
             });
             let looping = tokio::spawn(run_with(
                 Arc::clone(&here),
@@ -1311,19 +1327,92 @@ mod firing {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_hub_seen_only_after_the_first_pass_waits_for_a_later_start() {
+        async fn a_hub_seen_only_after_the_first_pass_is_mapped_on_a_later_pass() {
             let rig = Rig::start(
                 &[with_prompt(1, "/foundry:weekly-deps now")],
                 ms(SLOT) - 60 * 60_000,
             );
             pass(PAST_THE_HOLD).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
             rig.here
                 .hubs
                 .lock()
                 .unwrap()
                 .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
             pass(TICK * 6).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_reporting_no_hub_keeps_an_unmapped_prompt_open_until_it_does() {
+            let late = MachineId::random();
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            rig.here.hubs.lock().unwrap().extend([
+                (MachineId::random(), held(Vec::new())),
+                (late, MachineHeld::default()),
+            ]);
+            pass(PAST_THE_HOLD + TICK * 2).await;
             assert!(rig.here.changes.lock().unwrap().is_empty());
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(late, held(vec![hub("weekly-deps", None)]));
+            pass(TICK).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn once_every_machine_reports_a_hub_an_unmatched_prompt_is_left_for_a_later_start() {
+            let only = MachineId::random();
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) - 60 * 60_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(only, held(vec![hub("other", None)]));
+            pass(PAST_THE_HOLD).await;
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(only, held(vec![hub("weekly-deps", None)]));
+            pass(TICK * 6).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_rewrite_the_coordinator_does_not_take_is_tried_again_next_pass() {
+            let rig = Rig::start(
+                &[with_prompt(1, "/foundry:weekly-deps now")],
+                ms(SLOT) + 30_000,
+            );
+            rig.here
+                .hubs
+                .lock()
+                .unwrap()
+                .insert(MachineId::random(), held(vec![hub("weekly-deps", None)]));
+            rig.here.unchanged.store(true, Ordering::SeqCst);
+            pass(PAST_THE_HOLD).await;
+            assert!(rig.here.changes.lock().unwrap().is_empty());
+            assert_eq!(
+                *rig.here.prompts.lock().unwrap(),
+                [Some("/foundry:weekly-deps now".to_owned())]
+            );
+            pass(TICK).await;
+            let changes = rig.here.changes.lock().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changed(&changes[0]).2, "/weekly-deps now");
         }
 
         #[tokio::test(start_paused = true)]
