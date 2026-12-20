@@ -251,3 +251,13 @@ Probes with `claude -p --permission-mode default` on the same version, one edit 
 | the lessons file a symlink to a file outside the plugin, with an `Edit` rule on that file | the Read is refused, as the target is outside every granted folder |
 
 The same `Edit` rule form on a path outside the plugin is allowed, so the lessons file moved there (#767, decided 2026-12-05).
+
+## A provider endpoint as gateway
+
+The session test checks that Claude Code, pointed at a provider's Anthropic-compatible endpoint as the machine's gateway, finishes a turn and posts the hooks `sessions` reads (persona PC, OP-T6 of `docs/specs/onboarding-personas.md`). The test reads the gateway from `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, and the model it passes to `--model` from `FOUNDRY_CONTRACT_MODEL`, or `sonnet` when that is unset or empty. Every test in the file that starts a session passes that same model. Name a model the provider serves:
+
+```text
+FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUNDRY_CONTRACT_MODEL=<model> cargo test -p foundryd --test claude_contract -- --ignored claude_code_posts_the_hooks_sessions_reads --nocapture
+```
+
+The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.
