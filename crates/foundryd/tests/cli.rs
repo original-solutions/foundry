@@ -629,6 +629,7 @@ fn install_doc_names_only_commands_foundryd_help_lists() {
         "foundryd secret set github:<login>",
         "foundryd github default <login>",
         "foundryd factory export",
+        "foundryd factory check",
     ] {
         assert!(
             code.contains(command),
@@ -729,5 +730,251 @@ mod gateway_url_clear {
             "help: {help}"
         );
         assert!(help.contains("`gateway-url`,"), "help: {help}");
+    }
+}
+
+mod factory_check {
+    use super::*;
+
+    const BLOCK: &str = "factory:
+  instructors: [tomkaczocha]
+  base: main
+  provision: [cargo fetch]
+  gate: [cargo test]
+  autonomy: pr
+";
+
+    const LOADS: &str = "factory:
+  instructors: [tomkaczocha]
+  base: main
+  provision: [cargo fetch]
+  gate: [cargo test]
+  autonomy: pr
+  limits: { minutes: 90, gate_retries: 2 }
+";
+
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn check_file_at(text: &str) -> (Output, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(&path, text).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        (foundryd(&["factory", "check", &path]), path)
+    }
+
+    fn check_file(text: &str) -> Output {
+        check_file_at(text).0
+    }
+
+    fn rendered_at(text: &str, path: &str) -> Vec<String> {
+        foundryd::factory::config::parse(text)
+            .unwrap_err()
+            .errors
+            .into_iter()
+            .map(|mut error| {
+                error.file = path.to_owned();
+                error.to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn foundrys_own_config_exits_0_and_prints_nothing() {
+        let path = root().join(".dw/config.yml");
+
+        let out = foundryd(&["factory", "check", path.to_str().unwrap()]);
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(words(&out.stdout), "");
+        assert_eq!(words(&out.stderr), "");
+    }
+
+    #[test]
+    fn with_no_path_it_checks_the_dw_config_of_the_current_directory() {
+        let home = tempfile::tempdir().unwrap();
+
+        let out = isolated(&["factory", "check"], &home)
+            .current_dir(root())
+            .output()
+            .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let out = isolated(&["factory", "check"], &home)
+            .current_dir(elsewhere.path())
+            .output()
+            .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            ".dw/config.yml: cannot be read\n"
+        );
+    }
+
+    #[test]
+    fn a_negative_stuck_rounds_exits_1_and_prints_the_loaders_error() {
+        let text =
+            format!("{BLOCK}  limits: {{ minutes: 90, gate_retries: 2, stuck_rounds: -1 }}\n");
+        let (out, path) = check_file_at(&text);
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("{path}: factory.limits.stuck_rounds: ")),
+            "stderr: {stderr}"
+        );
+        let expected: String = rendered_at(&text, &path)
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(stderr, expected);
+        assert_eq!(words(&out.stdout), "");
+    }
+
+    #[test]
+    fn every_error_of_the_file_prints_on_its_own_line() {
+        let text = "factory:
+  instructors: []
+  base: main
+  provision: [cargo fetch]
+  gate: []
+  limits: { stuck_rounds: -1 }
+";
+        let (out, path) = check_file_at(text);
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        let expected = rendered_at(text, &path);
+        assert!(expected.len() >= 2, "{expected:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_file_that_is_not_yaml_exits_1() {
+        let (out, path) = check_file_at("factory: [unclosed\n");
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        assert!(
+            words(&out.stderr).starts_with(&format!("{path}: not valid YAML")),
+            "stderr: {}",
+            words(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_missing_path_exits_1_and_says_it_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.yml");
+
+        let out = foundryd(&["factory", "check", path.to_str().unwrap()]);
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("{}: cannot be read\n", path.display())
+        );
+        assert_eq!(words(&out.stdout), "");
+    }
+
+    #[test]
+    fn a_directory_in_place_of_the_file_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let out = foundryd(&["factory", "check", dir.path().to_str().unwrap()]);
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("{}: cannot be read\n", dir.path().display())
+        );
+    }
+
+    #[test]
+    fn a_file_setting_the_owner_exits_0_and_prints_its_note() {
+        let out = check_file(&format!("{LOADS}  owner: foundry-w1\n"));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "note: factory.owner: is ignored; the lease decides which machine acts\n"
+        );
+        assert_eq!(words(&out.stderr), "");
+    }
+
+    #[test]
+    fn a_file_setting_the_arbiter_exits_0_and_prints_its_note() {
+        let out = check_file(&format!("{LOADS}  arbiter: true\n"));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "note: factory.arbiter: is ignored; turn rulings on in Settings → Director\n"
+        );
+        assert_eq!(words(&out.stderr), "");
+    }
+
+    #[test]
+    fn a_file_setting_both_prints_both_notes() {
+        let out = check_file(&format!("{LOADS}  owner: foundry-w1\n  arbiter: false\n"));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "note: factory.owner: is ignored; the lease decides which machine acts\n\
+             note: factory.arbiter: is ignored; turn rulings on in Settings → Director\n"
+        );
+    }
+
+    #[test]
+    fn a_note_does_not_hide_an_error() {
+        let out = check_file(&format!(
+            "{BLOCK}  owner: foundry-w1\n  limits: {{ minutes: 90, gate_retries: 2, stuck_rounds: -1 }}\n"
+        ));
+
+        assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        assert!(
+            words(&out.stderr).contains("factory.limits.stuck_rounds"),
+            "stderr: {}",
+            words(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn its_help_says_what_it_cannot_check_and_that_it_reads_no_network_or_secret() {
+        let out = foundryd(&["factory", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        assert!(
+            words(&out.stdout).contains("check"),
+            "help: {}",
+            words(&out.stdout)
+        );
+
+        let out = foundryd(&["factory", "check", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(help.contains("[PATH]"), "help: {help}");
+        assert!(
+            help.contains("`<file>: <field>: <message>`, or `<file>: <message>`"),
+            "help: {help}"
+        );
+        assert!(help.contains(".dw/config.yml"), "help: {help}");
+        assert!(
+            help.contains("cannot check rules that compare the file with the fleet's settings"),
+            "help: {help}"
+        );
+        assert!(
+            help.contains("logins against its `instructors`"),
+            "help: {help}"
+        );
+        assert!(
+            help.contains("reads no network and no secret"),
+            "help: {help}"
+        );
     }
 }
