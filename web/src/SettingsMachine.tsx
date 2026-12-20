@@ -32,7 +32,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   return (
     <Page title={machine.name} intro={`${machine.name}'s name and limits are fleet settings. Its logins and keys are kept on ${machine.name} itself.`}>
       <div key={machine.id} ref={root} className="flex flex-col gap-8">
-        <Pause machine={machine} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />
+        <Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
         <MachineGateway machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
@@ -43,20 +43,19 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   );
 }
 
-function Pause({ machine, access }: { machine: MachineView; access: Access }) {
+function Pause({ machine, seq, access }: { machine: MachineView; seq: number; access: Access }) {
   const id = useId();
   const saved = machine.paused === true;
   const [pressed, setPressed] = useState<boolean>();
-  const [sent, setSent] = useState<{ value: boolean; was: boolean }>();
+  const [sent, setSent] = useState<{ value: boolean; seq: number }>();
   const [error, setError] = useState<string>();
-  if (sent && sent.was !== saved) setSent(undefined);
-  const shown = pressed ?? sent?.value ?? saved;
+  const shown = pressed ?? (sent?.seq === seq ? sent.value : saved);
   const press = async (paused: boolean) => {
     setPressed(paused);
     setError(undefined);
     try {
       await pauseMachine({ id: machine.id, paused });
-      setSent({ value: paused, was: saved });
+      setSent({ value: paused, seq });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Pause was not saved.");
     } finally {
@@ -67,7 +66,7 @@ function Pause({ machine, access }: { machine: MachineView; access: Access }) {
     <Section id={id} title="Pause" land="pause" className="pb-[0.5px]">
       <Row
         label="Pause this machine"
-        help={`${machine.name} starts no new factory run, gate, review or Director session. Work already on it carries on, and its limits stay as they are.`}
+        help={`The pause marks ${machine.name} paused on the machines board and in Settings, and leaves its limits as they are. Placement does not act on it yet, so new runs and gates still come here: to keep them off now, set Max sessions to 0 and Max load per core below its load.`}
         note={
           error && (
             <p role="alert" className="mt-1 text-xs text-red-400">
@@ -210,7 +209,7 @@ function Shared({ machine }: { machine: MachineView }) {
       {sessionsPaused(machine.limits) && (
         <p className="mt-1 text-xs text-amber-300">
           <span className="mr-1.5 rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium">Paused (Max sessions 0)</span>
-          To resume, set Max sessions back to what it was, or clear the limits.
+          Placement starts no new runs here, but gates still come. To resume, set Max sessions back to what it was, or clear the limits.
         </p>
       )}
       <div className="mt-2">
