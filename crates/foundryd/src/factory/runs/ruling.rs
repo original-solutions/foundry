@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
@@ -754,6 +755,10 @@ impl Arbiter<'_, '_> {
                 Ok(GateStep::Running)
             }
             Err(WorkerError::Unreachable(_)) => self.unanswered(target),
+            Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
+                self.ctx.archive(workspace)?;
+                Ok(GateStep::Running)
+            }
             Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
         }
     }
@@ -903,10 +908,7 @@ impl Arbiter<'_, '_> {
         why: &str,
     ) -> Result<GateStep, RunError> {
         let Some(workspace) = self.workspace(ask.k) else {
-            if log.started.contains(&ask.k) {
-                return self.gone(log, ask, target, why);
-            }
-            return self.unposted(log, ask, why);
+            return self.absent(log, ask, target, why);
         };
         let speaks = self
             .ctx
@@ -936,6 +938,24 @@ impl Arbiter<'_, '_> {
             return self.unposted(log, ask, why);
         }
         self.read(log, ask, target, workspace, Some(why))
+    }
+
+    fn absent(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        target: Target,
+        why: &str,
+    ) -> Result<GateStep, RunError> {
+        if self.ctx.view.unreachable_for(target) > Duration::ZERO {
+            return self.gone(log, ask, target, why);
+        }
+        self.write(&Step::RulingUnseen { k: ask.k }, "ruling-unseen")?;
+        let unseen = log.unseen.get(&ask.k).copied().unwrap_or(0) + 1;
+        if unseen < UNSEEN_PASSES {
+            return Ok(GateStep::Running);
+        }
+        self.unposted(log, ask, why)
     }
 
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {

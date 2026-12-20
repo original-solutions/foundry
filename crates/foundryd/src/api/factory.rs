@@ -733,7 +733,12 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     api.arbiters.stop(id);
     api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
-    api.arbiters.begin(id, ask);
+    if !api.arbiters.begin(id, ask) {
+        return Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            crate::factory::arbiter::RULING_STOPPED.to_owned(),
+        ));
+    }
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
@@ -3690,6 +3695,26 @@ mod arbiter {
 
             assert_eq!(status, StatusCode::OK, "{said}");
             assert_eq!(stop_said(&said), "before_post", "{said}");
+        }
+
+        #[tokio::test]
+        async fn a_start_after_a_stop_before_the_post_is_refused_as_stopped() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+            answer(&api, Worker::ArbiterStop(id), Bytes::new()).await;
+
+            let (status, said) = answer(&api, Worker::Arbiter(id), start(|_| {})).await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{said}");
+            let read: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(
+                read["error"],
+                crate::factory::arbiter::RULING_STOPPED,
+                "{said}"
+            );
+            assert!(!said.contains(TOKEN), "{said}");
+            assert!(!api.arbiters.running(id, HEAD));
         }
 
         #[tokio::test]

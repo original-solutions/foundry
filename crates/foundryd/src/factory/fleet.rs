@@ -1622,6 +1622,13 @@ mod tests {
                 arbiter_started(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
+            let stopped = serde_json::json!({ "error": crate::factory::arbiter::RULING_STOPPED });
+            assert_eq!(
+                arbiter_started(&answer(409, &stopped.to_string())),
+                Err(WorkerError::Failed(
+                    crate::factory::arbiter::RULING_STOPPED.into()
+                ))
+            );
         }
 
         #[test]

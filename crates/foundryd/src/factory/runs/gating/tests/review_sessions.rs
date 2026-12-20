@@ -6089,6 +6089,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                 mod ruling_stop {
                     use super::*;
+                    use crate::factory::arbiter::RULING_STOPPED;
                     use crate::factory::lifecycle::result_line::SAID_STUCK;
                     use foundry_proto::messages::RULING_STOP_SINCE;
 
@@ -6439,8 +6440,75 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(stop_calls(&flow), 1);
                     }
 
+                    fn start_unanswered(flow: &mut Flow) {
+                        sent_back(flow);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = stops(flow, STOP) else {
+                            panic!("the stop did not ask for a ruling");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        flow.arbiter
+                            .on_start_arbiter(Err(WorkerError::Unreachable("down".into())));
+                        assert_eq!(rule(flow, &asked), GateStep::Running);
+                        assert_eq!(arbiter_calls(flow), 1);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                    }
+
+                    fn waits_the_unseen_passes(flow: &Flow) {
+                        for _ in 1..UNSEEN_PASSES {
+                            assert_eq!(pass(flow), GateStep::Running);
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        }
+                    }
+
                     #[test]
-                    fn a_ruling_whose_workspace_was_never_made_is_searched_with_no_stop_and_sticks_naming_the_pause()
+                    fn a_started_ruling_whose_workspace_stays_out_of_view_on_a_machine_that_answers_sticks_after_the_unseen_passes()
+                     {
+                        let mut flow = arbitrated();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
+                        no_workspace(&mut flow, None);
+                        paused(&mut flow);
+                        waits_the_unseen_passes(&flow);
+                        let step = pass(&flow);
+                        ended_unposted(&flow, &step, PAUSED);
+                        assert_eq!(stop_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_ruling_whose_start_answer_was_lost_waits_for_its_workspace_and_stops_it() {
+                        let mut flow = arbitrated();
+                        start_unanswered(&mut flow);
+                        no_workspace(&mut flow, None);
+                        paused(&mut flow);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        assert_eq!(stop_calls(&flow), 0);
+                        speaking(&mut flow, None);
+                        stops_with(&flow, Ok(RulingStop::BeforePost));
+                        let step = pass(&flow);
+                        ended_unposted(&flow, &step, PAUSED);
+                        assert_eq!(stop_calls(&flow), 1);
+                    }
+
+                    #[test]
+                    fn a_ruling_whose_start_answer_was_lost_on_a_machine_gone_quiet_waits_until_it_is_gone()
+                     {
+                        let mut flow = arbitrated();
+                        start_unanswered(&mut flow);
+                        paused(&mut flow);
+                        for _ in 0..UNSEEN_PASSES {
+                            no_workspace(&mut flow, Some(Duration::from_secs(1)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        }
+                        no_workspace(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                        let step = pass(&flow);
+                        ended_unposted(&flow, &step, PAUSED);
+                        assert_eq!(stop_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_ruling_whose_workspace_create_went_unanswered_is_searched_with_no_stop_after_the_unseen_passes()
                      {
                         let mut flow = arbitrated();
                         sent_back(&mut flow);
@@ -6454,10 +6522,33 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
                         no_workspace(&mut flow, None);
                         paused(&mut flow);
+                        waits_the_unseen_passes(&flow);
                         let step = pass(&flow);
                         ended_unposted(&flow, &step, PAUSED);
                         assert_eq!(stop_calls(&flow), 0);
                         assert_eq!(arbiter_calls(&flow), 0);
+                    }
+
+                    #[test]
+                    fn a_start_sent_again_to_a_ruling_stopped_before_its_post_archives_the_workspace_and_makes_a_new_one()
+                     {
+                        let mut flow = arbitrated();
+                        start_unanswered(&mut flow);
+                        speaking(&mut flow, None);
+                        flow.arbiter
+                            .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(arbiter_calls(&flow), 2);
+                        assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                        assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        assert!(archived(&flow.rig).contains(&arb_ws(1)));
+                        no_workspace(&mut flow, None);
+                        flow.rig.worker.on_create(Ok(arb_ws(2)));
+                        let made = creates(&flow.rig);
+                        assert_eq!(pass(&flow), GateStep::Running);
+                        assert_eq!(creates(&flow.rig), made + 1);
+                        assert_eq!(arbiter_calls(&flow), 3);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
                     }
 
                     #[test]
