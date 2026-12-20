@@ -770,6 +770,32 @@ mod gateway_url_clear {
         }
 
         #[test]
+        fn secret_clear_says_when_a_running_daemon_sees_each_gateway_key_gone() {
+            for (name, said) in [
+                (
+                    "gateway",
+                    "foundryd secret clear gateway: cleared; no restart is needed\n",
+                ),
+                (
+                    "gateway-management",
+                    "foundryd secret clear gateway-management: cleared; a running foundryd \
+                     keeps checking the gateway with a management key it already holds until \
+                     its next restart\n",
+                ),
+            ] {
+                let home = tempfile::tempdir().unwrap();
+                store(&home, name, "sk-cleared-value");
+
+                let out = isolated(&["secret", "clear", name], &home)
+                    .output()
+                    .expect("foundryd runs");
+
+                assert_eq!(out.status.code(), Some(0), "{name}: {:?}", out.status);
+                assert_eq!(String::from_utf8_lossy(&out.stdout), said, "{name}");
+            }
+        }
+
+        #[test]
         fn secret_clear_help_names_all_three() {
             let out = foundryd(&["secret", "clear", "--help"]);
             assert!(out.status.success(), "exit: {:?}", out.status);
