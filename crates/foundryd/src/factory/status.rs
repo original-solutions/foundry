@@ -102,6 +102,7 @@ pub struct PassResults {
     pub typical_minutes: Option<u32>,
     pub unreadable: Vec<RunId>,
     pub gate_infra_detail: Vec<GateInfraDetail>,
+    pub director_token_missing: Vec<RunId>,
 }
 
 impl PassResults {
@@ -124,6 +125,7 @@ impl PassResults {
             typical_minutes: None,
             unreadable: Vec::new(),
             gate_infra_detail: Vec::new(),
+            director_token_missing: Vec::new(),
         }
     }
 }
@@ -149,6 +151,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         typical_minutes,
         unreadable,
         gate_infra_detail,
+        director_token_missing,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -172,6 +175,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         typical_minutes,
         unreadable,
         gate_infra_detail,
+        director_token_missing,
     }
 }
 
@@ -206,6 +210,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         typical_minutes: None,
         unreadable: Vec::new(),
         gate_infra_detail: Vec::new(),
+        director_token_missing: Vec::new(),
     }
 }
 
@@ -764,6 +769,7 @@ mod tests {
             typical_minutes: None,
             unreadable: vec![run(11)],
             gate_infra_detail: vec![detail(9)],
+            director_token_missing: vec![run(12)],
         });
 
         assert_eq!(
@@ -789,6 +795,7 @@ mod tests {
                 typical_minutes: None,
                 unreadable: vec![run(11)],
                 gate_infra_detail: vec![detail(9)],
+                director_token_missing: vec![run(12)],
             }
         );
     }
@@ -864,6 +871,7 @@ mod tests {
                 typical_minutes: None,
                 unreadable: vec![],
                 gate_infra_detail: vec![],
+                director_token_missing: vec![],
             }
         );
     }

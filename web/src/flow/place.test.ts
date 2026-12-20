@@ -396,8 +396,8 @@ describe("joins", () => {
     });
 
     it("makes an alert card of an item whose run has no card", () => {
-      const id = "director_token_missing:o__r__12__1";
-      const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item(id, { kind: "director_token_missing", project: "p1", issue_url: ISSUE })] });
+      const id = "director_token_missing:o__r__13__1";
+      const board = build({ statuses: runs(liveRun({ run: RUN })), attention: [item(id, { kind: "director_token_missing", project: "p1", issue_url: "https://github.com/o/r/issues/13" })] });
       expect(card(board, id).kind).toBe("alert");
       expect(card(board, id).column).toBe("need");
       expect(card(board, RUN).items).toEqual([]);

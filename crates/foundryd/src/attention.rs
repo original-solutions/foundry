@@ -826,6 +826,24 @@ fn factory_items(
             item.project = Some(project.id);
             items.push(item);
         }
+        for run in &status.director_token_missing {
+            let mut item = fleet.item_detailed(
+                Kind::DirectorTokenMissing,
+                run,
+                writer,
+                "Director's token is missing".to_owned(),
+                format!(
+                    "Waiting: the Director's token is not set on {}",
+                    fleet.name(writer)
+                ),
+                "Set the token of the project's Director login on that machine in Settings → \
+                 Machines; the ruling is asked on the next pass once the coordinator holds it"
+                    .to_owned(),
+            );
+            item.issue_url = Some(issue_url(run));
+            item.project = Some(project.id);
+            items.push(item);
+        }
         for claim in &status.foreign {
             let mut item = fleet.item(
                 Kind::ForeignClaim,

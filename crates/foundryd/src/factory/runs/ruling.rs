@@ -108,6 +108,15 @@ struct Log {
     queued: Option<(u32, u64)>,
     last_queued: Option<(u32, u64)>,
     waiting: Option<u32>,
+    waiting_ms: Option<u64>,
+    commenting: Option<(u32, u64)>,
+    posted: BTreeSet<u32>,
+}
+
+pub(crate) const TOKEN_WAIT_LISTED_AFTER_MS: u64 = 30 * 60 * 1000;
+
+pub(crate) fn token_wait_since(events: &[RunEvent]) -> Option<u64> {
+    Log::read(events).token_wait_since()
 }
 
 const QUEUED_LABEL: &str = "ruling";
@@ -186,7 +195,16 @@ impl Log {
                 }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
+                    log.waiting_ms = Some(event.ms);
                     log.queued = None;
+                }
+                Step::RulingSecretCommenting { above } => {
+                    if let Some(k) = log.waiting {
+                        log.commenting = Some((k, above));
+                    }
+                }
+                Step::RulingSecretPosted { k } => {
+                    log.posted.insert(k);
                 }
                 Step::RulingSecretHeld { .. } => log.waiting = None,
                 Step::RulingLogin { k, login } => {
@@ -218,6 +236,14 @@ impl Log {
 
     fn next_k(&self) -> u32 {
         self.asks.iter().map(|ask| ask.k).max().unwrap_or(0) + 1
+    }
+
+    fn token_wait_since(&self) -> Option<u64> {
+        let k = self.waiting?;
+        if self.asks.iter().any(|ask| ask.k == k) {
+            return None;
+        }
+        self.waiting_ms
     }
 
     fn rulings(&self) -> Vec<arbiter::Ruling> {
@@ -621,8 +647,13 @@ impl Arbiter<'_, '_> {
         if let Some(why) = refusal(self.ctx) {
             return self.refused(&why);
         }
-        if let Err(step) = self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
-            return Ok(step);
+        match self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
+            Ok(_) => {}
+            Err(GateStep::NotReady) => {
+                self.tell_waiting(log)?;
+                return Ok(GateStep::NotReady);
+            }
+            Err(step) => return Ok(step),
         }
         if slots.gates_free == 0 {
             self.queue(log, room, false)?;
@@ -765,6 +796,39 @@ impl Arbiter<'_, '_> {
             );
         }
         Ok(GateStep::Running)
+    }
+
+    fn tell_waiting(&self, log: &Log) -> Result<(), RunError> {
+        let Some(since) = log.token_wait_since() else {
+            return Ok(());
+        };
+        let k = log.next_k();
+        if log.waiting != Some(k)
+            || log.posted.contains(&k)
+            || self.ctx.ledger.now_ms().saturating_sub(since) < TOKEN_WAIT_LISTED_AFTER_MS
+        {
+            return Ok(());
+        }
+        let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
+        let body = format!("Waiting: the Director's token is not set on {machine}");
+        let cause = self
+            .cause("ruling-secret-posted")
+            .label(&format!("turn {}", self.turn));
+        let intended = log
+            .commenting
+            .filter(|(at, _)| *at == k)
+            .map(|(_, above)| above);
+        super::post_once(
+            self.ctx,
+            self.run,
+            self.run.issue(),
+            |above| Step::RulingSecretCommenting { above },
+            intended,
+            &body,
+            &cause,
+        )?;
+        self.ctx
+            .write_step(self.run, &Step::RulingSecretPosted { k }, &cause)
     }
 
     fn poster(

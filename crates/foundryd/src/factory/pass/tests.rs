@@ -21570,7 +21570,11 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
             }));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
-        assert_eq!(count(&rig, &run, "ruling-secret-waiting 1"), 1, "{report:?}");
+        assert_eq!(
+            count(&rig, &run, "ruling-secret-waiting 1"),
+            1,
+            "{report:?}"
+        );
         Waiting {
             rig,
             run,
@@ -21591,7 +21595,10 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
     fn a_wait_of_29_minutes_is_not_listed_and_says_nothing() {
         let mut w = waiting();
         let report = pass_at(&mut w, 29);
-        assert!(w.rig.status().director_token_missing.is_empty(), "{report:?}");
+        assert!(
+            w.rig.status().director_token_missing.is_empty(),
+            "{report:?}"
+        );
         assert!(said(&w.rig).is_empty(), "{:?}", w.rig.hub.lock().comments);
         assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 0);
         assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
@@ -21640,7 +21647,10 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
         let report = pass_at(&mut w, 33);
         assert_eq!(count(&w.rig, &w.run, "ruling-requested 1"), 1, "{report:?}");
         assert_eq!(arbiter_starts(&w.rig), 1, "{report:?}");
-        assert!(w.rig.status().director_token_missing.is_empty(), "{report:?}");
+        assert!(
+            w.rig.status().director_token_missing.is_empty(),
+            "{report:?}"
+        );
         assert_eq!(said(&w.rig).len(), 1);
         assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
     }

@@ -1166,6 +1166,9 @@ pub struct FactoryStatus {
         ts(optional, as = "Option<Vec<GateInfraDetail>>")
     )]
     pub gate_infra_detail: Vec<GateInfraDetail>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
+    pub director_token_missing: Vec<RunId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2550,6 +2553,7 @@ pub(crate) mod tests {
             typical_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
+            director_token_missing: vec![],
         }
     }
 
@@ -3449,6 +3453,7 @@ pub(crate) mod tests {
                         typical_minutes: None,
                         unreadable: vec![],
                         gate_infra_detail: vec![],
+                        director_token_missing: vec![],
                     }),
                 },
             ),

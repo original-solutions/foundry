@@ -28,6 +28,7 @@ pub enum Kind {
     SkillMissing,
     ClaudeLoggedOut,
     KeyboardHeld,
+    DirectorTokenMissing,
 }
 
 impl fmt::Display for Kind {

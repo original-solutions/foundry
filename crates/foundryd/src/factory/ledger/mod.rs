@@ -220,6 +220,10 @@ impl Ledger {
         }
     }
 
+    pub fn me(&self) -> MachineId {
+        self.me
+    }
+
     /// The lease generation this ledger writes at.
     pub fn generation(&self) -> u64 {
         self.generation

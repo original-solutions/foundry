@@ -1730,7 +1730,9 @@ impl Log {
             | Step::RulingStarted { .. }
             | Step::RulingLogin { .. }
             | Step::RulingSecretWaiting { .. }
-            | Step::RulingSecretHeld { .. } => {}
+            | Step::RulingSecretHeld { .. }
+            | Step::RulingSecretCommenting { .. }
+            | Step::RulingSecretPosted { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

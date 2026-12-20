@@ -267,6 +267,12 @@ pub enum Step {
     RulingSecretHeld {
         k: u32,
     },
+    RulingSecretCommenting {
+        above: u64,
+    },
+    RulingSecretPosted {
+        k: u32,
+    },
     RulingGateRequested {
         attempt: u32,
         k: u32,
@@ -1065,6 +1071,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-secret-held", Some(rest)) => Some(Step::RulingSecretHeld {
             k: canonical(rest)?,
         }),
+        ("ruling-secret-commenting", Some(rest)) => Some(Step::RulingSecretCommenting {
+            above: canonical(rest)?,
+        }),
+        ("ruling-secret-posted", Some(rest)) => Some(Step::RulingSecretPosted {
+            k: canonical(rest)?,
+        }),
         ("ruling-login", Some(rest)) => {
             let (k, login) = rest.split_once(' ')?;
             if !is_login(login) {
@@ -1407,6 +1419,10 @@ impl fmt::Display for Step {
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
             Step::RulingSecretHeld { k } => write!(f, "ruling-secret-held {k}"),
+            Step::RulingSecretCommenting { above } => {
+                write!(f, "ruling-secret-commenting {above}")
+            }
+            Step::RulingSecretPosted { k } => write!(f, "ruling-secret-posted {k}"),
             Step::RulingGateRequested {
                 attempt,
                 k,

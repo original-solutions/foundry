@@ -178,7 +178,9 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingStarted { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingSecretHeld { .. } => Some(RunActivity::Ruling),
-        Step::RulingSecretWaiting { .. } => Some(RunActivity::WaitingForDirectorToken),
+        Step::RulingSecretWaiting { .. }
+        | Step::RulingSecretCommenting { .. }
+        | Step::RulingSecretPosted { .. } => Some(RunActivity::WaitingForDirectorToken),
         Step::GateReceiptFailed { .. } | Step::GateFailing { .. } | Step::GateSending { .. } => {
             Some(RunActivity::SendingBack)
         }
