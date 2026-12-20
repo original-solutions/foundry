@@ -269,14 +269,8 @@ impl Log {
     }
 
     fn found_for(&self, ask: &Ask) -> Option<(&Ask, &Saved)> {
-        if ask.machine == FOUND || ask.turn.is_none() {
-            return None;
-        }
         let found = self.asks.iter().rev().find(|found| found.k + 1 == ask.k)?;
-        let joins = found.machine == FOUND
-            && found.turn == ask.turn
-            && found.head.eq_ignore_ascii_case(&ask.head);
-        if !joins {
+        if found.machine != FOUND || found.turn != ask.turn {
             return None;
         }
         Some((found, self.saved.get(&found.k)?))
@@ -817,9 +811,6 @@ impl Arbiter<'_, '_> {
         ids: &[String],
     ) -> Result<Option<(String, Vec<arbiter::Ruling>)>, RunError> {
         let login = self.login();
-        if !is_login(&login) || self.ctx.project.identity().is_own_login(&login) {
-            return Ok(None);
-        }
         let comments = self
             .ctx
             .tracker()?
