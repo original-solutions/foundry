@@ -24,8 +24,8 @@ use serde_json::Value;
 use super::messages::Message;
 use super::worker::{
     CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
-    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, Target, Worker,
-    WorkerError, fleet_machine,
+    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop,
+    RulingStopRead, Target, Worker, WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -334,6 +334,22 @@ fn arbiter_state_request(workspace: WorkspaceId, commit: &str) -> Request {
     }
 }
 
+fn arbiter_stop_request(workspace: WorkspaceId) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/arbiter/stop"),
+        body: None,
+    }
+}
+
+fn arbiter_stop_read(answer: &Answer) -> Result<RulingStop, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    serde_json::from_slice::<RulingStopRead>(&answer.body)
+        .map(|read| read.stop)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a ruling stop: {e}")))
+}
+
 fn arbiter_started(answer: &Answer) -> Result<(), WorkerError> {
     if success(answer) {
         Ok(())
@@ -553,6 +569,11 @@ impl Worker for FleetWorker {
     ) -> Result<RulingRead, WorkerError> {
         let answer = self.answered(arbiter_state_request(workspace, commit))?;
         arbiter_state_read(&answer)
+    }
+
+    fn stop_arbiter(&self, workspace: WorkspaceId) -> Result<RulingStop, WorkerError> {
+        let answer = self.answered(arbiter_stop_request(workspace))?;
+        arbiter_stop_read(&answer)
     }
 
     fn start_director(
@@ -1582,11 +1603,31 @@ mod tests {
         }
 
         #[test]
+        fn an_arbiter_stop_is_the_stop_route_with_no_body() {
+            let id = uuid::Uuid::from_u128(0x56);
+
+            assert_eq!(
+                arbiter_stop_request(WorkspaceId(id)),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/arbiter/stop"),
+                    body: None,
+                }
+            );
+        }
+
+        #[test]
         fn a_started_ruling_is_a_2xx_and_any_other_answer_is_a_failure_with_the_owners_words() {
             assert_eq!(arbiter_started(&answer(202, "")), Ok(()));
             assert_eq!(
                 arbiter_started(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
+            );
+            let stopped = serde_json::json!({ "error": crate::factory::arbiter::RULING_STOPPED });
+            assert_eq!(
+                arbiter_started(&answer(409, &stopped.to_string())),
+                Err(WorkerError::Failed(
+                    crate::factory::arbiter::RULING_STOPPED.into()
+                ))
             );
         }
 

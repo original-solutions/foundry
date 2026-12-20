@@ -1,4 +1,4 @@
-# 133. Every host session reads the machine's skills hub, live
+# 134. Every host session reads the machine's skills hub, live
 
 Status: accepted, 2026-12-20
 

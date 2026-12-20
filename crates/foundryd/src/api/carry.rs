@@ -158,6 +158,7 @@ pub(super) enum Worker {
     ReviewState(WorkspaceId),
     Arbiter(WorkspaceId),
     ArbiterState(WorkspaceId),
+    ArbiterStop(WorkspaceId),
     Director(WorkspaceId),
     DirectorState(WorkspaceId),
     /// A message to a factory session.
@@ -170,7 +171,7 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 13] = [
+pub(super) const WORKER_ROUTES: [&str; 14] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -179,6 +180,7 @@ pub(super) const WORKER_ROUTES: [&str; 13] = [
     "/api/workspaces/{id}/factory/review/state",
     "/api/workspaces/{id}/factory/arbiter",
     "/api/workspaces/{id}/factory/arbiter/state",
+    "/api/workspaces/{id}/factory/arbiter/stop",
     "/api/workspaces/{id}/factory/director",
     "/api/workspaces/{id}/factory/director/state",
     "/api/sessions/{id}/factory/message",
@@ -257,6 +259,9 @@ fn target(path: &str) -> Option<Target> {
         ))),
         ["workspaces", id, "factory", "arbiter", "state"] => Some(Target::Worker(
             Worker::ArbiterState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "arbiter", "stop"] => Some(Target::Worker(
+            Worker::ArbiterStop(WorkspaceId(id.parse().ok()?)),
         )),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
@@ -479,6 +484,7 @@ pub(super) async fn worker_owner(
         | Worker::ReviewState(id)
         | Worker::Arbiter(id)
         | Worker::ArbiterState(id)
+        | Worker::ArbiterStop(id)
         | Worker::Director(id)
         | Worker::DirectorState(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
@@ -804,7 +810,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 13);
+        assert_eq!(WORKER_ROUTES.len(), 14);
     }
 
     #[test]
@@ -1945,7 +1951,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 13);
+            assert_eq!(WORKER_ROUTES.len(), 14);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -1972,6 +1978,35 @@ mod tests {
         }
     }
 
+    mod ruling_stop {
+        use super::super::*;
+
+        #[test]
+        fn the_arbiter_stop_route_is_mounted_and_read_as_its_worker() {
+            assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/stop"));
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/arbiter/stop")),
+                Some(Worker::ArbiterStop(WorkspaceId(id)))
+            );
+            assert!(carries(&format!(
+                "/api/workspaces/{id}/factory/arbiter/stop"
+            )));
+        }
+
+        #[test]
+        fn an_arbiter_stop_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/arbiter/stop".to_owned(),
+                format!("/api/workspaces/{id}/factory/arbiter/stop/more"),
+                format!("/api/workspaces/{id}/factory/arbiter/stop?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
     mod director {
         use super::super::*;
 
@@ -1979,7 +2014,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 13);
+            assert_eq!(WORKER_ROUTES.len(), 14);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),

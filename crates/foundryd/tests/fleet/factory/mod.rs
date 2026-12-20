@@ -464,6 +464,13 @@ impl Worker for Recording {
         self.inner.arbiter_state(w, c)
     }
 
+    fn stop_arbiter(
+        &self,
+        w: WorkspaceId,
+    ) -> Result<foundryd::factory::worker::RulingStop, WorkerError> {
+        self.inner.stop_arbiter(w)
+    }
+
     fn start_director(
         &self,
         w: WorkspaceId,
