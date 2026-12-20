@@ -230,6 +230,31 @@ describe("a copy written before the warm start was trimmed", () => {
       ["s4", "opus 2"],
     ]);
   });
+
+  it("paints no bare shell for a running terminal whose only session has finished, and numbers the other shells the same", () => {
+    const shared = settings();
+    const whole = [
+      sample(ME, 3),
+      workspace(ME, "w1", "finished, child still running"),
+      terminal(ME, "t1", "w1", "running", { version: 1 }),
+      session(ME, "s1", "w1", "t1", "finished"),
+      terminal(ME, "t2", "w1", "running", { version: 2 }),
+      terminal(ME, "t3", "w1", "running", { version: 3 }),
+      session(ME, "s3", "w1", "t3", "working"),
+      terminal(ME, "t4", "w1", "running", { version: 4 }),
+      session(ME, "s4", "w1", "t4", "failed"),
+      session(ME, "s5", "w1", "t4", "idle"),
+    ];
+    const painted = (list: AnyRecord[]) => fleet(list, shared, {}, undefined, undefined, { now: 1_765_000_000_000 });
+    keep(synced(whole, shared), 1);
+    const back = recall()!.records;
+    expect(back.map((r) => (r.kind === "workspace" || r.kind === "terminal" || r.kind === "session" ? r.body.id : r.kind))).toEqual(["machine_sample", "w1", "t2", "t3", "s3", "t4", "s5"]);
+    const [then] = painted(back)[0].workspaces;
+    const [now] = painted(whole)[0].workspaces;
+    expect(then.shells).toEqual(now.shells);
+    expect(then.shells.map((t) => t.id)).toEqual(["t2"]);
+    expect(then.sessions).toEqual(now.sessions.filter((s) => !sessionEnded(s.state)));
+  });
 });
 
 function telemetryOf() {
