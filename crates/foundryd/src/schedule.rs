@@ -918,7 +918,6 @@ mod firing {
         changes: Mutex<Vec<foundry_proto::settings::Edit>>,
         order: Mutex<Vec<&'static str>>,
         prompts: Mutex<Vec<Option<String>>>,
-        /// When set, the next read of what machines hold fails.
         unheld: AtomicBool,
     }
 
