@@ -208,6 +208,17 @@ describe("Machines", () => {
       expect(within(card("studio")).getByText("At most 4 sessions · load 1.5 per core · 4.356 GB disk free")).toBeDefined();
       expect(within(card("laptop")).getByText("No limits")).toBeDefined();
     });
+
+    describe("machine pause", () => {
+      it("says Paused on the card of a paused machine, and keeps its limits as they are", async () => {
+        const paused = settings({ ...limited, paused: [ME] });
+        await renderApp(<Machines machines={live(records, paused)} history={{}} here={ME} connected />);
+
+        expect(within(card("studio")).getByText("Paused")).toBeDefined();
+        expect(within(card("studio")).getByText("At most 4 sessions · load 1.5 per core · 4.356 GB disk free")).toBeDefined();
+        expect(within(card("laptop")).queryByText("Paused")).toBeNull();
+      });
+    });
   });
 
   describe("the coordinator order", () => {

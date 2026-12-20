@@ -195,6 +195,22 @@ describe("navEntries", () => {
     expect(entry("machines", { machines: [ready] }).machines?.[0].chip).toBe("update ready");
   });
 
+  describe("machine pause", () => {
+    it("chips a paused machine paused, and one whose Max sessions is 0", () => {
+      const machines = [machine("m1", { paused: true }), machine("m2", { limits: { max_sessions: 0, max_load_per_core: 2, min_free_disk: 1 } })];
+      expect(entry("machines", { machines }).machines?.map((m) => m.chip)).toEqual(["paused", "paused"]);
+    });
+
+    it("orders the chips offline, paused, update ready, coordinator", () => {
+      const ready = sample({ update_ready: "v0.11.2" });
+      const pick = (m: MachineView) => entry("machines", { machines: [m] }).machines?.[0].chip;
+      expect(pick(machine("m1", { status: "offline", paused: true, acting: true, sample: ready }))).toBe("offline");
+      expect(pick(machine("m1", { paused: true, acting: true, sample: ready }))).toBe("paused");
+      expect(pick(machine("m1", { acting: true, sample: ready }))).toBe("update ready");
+      expect(pick(machine("m1", { acting: true }))).toBe("coordinator");
+    });
+  });
+
   it("lists machines only under Machines", () => {
     expect(entries().filter((e) => e.machines !== undefined).map((e) => e.category)).toEqual(["machines"]);
   });
