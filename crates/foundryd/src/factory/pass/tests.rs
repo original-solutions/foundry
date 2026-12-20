@@ -14042,6 +14042,52 @@ mod director {
                 }
 
                 #[test]
+                fn an_edited_send_posts_the_text_with_known_secrets_hidden() {
+                    const SECRET: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+                    rig.tracker = Hiding::new(
+                        rig.hub.clone(),
+                        Arc::new(|text: &str| text.replace(SECRET, "[hidden]")),
+                    );
+
+                    let text = format!("Log in with {SECRET} first.");
+                    assert_eq!(send_edited(&rig, &run, &text), Ok(()));
+
+                    let posted = director_comments(&rig);
+                    assert_eq!(posted.len(), 1, "{posted:?}");
+                    assert!(!posted[0].contains(SECRET), "{}", posted[0]);
+                    assert!(
+                        posted[0].contains("Log in with [hidden] first."),
+                        "{}",
+                        posted[0]
+                    );
+                }
+
+                #[test]
+                fn an_edited_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_refused_and_changes_nothing()
+                 {
+                    let long = "a".repeat(director::ANSWER_LIMIT + 1);
+                    for text in ["", " \n\t ", long.as_str()] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = sendable(&mut rig);
+
+                        let refused = send_edited(&rig, &run, text);
+
+                        assert!(
+                            refused
+                                .as_ref()
+                                .is_err_and(|reason| reason.contains("characters after trimming")),
+                            "{refused:?}"
+                        );
+                        let kept = record(&rig, &run).unwrap();
+                        assert_eq!((kept.state, kept.decision), (DirectorState::Drafted, None));
+                        assert!(director_comments(&rig).is_empty());
+                        assert_eq!(hand.log(), Vec::<String>::new());
+                    }
+                }
+
+                #[test]
                 fn an_edited_send_at_the_counter_posts_the_persons_text() {
                     let mut rig = Rig::new();
                     let (run, hand) = counted(&mut rig);

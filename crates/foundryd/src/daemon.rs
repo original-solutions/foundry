@@ -1530,6 +1530,24 @@ mod tests {
                 assert!(reason.contains("try again"), "{reason}");
             }
         }
+
+        #[test]
+        fn each_act_reaches_the_counter_as_its_ask_and_an_edited_send_keeps_its_text() {
+            use crate::factory::runs::directing::Asked;
+            let edited = Act::Edited("Use the softfac-bot token.".into());
+            assert_eq!(
+                FactoryDesk::asked(&Act::Send, "laptop"),
+                Asked::Send { name: "laptop" }
+            );
+            assert_eq!(
+                FactoryDesk::asked(&edited, "laptop"),
+                Asked::Edited {
+                    name: "laptop",
+                    text: "Use the softfac-bot token.",
+                }
+            );
+            assert_eq!(FactoryDesk::asked(&Act::Leave, "laptop"), Asked::Leave);
+        }
     }
 
     /// Marks nothing, for a test of the list that has no sessions.

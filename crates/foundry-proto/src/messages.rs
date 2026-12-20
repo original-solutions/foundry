@@ -80,6 +80,7 @@ pub const FORGET_SINCE: u16 = 32;
 
 pub const SCHEDULE_CHANGES_SINCE: u16 = 33;
 pub const LEARNINGS_SINCE: u16 = 34;
+pub const EDITED_SEND_SINCE: u16 = 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -751,7 +752,7 @@ mod tests {
         #[test]
         fn learnings_need_the_protocol_after_schedule_changes_and_this_build_speaks_it() {
             assert_eq!(LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE + 1);
-            assert_eq!(PROTOCOL, LEARNINGS_SINCE);
+            const { assert!(PROTOCOL >= LEARNINGS_SINCE) };
         }
 
         #[test]
@@ -779,6 +780,16 @@ mod tests {
                 "Name the file.",
                 "{written}"
             );
+        }
+    }
+
+    mod edited_send {
+        use super::super::*;
+
+        #[test]
+        fn an_edited_send_needs_the_protocol_after_learnings_and_this_build_speaks_it() {
+            assert_eq!(EDITED_SEND_SINCE, LEARNINGS_SINCE + 1);
+            assert_eq!(PROTOCOL, EDITED_SEND_SINCE);
         }
     }
 

@@ -3993,6 +3993,81 @@ mod tests {
                     );
                     assert!(desk.acts.lock().unwrap().is_empty());
                 }
+
+                async fn carrying_to(
+                    peer: MachineId,
+                    speaks: u16,
+                ) -> (Served, String, Arc<Desk>, Arc<Mutex<Vec<Call>>>) {
+                    let desk = desk(None);
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(Bodies {
+                            status: 204,
+                            calls: calls.clone(),
+                        }),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering_at(peer, numbered, speaks).await;
+                    (served, id, desk, calls)
+                }
+
+                #[tokio::test]
+                async fn an_edited_send_for_an_acting_peer_on_an_older_foundry_is_503_and_carries_nothing()
+                 {
+                    use foundry_proto::messages::EDITED_SEND_SINCE;
+                    let peer = MachineId::random();
+                    let (served, id, desk, calls) = carrying_to(peer, EDITED_SEND_SINCE - 1).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed("Use staging."))
+                        .await;
+                    assert_eq!(status, 503, "{body}");
+                    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let error = body["error"].as_str().unwrap();
+                    assert!(error.contains("trilogy-mac"), "{error}");
+                    assert!(error.contains("older Foundry"), "{error}");
+                    assert!(error.contains("nothing was sent"), "{error}");
+                    assert!(calls.lock().unwrap().is_empty());
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn a_plain_send_for_an_acting_peer_on_an_older_foundry_is_still_carried() {
+                    use foundry_proto::messages::EDITED_SEND_SINCE;
+                    let peer = MachineId::random();
+                    let (served, id, _, calls) = carrying_to(peer, EDITED_SEND_SINCE - 1).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), "")
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(calls.lock().unwrap().len(), 1);
+                }
+
+                #[tokio::test]
+                async fn a_carried_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_422_naming_text()
+                 {
+                    let long = "a".repeat(crate::factory::director::ANSWER_LIMIT + 1);
+                    for text in ["", "  \n ", long.as_str()] {
+                        let peer = MachineId::random();
+                        let desk = desk(None);
+                        let (served, id) =
+                            at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                        let body = serde_json::json!({ "machine": peer, "text": text });
+                        let (status, answer) = served
+                            .request("POST", &path(&id, "send"), &marked(), &body.to_string())
+                            .await;
+                        assert_eq!(status, 422, "{answer}");
+                        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                        assert_eq!(answer["field"], "text", "{answer}");
+                        assert!(desk.acts.lock().unwrap().is_empty());
+                    }
+                }
             }
         }
     }
@@ -5932,6 +6007,10 @@ mod tests {
         /// Opens a link from `peer` that stays open, is heard from, and answers every edit it is
         /// sent with `outcome`, as an acting coordinator on this build would.
         async fn answering(&self, peer: MachineId, outcome: Outcome) {
+            self.answering_at(peer, outcome, PROTOCOL).await;
+        }
+
+        async fn answering_at(&self, peer: MachineId, outcome: Outcome, speaks: u16) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -5939,13 +6018,13 @@ mod tests {
             });
             let Conn { send, mut recv } = theirs;
             let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
+                protocol: speaks,
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
             };
             let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
+                protocol: speaks,
                 records: Vec::new(),
             };
             for message in [hello, nothing] {
@@ -5960,7 +6039,7 @@ mod tests {
                         continue;
                     };
                     let answer = PeerMessage::Answer {
-                        protocol: PROTOCOL,
+                        protocol: speaks,
                         id,
                         outcome: outcome.clone(),
                     };
