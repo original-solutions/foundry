@@ -818,26 +818,28 @@ impl Arbiter<'_, '_> {
             .commenting
             .filter(|(at, _)| *at == k)
             .map(|(_, above)| above);
-        let landed = match intended {
-            Some(above) => super::newest_comment_starts_with(
-                self.ctx,
-                self.run.issue(),
-                messages::DIRECTOR_TOKEN_WAITING,
-                above,
-            )?,
-            None => false,
-        };
-        if !landed {
-            let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
-            super::post_once(
+        let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
+        let body = messages::director_token_waiting_comment(&machine);
+        match intended {
+            Some(above) => {
+                if !super::newest_comment_starts_with(
+                    self.ctx,
+                    self.run.issue(),
+                    messages::DIRECTOR_TOKEN_WAITING,
+                    above,
+                )? {
+                    self.ctx.post_comment(self.run.issue(), &body)?;
+                }
+            }
+            None => super::post_once(
                 self.ctx,
                 self.run,
                 self.run.issue(),
                 |above| Step::RulingSecretCommenting { above },
-                intended,
-                &messages::director_token_waiting_comment(&machine),
+                None,
+                &body,
                 &cause,
-            )?;
+            )?,
         }
         self.ctx
             .write_step(self.run, &Step::RulingSecretPosted { k }, &cause)
