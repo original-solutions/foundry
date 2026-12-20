@@ -175,13 +175,6 @@ fn deny_rule(path: &Path) -> String {
     rule
 }
 
-pub fn allow_skills(settings: &mut Value, folder: &Path) {
-    let plugin = crate::skills::deliver::plugin(folder)
-        .to_string_lossy()
-        .into_owned();
-    add_permission(settings, "additionalDirectories", plugin);
-}
-
 pub fn allow_lessons(settings: &mut Value, folder: &Path) {
     let lessons = folder.join(crate::lessons::LESSONS);
     let mut rule = String::from("Edit(/");
@@ -368,6 +361,7 @@ pub(super) struct HubSeen {
     pub stage: PathBuf,
     pub folders: Vec<PathBuf>,
     pub sources: Vec<PathBuf>,
+    pub skills: Vec<crate::skills::hub::Found>,
 }
 
 pub(super) fn hub_seen(
@@ -394,15 +388,16 @@ pub(super) fn hub_seen(
     }
     folders.dedup();
     let mut sources: Vec<PathBuf> = Vec::new();
-    for found in listing.skills {
+    for found in &listing.skills {
         if !sources.contains(&found.source) {
-            sources.push(found.source);
+            sources.push(found.source.clone());
         }
     }
     Ok(Some(HubSeen {
         stage,
         folders,
         sources,
+        skills: listing.skills,
     }))
 }
 
@@ -2887,54 +2882,15 @@ mod long_prompts {
 }
 
 #[cfg(test)]
-mod skill_delivery {
-    use std::path::Path;
-
-    use serde_json::json;
-
-    use super::{allow_read, allow_skills, factory_settings_json, settings_json};
-
-    #[test]
-    fn the_plugin_folder_is_granted_once_as_an_additional_directory_and_nothing_else_changes() {
-        for make in [settings_json, factory_settings_json] {
-            let mut settings = make(Path::new("/d/s.curl"));
-            let before = settings.clone();
-            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-            allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-            assert_eq!(
-                settings["permissions"],
-                json!({"additionalDirectories": ["/d/sessions/x/skills/foundry"]})
-            );
-            settings.as_object_mut().unwrap().remove("permissions");
-            assert_eq!(settings, before);
-        }
-    }
-
-    #[test]
-    fn the_grant_sits_beside_a_read_rule_already_there() {
-        let mut settings = settings_json(Path::new("/d/s.curl"));
-        allow_read(&mut settings, Path::new("/d/s.prompt.md"));
-        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
-        assert_eq!(
-            settings["permissions"],
-            json!({
-                "allow": ["Read(//d/s.prompt.md)"],
-                "additionalDirectories": ["/d/sessions/x/skills/foundry"],
-            })
-        );
-    }
-}
-
-#[cfg(test)]
 mod field_lessons {
     use std::path::Path;
 
     use serde_json::json;
 
-    use super::{allow_lessons, allow_read, allow_skills, factory_settings_json, settings_json};
+    use super::{allow_lessons, allow_read, factory_settings_json, settings_json};
 
     #[test]
-    fn the_edit_rule_and_the_directory_are_the_lessons_folder_outside_the_plugin_added_once() {
+    fn the_edit_rule_and_the_directory_are_the_lessons_folder_added_once() {
         for make in [settings_json, factory_settings_json] {
             let mut settings = make(Path::new("/d/s.curl"));
             let before = settings.clone();
@@ -2964,10 +2920,9 @@ mod field_lessons {
     }
 
     #[test]
-    fn the_edit_rule_and_the_directory_sit_beside_other_entries_and_the_plugin_grant() {
+    fn the_edit_rule_and_the_directory_sit_beside_other_entries() {
         let mut settings = settings_json(Path::new("/d/s.curl"));
         allow_read(&mut settings, Path::new("/d/s.prompt.md"));
-        allow_skills(&mut settings, Path::new("/d/sessions/x/skills"));
         allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));
         assert_eq!(
             settings["permissions"],
@@ -2976,10 +2931,7 @@ mod field_lessons {
                     "Read(//d/s.prompt.md)",
                     "Edit(//d/sessions/x/skills/lessons/*.md)",
                 ],
-                "additionalDirectories": [
-                    "/d/sessions/x/skills/foundry",
-                    "/d/sessions/x/skills/lessons",
-                ],
+                "additionalDirectories": ["/d/sessions/x/skills/lessons"],
             })
         );
     }

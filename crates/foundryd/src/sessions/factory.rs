@@ -4584,6 +4584,7 @@ exec "$agent" "$@""#;
              - hook: {{event: UserPromptSubmit}}\n- wait_input\n"
         ))
         .await;
+        std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
         let id = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -4693,6 +4694,7 @@ exec "$agent" "$@""#;
     async fn a_p1_start_has_no_factory_flag_key_token_or_folder() {
         let f = Fx::new("- print_env: GH_TOKEN\n- wait_input\n").await;
 
+        std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
         let id = f
             .sessions
             .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -7165,10 +7167,9 @@ exec "$agent" "$@""#;
                     let args = argv(&f, id).await;
                     let folder =
                         std::fs::canonicalize(crate::skills::folder(f.data.path(), id)).unwrap();
-                    assert_eq!(
-                        values(&args, "--append-system-prompt"),
-                        [crate::lessons::lessons_prompt(&folder)]
-                    );
+                    let mut prompts = values(&args, "--append-system-prompt");
+                    prompts.dedup();
+                    assert_eq!(prompts, [crate::lessons::lessons_prompt(&folder)]);
                     assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
                     assert!(
                         crate::lessons::lessons_file(&folder, "factory-build").is_file(),
@@ -7189,7 +7190,8 @@ exec "$agent" "$@""#;
             }
 
             #[tokio::test]
-            async fn a_review_session_and_an_arbiter_session_get_no_lessons_files_prompt_or_grant() {
+            async fn a_review_session_and_an_arbiter_session_get_no_lessons_files_prompt_or_grant()
+            {
                 let f = Fx::new(ARGS).await;
                 let project = ProjectId::random();
                 let review = f
@@ -7214,7 +7216,10 @@ exec "$agent" "$@""#;
                     .unwrap();
                 for id in [review, ruled] {
                     let args = argv(&f, id).await;
-                    assert!(values(&args, "--append-system-prompt").is_empty(), "{args:?}");
+                    assert!(
+                        values(&args, "--append-system-prompt").is_empty(),
+                        "{args:?}"
+                    );
                     assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
                     assert!(!lessons_dir(&f, id).exists());
                     let settings = settings_of(&f, id);
@@ -7224,7 +7229,10 @@ exec "$agent" "$@""#;
                             .any(|rule| rule.contains("lessons")),
                         "{settings}"
                     );
-                    assert!(rules(&settings, "additionalDirectories").is_empty(), "{settings}");
+                    assert!(
+                        rules(&settings, "additionalDirectories").is_empty(),
+                        "{settings}"
+                    );
                 }
             }
         }

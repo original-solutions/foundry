@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::lock::lock;
 use crate::skills::deliver::{Prepare, plugin};
+use crate::skills::hub::Found;
 
 pub const DELIVERED: &str = "lessons-delivered";
 pub const LESSONS: &str = "lessons";
@@ -37,7 +38,7 @@ pub fn uploaded_file(folder: &Path, skill: &str) -> PathBuf {
     plugin(folder).join("skills").join(skill).join(LESSONS_FILE)
 }
 
-pub const LESSONS_PROMPT: &str = "Each skill loaded from `<skills folder>/foundry` keeps its \
+pub const BUNDLE_PROMPT: &str = "Each skill loaded from `<skills folder>/foundry` keeps its \
      field lessons in one file, `<skills folder>/lessons/<skill name>.md`. Before you run such a \
      skill, read that file in full if it exists, and apply it. When the skill's run ends, append \
      a lesson there only if it will improve the next run of this skill on any project. A lesson \
@@ -46,15 +47,69 @@ pub const LESSONS_PROMPT: &str = "Each skill loaded from `<skills folder>/foundr
      lines already in the file. This file is the skill's lessons path even where the skill's own \
      text names `references/field-lessons.md` or any other path.";
 
+pub fn bundle_prompt(folder: &Path) -> String {
+    BUNDLE_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
+}
+
+pub const LESSONS_PROMPT: &str = "For any skill `<name>` that has a file \
+     `<session folder>/lessons/<name>.md`, that file is its field lessons. Before you run such a \
+     skill, read it in full if it exists, and apply it. When the skill's run ends, append a \
+     lesson there only if it will improve the next run of this skill on any project. A lesson \
+     about this repo, its product or its stack does not belong there. Write each lesson as one \
+     dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete \
+     lines already in the file. This file is the skill's lessons path even where the skill's own \
+     text names `references/field-lessons.md` or any other path.";
+
 pub fn lessons_prompt(folder: &Path) -> String {
-    LESSONS_PROMPT.replace("<skills folder>", &folder.to_string_lossy())
+    LESSONS_PROMPT.replace("<session folder>", &folder.to_string_lossy())
+}
+
+pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -> io::Result<()> {
+    if skills.is_empty() {
+        return Ok(());
+    }
+    let grouped = held_by_skill(settings);
+    make_dir(&folder.join(DELIVERED))?;
+    make_dir(&folder.join(LESSONS))?;
+    for found in skills {
+        let name = found.skill.name.as_str();
+        let mut lessons: Vec<&str> = grouped.get(name).cloned().unwrap_or_default();
+        if let Some(alias) = found.skill.alias.as_deref().filter(|alias| *alias != name) {
+            lessons.extend(grouped.get(alias).into_iter().flatten().copied());
+        }
+        if let Err(e) = prepare_hub_one(folder, found, &lessons) {
+            tracing::warn!("lessons: {name} gets no lessons file: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn prepare_hub_one(folder: &Path, found: &Found, lessons: &[&str]) -> io::Result<()> {
+    let name = found.skill.name.as_str();
+    let path = found.source.join(LESSONS_FILE);
+    let uploaded = match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Some(fs::read(&path)?),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("its {LESSONS_FILE} is not a file"),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let text = delivered(name, uploaded.as_deref(), lessons);
+    let copy = delivered_copy(folder, name);
+    fs::write(&copy, &text)?;
+    let written = fs::write(lessons_file(folder, name), &text);
+    if written.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    written
 }
 
 pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()> {
-    fs::write(
-        folder.join(PROMPT_FILE),
-        lessons_prompt(Path::new(shown_as)),
-    )
+    fs::write(folder.join(PROMPT_FILE), bundle_prompt(Path::new(shown_as)))
 }
 
 pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
@@ -2134,7 +2189,12 @@ mod tests {
         #[test]
         fn a_skill_with_a_source_lessons_file_starts_its_file_and_copy_from_it() {
             let (hub, folder) = (Folder::new(), Folder::new());
-            let one = hub_skill(hub.path(), "triage", None, Some("# triage field lessons\n- a\n"));
+            let one = hub_skill(
+                hub.path(),
+                "triage",
+                None,
+                Some("# triage field lessons\n- a\n"),
+            );
 
             prepare_hub(folder.path(), &[one], &held(&[], &[])).unwrap();
 
@@ -2174,7 +2234,10 @@ mod tests {
             prepare_hub(
                 folder.path(),
                 &[one],
-                &held(&[], &[("triage", "- a", 2, true), ("triage", "- b", 3, true)]),
+                &held(
+                    &[],
+                    &[("triage", "- a", 2, true), ("triage", "- b", 3, true)],
+                ),
             )
             .unwrap();
 
@@ -2220,7 +2283,10 @@ mod tests {
             .unwrap();
 
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "# t\n");
-            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().modified().unwrap(),
+                before
+            );
         }
 
         #[test]

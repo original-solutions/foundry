@@ -544,6 +544,7 @@ async fn a_first_prompt_is_in_no_argument_and_is_typed_as_one_prompt_once_the_ag
         "- print_args\n- hook: {event: SessionStart}\n- wait_prompt\n- wait_prompt\n- wait_input\n",
     )
     .await;
+    let _ = f.sessions.inner.git_home.set(f.home.path().to_path_buf());
     // A leading dash, a quote, a newline, and an escape that would end a paste early and
     // submit the rest as a second prompt.
     let id = start_on(
@@ -767,6 +768,7 @@ async fn a_blank_first_prompt_is_none_and_nothing_is_typed() {
     let f =
         Fixture::new("- print_args\n- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n")
             .await;
+    let _ = f.sessions.inner.git_home.set(f.home.path().to_path_buf());
     let id = start_on(&f, "  \n ").await;
     let shown = Shown::until(&f, id, |s| s.waits() == 1 && !s.args().is_empty()).await;
     let args = shown.args();
@@ -2557,7 +2559,6 @@ mod long_prompts {
         assert_eq!(files_left(&f), 0, "a file is left");
     }
 }
-
 
 mod field_lessons {
     use std::sync::atomic::Ordering::SeqCst;
@@ -7019,8 +7020,11 @@ mod skills_hub {
         fn put_lessons(home: &Path) {
             let refs = home.join(".claude/skills/one/references");
             std::fs::create_dir_all(&refs).unwrap();
-            std::fs::write(refs.join("field-lessons.md"), "# one field lessons\n- from hub\n")
-                .unwrap();
+            std::fs::write(
+                refs.join("field-lessons.md"),
+                "# one field lessons\n- from hub\n",
+            )
+            .unwrap();
         }
 
         async fn argv(f: &Fixture, id: SessionId) -> Vec<String> {
@@ -7064,7 +7068,10 @@ mod skills_hub {
                 std::fs::read_to_string(crate::lessons::delivered_copy(&folder, "one")).unwrap(),
                 "# one field lessons\n- from hub\n"
             );
-            assert!(rules(&f, id, "allow").contains(&format!("Edit(/{}/lessons/*.md)", folder.display())));
+            assert!(
+                rules(&f, id, "allow")
+                    .contains(&format!("Edit(/{}/lessons/*.md)", folder.display()))
+            );
             assert!(
                 rules(&f, id, "additionalDirectories")
                     .contains(&folder.join("lessons").to_string_lossy().into_owned())
@@ -7088,12 +7095,18 @@ mod skills_hub {
             let id = f.start().await;
 
             let args = argv(&f, id).await;
-            assert!(flag_values(&args, "--append-system-prompt").is_empty(), "{args:?}");
+            assert!(
+                flag_values(&args, "--append-system-prompt").is_empty(),
+                "{args:?}"
+            );
             assert!(flag_values(&args, "--plugin-dir").is_empty(), "{args:?}");
             assert!(rules(&f, id, "allow").is_empty());
             assert!(rules(&f, id, "additionalDirectories").is_empty());
-            assert!(!crate::skills::folder(f.data.path(), id).join("lessons").exists());
+            assert!(
+                !crate::skills::folder(f.data.path(), id)
+                    .join("lessons")
+                    .exists()
+            );
         }
     }
 }
-
