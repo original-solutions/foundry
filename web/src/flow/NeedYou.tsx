@@ -198,13 +198,13 @@ function directorDraft(card: Placed): HeldDraft | undefined {
   const kind = draftKind(draft);
   if (!draft || !kind) return undefined;
   const offered = kind.offered;
-  if (draft.state === "drafted" && offered && !card.items.some((one) => one.kind === kind.item && offered(one))) return undefined;
+  if (decidable(draft) && offered && !card.items.some((one) => one.kind === kind.item && offered(one))) return undefined;
   return draft;
 }
 
 const answering = (item: AttentionItem, shown: HeldDraft | undefined): boolean => {
   const kind = draftKind(shown);
-  return shown?.state === "drafted" && kind !== undefined && item.kind === kind.item && (kind.offered?.(item) ?? true);
+  return decidable(shown) && kind !== undefined && item.kind === kind.item && (kind.offered?.(item) ?? true);
 };
 
 function changesAct(card: Placed, item: AttentionItem | undefined, primary?: boolean): Offered | undefined {
@@ -313,7 +313,7 @@ function useDraftAnswer(card: Placed) {
   const sending = useSettle(mutationKey, ({ item, text }: Answering) => sendItem(item.id, text), "send");
   const leaving = useSettle(mutationKey, ({ item }: Answering) => leaveItem(item.id), "leave");
   const client = useQueryClient();
-  const drafted = draftNow?.state === "drafted";
+  const drafted = decidable(draftNow);
   const pending = rows.some((r) => r.state.status === "pending");
   const last = rows.at(-1)?.state;
   const succeeded = rows.filter((r) => isAnswer(r.does) && r.state.status === "success").length;
@@ -516,6 +516,7 @@ interface DraftKind {
   item: AttentionKind;
   offered?: (item: AttentionItem) => boolean;
   head: string;
+  heldHead?: string;
   named: string;
   body: (draft: HeldDraft) => string | undefined;
   asks: boolean;
@@ -552,6 +553,7 @@ const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
     item: "run_stuck",
     offered: retryable,
     head: "RETRY DRAFT",
+    heldHead: "RETRY HELD",
     named: "Director's retry draft",
     body: (draft) => draft.retry?.reason,
     asks: false,
@@ -570,7 +572,13 @@ const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
 
 export const draftKind = (draft: HeldDraft | undefined): DraftKind | undefined => (draft ? DRAFT_KINDS[draft.kind] : undefined);
 
-export const draftHead = (draft: HeldDraft): string | undefined => (draft.state === "drafted" ? draftKind(draft)?.head : DRAFT_HEAD[draft.state]);
+export const decidable = (draft: HeldDraft | undefined): boolean => draft?.state === "drafted" || (draft?.state === "held" && draftKind(draft)?.heldHead !== undefined);
+
+export const draftHead = (draft: HeldDraft): string | undefined => {
+  if (draft.state === "drafted") return draftKind(draft)?.head;
+  if (draft.state === "held") return draftKind(draft)?.heldHead;
+  return DRAFT_HEAD[draft.state];
+};
 
 export const learningsCited = (draft: HeldDraft) => new Set(draft.answer?.citations?.flatMap((c) => (c.kind === "learning" ? [c.number] : []))).size;
 
@@ -582,7 +590,7 @@ export function DirectorBlock({ card }: { card: Placed }) {
   const drafted = draft.state === "drafted";
   const muted = draft.state === "left_for_person";
   const said = drafted ? kind?.named : DRAFT_SAID[draft.state];
-  const answer = drafted ? kind?.body(draft) : undefined;
+  const answer = decidable(draft) ? kind?.body(draft) : undefined;
   const learnings = learningsCited(draft);
   return (
     <div data-director={draft.state} className="flex flex-col gap-1 rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2">

@@ -26,11 +26,12 @@ Source: web/src/SettingsDirector.tsx, web/src/directorApi.ts, web/src/settingsNa
 
 No sub-feature above has a browser drive that matches this build: they come from the code and its tests. A browser drive is owed for each, including the `Project` select and the `Learnings` section, and only steps from that drive go here. `What it may answer` was once driven in a browser, before #1735 made the stuck row a radiogroup with `Off` and `Draft`, so those steps were removed. Its drive is owed again: headless Chromium did not start on the machine that built #1735 (missing `libnspr4.so`).
 
-The `stuck_retry` route was driven with `curl` on the build of the branch for #1735, after doctor showed the served path was that checkout, with the Director settings at their defaults. Set `A=http://127.0.0.1:$API_PORT`.
+The `stuck_retry` route was driven with `curl` on the build of the branch for #1737, after doctor showed the served path was that checkout, with the Director settings at their defaults. Set `A=http://127.0.0.1:$API_PORT`.
 
 1. `curl -s -X POST -H 'content-type: application/json' -d '{"paused":false,"needs_info":"off","stuck_retry":"draft","disputed_finding":"off","answers_per_issue":1,"loaded":{"paused":false,"needs_info":"off","stuck_retry":"off","disputed_finding":"off","answers_per_issue":1}}' $A/api/director/settings` answers 200 `{"settings":{"answers_per_issue":1,"disputed_finding":"off","needs_info":"off","paused":false,"stuck_retry":"draft"}}`.
-2. The same with `"stuck_retry":"send"` and `"stuck_retry":"draft"` under `loaded` answers 422 `{"error":"Sending retries with no person is not built yet.","field":"stuck_retry"}`.
-3. The same with `"stuck_retry":"off"` and `"stuck_retry":"draft"` under `loaded` answers 200 with `"stuck_retry":"off"`.
+2. The same with `"stuck_retry":"send"` and `"stuck_retry":"draft"` under `loaded` answers 200 with `"stuck_retry":"send"`, and so does `"stuck_retry":"send"` with `"stuck_retry":"off"` under `loaded`.
+3. The same with `"stuck_retry":"draft"` and `"stuck_retry":"send"` under `loaded` answers 200 with `"stuck_retry":"draft"`.
+4. The same with `"needs_info":"send"` and `"needs_info":"off"` under `loaded` answers 422 `{"error":"needs_info takes off or draft, not \"send\"","field":"needs_info"}`.
 
 The learnings routes were driven with `curl` on the build of the branch that added them, after doctor. Set `A=http://127.0.0.1:$API_PORT`, and take a project's id from `curl -s $A/api/state`, under `settings.projects`.
 
@@ -53,4 +54,4 @@ The counts route was driven with `curl` on the build of the branch that added it
 ## Gotchas
 
 - `Pause Director` applies at once, not through the save bar. An edit waiting in the bar stays there when the switch is pressed.
-- The daemon takes `draft` for `stuck_retry` and refuses `send` with 422 `Sending retries with no person is not built yet.` naming `stuck_retry`, unless `send` is what it already holds. It refuses a `disputed_finding` other than `off` or `rule` with 422 naming `disputed_finding`.
+- The daemon takes `off`, `draft` and `send` for `stuck_retry`, and refuses `send` for `needs_info` with 422 naming `needs_info`. It refuses a `disputed_finding` other than `off` or `rule` with 422 naming `disputed_finding`.

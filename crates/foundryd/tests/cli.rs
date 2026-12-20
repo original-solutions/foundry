@@ -630,6 +630,7 @@ fn install_doc_names_only_commands_foundryd_help_lists() {
         "foundryd github default <login>",
         "foundryd factory export",
         "foundryd factory check",
+        "foundryd factory init",
     ] {
         assert!(
             code.contains(command),
@@ -730,6 +731,230 @@ mod gateway_url_clear {
             "help: {help}"
         );
         assert!(help.contains("`gateway-url`,"), "help: {help}");
+    }
+}
+
+mod factory_init {
+    use super::*;
+
+    fn init(args: &[&str]) -> Output {
+        let mut all = vec!["factory", "init"];
+        all.extend_from_slice(args);
+        foundryd(&all)
+    }
+
+    fn printed(args: &[&str]) -> String {
+        let out = init(args);
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(words(&out.stderr), "");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn parsed(args: &[&str]) -> foundryd::factory::config::ProjectConfig {
+        let text = printed(args);
+        foundryd::factory::config::parse(&text)
+            .unwrap_or_else(|refused| panic!("{text}: {:?}", refused.errors))
+    }
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn its_output_written_to_a_file_passes_factory_check() {
+        let text = printed(&["--login", "octo", "--gate", "cargo test"]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(&path, &text).unwrap();
+
+        let out = foundryd(&["factory", "check", path.to_str().unwrap()]);
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(words(&out.stdout), "");
+        assert_eq!(words(&out.stderr), "");
+    }
+
+    #[test]
+    fn it_names_the_login_the_default_base_and_the_gate() {
+        let config = parsed(&["--login", "octo", "--gate", "cargo test"]);
+
+        assert_eq!(config.instructors, strs(&["octo"]));
+        assert_eq!(config.base, "main");
+        assert_eq!(config.gate, strs(&["cargo test"]));
+        assert!(config.provision.is_empty());
+        assert_eq!(config.limits.gate_retries, 2);
+    }
+
+    #[test]
+    fn it_holds_only_the_keys_the_loader_needs() {
+        let text = printed(&["--login", "octo", "--gate", "cargo test"]);
+        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        let root = value.as_mapping().unwrap();
+        let top: Vec<&str> = root.keys().map(|key| key.as_str().unwrap()).collect();
+        assert_eq!(top, ["factory"]);
+        let factory = root.get("factory").unwrap().as_mapping().unwrap();
+        let keys: Vec<&str> = factory.keys().map(|key| key.as_str().unwrap()).collect();
+        assert_eq!(
+            keys,
+            [
+                "instructors",
+                "base",
+                "provision",
+                "gate",
+                "limits",
+                "autonomy"
+            ]
+        );
+        let limits = factory.get("limits").unwrap().as_mapping().unwrap();
+        let limit_keys: Vec<&str> = limits.keys().map(|key| key.as_str().unwrap()).collect();
+        assert_eq!(limit_keys, ["gate_retries"]);
+        assert_eq!(factory.get("autonomy").unwrap().as_str(), Some("pr"));
+        let (_, set) = foundryd::factory::config::parse_with_set_limits(&text).unwrap();
+        assert_eq!(set.into_iter().collect::<Vec<_>>(), ["gate_retries"]);
+    }
+
+    #[test]
+    fn two_gates_keep_their_order() {
+        let config = parsed(&[
+            "--login",
+            "octo",
+            "--gate",
+            "cargo fmt --check",
+            "--gate",
+            "cargo test",
+        ]);
+
+        assert_eq!(config.gate, strs(&["cargo fmt --check", "cargo test"]));
+    }
+
+    #[test]
+    fn a_gate_with_a_colon_and_a_hash_reads_back_unchanged() {
+        let config = parsed(&["--login", "octo", "--gate", "echo \"a: #b\""]);
+
+        assert_eq!(config.gate, strs(&["echo \"a: #b\""]));
+    }
+
+    #[test]
+    fn values_yaml_would_read_as_something_else_read_back_unchanged() {
+        for value in [
+            "-x",
+            "- item",
+            "'single'",
+            "\"double\"",
+            "true",
+            "null",
+            "~",
+            "1.5",
+            "[a, b]",
+            "{ a: b }",
+            "a # b",
+            "*anchor",
+            "&anchor",
+            "!tag",
+            "|",
+            "> folded",
+            "%directive",
+            "@at",
+            "`tick`",
+            " padded ",
+            "line\nbreak",
+            "tab\there",
+        ] {
+            let gate = format!("--gate={value}");
+            let login = format!("--login={value}");
+            let base = format!("--base={value}");
+            let config = parsed(&[&login, &gate, &base]);
+
+            assert_eq!(config.instructors, strs(&[value]), "{value:?}");
+            assert_eq!(config.gate, strs(&[value]), "{value:?}");
+            assert_eq!(config.base, value, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn base_sets_the_branch() {
+        let config = parsed(&["--login", "octo", "--gate", "cargo test", "--base", "trunk"]);
+
+        assert_eq!(config.base, "trunk");
+    }
+
+    #[test]
+    fn no_login_exits_2_naming_the_flag() {
+        let out = init(&["--gate", "cargo test"]);
+
+        assert_eq!(out.status.code(), Some(2), "exit: {:?}", out.status);
+        assert!(
+            words(&out.stderr).contains("--login"),
+            "stderr: {}",
+            words(&out.stderr)
+        );
+        assert_eq!(words(&out.stdout), "");
+    }
+
+    #[test]
+    fn no_gate_exits_2_naming_the_flag() {
+        let out = init(&["--login", "octo"]);
+
+        assert_eq!(out.status.code(), Some(2), "exit: {:?}", out.status);
+        assert!(
+            words(&out.stderr).contains("--gate"),
+            "stderr: {}",
+            words(&out.stderr)
+        );
+        assert_eq!(words(&out.stdout), "");
+    }
+
+    #[test]
+    fn an_empty_value_exits_2_so_the_output_always_loads() {
+        for (flag, args) in [
+            ("--login", ["--login=", "--gate=cargo test", "--base=main"]),
+            ("--gate", ["--login=octo", "--gate=", "--base=main"]),
+            ("--base", ["--login=octo", "--gate=cargo test", "--base="]),
+        ] {
+            let out = init(&args);
+
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {:?}", out.status);
+            let stderr = words(&out.stderr);
+            assert!(stderr.contains(flag), "{args:?}: {stderr}");
+            assert!(!stderr.contains("unrecognized"), "{args:?}: {stderr}");
+            assert_eq!(words(&out.stdout), "", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn it_reads_no_file_and_writes_none() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+
+        let out = isolated(
+            &["factory", "init", "--login", "octo", "--gate", "make"],
+            &home,
+        )
+        .current_dir(cwd.path())
+        .output()
+        .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn its_help_says_it_prints_to_stdout_and_writes_no_file() {
+        let out = foundryd(&["factory", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let listed = listed_commands(&["factory"]);
+        let at = |name: &str| listed.iter().position(|command| command == name);
+        assert_eq!(at("init"), at("check").map(|check| check + 1), "{listed:?}");
+
+        let out = foundryd(&["factory", "init", "--help"]);
+        assert!(out.status.success(), "exit: {:?}", out.status);
+        let help = words(&out.stdout);
+        assert!(help.contains("stdout"), "help: {help}");
+        assert!(help.contains("writes no file"), "help: {help}");
+        for flag in ["--login", "--gate", "--base"] {
+            assert!(help.contains(flag), "help: {help}");
+        }
     }
 }
 

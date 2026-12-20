@@ -2255,6 +2255,14 @@ describe("SettingsProjects: the projects table", () => {
   });
 });
 
+describe("SettingsProjects: the repo field's example", () => {
+  it("shows an HTTPS repo address in the Add form, the shape the factory can use", async () => {
+    await show();
+    openAdd();
+    expect(within(screen.getByRole("dialog", { name: "Add project" })).getByLabelText<HTMLInputElement>("Repo URL").placeholder).toBe("https://github.com/org/repo");
+  });
+});
+
 describe("SettingsProjects: factory config", () => {
   const loaded: FactoryConfig = { text: "factory:\n  base: main\n", head: "abc123", branch: "main", errors: [] };
   const path = "/api/projects/p2/factory-config";

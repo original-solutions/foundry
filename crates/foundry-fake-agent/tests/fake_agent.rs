@@ -296,3 +296,259 @@ mod pasted_prompt {
         );
     }
 }
+
+mod auth {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn agent(args: &[&std::ffi::OsStr], config: Option<&Path>, home: &Path) -> Command {
+        let mut command = Command::new(AGENT);
+        command
+            .args(args)
+            .env("HOME", home)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        if let Some(config) = config {
+            command.env("CLAUDE_CONFIG_DIR", config);
+        }
+        command
+    }
+
+    fn output_with_stdin_held_open(mut command: Command) -> Output {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let held = child.stdin.take();
+        let deadline = Instant::now() + WAIT;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the agent is still running with stdin open: it waits for input");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(held);
+        child.wait_with_output().unwrap()
+    }
+
+    fn status(config: Option<&Path>, home: &Path, json: bool) -> Output {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["auth".as_ref(), "status".as_ref()];
+        if json {
+            args.push("--json".as_ref());
+        }
+        output_with_stdin_held_open(agent(&args, config, home))
+    }
+
+    fn login(dir: &Scratch, script: &str, config: Option<&Path>, home: &Path) -> Output {
+        let script_path = dir.path().join("login.yaml");
+        std::fs::write(&script_path, script).unwrap();
+        let args: Vec<&std::ffi::OsStr> = vec![
+            "--script".as_ref(),
+            script_path.as_os_str(),
+            "auth".as_ref(),
+            "login".as_ref(),
+        ];
+        output_with_stdin_held_open(agent(&args, config, home))
+    }
+
+    fn printed_json(output: &Output) -> serde_json::Value {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout:?}"))
+    }
+
+    const SIGNED_IN: &str = "
+login:
+  loggedIn: true
+  authMethod: claude.ai
+  email: person@example.com
+  orgId: org-1
+  subscriptionType: max
+steps:
+  - print: the steps are not run by a login
+";
+
+    fn signed_in() -> serde_json::Value {
+        serde_json::json!({
+            "loggedIn": true,
+            "authMethod": "claude.ai",
+            "email": "person@example.com",
+            "orgId": "org-1",
+            "subscriptionType": "max",
+        })
+    }
+
+    #[test]
+    fn status_with_an_empty_config_dir_prints_logged_out_and_exits_1() {
+        let dir = Scratch::new("auth-empty");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        for json in [true, false] {
+            let output = status(Some(&config), dir.path(), json);
+
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "{\"loggedIn\": false}"
+            );
+        }
+    }
+
+    #[test]
+    fn login_writes_the_script_login_without_reading_stdin_and_status_then_prints_it() {
+        let dir = Scratch::new("auth-login");
+        let config = dir.path().join("made").join("config");
+        let output = login(&dir, SIGNED_IN, Some(&config), dir.path());
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Paste this code: FAKE-LOGIN-CODE"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("the steps are not run"), "{stdout}");
+
+        for json in [true, false] {
+            let output = status(Some(&config), dir.path(), json);
+
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert_eq!(printed_json(&output), signed_in());
+        }
+    }
+
+    #[test]
+    fn with_claude_config_dir_unset_or_empty_the_status_lands_under_home_dot_claude() {
+        let dir = Scratch::new("auth-home");
+        let output = login(&dir, SIGNED_IN, None, dir.path());
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let written = dir.path().join(".claude").join("fake-auth-status.json");
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(file, signed_in());
+
+        let output = status(None, dir.path(), true);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(printed_json(&output), signed_in());
+
+        let output = status(Some(Path::new("")), dir.path(), true);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(printed_json(&output), signed_in());
+    }
+
+    #[test]
+    fn login_with_no_login_key_exits_1_and_status_stays_logged_out() {
+        let dir = Scratch::new("auth-none");
+        let config = dir.path().join("config");
+        for script in [
+            "- print: a list has no login\n",
+            "steps:\n  - print: no login\n",
+        ] {
+            let output = login(&dir, script, Some(&config), dir.path());
+
+            assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
+            assert!(!config.join("fake-auth-status.json").exists());
+
+            let output = status(Some(&config), dir.path(), true);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert_eq!(
+                printed_json(&output),
+                serde_json::json!({"loggedIn": false})
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_file_whose_logged_in_is_not_true_reads_as_logged_out() {
+        let dir = Scratch::new("auth-false");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        for written in [
+            "{\"loggedIn\": false, \"email\": \"a@b\"}",
+            "{}",
+            "not json",
+        ] {
+            std::fs::write(config.join("fake-auth-status.json"), written).unwrap();
+            let output = status(Some(&config), dir.path(), true);
+
+            assert_eq!(output.status.code(), Some(1), "{written}: {output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "{\"loggedIn\": false}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_given_a_script_and_settings_runs_none_of_its_steps() {
+        let dir = Scratch::new("auth-steps");
+        let log = dir.path().join("log");
+        let settings = settings(dir.path(), &["Stop"], &log);
+        let script_path = dir.path().join("script.yaml");
+        std::fs::write(
+            &script_path,
+            "- print: a step ran\n- hook: {event: Stop}\n- exit: 7\n",
+        )
+        .unwrap();
+        let config = dir.path().join("config");
+        let args: Vec<&std::ffi::OsStr> = vec![
+            "--script".as_ref(),
+            script_path.as_os_str(),
+            "--settings".as_ref(),
+            settings.as_os_str(),
+            "auth".as_ref(),
+            "status".as_ref(),
+            "--json".as_ref(),
+        ];
+        let output = output_with_stdin_held_open(agent(&args, Some(&config), dir.path()));
+
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("a step ran"));
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn a_list_form_session_script_still_fires_its_hooks() {
+        let dir = Scratch::new("auth-list");
+        let log = dir.path().join("log");
+        let settings = settings(dir.path(), &["Stop"], &log);
+        let output = run(
+            &dir,
+            "- stop: {last_assistant_message: done}\n",
+            &settings,
+            &[],
+        );
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let got = payloads(&log);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["hook_event_name"], "Stop");
+        assert_eq!(got[0]["last_assistant_message"], "done");
+    }
+
+    #[test]
+    fn a_mapping_form_session_script_runs_its_steps_and_ignores_its_login() {
+        let dir = Scratch::new("auth-mapping");
+        let log = dir.path().join("log");
+        let settings = settings(dir.path(), &["Stop"], &log);
+        let script = "
+login: {loggedIn: true}
+steps:
+  - print: from the steps
+  - stop: {last_assistant_message: done}
+  - exit: 5
+";
+        let config = dir.path().join("config");
+        let config = config.to_str().unwrap();
+        let output = run(&dir, script, &settings, &[("CLAUDE_CONFIG_DIR", config)]);
+
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("from the steps"));
+        assert_eq!(payloads(&log).len(), 1);
+        assert!(!Path::new(config).join("fake-auth-status.json").exists());
+    }
+}

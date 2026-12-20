@@ -6614,6 +6614,35 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             let step = pass(&flow);
                             ended_unposted(&flow, &step, PAUSED);
                         }
+
+                        #[test]
+                        fn a_ruling_made_again_after_a_refused_start_whose_start_goes_unanswered_waits_out_of_view_afresh()
+                         {
+                            let mut flow = arbitrated();
+                            start_unanswered(&mut flow);
+                            no_workspace(&mut flow, None);
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            flow.rig.settings.director.paused = false;
+                            speaking(&mut flow, None);
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert!(archived(&flow.rig).contains(&arb_ws(1)));
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-refused 1"), 1);
+                            no_workspace(&mut flow, None);
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Unreachable("down".into())));
+                            let made = creates(&flow.rig);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(creates(&flow.rig), made + 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                        }
                     }
 
                     #[test]

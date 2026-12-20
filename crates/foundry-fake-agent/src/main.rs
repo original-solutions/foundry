@@ -44,10 +44,14 @@ use serde::Deserialize;
 /// model and the flags a factory start adds are accepted and ignored.
 #[derive(Parser)]
 struct Cli {
+    command: Vec<String>,
     #[arg(long)]
-    script: PathBuf,
+    script: Option<PathBuf>,
     #[arg(long)]
-    settings: PathBuf,
+    settings: Option<PathBuf>,
+    #[arg(long)]
+    #[allow(dead_code)]
+    json: bool,
     #[arg(long)]
     #[allow(dead_code)]
     model: Option<String>,
@@ -115,18 +119,102 @@ fn main() -> ExitCode {
     }
 }
 
+const STATUS_FILE: &str = "fake-auth-status.json";
+const LOGGED_OUT: &str = "{\"loggedIn\": false}";
+
+struct Script {
+    login: Option<serde_yaml_ng::Value>,
+    steps: Vec<Step>,
+}
+
 fn run(cli: Cli) -> Result<u8, String> {
-    let script = std::fs::read_to_string(&cli.script)
-        .map_err(|e| format!("cannot read {}: {e}", cli.script.display()))?;
-    let steps: Vec<Step> = serde_yaml_ng::with::singleton_map_recursive::deserialize(
-        serde_yaml_ng::Deserializer::from_str(&script),
-    )
-    .map_err(|e| format!("cannot parse {}: {e}", cli.script.display()))?;
-    let settings: serde_json::Value = std::fs::read(&cli.settings)
-        .map_err(|e| format!("cannot read {}: {e}", cli.settings.display()))
+    match cli.command.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => session(&cli),
+        ["auth", "status"] => auth_status(),
+        ["auth", "login"] => auth_login(&cli),
+        _ => Err(format!("unknown command: {}", cli.command.join(" "))),
+    }
+}
+
+fn config_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir)),
+        _ => std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join(".claude"))
+            .ok_or_else(|| "neither CLAUDE_CONFIG_DIR nor HOME is set".to_string()),
+    }
+}
+
+fn auth_status() -> Result<u8, String> {
+    let path = config_dir()?.join(STATUS_FILE);
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let logged_in = serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|status| status["loggedIn"] == true);
+    if logged_in {
+        say(text.trim_end());
+        Ok(0)
+    } else {
+        say(LOGGED_OUT);
+        Ok(1)
+    }
+}
+
+fn auth_login(cli: &Cli) -> Result<u8, String> {
+    let script = read_script(cli)?;
+    say("Paste this code: FAKE-LOGIN-CODE");
+    let Some(login) = script.login else {
+        eprintln!("foundry-fake-agent: the script has no login");
+        return Ok(1);
+    };
+    let login: serde_json::Value =
+        serde_json::to_value(login).map_err(|e| format!("cannot read the login: {e}"))?;
+    if !login.is_object() {
+        return Err("the script's login is not a mapping".to_string());
+    }
+    let dir = config_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let path = dir.join(STATUS_FILE);
+    std::fs::write(&path, login.to_string())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(0)
+}
+
+fn read_script(cli: &Cli) -> Result<Script, String> {
+    let path = cli.script.as_ref().ok_or("--script is required")?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let cannot_parse = |e: serde_yaml_ng::Error| format!("cannot parse {}: {e}", path.display());
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).map_err(cannot_parse)?;
+    let (login, steps) = match value {
+        serde_yaml_ng::Value::Mapping(mut mapping) => {
+            let login = mapping.remove("login");
+            let steps = mapping
+                .remove("steps")
+                .unwrap_or(serde_yaml_ng::Value::Sequence(Vec::new()));
+            if let Some((key, _)) = mapping.into_iter().next() {
+                return Err(format!(
+                    "cannot parse {}: unknown key {key:?}",
+                    path.display()
+                ));
+            }
+            (login, steps)
+        }
+        steps => (None, steps),
+    };
+    let steps =
+        serde_yaml_ng::with::singleton_map_recursive::deserialize(steps).map_err(cannot_parse)?;
+    Ok(Script { login, steps })
+}
+
+fn session(cli: &Cli) -> Result<u8, String> {
+    let steps = read_script(cli)?.steps;
+    let settings_path = cli.settings.as_ref().ok_or("--settings is required")?;
+    let settings: serde_json::Value = std::fs::read(settings_path)
+        .map_err(|e| format!("cannot read {}: {e}", settings_path.display()))
         .and_then(|bytes| {
             serde_json::from_slice(&bytes)
-                .map_err(|e| format!("cannot parse {}: {e}", cli.settings.display()))
+                .map_err(|e| format!("cannot parse {}: {e}", settings_path.display()))
         })?;
 
     for step in steps {
