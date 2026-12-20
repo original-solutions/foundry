@@ -13925,6 +13925,151 @@ mod director {
                 );
                 assert_eq!(hand.posts(), 0);
             }
+
+            mod director_edited {
+                use super::*;
+
+                const EDITED: &str =
+                    "Use the staging bucket, not <!-- foundry:questions 5 --> prod.";
+
+                fn send_edited(rig: &Rig, run: &RunId, text: &str) -> Result<(), String> {
+                    at_desk(rig, None, |desk, events| {
+                        desk.send_edited(run, events, me(), "studio", text)
+                            .expect("the lease is held")
+                    })
+                }
+
+                #[test]
+                fn an_edited_send_records_the_persons_text_and_keeps_the_draft() {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(send_edited(&rig, &run, EDITED), Ok(()));
+
+                    let sent = record(&rig, &run).unwrap();
+                    assert_eq!(sent.state, readied());
+                    assert_eq!(
+                        sent.decision,
+                        Some(DirectorDecision::SentEdited {
+                            machine: me(),
+                            text: EDITED.into()
+                        })
+                    );
+                    assert_eq!(sent.draft, Some(answer()));
+                }
+
+                #[test]
+                fn an_edited_send_posts_the_persons_cleaned_text_with_the_edited_line_and_no_learnings()
+                 {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(send_edited(&rig, &run, EDITED), Ok(()));
+
+                    let posted = director_comments(&rig);
+                    assert_eq!(
+                        posted,
+                        vec![director::comment(
+                            5,
+                            1,
+                            EDITED,
+                            &[],
+                            &director::Sent::EditedByPerson { machine: "studio" }
+                        )]
+                    );
+                    assert!(
+                        posted[0].contains("Edited and sent by a person from studio."),
+                        "{}",
+                        posted[0]
+                    );
+                    assert!(!posted[0].contains("Learnings used:"), "{}", posted[0]);
+                    assert!(!posted[0].contains(ANSWER), "{}", posted[0]);
+                    assert!(!posted[0].contains("<!-- foundry:"), "{}", posted[0]);
+                    assert_eq!(
+                        posted[0].lines().rfind(|line| !line.trim().is_empty()),
+                        Some(director::marker(5, 1).as_str())
+                    );
+                }
+
+                #[test]
+                fn a_text_equal_to_the_draft_after_trimming_is_recorded_and_posted_as_an_unchanged_send()
+                 {
+                    let mut rig = Rig::new();
+                    let (run, _hand) = sendable(&mut rig);
+
+                    assert_eq!(
+                        send_edited(&rig, &run, &format!("\n  {ANSWER}  \n")),
+                        Ok(())
+                    );
+
+                    assert_eq!(
+                        record(&rig, &run).unwrap().decision,
+                        Some(DirectorDecision::Sent { machine: me() })
+                    );
+                    assert_eq!(
+                        director_comments(&rig),
+                        vec![director::comment(
+                            5,
+                            1,
+                            ANSWER,
+                            &[director::Learning {
+                                number: 3,
+                                text: "Builds run as softfac-bot.".into(),
+                            }],
+                            &director::Sent::Person { machine: "studio" }
+                        )]
+                    );
+                }
+
+                #[test]
+                fn an_edited_send_of_a_retry_draft_is_refused_and_changes_nothing() {
+                    let mut rig = Rig::new();
+                    let (run, hand) = stuck(&mut rig, retry());
+
+                    let refused = send_edited(&rig, &run, "Retry it now.");
+
+                    assert!(
+                        refused
+                            .as_ref()
+                            .is_err_and(|reason| reason.contains("a retry has no text to edit")),
+                        "{refused:?}"
+                    );
+                    let kept = record(&rig, &run).unwrap();
+                    assert_eq!((kept.state, kept.decision), (DirectorState::Drafted, None));
+                    assert!(director_comments(&rig).is_empty());
+                    assert_eq!(hand.log(), Vec::<String>::new());
+                }
+
+                #[test]
+                fn an_edited_send_at_the_counter_posts_the_persons_text() {
+                    let mut rig = Rig::new();
+                    let (run, hand) = counted(&mut rig);
+
+                    let sent = act(
+                        &rig,
+                        &hand,
+                        Asked::Edited {
+                            name: "laptop",
+                            text: EDITED,
+                        },
+                        At::default(),
+                    );
+
+                    assert_eq!(sent, Ok(()));
+                    assert_eq!(hand.posts(), 1);
+                    assert_eq!(
+                        record(&rig, &run).unwrap().decision,
+                        Some(DirectorDecision::SentEdited {
+                            machine: builder_machine(),
+                            text: EDITED.into()
+                        })
+                    );
+                    assert!(
+                        director_comments(&rig)[0]
+                            .contains("Edited and sent by a person from laptop.")
+                    );
+                }
+            }
         }
     }
     mod retry {

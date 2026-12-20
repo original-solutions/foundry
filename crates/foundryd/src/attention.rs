@@ -3771,6 +3771,215 @@ mod tests {
                     assert_eq!(desk.acts.lock().unwrap().len(), 1);
                 }
             }
+
+            mod edited {
+                use super::*;
+
+                fn typed(text: &str) -> String {
+                    serde_json::json!({ "text": text }).to_string()
+                }
+
+                fn json() -> String {
+                    "Content-Type: application/json\r\n".to_owned()
+                }
+
+                #[tokio::test]
+                async fn a_send_with_text_records_the_trimmed_text_as_an_edited_send() {
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, "send"),
+                            &json(),
+                            &typed("  Use the staging bucket.\n"),
+                        )
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(
+                        *desk.acts.lock().unwrap(),
+                        [(
+                            run(12),
+                            Act::Edited("Use the staging bucket.".to_owned()),
+                            served.me,
+                            "forge-mac".to_owned()
+                        )]
+                    );
+                }
+
+                #[tokio::test]
+                async fn a_send_without_text_still_sends_the_draft() {
+                    for body in [
+                        String::new(),
+                        "{}".to_owned(),
+                        r#"{"text":null}"#.to_owned(),
+                    ] {
+                        let desk = desk(None);
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
+                        let (status, answer) = served
+                            .request("POST", &path(&id, "send"), &json(), &body)
+                            .await;
+                        assert_eq!(status, 204, "{body:?}: {answer}");
+                        assert_eq!(
+                            *desk.acts.lock().unwrap(),
+                            [(run(12), Act::Send, served.me, "forge-mac".to_owned())],
+                            "{body:?}"
+                        );
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_text_that_is_empty_after_trimming_or_longer_than_the_limit_is_422_naming_text()
+                 {
+                    let long = "a".repeat(crate::factory::director::ANSWER_LIMIT + 1);
+                    for text in ["", "   \n\t ", long.as_str()] {
+                        let desk = desk(None);
+                        let (served, id) = at_desk(
+                            Some(desk.clone()),
+                            HeldUpKind::NeedsInfo,
+                            MachineId::random(),
+                        )
+                        .await;
+                        let (status, body) = served
+                            .request("POST", &path(&id, "send"), &json(), &typed(text))
+                            .await;
+                        assert_eq!(status, 422, "{body}");
+                        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(body["field"], "text", "{body}");
+                        assert!(body["error"].as_str().unwrap().contains("text"), "{body}");
+                        assert!(desk.acts.lock().unwrap().is_empty());
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_text_of_exactly_the_limit_after_trimming_is_sent() {
+                    let text =
+                        format!("  {}  ", "é".repeat(crate::factory::director::ANSWER_LIMIT));
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed(&text))
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    assert_eq!(desk.acts.lock().unwrap().len(), 1);
+                }
+
+                #[tokio::test]
+                async fn a_send_with_text_for_a_retry_draft_is_422_saying_a_retry_has_no_text_to_edit()
+                 {
+                    let desk = desk(None);
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::Stuck, MachineId::random()).await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), &typed("Retry it now."))
+                        .await;
+                    assert_eq!(status, 422, "{body}");
+                    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(body["field"], "text", "{body}");
+                    assert!(
+                        body["error"]
+                            .as_str()
+                            .unwrap()
+                            .contains("a retry has no text to edit"),
+                        "{body}"
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn an_unreadable_send_body_is_400_and_sends_nothing() {
+                    let desk = desk(None);
+                    let (served, id) = at_desk(
+                        Some(desk.clone()),
+                        HeldUpKind::NeedsInfo,
+                        MachineId::random(),
+                    )
+                    .await;
+                    let (status, body) = served
+                        .request("POST", &path(&id, "send"), &json(), "not json")
+                        .await;
+                    assert_eq!(status, 400, "{body}");
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+
+                #[tokio::test]
+                async fn a_carried_edited_send_records_the_text_its_body_carries() {
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let (served, id) =
+                        at_desk(Some(desk.clone()), HeldUpKind::NeedsInfo, peer).await;
+                    let body = serde_json::json!({ "machine": peer, "text": "Use staging." });
+                    let (status, answer) = served
+                        .request("POST", &path(&id, "send"), &marked(), &body.to_string())
+                        .await;
+                    assert_eq!(status, 204, "{answer}");
+                    assert_eq!(
+                        *desk.acts.lock().unwrap(),
+                        [(
+                            run(12),
+                            Act::Edited("Use staging.".to_owned()),
+                            peer,
+                            "trilogy-mac".to_owned()
+                        )]
+                    );
+                }
+
+                #[tokio::test]
+                async fn an_edited_send_for_an_acting_peer_is_carried_with_its_text() {
+                    let peer = MachineId::random();
+                    let desk = desk(None);
+                    let calls = Arc::new(Mutex::new(Vec::new()));
+                    let (served, id) = served_desking(
+                        None,
+                        Some(desk.clone()),
+                        Arc::new(Bodies {
+                            status: 204,
+                            calls: calls.clone(),
+                        }),
+                        held_up(12, HeldUpKind::NeedsInfo, "no"),
+                        acting_peer(peer),
+                    )
+                    .await;
+                    let numbered = Outcome::Numbered {
+                        stamp: Stamp { seq: 2, by: peer },
+                    };
+                    served.answering(peer, numbered).await;
+                    let (status, body) = served
+                        .request(
+                            "POST",
+                            &path(&id, "send"),
+                            &json(),
+                            &typed(" Use staging. "),
+                        )
+                        .await;
+                    assert_eq!(status, 204, "{body}");
+                    let calls = calls.lock().unwrap();
+                    assert_eq!(calls.len(), 1);
+                    let (carried_path, _, sent) = &calls[0];
+                    assert_eq!(*carried_path, path(&id, "send"));
+                    let sent: serde_json::Value = serde_json::from_slice(sent).unwrap();
+                    assert_eq!(
+                        sent,
+                        serde_json::json!({ "machine": served.me, "text": "Use staging." })
+                    );
+                    assert!(desk.acts.lock().unwrap().is_empty());
+                }
+            }
         }
     }
 
