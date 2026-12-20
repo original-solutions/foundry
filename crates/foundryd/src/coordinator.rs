@@ -7780,6 +7780,40 @@ mod tests {
             );
             assert_eq!(out.schedules[&sid(1)].effort.as_deref(), Some("low"));
         }
+
+        #[test]
+        fn two_sides_that_differ_only_in_effort_raise_an_overwritten_item() {
+            let start = holding(&[sched(1, None)]);
+            let a = numbered(
+                &start,
+                &Edit::CreateSchedule {
+                    schedule: sched(1, Some("high")),
+                },
+                id(A),
+            );
+            let b = numbered(
+                &start,
+                &Edit::CreateSchedule {
+                    schedule: sched(1, Some("low")),
+                },
+                id(B),
+            );
+            let out = merged(&a, &b);
+            let item = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            let efforts: Vec<_> = [&item.kept, &item.lost]
+                .into_iter()
+                .map(|value| match value {
+                    Some(SettingValue::Schedule(schedule)) => schedule.effort.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                efforts,
+                [Some("high".to_owned()), Some("low".to_owned())],
+                "{:?}",
+                out.overwritten
+            );
+        }
     }
 
     mod vims_defaults {
