@@ -117,7 +117,7 @@ describe("SettingsMachine", () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
-    expect(shared.textContent).toContain("To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(shared.textContent).toContain("Placement starts no new runs here, but gates still come. To resume, set Max sessions back to what it was, or clear the limits.");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
@@ -1091,6 +1091,60 @@ describe("machine pause", () => {
     expect(alert.textContent).toBe("the acting coordinator cannot be reached");
     expect(pause().checked).toBe(false);
     expect(within(section()).getByText("Taking work")).toBeDefined();
+  });
+
+  it("says on the pause row that placement does not act on the pause yet, and how to keep runs and gates off now", async () => {
+    await show(OTHER);
+    const text = section().textContent;
+    expect(text).toContain("The pause marks laptop paused on the machines board and in Settings, and leaves its limits as they are.");
+    expect(text).toContain("Placement does not act on it yet, so new runs and gates still come here: to keep them off now, set Max sessions to 0 and Max load per core below its load.");
+    expect(text).not.toContain("starts no new factory run");
+  });
+
+  describe("after a press", () => {
+    async function live() {
+      let change: (next: SharedSettings) => void = () => {};
+      function Live() {
+        const [given, setGiven] = useState(limited);
+        change = setGiven;
+        const machines = fleet([at(ME, 1), at(OTHER, 1)], given, {}, [ME, OTHER]);
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: given, protocol: MACHINE_PAUSE_SINCE }, machines, here: ME })} machineId={OTHER} />;
+      }
+      await renderApp(<Live />);
+      return (seq: number, next: Partial<SharedSettings>) => act(() => change({ ...limited, seq, ...next }));
+    }
+
+    async function pressed() {
+      mockFetch(new Response(null, { status: 204 }));
+      const change = await live();
+      fireEvent.click(pause());
+      await waitFor(() => expect(pause().disabled).toBe(false));
+      expect(pause().checked).toBe(true);
+      return change;
+    }
+
+    it("follows the shared settings once they take the pause, and reads Taking work when another browser unpauses it", async () => {
+      const change = await pressed();
+      change(2, { paused: [OTHER] });
+      expect(pause().checked).toBe(true);
+      change(3, { paused: [] });
+      expect(pause().checked).toBe(false);
+      expect(within(section()).getByText("Taking work")).toBeDefined();
+    });
+
+    it("reads the shared settings once a newer copy arrives, even one that does not hold the pause", async () => {
+      const change = await pressed();
+      change(2, { paused: [ME] });
+      expect(pause().checked).toBe(false);
+      expect(within(section()).getByText("Taking work")).toBeDefined();
+    });
+
+    it("keeps showing the pause it sent while the shared settings are the copy it was pressed on", async () => {
+      const change = await pressed();
+      change(limited.seq, {});
+      expect(pause().checked).toBe(true);
+      expect(within(section()).getByText("Paused")).toBeDefined();
+    });
   });
 
   it("disables the switch for a machine the fleet's list does not hold", async () => {
