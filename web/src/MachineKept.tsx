@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { Capabilities, MachineHeld } from "./api";
+import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
@@ -257,6 +257,17 @@ function Older({ machine }: { machine: MachineView }) {
   );
 }
 
+const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
+
+async function clearKey(machine: MachineView, name: string) {
+  try {
+    await clearSecret(machine.id, name);
+  } catch (error) {
+    if (error instanceof ApiError && OLDER_REFUSALS.includes(error.message)) throw new ApiError(olderText(machine), error.status);
+    throw error;
+  }
+}
+
 const clearWarning = (lower: string, machine: string, name: string) =>
   `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
@@ -338,7 +349,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
               void send.run(
                 () => setValue(""),
                 async () => {
-                  await clearSecret(machine.id, name);
+                  await clearKey(machine, name);
                   return `${title} cleared.`;
                 },
                 "clear",
