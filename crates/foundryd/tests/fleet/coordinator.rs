@@ -3127,6 +3127,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             limits_minutes: None,
             stop_requested: false,
             gate_machine: None,
+            conflict: false,
         }],
         held_up: vec![],
         gate_infra: vec![],

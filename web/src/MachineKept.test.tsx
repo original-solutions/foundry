@@ -536,4 +536,165 @@ describe("MachineKept", () => {
       await screen.findByText("Token stored for Work.");
     });
   });
+
+  describe("clearing a gateway key", () => {
+    const both = held({ gateway: { key: true, management: true } });
+
+    it("offers Clear beside Replace on each set gateway key row", async () => {
+      await show({ held: both });
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      expect(within(key).getByRole("button", { name: "Replace gateway key" })).toBeTruthy();
+      expect(within(key).getByRole("button", { name: "Clear gateway key" }).textContent).toBe("Clear");
+      const management = screen.getByRole("group", { name: "Gateway management key" });
+      expect(within(management).getByRole("button", { name: "Replace gateway management key" })).toBeTruthy();
+      expect(within(management).getByRole("button", { name: "Clear gateway management key" }).textContent).toBe("Clear");
+    });
+
+    it("offers no Clear on a gateway key row that is not set or unknown", async () => {
+      const { unmount } = await show({ held: held({ gateway: { key: false, management: false } }) });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+      unmount();
+      await show({ held: held({ gateway: null }) });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    it("offers no Clear on an integration token row, set or not", async () => {
+      await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: { key: false, management: false }, vims: true }) });
+      expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    it("offers no Clear while the section is locked", async () => {
+      await show({ capabilities: {}, held: both });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+    });
+
+    const clear = (lower: string) => {
+      fireEvent.click(screen.getByRole("button", { name: `Clear ${lower}` }));
+      fireEvent.click(screen.getByRole("button", { name: `Confirm clear ${lower}` }));
+    };
+    const cleared = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/secrets/clear"));
+
+    it("asks before it clears the gateway key and sends nothing until the clear is confirmed", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      expect(cleared()).toHaveLength(0);
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      expect(within(key).getByText("Clear the gateway key on laptop? New sessions there will not start until a new key is stored.")).toBeTruthy();
+      expect(within(key).getByRole("button", { name: "Confirm clear gateway key" }).textContent).toBe("Clear");
+      fireEvent.click(within(key).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByText(/^Clear the gateway key on laptop\?/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Clear gateway key" })).toBeTruthy();
+      expect(cleared()).toHaveLength(0);
+    });
+
+    it("asks before it clears the gateway management key", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
+      expect(cleared()).toHaveLength(0);
+      const management = screen.getByRole("group", { name: "Gateway management key" });
+      expect(within(management).getByText("Clear the gateway management key on laptop? It cannot be restored, only replaced.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
+    });
+
+    it("clears the gateway key through the clear call the gateway URL uses", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      clear("gateway key");
+      await screen.findByText("Gateway key cleared.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway" } }]);
+      expect(screen.queryByRole("button", { name: "Confirm clear gateway key" })).toBeNull();
+    });
+
+    it("clears the gateway management key through the same call", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ held: both });
+      clear("gateway management key");
+      await screen.findByText("Gateway management key cleared.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets/clear`, method: "POST", body: { name: "gateway-management" } }]);
+    });
+
+    it("shows a refused clear's own text and not the success line", async () => {
+      mockFetch(json(403, { error: "laptop does not take key changes from this machine" }));
+      await show({ held: both });
+      clear("gateway key");
+      expect((await screen.findByRole("alert")).textContent).toBe("laptop does not take key changes from this machine");
+      expect(screen.queryByText("Gateway key cleared.")).toBeNull();
+    });
+
+    it("says a machine that refuses the clear while its install sets the gateway URL needs a newer Foundry", async () => {
+      mockFetch(json(409, { error: "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here" }));
+      await show({ held: both });
+      clear("gateway key");
+      expect((await screen.findByRole("alert")).textContent).toBe("Changing this from here needs a newer Foundry on laptop.");
+    });
+
+    it("says a machine that clears only the gateway URL needs a newer Foundry, and names an update it has ready", async () => {
+      mockFetch(json(400, { error: "only gateway-url can be cleared" }));
+      await show({ machine: laptop("0.9.0"), held: both });
+      clear("gateway management key");
+      expect((await screen.findByRole("alert")).textContent).toBe("Changing this from here needs a newer Foundry on laptop. Install the update above.");
+    });
+
+    it("reports a 504 on Clear as an unconfirmed clear", async () => {
+      mockFetch(json(504, { error: "link dropped" }));
+      await show({ held: both });
+      clear("gateway management key");
+      expect((await screen.findByRole("alert")).textContent).toBe("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+
+    it("sends one clear for two confirms before the answer", async () => {
+      const answer = pending504();
+      await show({ held: both });
+      fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
+      const confirm = screen.getByRole("button", { name: "Confirm clear gateway key" });
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect((screen.getByRole("button", { name: "Clear gateway key" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(cleared()).toHaveLength(1);
+      await act(async () => answer());
+      await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+  });
+
+  describe("clear confirmation focus", () => {
+    const both = held({ gateway: { key: true, management: true } });
+    const open = (lower: string) => {
+      const opener = screen.getByRole("button", { name: `Clear ${lower}` });
+      opener.focus();
+      fireEvent.click(opener);
+    };
+
+    it("moves focus to Cancel when the confirmation opens, and Cancel reads the warning", async () => {
+      await show({ held: both });
+      open("gateway key");
+      const key = screen.getByRole("group", { name: "Gateway key" });
+      const cancel = within(key).getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      const warning = "Clear the gateway key on laptop? New sessions there will not start until a new key is stored.";
+      expect(document.getElementById(cancel.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
+      const confirm = within(key).getByRole("button", { name: "Confirm clear gateway key" });
+      expect(document.getElementById(confirm.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
+    });
+
+    it("returns focus to the row's Clear button on Cancel", async () => {
+      await show({ held: both });
+      open("gateway management key");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Clear gateway management key" }));
+    });
+
+    it("puts focus on the row's key field once the clear is confirmed, while Clear waits for the answer", async () => {
+      const answer = pending504();
+      await show({ held: both });
+      open("gateway key");
+      fireEvent.click(screen.getByRole("button", { name: "Confirm clear gateway key" }));
+      expect(document.activeElement).toBe(screen.getByLabelText("New gateway key"));
+      await act(async () => answer());
+      await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+  });
 });

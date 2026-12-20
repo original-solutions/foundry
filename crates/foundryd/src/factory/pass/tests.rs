@@ -6608,7 +6608,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         assert_eq!(rig.claimed_issues(), vec![6]);
     }
 
-    struct Reviewed(Arc<Hub>);
+    struct Reviewed(Arc<Hub>, bool);
 
     impl Reviewed {
         fn hub(&self) -> &Hub {
@@ -6645,6 +6645,9 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
         {
             use crate::factory::github::read::{Feedback, FeedbackKind};
+            if !self.1 {
+                return Ok(vec![]);
+            }
             Ok(vec![Feedback {
                 id: "review:11".into(),
                 author: "tom".into(),
@@ -6739,7 +6742,11 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     pub(super) fn pass_reviewed(rig: &mut Rig) -> PassReport {
-        let tracker = Reviewed(rig.hub.clone());
+        pass_with(rig, true)
+    }
+
+    fn pass_with(rig: &mut Rig, reviewed: bool) -> PassReport {
+        let tracker = Reviewed(rig.hub.clone(), reviewed);
         let world = World {
             director: "",
             credential: None,
@@ -6760,6 +6767,143 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             zone: &rig.zone,
         };
         run(&world, &mut rig.memo)
+    }
+
+    #[test]
+    fn a_pr_open_run_whose_pull_request_conflicts_with_its_base_is_flagged_in_its_status() {
+        for (mergeable, flagged) in [
+            ("CONFLICTING", true),
+            ("MERGEABLE", false),
+            ("UNKNOWN", false),
+        ] {
+            let mut rig = Rig::new();
+            let run = reviewed_pr_open(&mut rig, 8);
+            rig.hub.lock().mergeable.insert(12, mergeable.into());
+            rig.pass();
+            let views = rig
+                .hub
+                .lock()
+                .calls
+                .iter()
+                .filter(|call| call.first().map(String::as_str) == Some("pr"))
+                .filter(|call| call.get(1).map(String::as_str) == Some("view"))
+                .count();
+            assert_eq!(views, 1, "one read of the pull request: {mergeable}");
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "pr-open", "{mergeable}");
+            assert_eq!(live.conflict, flagged, "{mergeable}: {live:?}");
+            let json = serde_json::to_value(live).unwrap();
+            assert_eq!(
+                json.get("conflict").is_some(),
+                flagged,
+                "{mergeable}: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_conflicting_run_sent_back_by_a_round_is_not_flagged_while_building_or_back_at_pr_open() {
+        let mut rig = Rig::new();
+        let run = reviewed_pr_open(&mut rig, 8);
+        rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
+        let report = pass_reviewed(&mut rig);
+        assert!(
+            said(&report, &run)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "the round starts: {report:?}"
+        );
+        let status = rig.status();
+        let live = status.runs.iter().find(|r| r.run == run);
+        let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+        assert!(!live.conflict, "{live:?}");
+        let write = |event: Event| {
+            rig.ledger
+                .write(&run, &event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap();
+        };
+        write(Event::SessionLaunched {
+            thread_id: uuid::Uuid::from_u128(0x5e6).to_string(),
+            worktree: Some(uuid::Uuid::from_u128(0xa1).to_string()),
+            branch: Some("fac/8-1".into()),
+            model_instance: None,
+            model: Some("opus".into()),
+            model_options: None,
+            resumed_from: None,
+            base: Some("main".into()),
+            title: None,
+        });
+        write(Event::StateChanged {
+            from: State::Building,
+            to: State::PrOpen,
+        });
+        rig.hub.lock().mergeable.insert(12, "MERGEABLE".into());
+        pass_with(&mut rig, false);
+        let status = rig.status();
+        let live = status.runs.iter().find(|r| r.run == run);
+        let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+        assert_eq!(live.step, "pr-open", "{live:?}");
+        assert!(!live.conflict, "back at pr-open: {live:?}");
+    }
+
+    fn pr_views(rig: &Rig) -> usize {
+        rig.hub
+            .lock()
+            .calls
+            .iter()
+            .filter(|call| call.first().map(String::as_str) == Some("pr"))
+            .filter(|call| call.get(1).map(String::as_str) == Some("view"))
+            .count()
+    }
+
+    #[test]
+    fn a_request_to_resolve_conflicts_starts_a_round_through_the_pass_with_only_the_merge_item() {
+        use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+        let mut reviewed = Rig::new();
+        let alone = reviewed_pr_open(&mut reviewed, 8);
+        reviewed
+            .hub
+            .lock()
+            .mergeable
+            .insert(12, "CONFLICTING".into());
+        let report = pass_reviewed(&mut reviewed);
+        assert!(
+            said(&report, &alone)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "a review round starts: {report:?}"
+        );
+        let reads = pr_views(&reviewed);
+
+        let mut rig = Rig::new();
+        let run = reviewed_pr_open(&mut rig, 8);
+        rig.hub.lock().mergeable.insert(12, "CONFLICTING".into());
+        assert_eq!(
+            ask_to_resolve_conflicts(&rig.ledger, rig.guard.as_ref(), &run).unwrap(),
+            ConflictsAsk::Recorded
+        );
+        let report = pass_with(&mut rig, false);
+        assert!(
+            said(&report, &run)
+                .iter()
+                .any(|l| l.starts_with("feedback: Decided")),
+            "the round starts: {report:?}"
+        );
+        let decided: Vec<_> = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event == "feedback_relaunching")
+            .map(|event| event.data)
+            .collect();
+        assert!(!decided.is_empty());
+        for round in &decided {
+            assert_eq!(round["items"], serde_json::json!(["resolve-conflicts"]));
+        }
+        assert_eq!(pr_views(&rig), reads, "no read beyond a review round's");
     }
 
     #[test]
@@ -8414,7 +8558,7 @@ mod a_project_on_a_host_that_waits {
     }
 
     fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
-        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED))
     }
 
     fn waits(why: &str) -> Option<HostState> {
@@ -9211,7 +9355,7 @@ mod room_once_claimable {
     }
 
     fn left_for_no_machine(report: &PassReport, issue: u64) -> bool {
-        waiting_reason(report, issue).is_some_and(|r| r.starts_with("no machine can take it now"))
+        waiting_reason(report, issue).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED))
     }
 
     #[test]
@@ -11099,6 +11243,155 @@ mod director {
             rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+        }
+
+        mod machine_pause {
+            use super::*;
+            use crate::factory::runs::directing::MACHINES_PAUSED;
+
+            fn two_machines() -> StoreView {
+                let held = || MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                };
+                StoreView::builder()
+                    .online(me())
+                    .online(builder_machine())
+                    .sample(sample(me(), 0))
+                    .sample(sample(builder_machine(), 0))
+                    .held(me(), held())
+                    .held(builder_machine(), held())
+                    .speaks(me(), DIRECTOR_SINCE)
+                    .speaks(builder_machine(), DIRECTOR_SINCE)
+                    .build()
+            }
+
+            fn ready_on_two(rig: &mut Rig) -> RunId {
+                let run = ready(rig);
+                rig.shared.limits.insert(me(), limits(8));
+                rig.view = two_machines();
+                run
+            }
+
+            #[test]
+            fn a_stop_waits_as_paused_while_its_only_machine_is_paused_and_drafts_once_unpaused() {
+                let mut rig = Rig::new();
+                let run = ready(&mut rig);
+                rig.shared.paused.insert(builder_machine());
+                for _ in 0..3 {
+                    directed(&mut rig, DIRECTOR);
+                    let (name, reason) = state_of(&rig, &run).expect("a record");
+                    assert_eq!(name, "waiting");
+                    let reason = reason.expect("a reason");
+                    assert!(reason.starts_with(MACHINES_PAUSED), "{reason}");
+                    assert!(reason.ends_with("builder: paused"), "{reason}");
+                    assert!(sends(&rig).is_empty());
+                }
+                rig.shared.paused.clear();
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+                assert_eq!(sends(&rig).len(), 1);
+            }
+
+            #[test]
+            fn a_session_limit_of_0_on_the_only_machine_waits_as_paused_and_leaves_nothing_for_a_person()
+             {
+                let mut rig = Rig::new();
+                let run = ready(&mut rig);
+                rig.shared.limits.insert(builder_machine(), limits(0));
+                directed(&mut rig, DIRECTOR);
+                let (name, reason) = state_of(&rig, &run).expect("a record");
+                assert_eq!(name, "waiting");
+                assert!(
+                    reason
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
+                    "{reason:?}"
+                );
+                assert!(sends(&rig).is_empty());
+            }
+
+            #[test]
+            fn a_paused_machine_beside_a_busy_one_waits_as_paused() {
+                let mut rig = Rig::new();
+                let run = ready_on_two(&mut rig);
+                rig.view = StoreView::builder()
+                    .online(me())
+                    .online(builder_machine())
+                    .sample(sample(me(), 0))
+                    .sample(sample(builder_machine(), 0).with(|s| s.load_per_core = 5.0))
+                    .held(
+                        me(),
+                        MachineHeld {
+                            logins: vec![LOGIN.into()],
+                            skill: true,
+                            ..Default::default()
+                        },
+                    )
+                    .held(
+                        builder_machine(),
+                        MachineHeld {
+                            logins: vec![LOGIN.into()],
+                            skill: true,
+                            ..Default::default()
+                        },
+                    )
+                    .speaks(me(), DIRECTOR_SINCE)
+                    .speaks(builder_machine(), DIRECTOR_SINCE)
+                    .build();
+                rig.shared.paused.insert(me());
+                directed(&mut rig, DIRECTOR);
+                let (name, reason) = state_of(&rig, &run).expect("a record");
+                assert_eq!(name, "waiting");
+                assert!(
+                    reason
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(MACHINES_PAUSED)),
+                    "{reason:?}"
+                );
+                assert!(sends(&rig).is_empty());
+            }
+
+            #[test]
+            fn the_director_pause_alone_starts_no_draft_on_any_machine() {
+                let mut rig = Rig::new();
+                let run = ready_on_two(&mut rig);
+                rig.shared.director.paused = true;
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
+                assert!(sends(&rig).is_empty());
+            }
+
+            #[test]
+            fn a_machine_pause_alone_keeps_the_draft_off_that_machine_only() {
+                for paused in [me(), builder_machine()] {
+                    let mut rig = Rig::new();
+                    let run = ready_on_two(&mut rig);
+                    rig.shared.paused.insert(paused);
+                    directed(&mut rig, DIRECTOR);
+                    assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+                    let (machine, _) = session_of(&rig, &run);
+                    assert_ne!(machine, paused);
+                    assert_eq!(sends(&rig).len(), 1);
+                }
+            }
+
+            #[test]
+            fn the_director_pause_and_a_machine_pause_together_start_nothing() {
+                let mut rig = Rig::new();
+                let run = ready_on_two(&mut rig);
+                rig.shared.director.paused = true;
+                rig.shared.paused.insert(builder_machine());
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
+                assert!(sends(&rig).is_empty());
+                rig.shared.director.paused = false;
+                rig.shared.paused.insert(me());
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("waiting"));
+                assert!(sends(&rig).is_empty());
+            }
         }
 
         #[test]
@@ -24762,7 +25055,7 @@ mod overflow {
         assert_eq!(targets(&rig), vec![VIMS]);
         assert_eq!(rig.worker.inner.rooms(), [false]);
         assert!(
-            waiting_reason(&report, 6).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 6).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
     }
@@ -24779,7 +25072,7 @@ mod overflow {
         assert_eq!(report.failed, None, "{report:?}");
         assert!(rig.claimed_issues().is_empty(), "{report:?}");
         assert!(
-            waiting_reason(&report, 5).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 5).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
         assert!(rig.book.waiting_pass(project_id()).is_some());
@@ -24881,7 +25174,7 @@ mod overflow {
         assert!(targets(&rig).is_empty());
         assert!(rig.worker.inner.rooms().is_empty());
         assert!(
-            waiting_reason(&report, 5).is_some_and(|r| r.starts_with("no machine can take it now")),
+            waiting_reason(&report, 5).is_some_and(|r| r.starts_with(placing::MACHINES_PAUSED)),
             "{report:?}"
         );
         assert!(rig.book.waiting_pass(project_id()).is_some());
@@ -25090,10 +25383,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
         rig.hub.ready(5);
         let report = rig.pass();
         let reason = waiting_reason(&report, 5).expect("the issue waits");
-        assert!(
-            reason.starts_with("no machine can take it now: "),
-            "{reason}"
-        );
+        assert!(reason.starts_with(placing::MACHINES_PAUSED), "{reason}");
         reason
     }
 
@@ -25165,6 +25455,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
             kept_for: vec!["Y".into(), "Z".into()],
             all_kept,
             busy: true,
+            paused: false,
             gates: 2,
             all_gates,
         };
@@ -25185,6 +25476,110 @@ mod why_a_ready_issue_waits_on_both_hosts {
             and_vims_reason(&no_machine_reason(&refused(true, false)), None),
             "waiting behind 2 gate(s)"
         );
+    }
+
+    mod machine_pause {
+        use super::*;
+
+        const PAUSED_REASON: &str = "every machine that can take it is paused: ";
+
+        fn every_machine_paused(rig: &mut Rig) {
+            holding_both(rig);
+            rig.shared.paused.extend([me(), builder_machine()]);
+        }
+
+        #[test]
+        fn a_paused_refusal_s_reason_is_the_pause_reason() {
+            let refused = placing::Refused {
+                reasons: vec!["builder: paused".into(), "big: 2 of 2 sessions".into()],
+                kept_for: Vec::new(),
+                all_kept: false,
+                busy: false,
+                paused: true,
+                gates: 0,
+                all_gates: false,
+            };
+            assert_eq!(
+                no_machine_reason(&refused),
+                "every machine that can take it is paused: builder: paused; big: 2 of 2 sessions"
+            );
+        }
+
+        #[test]
+        fn with_every_machine_paused_and_overflow_on_the_claim_goes_to_vims() {
+            let mut rig = both_on();
+            every_machine_paused(&mut rig);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+            assert_eq!(targets(&rig), vec![VIMS]);
+        }
+
+        #[test]
+        fn with_a_paused_machine_beside_a_busy_one_and_overflow_on_the_claim_goes_to_vims() {
+            let mut rig = both_on();
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(me(), 0))
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    me(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+            rig.shared.limits.insert(builder_machine(), limits(0));
+            rig.shared.limits.insert(me(), limits(8));
+            rig.shared.paused.insert(me());
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+            assert_eq!(targets(&rig), vec![VIMS]);
+        }
+
+        #[test]
+        fn with_every_machine_paused_and_overflow_off_the_claim_waits_with_the_pause_reason() {
+            let mut rig = Rig::new();
+            every_machine_paused(&mut rig);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty(), "{report:?}");
+            assert!(targets(&rig).is_empty());
+            let reason = waiting_reason(&report, 5).expect("the issue waits");
+            assert!(reason.starts_with(PAUSED_REASON), "{reason}");
+            assert!(reason.contains("builder: paused"), "{reason}");
+        }
+
+        #[test]
+        fn with_every_machine_paused_and_no_vims_room_the_pause_reason_gains_vims_s_why() {
+            let mut rig = both_on();
+            every_machine_paused(&mut rig);
+            rig.worker.inner.on_room(Err(ROOM.into()));
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert!(rig.claimed_issues().is_empty(), "{report:?}");
+            let reason = waiting_reason(&report, 5).expect("the issue waits");
+            assert!(reason.starts_with(PAUSED_REASON), "{reason}");
+            assert!(
+                reason.ends_with(&format!(", and Vims cannot take it: {ROOM}")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

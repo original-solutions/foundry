@@ -1243,6 +1243,8 @@ mod tests {
                 }),
                 review: false,
                 session_keys: None,
+                hub: None,
+                skipped: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

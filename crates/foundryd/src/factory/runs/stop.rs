@@ -195,7 +195,7 @@ use super::{
     issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
     recorded_decision, session_id, without_session, workspace_id,
 };
-use crate::factory::github::{IssueDetail, TrackerError};
+use crate::factory::github::{IssueDetail, Mergeable, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::Step;
@@ -614,7 +614,10 @@ fn pr_open(
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Watch)?;
         return Ok(ReconcileStep::Ended);
     }
-    ctx.reads().keep_pull_request(run, now);
+    let conflicting = pull
+        .as_ref()
+        .is_some_and(|pull| pull.mergeable == Mergeable::Conflicting);
+    ctx.reads().keep_pull_request(run, now, conflicting);
     let closed = match closed {
         Some(closed) => closed,
         None => issue_detail(ctx, run.issue())?.read().closed,

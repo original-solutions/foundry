@@ -878,13 +878,18 @@ impl Arbiter<'_, '_> {
             &gate::arbiter_name(self.run, k),
         ) {
             Ok(machine) => Target::Machine(machine),
-            Err(refused) if refused.busy => {
+            Err(refused) if refused.busy || refused.paused => {
                 let line = self.queue(log, room, true)?;
                 return Ok(GateStep::Waiting {
                     reason: format!(
-                        "waiting for room, {} of {} in the gate queue; no machine can take the Director: {}",
+                        "waiting for room, {} of {} in the gate queue; {}{}",
                         line.place,
                         line.of,
+                        if refused.paused {
+                            placing::MACHINES_PAUSED
+                        } else {
+                            "no machine can take the Director: "
+                        },
                         refused.reasons.join("; ")
                     ),
                 });
@@ -1074,13 +1079,18 @@ impl Arbiter<'_, '_> {
                 self.write(&Step::RulingStarted { k }, "ruling-started")?;
                 Ok(GateStep::Running)
             }
-            Err(WorkerError::Unreachable(_)) => self.unanswered(target),
+            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => self.unanswered(target),
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
                 self.write(&Step::RulingRefused { k }, "ruling-refused")?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
-            Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
+            Err(error) => self.could_not_rule(
+                &Failure::Refused {
+                    said: self.ctx.hide(&error.into_reason()),
+                },
+                None,
+            ),
         }
     }
 

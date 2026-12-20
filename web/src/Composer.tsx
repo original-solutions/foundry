@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
@@ -12,7 +12,8 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
-import { skillCommand, useSkillSuggest } from "./slashSkills";
+import { FleetViewContext } from "./FleetView";
+import { hubSkills, skillCommand, useSkillSuggest } from "./slashSkills";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -96,7 +97,8 @@ export function Composer({
     if (end > 0) box.current?.setSelectionRange(end, end);
   }, []);
   const attachInput = useRef<HTMLInputElement>(null);
-  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, settings, box });
+  const hub = hubSkills(useContext(FleetViewContext)?.state.held ?? {});
+  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub, box });
   useEffect(() => {
     if (backRef) backRef.current = dismiss;
   });
@@ -291,7 +293,7 @@ export function Composer({
             <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className="max-h-64 overflow-y-auto border-t border-neutral-800 py-1">
               {matches.map((s, n) => (
                 <li
-                  key={s.id}
+                  key={s.name}
                   id={optionId(n)}
                   role="option"
                   aria-selected={n === at}

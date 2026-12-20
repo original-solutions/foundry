@@ -137,14 +137,15 @@ describe("navEntries", () => {
     expect(entry("skills").summary).toBe("None");
   });
 
-  it("adds the new lessons of held skills to the Skills summary", () => {
+  it("adds every new lesson, whatever its skill, to the Skills summary", () => {
     const skill = (id: string): Skill => ({ id, name: `n${id}`, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
     const skills = Object.fromEntries(Array.from({ length: 14 }, (_, n) => [`s${n}`, skill(`s${n}`)]));
     const lesson = (id: string, skillName: string, exported = false): Lesson => ({ id, skill: skillName, text: "- t", session: "x", project: null, at: 1, exported });
     const lessons = (...all: Lesson[]) => Object.fromEntries(all.map((l) => [l.id, l]));
-    expect(entry("skills", { skills, lessons: lessons(lesson("1", "ns0"), lesson("2", "ns0"), lesson("3", "ns1"), lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 3 new lessons");
+    expect(entry("skills", { skills, lessons: lessons(lesson("1", "ns0"), lesson("2", "ns0"), lesson("3", "ns1"), lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 4 new lessons");
     expect(entry("skills", { skills, lessons: lessons(lesson("1", "ns0"), lesson("4", "ns1", true)) }).summary).toBe("14 skills · 1 new lesson");
-    expect(entry("skills", { skills, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills");
+    expect(entry("skills", { skills, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 1 new lesson");
+    expect(entry("skills", { skills, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone", true)) }).summary).toBe("14 skills");
   });
 
   it("summarises Machines as how many, and how many are offline", () => {
@@ -201,10 +202,11 @@ describe("navEntries", () => {
 });
 
 describe("heldBySkill", () => {
-  it("splits each held skill's lessons into new and written, in order, and leaves out skills not held", () => {
+  it("splits each held skill's lessons into new and written, in order, and keeps skills whatever they are", () => {
     const of = (id: string, skill: string, exported: boolean) => ({ id, skill, exported });
-    const by = heldBySkill([of("1", "review", false), of("2", "review", true), of("3", "gone", false), of("4", "lint", true), of("5", "review", false)], new Set(["review", "lint", "docs"]));
-    expect([...by.keys()]).toEqual(["review", "lint"]);
+    const by = heldBySkill([of("1", "review", false), of("2", "review", true), of("3", "gone", false), of("4", "lint", true), of("5", "review", false)]);
+    expect([...by.keys()]).toEqual(["review", "gone", "lint"]);
+    expect(by.get("gone")).toEqual({ fresh: [of("3", "gone", false)], written: [] });
     expect(by.get("review")).toEqual({ fresh: [of("1", "review", false), of("5", "review", false)], written: [of("2", "review", true)] });
     expect(by.get("lint")).toEqual({ fresh: [], written: [of("4", "lint", true)] });
   });

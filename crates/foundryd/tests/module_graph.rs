@@ -36,7 +36,6 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
     ),
     (
         &[
-            "accounts",
             "api",
             "attention",
             "coordinator",
@@ -136,6 +135,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 const CUT_EDGES: &[(&str, &str, &str)] = &[
     (
         "sessions",
+        "accounts",
+        "accounts says which Claude sign-ins are removed or live here, and the login check lives in claude_auth, so accounts signs in without naming sessions",
+    ),
+    (
+        "sessions",
         "gateway",
         "the gateway owns where its URL comes from, and sessions read it there, so the gateway reads its URL without naming sessions",
     ),
@@ -218,6 +222,11 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
 }
 
 const UNREACHED: &[(&str, &str, &str)] = &[
+    (
+        "service",
+        "sessions",
+        "the service passes Claude Code's config directory variable through by claude_auth's name for it, so the service never names sessions",
+    ),
     (
         "coordinator",
         "join",
@@ -1960,8 +1969,8 @@ mod claude_config {
     fn only_the_claude_edge_names_claude_codes_config_dir_variable() {
         assert_eq!(
             files_with_string("CLAUDE_CONFIG_DIR"),
-            set(&["sessions/claude.rs"]),
-            "name the variable with sessions::claude::CONFIG_DIR_VAR"
+            set(&["claude_auth.rs"]),
+            "name the variable with claude_auth::CONFIG_DIR_VAR"
         );
     }
 }
@@ -2126,5 +2135,72 @@ mod gateway_credential_owner {
         assert!(seen("fn f() { crate::gateway::stored_gateway(None, None); }").is_empty());
         assert!(seen("// fn gateway_key(k: String) {}\nfn g() {}").is_empty());
         assert!(seen("#[cfg(test)]\nmod tests {\n    struct Missing;\n}\n").is_empty());
+    }
+}
+
+mod claude_login_owner {
+    use super::*;
+
+    const RULE: &[(&str, &str, &str)] = &[
+        ("claude_auth.rs", "const", "CONFIG_DIR_VAR"),
+        ("claude_auth.rs", "fn", "default_location"),
+        ("claude_auth.rs", "enum", "LoggedOut"),
+        ("claude_auth.rs", "fn", "logged_in"),
+        ("claude_auth.rs", "fn", "logged_in_within"),
+        ("accounts.rs", "fn", "removed_claude"),
+        ("accounts.rs", "fn", "live_here"),
+    ];
+
+    fn defines(code: &str) -> BTreeSet<String> {
+        let tokens = tokens(&strip_test_items(code));
+        tokens
+            .windows(2)
+            .filter(|pair| {
+                RULE.iter()
+                    .any(|(_, kind, name)| pair[0] == *kind && pair[1] == *name)
+            })
+            .map(|pair| format!("{} {}", pair[0], pair[1]))
+            .collect()
+    }
+
+    #[test]
+    fn claude_codes_login_check_lives_in_claude_auth_and_the_account_rules_in_accounts() {
+        let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for path in production_files().into_keys() {
+            let defined = defines(&code_only(&fs::read_to_string(src().join(&path)).unwrap()));
+            if !defined.is_empty() {
+                found.insert(path, defined);
+            }
+        }
+        let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (owner, kind, name) in RULE {
+            owners
+                .entry(owner.to_string())
+                .or_default()
+                .insert(format!("{kind} {name}"));
+        }
+        assert_eq!(
+            found, owners,
+            "the `claude auth status` check and the variable naming its folder live in claude_auth.rs, and which Claude sign-ins count here lives in accounts.rs"
+        );
+    }
+
+    #[test]
+    fn a_definition_is_seen_and_a_call_or_test_is_not() {
+        let seen = |source: &str| defines(&code_only(source));
+        assert_eq!(
+            seen("pub(crate) async fn logged_in(claude: &[String]) {}"),
+            set(&["fn logged_in"])
+        );
+        assert_eq!(
+            seen("#[derive(Clone, Copy)]\npub enum LoggedOut {\n    NotLoggedIn,\n}\n"),
+            set(&["enum LoggedOut"])
+        );
+        assert_eq!(
+            seen("pub const CONFIG_DIR_VAR: &str = \"X\";"),
+            set(&["const CONFIG_DIR_VAR"])
+        );
+        assert!(seen("fn f() { crate::claude_auth::logged_in(&[], None); }").is_empty());
+        assert!(seen("#[cfg(test)]\nmod tests {\n    fn default_location() {}\n}\n").is_empty());
     }
 }

@@ -55,8 +55,34 @@ pub const REWRITE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// the clock.
 const POLL: Duration = Duration::from_millis(100);
 
-/// What the skill is called under the service user's home.
-const SKILL: &str = ".claude/skills/factory-build/SKILL.md";
+#[derive(Default)]
+struct HubWatch {
+    path: Option<PathBuf>,
+    hub: crate::skills::hub::Hub,
+    seen: SkillSeen,
+}
+
+#[derive(Default)]
+struct SkillSeen {
+    had: bool,
+    missed: bool,
+}
+
+impl SkillSeen {
+    fn note(&mut self, has: bool) -> bool {
+        if has {
+            self.had = true;
+            self.missed = false;
+            return true;
+        }
+        let held = self.had && !self.missed;
+        self.missed = true;
+        if !held {
+            self.had = false;
+        }
+        held
+    }
+}
 
 const REVIEW_LINK: &str = ".claude/skills/review-gate";
 
@@ -83,7 +109,7 @@ pub async fn run(
     keys: KeysMode,
 ) {
     let home = std::env::var_os("HOME");
-    let skill = skill_file(home.clone());
+    let skill = crate::skills::hub::path(home.clone());
     let review = review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
@@ -102,24 +128,7 @@ pub async fn run(
 }
 
 pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
-    Some(service_home(home)?.join(REVIEW_LINK))
-}
-
-/// The skill file of the service user: under `home`, or when that is unset or empty under the
-/// home the password database gives. `None` when neither is known.
-pub fn skill_file(home: Option<OsString>) -> Option<PathBuf> {
-    Some(service_home(home)?.join(SKILL))
-}
-
-fn service_home(home: Option<OsString>) -> Option<PathBuf> {
-    home.filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(passwd_home)
-}
-
-fn passwd_home() -> Option<PathBuf> {
-    let user = nix::unistd::User::from_uid(nix::unistd::getuid()).ok()??;
-    (!user.dir.as_os_str().is_empty()).then_some(user.dir)
+    Some(crate::skills::hub::service_home(home)?.join(REVIEW_LINK))
 }
 
 /// [`run`] with the skill file and the clock given.
@@ -130,11 +139,15 @@ pub(crate) async fn run_with(
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
     keys: KeysMode,
-    skill: Option<PathBuf>,
+    hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
+    let watch = Arc::new(Mutex::new(HubWatch {
+        path: hub,
+        ..HubWatch::default()
+    }));
     let mut probed: Option<Result<PathBuf, String>> = None;
     let mut probed_at: Option<Duration> = None;
     let mut probing: Option<tokio::task::JoinHandle<Result<PathBuf, String>>> = None;
@@ -165,11 +178,11 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, skill, link, probed, last) = (
+        let (store, secrets, install, watch, link, probed, last) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
-            skill.clone(),
+            watch.clone(),
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
             written.clone().filter(|_| !rewrite),
@@ -191,7 +204,7 @@ pub(crate) async fn run_with(
                 &store,
                 me,
                 &*secrets,
-                skill,
+                &watch,
                 review_ok(&review),
                 install.as_deref(),
                 keys,
@@ -269,7 +282,7 @@ fn check(
     store: &Mutex<Store>,
     me: MachineId,
     secrets: &dyn Secrets,
-    skill: Option<PathBuf>,
+    watch: &Mutex<HubWatch>,
     review: bool,
     install: Option<&str>,
     keys: KeysMode,
@@ -285,15 +298,43 @@ fn check(
     });
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
+    let (listing, skill) = {
+        let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+        let HubWatch { path, hub, seen } = &mut *watch;
+        let listing = path.as_deref().and_then(|path| hub.check(path));
+        let has = listing
+            .as_ref()
+            .is_some_and(|listing| listing.has(crate::skills::hub::FACTORY_BUILD));
+        (listing, seen.note(has))
+    };
     let held = MachineHeld {
         logins,
-        skill: skill.is_some_and(|path| path.exists()),
+        skill,
+        hub: listing.as_ref().map(|listing| {
+            listing
+                .skills
+                .iter()
+                .map(|found| found.skill.clone())
+                .collect()
+        }),
+        skipped: listing.map(|listing| listing.skipped).unwrap_or_default(),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
-        gateway: names.as_ref().map(|names| GatewayKeys {
-            key: names.iter().any(|name| name == secrets::GATEWAY),
-            management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
-            url,
+        gateway: names.as_ref().and_then(|names| {
+            let set = |key: &str| {
+                if !names.iter().any(|name| name == key) {
+                    return Some(false);
+                }
+                secrets
+                    .get(key)
+                    .ok()
+                    .map(|value| value.is_some_and(|value| !value.is_empty()))
+            };
+            Some(GatewayKeys {
+                key: set(secrets::GATEWAY)?,
+                management: set(secrets::GATEWAY_MANAGEMENT)?,
+                url,
+            })
         }),
         vims: names.as_ref().map(|names| {
             names
@@ -468,7 +509,7 @@ mod tests {
         });
         let clock = Arc::new(FakeClock::new());
         let me = MachineId::random();
-        let skill = dir.path().join("SKILL.md");
+        let skill = dir.path().join("hub");
         let task = tokio::spawn(run_with(
             store.clone(),
             me,
@@ -543,6 +584,8 @@ mod tests {
                 }),
                 review: false,
                 session_keys: None,
+                hub: None,
+                skipped: Vec::new(),
             })
         );
     }
@@ -582,11 +625,79 @@ mod tests {
         let rig = rig();
         let first = version_after(&rig, None).await;
         assert!(!held(&rig).unwrap().skill);
-        std::fs::write(&rig.skill, "skill").unwrap();
+        std::fs::create_dir_all(rig.skill.join("factory-build")).unwrap();
+        std::fs::write(rig.skill.join("factory-build/SKILL.md"), "skill").unwrap();
 
         pass(&rig, CHECK_EVERY).await;
         assert!(version_after(&rig, first).await > first);
         assert!(held(&rig).unwrap().skill);
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        fn add(rig: &Rig, name: &str, text: &str) {
+            std::fs::create_dir_all(rig.skill.join(name)).unwrap();
+            std::fs::write(rig.skill.join(name).join("SKILL.md"), text).unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_hub_reports_no_hub_and_no_skill() {
+            let rig = rig();
+            version_after(&rig, None).await;
+            let held = held(&rig).unwrap();
+            assert_eq!(held.hub, None);
+            assert!(held.skipped.is_empty());
+            assert!(!held.skill);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_hub_and_the_skipped_names_are_reported() {
+            let rig = rig();
+            add(
+                &rig,
+                "factory-build",
+                "---\nname: factory-build\ndescription: builds\n---\n",
+            );
+            add(&rig, "Bad_Name", "x");
+            let first = version_after(&rig, None).await;
+            assert!(first.is_some());
+            let held = held(&rig).unwrap();
+            assert!(held.skill);
+            assert_eq!(held.skipped, ["Bad_Name"]);
+            let hub = held.hub.unwrap();
+            assert_eq!(hub.len(), 1);
+            assert_eq!(hub[0].name, "factory-build");
+            assert_eq!(hub[0].description, "builds");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn skill_stays_true_through_one_missing_check_and_goes_false_on_the_second() {
+            let rig = rig();
+            add(&rig, "factory-build", "x");
+            let first = version_after(&rig, None).await;
+            assert!(held(&rig).unwrap().skill);
+            std::fs::remove_dir_all(rig.skill.join("factory-build")).unwrap();
+
+            pass(&rig, CHECK_EVERY).await;
+            let second = version_after(&rig, first).await;
+            assert!(second > first);
+            let held_now = held(&rig).unwrap();
+            assert!(held_now.skill);
+            assert_eq!(held_now.hub, Some(Vec::new()));
+
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, second).await > second);
+            assert!(!held(&rig).unwrap().skill);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_first_check_misses_reports_false() {
+            let rig = rig();
+            std::fs::create_dir_all(&rig.skill).unwrap();
+            version_after(&rig, None).await;
+            assert!(!held(&rig).unwrap().skill);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -761,7 +872,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -774,7 +885,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -825,7 +936,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -874,7 +985,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -895,7 +1006,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -913,7 +1024,7 @@ mod tests {
                 &store,
                 me,
                 &unreadable,
-                None,
+                &Mutex::default(),
                 false,
                 None,
                 KeysMode::Static,
@@ -938,7 +1049,7 @@ mod tests {
                 &store,
                 me,
                 &secrets,
-                None,
+                &Mutex::default(),
                 false,
                 None,
                 KeysMode::Static,
@@ -957,7 +1068,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -973,7 +1084,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -1150,7 +1261,7 @@ mod tests {
             &store,
             me,
             &secrets,
-            None,
+            &Mutex::default(),
             false,
             None,
             KeysMode::Static,
@@ -1175,7 +1286,7 @@ mod tests {
                 &store,
                 MachineId::random(),
                 secrets,
-                None,
+                &Mutex::default(),
                 false,
                 install,
                 KeysMode::Static,
@@ -1222,7 +1333,7 @@ mod tests {
                     &store,
                     MachineId::random(),
                     &secrets,
-                    None,
+                    &Mutex::default(),
                     false,
                     install,
                     KeysMode::Static,
@@ -1255,7 +1366,7 @@ mod tests {
                 &store,
                 MachineId::random(),
                 secrets,
-                None,
+                &Mutex::default(),
                 false,
                 install,
                 keys,
@@ -1330,6 +1441,100 @@ mod tests {
             wait_for(|| read().is_some()).await;
             task.abort();
             assert_eq!(read().unwrap().session_keys, reported(KeysMode::Issued));
+        }
+    }
+    mod clearing_gateway_keys {
+        use super::*;
+        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
+
+        fn keys_of(secrets: &MemorySecrets) -> (bool, bool) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            let keys = check(
+                &store,
+                MachineId::random(),
+                secrets,
+                &Mutex::default(),
+                false,
+                None,
+                KeysMode::Static,
+                None,
+            )
+            .unwrap()
+            .gateway
+            .unwrap();
+            (keys.key, keys.management)
+        }
+
+        #[test]
+        fn a_cleared_gateway_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+            assert_eq!(keys_of(&secrets), (true, true));
+            secrets.set(GATEWAY, "").unwrap();
+            assert_eq!(keys_of(&secrets), (false, true));
+        }
+
+        #[test]
+        fn a_cleared_management_key_is_reported_not_set() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY, "sk-1").unwrap();
+            secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
+            assert_eq!(keys_of(&secrets), (true, false));
+        }
+
+        struct KeyUnreadable {
+            inner: MemorySecrets,
+            key: &'static str,
+        }
+
+        impl Secrets for KeyUnreadable {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == self.key {
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("secrets.json"),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.inner.names()
+            }
+        }
+
+        #[test]
+        fn a_gateway_key_that_cannot_be_read_leaves_both_keys_unknown() {
+            for key in [GATEWAY, GATEWAY_MANAGEMENT] {
+                let inner = MemorySecrets::default();
+                inner.set(GATEWAY, "sk-1").unwrap();
+                inner.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
+                let secrets = KeyUnreadable { inner, key };
+                let dir = tempfile::tempdir().unwrap();
+                let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+                let held = check(
+                    &store,
+                    MachineId::random(),
+                    &secrets,
+                    &Mutex::default(),
+                    false,
+                    None,
+                    KeysMode::Static,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(held.gateway, None, "{key}");
+            }
         }
     }
     mod review {
@@ -1906,30 +2111,6 @@ mod tests {
                 review_link(Some("/home/svc".into())),
                 Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
             );
-        }
-    }
-
-    #[test]
-    fn skill_file_is_under_the_given_home() {
-        assert_eq!(
-            skill_file(Some("/home/svc".into())),
-            Some(Path::new("/home/svc/.claude/skills/factory-build/SKILL.md").to_path_buf())
-        );
-    }
-
-    #[test]
-    fn skill_file_with_an_empty_home_never_uses_the_empty_string() {
-        assert_eq!(skill_file(Some("".into())), skill_file(None));
-        let has_home = nix::unistd::User::from_uid(nix::unistd::getuid())
-            .ok()
-            .flatten()
-            .is_some_and(|user| !user.dir.as_os_str().is_empty());
-        if has_home {
-            let path = skill_file(None).expect("the test user has a passwd entry");
-            assert!(path.is_absolute(), "{}", path.display());
-            assert!(path.ends_with(".claude/skills/factory-build/SKILL.md"));
-        } else {
-            assert_eq!(skill_file(None), None);
         }
     }
 }

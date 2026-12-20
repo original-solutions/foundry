@@ -16,5 +16,5 @@ A session could not start without a model gateway: every start, manual or factor
 ## Code
 
 - `crates/foundryd/src/gateway.rs`: `gateway`
-- `crates/foundryd/src/sessions/claude.rs`: `logged_in`
+- `crates/foundryd/src/claude_auth.rs`: `logged_in`
 - `crates/foundryd/src/gateway.rs`: `Reader`

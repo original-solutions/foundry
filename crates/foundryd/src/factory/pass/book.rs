@@ -265,7 +265,7 @@ impl placing::GateRoom for Queueing<'_> {
     ) -> Result<MachineId, placing::Refused> {
         let mut state = self.book.lock();
         let on = state.counted(view);
-        let kept = state.for_gates(view, self.ticket.project, Some(run), need);
+        let kept = state.for_gates(view, &settings.paused, self.ticket.project, Some(run), need);
         let picked = placing::place_check(
             view,
             settings,
@@ -336,7 +336,13 @@ impl placing::Shares for Booking<'_> {
         let mut state = self.book.lock();
         let on = state.counted(view);
         let for_gates = if self.step.is_none() {
-            state.for_gates(view, self.ticket.project, None, placing::Need::GateSession)
+            state.for_gates(
+                view,
+                &BTreeSet::new(),
+                self.ticket.project,
+                None,
+                placing::Need::GateSession,
+            )
         } else {
             placing::ForGates::default()
         };
@@ -394,6 +400,7 @@ impl BookState {
     fn for_gates(
         &self,
         view: &dyn FleetView,
+        paused: &BTreeSet<MachineId>,
         viewer: ProjectId,
         before: Option<&RunId>,
         placing: placing::Need,
@@ -411,7 +418,7 @@ impl BookState {
                 continue;
             }
             gates += 1;
-            machines.extend(placing::could_take(view, &entry.login, entry.need));
+            machines.extend(placing::could_take(view, paused, &entry.login, entry.need));
         }
         placing::ForGates { machines, gates }
     }
