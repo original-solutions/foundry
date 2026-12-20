@@ -71,6 +71,7 @@ pub const NO_STOP_COMMENT: &str = "The factory's stop comment is not on the issu
 pub const NO_RECORD: &str = "This stop has no director draft.";
 pub const WAS_LEFT: &str = "The draft was left.";
 pub const BEING_SENT: &str = "The answer is being sent.";
+const NO_TEXT_TO_EDIT: &str = "a retry has no text to edit, so nothing was sent";
 pub const SENT: &str = "The answer has already been sent.";
 pub const NOT_YET: &str = "The answer is not drafted yet.";
 pub const POST_UNKNOWN: &str =
@@ -1767,6 +1768,28 @@ impl Desk<'_> {
         machine: MachineId,
         name: &str,
     ) -> Result<Result<(), String>, LeaseLost> {
+        self.send_as(run, events, machine, name, None)
+    }
+
+    pub fn send_edited(
+        &self,
+        run: &RunId,
+        events: &[RunEvent],
+        machine: MachineId,
+        name: &str,
+        text: &str,
+    ) -> Result<Result<(), String>, LeaseLost> {
+        self.send_as(run, events, machine, name, Some(text))
+    }
+
+    fn send_as(
+        &self,
+        run: &RunId,
+        events: &[RunEvent],
+        machine: MachineId,
+        name: &str,
+        edited: Option<&str>,
+    ) -> Result<Result<(), String>, LeaseLost> {
         self.guard.check()?;
         let record = match self.record(run) {
             Ok(record) => record,
@@ -1778,14 +1801,31 @@ impl Desk<'_> {
         let Some(draft) = record.draft.clone() else {
             return Ok(Err(not_sendable(&record)));
         };
+        let edited = match (edited.map(str::trim), &draft) {
+            (None, _) => None,
+            (Some(text), DirectorDraft::Answer { text: drafted, .. }) if text == drafted.trim() => {
+                None
+            }
+            (Some(text), DirectorDraft::Answer { .. }) => Some(text.to_owned()),
+            (Some(_), DirectorDraft::Retry { .. }) => {
+                return Ok(Err(NO_TEXT_TO_EDIT.into()));
+            }
+        };
         let Some(_flight) = self.sending.hold(self.me, run) else {
             return Ok(Err(BEING_SENT.into()));
         };
         if let Err(reason) = self.gate(&record.stop) {
             return Ok(Err(reason));
         }
+        let decision = match &edited {
+            Some(text) => DirectorDecision::SentEdited {
+                machine,
+                text: text.clone(),
+            },
+            None => DirectorDecision::Sent { machine },
+        };
         let sending = Move {
-            decision: Some(DirectorDecision::Sent { machine }),
+            decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
         let sending = match self.decide(run, sending)? {
@@ -1793,10 +1833,20 @@ impl Desk<'_> {
             Err(reason) => return Ok(Err(reason)),
         };
         let sent = director::Sent::Person { machine: name };
-        let body = match &draft {
-            DirectorDraft::Answer {
-                text, learnings, ..
-            } => {
+        let body = match (&edited, &draft) {
+            (Some(text), _) => director::comment(
+                run.issue(),
+                run.attempt(),
+                text,
+                &[],
+                &director::Sent::EditedByPerson { machine: name },
+            ),
+            (
+                None,
+                DirectorDraft::Answer {
+                    text, learnings, ..
+                },
+            ) => {
                 let learnings: Vec<director::Learning> = learnings
                     .iter()
                     .map(|learning| director::Learning {
@@ -1806,7 +1856,7 @@ impl Desk<'_> {
                     .collect();
                 director::comment(run.issue(), run.attempt(), text, &learnings, &sent)
             }
-            DirectorDraft::Retry { reason, .. } => {
+            (None, DirectorDraft::Retry { reason, .. }) => {
                 director::retry_comment(run.issue(), run.attempt(), reason, &sent)
             }
         };
@@ -2221,6 +2271,7 @@ impl Reach for crate::factory::Trackers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked<'n> {
     Send { name: &'n str },
+    Edited { name: &'n str, text: &'n str },
     Leave,
 }
 
@@ -2314,6 +2365,12 @@ impl Counter<'_> {
                     .read(run)
                     .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
                 desk.send(run, &events, machine, name)
+            }
+            Asked::Edited { name, text } => {
+                let events = ledger
+                    .read(run)
+                    .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
+                desk.send_edited(run, &events, machine, name, text)
             }
         };
         match decided {

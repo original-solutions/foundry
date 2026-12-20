@@ -1421,6 +1421,7 @@ pub enum Refusal {
     NoAnswer(String),
     Upstream(String),
     Failed(String),
+    Unprocessable(String),
     Edit(CoordinatorError),
 }
 
@@ -1432,7 +1433,8 @@ impl fmt::Display for Refusal {
             | Refusal::Unavailable(message)
             | Refusal::NoAnswer(message)
             | Refusal::Upstream(message)
-            | Refusal::Failed(message) => f.write_str(message),
+            | Refusal::Failed(message)
+            | Refusal::Unprocessable(message) => f.write_str(message),
             Refusal::Edit(error) => write!(f, "{error}"),
         }
     }
@@ -1536,9 +1538,10 @@ pub enum Acted {
     Carry(MachineId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Send,
+    Edited(String),
     Leave,
 }
 
@@ -1577,7 +1580,15 @@ impl Attention {
                     .to_owned(),
             ));
         };
-        if act == Act::Send && item.kind == Kind::RunStuck && !item.retryable {
+        if matches!(act, Act::Edited(_)) && item.kind == Kind::RunStuck {
+            return Err(Refusal::Unprocessable(
+                "a retry has no text to edit, so nothing was sent".to_owned(),
+            ));
+        }
+        if matches!(act, Act::Send | Act::Edited(_))
+            && item.kind == Kind::RunStuck
+            && !item.retryable
+        {
             return Err(Refusal::Conflict(format!(
                 "the factory does not mark the run of {} retryable, so its retry draft is not \
                  sent and nothing was changed: review the issue text, then apply factory:ready \
@@ -3581,7 +3592,10 @@ mod tests {
                 for (_, act) in acts() {
                     let (served, id) =
                         at_desk(Some(desk(None)), HeldUpKind::NeedsInfo, MachineId::random()).await;
-                    let acted = served.attention.act(&id, act, false, served.me).await;
+                    let acted = served
+                        .attention
+                        .act(&id, act.clone(), false, served.me)
+                        .await;
                     assert!(matches!(acted, Ok(Acted::Done)), "{acted:?}");
 
                     let peer = MachineId::random();

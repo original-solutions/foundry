@@ -936,8 +936,9 @@ impl crate::attention::Desking for FactoryDesk {
             reach: &self.trackers,
             hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
         };
-        let asked = match act {
+        let asked = match &act {
             Act::Send => Asked::Send { name },
+            Act::Edited(text) => Asked::Edited { name, text },
             Act::Leave => Asked::Leave,
         };
         counter

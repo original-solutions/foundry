@@ -76,6 +76,8 @@ async fn retry(
 #[derive(Serialize, Deserialize)]
 struct Carried {
     machine: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 async fn send(
@@ -84,7 +86,66 @@ async fn send(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    act(served, &headers, &id, Act::Send, &body).await
+    let typed = if headers.contains_key(CARRIED) {
+        Ok(serde_json::from_slice::<Carried>(&body)
+            .ok()
+            .and_then(|carried| carried.text))
+    } else {
+        typed(&body)
+    };
+    let asked = match typed.and_then(|text| text.map(|text| edited(&text)).transpose()) {
+        Ok(Some(text)) => Act::Edited(text),
+        Ok(None) => Act::Send,
+        Err(Unsent::Unreadable) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "the send body is not a JSON object, so nothing was sent".to_owned(),
+            );
+        }
+        Err(Unsent::Length) => {
+            return unprocessable(&format!(
+                "text must be 1 to {} characters after trimming, so nothing was sent",
+                crate::factory::director::ANSWER_LIMIT
+            ));
+        }
+    };
+    act(served, &headers, &id, asked, &body).await
+}
+
+enum Unsent {
+    Unreadable,
+    Length,
+}
+
+fn typed(body: &[u8]) -> Result<Option<String>, Unsent> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(body) else {
+        return Err(Unsent::Unreadable);
+    };
+    match fields.remove("text") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(Unsent::Length),
+    }
+}
+
+fn edited(text: &str) -> Result<String, Unsent> {
+    let text = text.trim();
+    if (1..=crate::factory::director::ANSWER_LIMIT).contains(&text.chars().count()) {
+        Ok(text.to_owned())
+    } else {
+        Err(Unsent::Length)
+    }
+}
+
+fn unprocessable(message: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "error": redact(message), "field": "text" })),
+    )
+        .into_response()
 }
 
 async fn leave(
@@ -100,7 +161,7 @@ async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8
     let carried = headers.contains_key(CARRIED);
     let machine = if carried {
         match serde_json::from_slice::<Carried>(body) {
-            Ok(Carried { machine }) => machine,
+            Ok(Carried { machine, .. }) => machine,
             Err(_) => {
                 return error(
                     StatusCode::BAD_REQUEST,
@@ -112,15 +173,16 @@ async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8
     } else {
         served.peers.me()
     };
+    let (route, text) = match &act {
+        Act::Send => ("send", None),
+        Act::Edited(text) => ("send", Some(text.clone())),
+        Act::Leave => ("leave", None),
+    };
     match served.attention.act(id, act, carried, machine).await {
         Ok(Acted::Done) => StatusCode::NO_CONTENT.into_response(),
         Ok(Acted::Carry(acting)) => {
-            let route = match act {
-                Act::Send => "send",
-                Act::Leave => "leave",
-            };
             let path = format!("/api/attention/{id}/{route}");
-            let body = serde_json::to_vec(&Carried { machine }).unwrap_or_default();
+            let body = serde_json::to_vec(&Carried { machine, text }).unwrap_or_default();
             match served
                 .peers
                 .call(acting, &path, Some("application/json"), &body)
@@ -135,6 +197,9 @@ async fn act(served: Served, headers: &HeaderMap, id: &str, act: Act, body: &[u8
 }
 
 fn refused(refusal: &Refusal) -> Response {
+    if let Refusal::Unprocessable(message) = refusal {
+        return unprocessable(message);
+    }
     let status = match refusal {
         Refusal::Missing(_) => StatusCode::NOT_FOUND,
         Refusal::Conflict(_) => StatusCode::CONFLICT,
@@ -142,6 +207,7 @@ fn refused(refusal: &Refusal) -> Response {
         Refusal::NoAnswer(_) => StatusCode::GATEWAY_TIMEOUT,
         Refusal::Upstream(_) => StatusCode::BAD_GATEWAY,
         Refusal::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Refusal::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Refusal::Edit(e) => edit_status(e),
     };
     error(status, refusal.to_string())
