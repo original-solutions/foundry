@@ -1245,11 +1245,7 @@ mod tests {
 
     #[test]
     fn end_sends_one_revoke_to_the_gateway_the_key_came_from_and_drops_the_key() {
-        let stub = Stub::answering(vec![
-            issued('a', 3000),
-            answer(204, Vec::new()),
-            issued('b', 3000),
-        ]);
+        let stub = Stub::answering(vec![issued('a', 3000), answer(204, Vec::new())]);
         let (keys, _) = cache(&stub);
         keys.start("https://gw.example/base", "s-1", None).unwrap();
         keys.end("s-1");
@@ -1260,11 +1256,7 @@ mod tests {
             "https://gw.example/base/v0/foundry/session-keys/revoke"
         );
         assert_eq!(calls[1].body, br#"{"session":"s-1"}"#);
-        assert_eq!(
-            keys.key("https://gw.example/base", "s-1").unwrap().expose(),
-            fsk('b')
-        );
-        assert_eq!(stub.count(), 3);
+        assert!(lock(&keys.state).held.is_empty());
     }
 
     #[test]
@@ -1436,6 +1428,254 @@ mod tests {
         assert!(!line.contains('\n'));
     }
 
+    mod ended_and_coalesced {
+        use std::sync::mpsc;
+
+        use super::*;
+
+        const OTHER: &str = "https://other.example";
+
+        struct Gated {
+            stub: Arc<Stub>,
+            entered: Mutex<mpsc::Sender<()>>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl Transport for Gated {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&'static str, String)],
+                body: &[u8],
+            ) -> Result<Answer, Unreached> {
+                if url.ends_with(ISSUE_ROUTE) {
+                    self.entered.lock().unwrap().send(()).unwrap();
+                    self.release.lock().unwrap().recv().unwrap();
+                }
+                self.stub.post(url, headers, body)
+            }
+        }
+
+        struct Rig {
+            keys: SessionKeys,
+            clock: Arc<FakeClock>,
+            entered: mpsc::Receiver<()>,
+            release: mpsc::Sender<()>,
+        }
+
+        fn gated(stub: &Arc<Stub>) -> Rig {
+            let (entered_tx, entered) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let transport: Arc<dyn Transport> = Arc::new(Gated {
+                stub: stub.clone(),
+                entered: Mutex::new(entered_tx),
+                release: Mutex::new(release_rx),
+            });
+            let clock = Arc::new(FakeClock::new());
+            let keys = SessionKeys::new(clock.clone(), transport, machine_keys());
+            Rig {
+                keys,
+                clock,
+                entered,
+                release,
+            }
+        }
+
+        fn until(what: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + secs(5);
+            while !what() {
+                assert!(std::time::Instant::now() < deadline, "waited too long");
+                std::thread::yield_now();
+            }
+        }
+
+        #[test]
+        fn a_key_asked_after_end_is_no_valid_key_and_issues_nothing() {
+            let stub = Stub::answering(vec![issued('a', 3000), answer(204, Vec::new())]);
+            let (keys, _) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.end("s-1");
+            assert_eq!(keys.key(GATEWAY, "s-1").unwrap_err(), NoValidKey);
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_start_after_end_is_refused_as_ended_and_issues_nothing() {
+            let stub = Stub::answering(vec![]);
+            let (keys, _) = cache(&stub);
+            keys.end("s-1");
+            let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, Refusal::Ended);
+            assert_eq!(refused.to_string(), "the session has ended");
+            assert_eq!(stub.count(), 0);
+        }
+
+        #[test]
+        fn an_issue_in_flight_when_its_session_ends_is_revoked_after_it_lands_and_not_held() {
+            let stub = Stub::answering(vec![issued('a', 3000), answer(204, Vec::new())]);
+            let rig = gated(&stub);
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
+                rig.entered.recv().unwrap();
+                let ending = scope.spawn(|| rig.keys.end("s-1"));
+                until(|| lock(&rig.keys.state).ended.contains("s-1"));
+                assert_eq!(stub.count(), 0);
+                rig.release.send(()).unwrap();
+                assert_eq!(asking.join().unwrap().unwrap_err(), NoValidKey);
+                ending.join().unwrap();
+            });
+            let calls = stub.calls();
+            assert_eq!(calls.len(), 2);
+            assert!(calls[0].url.ends_with("/v0/foundry/session-keys"));
+            assert!(calls[1].url.ends_with("/v0/foundry/session-keys/revoke"));
+            assert!(lock(&rig.keys.state).held.is_empty());
+        }
+
+        #[test]
+        fn end_revokes_a_session_whose_issue_was_rejected_or_never_answered() {
+            let stub = Stub::answering(vec![
+                issued('a', 100),
+                answer(204, Vec::new()),
+                Err(Unreached::TimedOut),
+                answer(204, Vec::new()),
+            ]);
+            let (keys, _) = cache(&stub);
+            assert!(keys.start(GATEWAY, "s-1", None).is_err());
+            keys.end("s-1");
+            assert!(keys.start(OTHER, "s-2", None).is_err());
+            keys.end("s-2");
+            let calls = stub.calls();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(
+                calls[1].url,
+                format!("{GATEWAY}/v0/foundry/session-keys/revoke")
+            );
+            assert_eq!(calls[1].body, br#"{"session":"s-1"}"#);
+            assert_eq!(
+                calls[3].url,
+                format!("{OTHER}/v0/foundry/session-keys/revoke")
+            );
+            assert_eq!(calls[3].body, br#"{"session":"s-2"}"#);
+        }
+
+        #[test]
+        fn a_session_refused_without_asking_the_issuer_is_not_revoked() {
+            let stub = Stub::answering(vec![refusal(503, "unavailable")]);
+            let (keys, _) = cache(&stub);
+            assert!(keys.start(GATEWAY, "s-1", None).is_err());
+            assert!(keys.start(GATEWAY, "s-2", None).is_err());
+            stub.queue(vec![answer(204, Vec::new())]);
+            keys.end("s-2");
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[test]
+        fn askers_in_the_renewal_window_share_one_issue_and_answer_the_held_key_meanwhile() {
+            let stub = Stub::answering(vec![
+                issued('a', 1800),
+                issued('b', 1800),
+                issued('c', 1800),
+            ]);
+            let rig = gated(&stub);
+            rig.release.send(()).unwrap();
+            rig.keys.start(GATEWAY, "s-1", None).unwrap();
+            rig.entered.recv().unwrap();
+            rig.clock.advance(secs(1000));
+            std::thread::scope(|scope| {
+                let renewing = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
+                rig.entered.recv().unwrap();
+                let meanwhile = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
+                let second = rig.entered.recv_timeout(Duration::from_millis(300));
+                rig.release.send(()).unwrap();
+                rig.release.send(()).unwrap();
+                assert!(second.is_err(), "a second issue was sent");
+                assert_eq!(meanwhile.join().unwrap().unwrap().expose(), fsk('a'));
+                assert_eq!(renewing.join().unwrap().unwrap().expose(), fsk('b'));
+            });
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn an_asker_with_no_valid_key_waits_for_the_issue_in_flight() {
+            let stub = Stub::answering(vec![issued('a', 3000), issued('b', 3000)]);
+            let rig = gated(&stub);
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| rig.keys.key(GATEWAY, "adopted"));
+                rig.entered.recv().unwrap();
+                let waiting = scope.spawn(|| rig.keys.key(GATEWAY, "adopted"));
+                let second = rig.entered.recv_timeout(Duration::from_millis(300));
+                rig.release.send(()).unwrap();
+                rig.release.send(()).unwrap();
+                assert!(second.is_err(), "a second issue was sent");
+                assert_eq!(first.join().unwrap().unwrap().expose(), fsk('a'));
+                assert_eq!(waiting.join().unwrap().unwrap().expose(), fsk('a'));
+            });
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[test]
+        fn a_key_held_from_another_gateway_is_not_answered_and_both_are_revoked_at_end() {
+            let stub = Stub::answering(vec![
+                issued('a', 3000),
+                issued('b', 3000),
+                answer(204, Vec::new()),
+                answer(204, Vec::new()),
+            ]);
+            let (keys, _) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            assert_eq!(keys.key(OTHER, "s-1").unwrap().expose(), fsk('b'));
+            assert_eq!(
+                stub.calls()[1].url,
+                format!("{OTHER}/v0/foundry/session-keys")
+            );
+            keys.end("s-1");
+            let mut revoked: Vec<String> =
+                stub.calls()[2..].iter().map(|c| c.url.clone()).collect();
+            revoked.sort();
+            assert_eq!(
+                revoked,
+                vec![
+                    format!("{GATEWAY}/v0/foundry/session-keys/revoke"),
+                    format!("{OTHER}/v0/foundry/session-keys/revoke"),
+                ]
+            );
+        }
+
+        #[test]
+        fn every_key_well_formed_accepts_is_hidden_whole_by_redact() {
+            use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, redact};
+            let alphabet: Vec<char> = (b'A'..=b'Z')
+                .chain(b'a'..=b'z')
+                .chain(b'0'..=b'9')
+                .chain([b'-', b'_'])
+                .map(char::from)
+                .collect();
+            for start in 0..alphabet.len() {
+                for extra in [0, 1, 20] {
+                    let tail: String = alphabet
+                        .iter()
+                        .cycle()
+                        .skip(start)
+                        .take(ISSUED_KEY_TAIL_AT_LEAST + extra)
+                        .collect();
+                    let key = format!("{ISSUED_KEY_PREFIX}{tail}");
+                    assert!(well_formed(&key), "{key}");
+                    assert_eq!(redact(&format!("({key})")), "(***)", "{key}");
+                    let short = &key[..key.len() - extra - 1];
+                    assert!(!well_formed(short), "{short}");
+                    assert_eq!(redact(short), short);
+                }
+            }
+            for odd in ['.', '+', '/', '=', ' '] {
+                let key = format!(
+                    "{ISSUED_KEY_PREFIX}{}{odd}",
+                    "a".repeat(ISSUED_KEY_TAIL_AT_LEAST)
+                );
+                assert!(!well_formed(&key), "{key}");
+            }
+        }
+    }
+
     fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1504,6 +1744,27 @@ mod tests {
             .port();
         let got = Http.post(&format!("http://127.0.0.1:{port}/x"), &[], b"{}");
         assert!(matches!(got, Err(Unreached::Failed)));
+    }
+
+    #[test]
+    fn the_http_transport_gives_up_after_five_seconds_with_no_answer_as_timed_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let silent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = finished.recv();
+        });
+        let began = std::time::Instant::now();
+        let got = Http.post(&url, &[], b"{}");
+        let waited = began.elapsed();
+        done.send(()).unwrap();
+        silent.join().unwrap();
+        assert!(matches!(got, Err(Unreached::TimedOut)), "{:?}", got.err());
+        assert!(waited >= Duration::from_millis(4500), "{waited:?}");
+        assert!(waited < secs(10), "{waited:?}");
     }
 }
 
