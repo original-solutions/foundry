@@ -297,7 +297,7 @@ Under **Manual sessions and schedules start with**, **Provider**, **Model** and 
 
 Under **Claude**, each account signed in on a machine has its row, preferred top to bottom where it is signed in. **Add Claude account** asks for a machine and opens a terminal there running `claude auth login`. You finish the sign-in in your browser, in Anthropic's own flow, and Foundry never sees the token.
 
-An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry never holds an API key.
+An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry never holds an API key. This has not yet been checked against a real Console login ([A Console login](../claude-code-contract.md#a-console-login)): if Claude Code reports no email or organisation for it, the dialog says `The sign-in could not be checked, so no account was added.` and no row appears.
 
 ## Integrations
 
