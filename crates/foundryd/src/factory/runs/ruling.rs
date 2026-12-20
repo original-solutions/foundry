@@ -200,6 +200,9 @@ impl Log {
                     log.absent.remove(&k);
                     log.waiting = None;
                 }
+                Step::RulingRefused { k } => {
+                    log.absent.remove(&k);
+                }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
                     log.waiting_ms = Some(event.ms);
@@ -798,6 +801,7 @@ impl Arbiter<'_, '_> {
             }
             Err(WorkerError::Unreachable(_)) => self.unanswered(target),
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
+                self.write(&Step::RulingRefused { k }, "ruling-refused")?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
@@ -1428,5 +1432,44 @@ mod director_token_missing {
             step(20, &Step::RulingSecretWaiting { k: 2 }),
         ];
         assert_eq!(token_wait_since(&events), Some(20));
+    }
+}
+
+#[cfg(test)]
+mod refused_start {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{ABSENT_LABEL, Log};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    fn step(ms: u64, step: &Step, label: Option<&str>) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: label.map(|label| serde_json::json!({ "label": label })),
+        }
+    }
+
+    #[test]
+    fn a_start_refused_as_stopped_restarts_the_out_of_view_count_and_spends_no_state_read() {
+        let events = [
+            step(10, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
+            step(20, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
+            step(30, &Step::RulingUnseen { k: 2 }, Some(ABSENT_LABEL)),
+            step(40, &Step::RulingRefused { k: 1 }, None),
+        ];
+        let log = Log::read(&events);
+        assert_eq!(log.absent.get(&1), None);
+        assert_eq!(log.absent.get(&2), Some(&1));
+        assert!(log.unseen.is_empty());
     }
 }
