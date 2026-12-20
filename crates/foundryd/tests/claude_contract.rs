@@ -4036,7 +4036,7 @@ exit 0
 
     #[test]
     fn the_policy_hook_answers_each_mode_its_rules_choose() {
-        let f = Fixture::new();
+        let f = Fixture::new(offline());
         f.policy(
             "deny",
             &[
@@ -4044,6 +4044,7 @@ exit 0
                 ("silent", "tool=Bash;", "quiet"),
                 ("missing", "tool=Bash;", "gone"),
                 ("crash", "tool=Bash;", "boom"),
+                ("slow", "tool=Bash;", "lazy"),
             ],
         );
         let tool = |name: &str, input: Value| json!({"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": input});
@@ -4075,17 +4076,57 @@ exit 0
             "PreToolUse Read allow\nPreToolUse Edit deny\nPreToolUse Bash silent\n\
              PreToolUse Bash missing\nPreToolUse Bash crash\nPreSkillShellCommand Bash deny\n"
         );
+        let mut slow = asking(&f, &tool("Bash", json!({"command": "touch lazy"})));
+        let started = Instant::now();
+        let logged = |f: &Fixture| {
+            std::fs::read_to_string(f.policy.join("log"))
+                .unwrap()
+                .ends_with("PreSkillShellCommand Bash deny\nPreToolUse Bash slow\n")
+        };
+        while !logged(&f) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(logged(&f), "the slow mode did not log its answer");
+        std::thread::sleep(Duration::from_secs(2).saturating_sub(started.elapsed()));
+        let running = slow.try_wait().unwrap().is_none();
+        let group = format!("-{}", slow.id());
+        let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
+        let _ = slow.wait();
+        assert!(running, "the slow mode answered within two seconds");
+    }
+
+    #[test]
+    fn the_offline_tests_use_a_fixed_fleet_and_never_ask_the_machine() {
+        let f = Fixture::new(offline());
+        assert_eq!(
+            f.fleet,
+            ("192.0.2.1".to_string(), "fleet.invalid".to_string())
+        );
+    }
+
+    #[test]
+    fn a_path_counts_as_named_only_where_it_ends() {
+        let home = "/b/home";
+        assert!(names_whole(r#"denyRead: ["/b/home", "/b/person/.ssh"]"#, home));
+        assert!(names_whole("denyRead=/b/home,/b/x", home));
+        assert!(names_whole("read /b/home", home));
+        assert!(!names_whole(r#"denyWrite: ["/b/home/worktrees/w/.claude"]"#, home));
+        assert!(!names_whole(r#"allowRead: ["/b/homes"]"#, home));
+        assert!(!names_whole(r#"["/b/home-other"]"#, home));
     }
 
     #[test]
     fn the_sandbox_settings_carry_every_key_the_contract_names_and_no_secret() {
-        let rig = Rig::new(vec![
-            (
-                "ANTHROPIC_BASE_URL".to_string(),
-                "http://127.0.0.1:9".to_string(),
-            ),
-            ("ANTHROPIC_AUTH_TOKEN".to_string(), "unused".to_string()),
-        ]);
+        let rig = Rig::with(
+            Fixture::new(offline()),
+            vec![
+                (
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    "http://127.0.0.1:9".to_string(),
+                ),
+                ("ANTHROPIC_AUTH_TOKEN".to_string(), "unused".to_string()),
+            ],
+        );
         let f = &rig.f;
         let settings = rig.settings();
         let sandbox = &settings["sandbox"];
@@ -4095,7 +4136,7 @@ exit 0
         assert_eq!(sandbox["network"]["allowLocalBinding"], true);
         assert_eq!(
             sandbox["network"]["deniedDomains"],
-            json!([f.fleet.0, f.fleet.1])
+            json!(["192.0.2.1", "fleet.invalid"])
         );
         let list = |key: &str| -> Vec<String> {
             sandbox["filesystem"][key]
