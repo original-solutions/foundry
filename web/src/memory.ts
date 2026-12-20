@@ -28,7 +28,7 @@ const shown = (r: AnyRecord) => !((r.kind === "session" && sessionEnded(r.body.s
 export function kept(records: AnyRecord[]): AnyRecord[] {
   const used = new Set<string>();
   const ended = new Set<string>();
-  for (const r of records) if (r.kind === "session") (shown(r) ? used : ended).add(r.body.terminal);
+  for (const r of records) if (r.kind === "session" && !r.deleted) (shown(r) ? used : ended).add(r.body.terminal);
   const left = records.filter((r) => (r.kind === "terminal" ? used.has(r.body.id) || (shown(r) && !ended.has(r.body.id)) : shown(r)));
   const named = new Set<string>();
   for (const r of left) if (r.kind === "session" || r.kind === "terminal") named.add(r.body.workspace);
