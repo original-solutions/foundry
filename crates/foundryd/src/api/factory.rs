@@ -7067,6 +7067,8 @@ mod view_tests {
                             default: None,
                             gateway: None,
                             review: false,
+                            hub: None,
+                            skipped: Vec::new(),
                         }),
                     },
                     coordinator.me,

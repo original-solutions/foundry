@@ -1185,6 +1185,8 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                hub: None,
+                skipped: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

@@ -53,8 +53,38 @@ pub const REWRITE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// the clock.
 const POLL: Duration = Duration::from_millis(100);
 
-/// What the skill is called under the service user's home.
-const SKILL: &str = ".claude/skills/factory-build/SKILL.md";
+const SKILL: &str = "factory-build";
+
+const SKILL_FILE: &str = ".claude/skills/factory-build/SKILL.md";
+
+#[derive(Default)]
+struct HubWatch {
+    path: Option<PathBuf>,
+    hub: crate::skills::hub::Hub,
+    seen: SkillSeen,
+}
+
+#[derive(Default)]
+struct SkillSeen {
+    had: bool,
+    missed: bool,
+}
+
+impl SkillSeen {
+    fn note(&mut self, has: bool) -> bool {
+        if has {
+            self.had = true;
+            self.missed = false;
+            return true;
+        }
+        let held = self.had && !self.missed;
+        self.missed = true;
+        if !held {
+            self.had = false;
+        }
+        held
+    }
+}
 
 const REVIEW_LINK: &str = ".claude/skills/review-gate";
 
@@ -80,7 +110,7 @@ pub async fn run(
     install: Option<String>,
 ) {
     let home = std::env::var_os("HOME");
-    let skill = skill_file(home.clone());
+    let skill = crate::skills::hub::path(home.clone());
     let review = review_link(home).map(|link| ReviewCheck {
         link,
         python: PathBuf::from(PYTHON),
@@ -104,10 +134,10 @@ pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
 /// The skill file of the service user: under `home`, or when that is unset or empty under the
 /// home the password database gives. `None` when neither is known.
 pub fn skill_file(home: Option<OsString>) -> Option<PathBuf> {
-    Some(service_home(home)?.join(SKILL))
+    Some(service_home(home)?.join(SKILL_FILE))
 }
 
-fn service_home(home: Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn service_home(home: Option<OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(passwd_home)
@@ -124,11 +154,15 @@ pub(crate) async fn run_with(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
-    skill: Option<PathBuf>,
+    hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
+    let watch = Arc::new(Mutex::new(HubWatch {
+        path: hub,
+        ..HubWatch::default()
+    }));
     let mut probed: Option<Result<PathBuf, String>> = None;
     let mut probed_at: Option<Duration> = None;
     let mut probing: Option<tokio::task::JoinHandle<Result<PathBuf, String>>> = None;
@@ -159,11 +193,11 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, skill, link, probed, last) = (
+        let (store, secrets, install, watch, link, probed, last) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
-            skill.clone(),
+            watch.clone(),
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
             written.clone().filter(|_| !rewrite),
@@ -185,7 +219,7 @@ pub(crate) async fn run_with(
                 &store,
                 me,
                 &*secrets,
-                skill,
+                &watch,
                 review_ok(&review),
                 install.as_deref(),
                 last,
@@ -261,7 +295,7 @@ fn check(
     store: &Mutex<Store>,
     me: MachineId,
     secrets: &dyn Secrets,
-    skill: Option<PathBuf>,
+    watch: &Mutex<HubWatch>,
     review: bool,
     install: Option<&str>,
     last: Option<MachineHeld>,
@@ -271,9 +305,26 @@ fn check(
         .map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
+    let (listing, skill) = {
+        let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+        let HubWatch { path, hub, seen } = &mut *watch;
+        let listing = path.as_deref().and_then(|path| hub.check(path));
+        let has = listing
+            .as_ref()
+            .is_some_and(|listing| listing.skills.iter().any(|found| found.skill.name == SKILL));
+        (listing, seen.note(has))
+    };
     let held = MachineHeld {
         logins,
-        skill: skill.is_some_and(|path| path.exists()),
+        skill,
+        hub: listing.as_ref().map(|listing| {
+            listing
+                .skills
+                .iter()
+                .map(|found| found.skill.clone())
+                .collect()
+        }),
+        skipped: listing.map(|listing| listing.skipped).unwrap_or_default(),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
         gateway: names.as_ref().map(|names| GatewayKeys {
@@ -526,6 +577,8 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                hub: None,
+                skipped: Vec::new(),
             })
         );
     }
@@ -594,7 +647,11 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn the_hub_and_the_skipped_names_are_reported() {
             let rig = rig();
-            add(&rig, "factory-build", "---\nname: factory-build\ndescription: builds\n---\n");
+            add(
+                &rig,
+                "factory-build",
+                "---\nname: factory-build\ndescription: builds\n---\n",
+            );
             add(&rig, "Bad_Name", "x");
             let first = version_after(&rig, None).await;
             assert!(first.is_some());
@@ -804,10 +861,19 @@ mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
-        let again = check(&store, me, &secrets, None, false, None, Some(first.clone())).unwrap();
+        let again = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            Some(first.clone()),
+        )
+        .unwrap();
         assert_eq!(again, first);
         assert_eq!(version_of(&store, me), version);
     }
@@ -848,7 +914,7 @@ mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let held = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -887,7 +953,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let held = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -898,7 +964,7 @@ mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
@@ -910,7 +976,7 @@ mod tests {
                 &store,
                 me,
                 &unreadable,
-                None,
+                &Mutex::default(),
                 false,
                 None,
                 Some(first.clone())
@@ -929,7 +995,7 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check(&store, me, &secrets, None, false, None, None).is_err());
+        assert!(check(&store, me, &secrets, &Mutex::default(), false, None, None).is_err());
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -937,13 +1003,22 @@ mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(&store, me, &secrets, None, false, None, None).unwrap();
+        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
         let path = dir.path().join("secrets.json");
         std::fs::write(&path, "{}").unwrap();
-        let second = check(&store, me, &secrets, None, false, None, Some(first)).unwrap();
+        let second = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            Some(first),
+        )
+        .unwrap();
         assert!(second.logins.is_empty());
         assert!(version_of(&store, me) > version);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(second));
@@ -1109,7 +1184,7 @@ mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(&store, me, &secrets, None, false, None, None);
+        let result = check(&store, me, &secrets, &Mutex::default(), false, None, None);
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
@@ -1129,7 +1204,7 @@ mod tests {
                 &store,
                 MachineId::random(),
                 secrets,
-                None,
+                &Mutex::default(),
                 false,
                 install,
                 None,
@@ -1175,7 +1250,7 @@ mod tests {
                     &store,
                     MachineId::random(),
                     &secrets,
-                    None,
+                    &Mutex::default(),
                     false,
                     install,
                     None,

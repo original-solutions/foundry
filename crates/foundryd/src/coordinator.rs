@@ -4269,6 +4269,8 @@ mod tests {
                         default: None,
                         gateway: None,
                         review: false,
+                        hub: None,
+                        skipped: Vec::new(),
                     }),
                 },
                 me,

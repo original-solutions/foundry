@@ -1,3 +1,150 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use foundry_proto::factory::HubSkill;
+use foundry_proto::settings::{SKILL_DESCRIPTION_MAX, skill_name_ok};
+
+use crate::factory::held::service_home;
+use crate::file_stamp::FileStamp;
+
+const HUB: &str = ".claude/skills";
+
+pub fn path(home: Option<OsString>) -> Option<PathBuf> {
+    Some(service_home(home)?.join(HUB))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub skill: HubSkill,
+    pub source: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub skills: Vec<Found>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Cached {
+    stamp: FileStamp,
+    description: String,
+    alias: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Hub {
+    cache: HashMap<String, Cached>,
+    #[cfg(test)]
+    pub parses: usize,
+}
+
+pub fn list(hub: &Path) -> Option<Listing> {
+    Hub::default().check(hub)
+}
+
+impl Hub {
+    pub fn check(&mut self, hub: &Path) -> Option<Listing> {
+        if !fs::metadata(hub).ok()?.is_dir() {
+            return None;
+        }
+        let mut listing = Listing::default();
+        let mut seen = Vec::new();
+        for child in fs::read_dir(hub).ok()?.flatten() {
+            let Some(name) = child.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let file = child.path().join("SKILL.md");
+            let Ok(meta) = fs::metadata(&file) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            if !skill_name_ok(&name) {
+                listing.skipped.push(name);
+                continue;
+            }
+            let Ok(source) = fs::canonicalize(child.path()) else {
+                continue;
+            };
+            let stamp = FileStamp::of(&meta);
+            let fresh = self
+                .cache
+                .get(&name)
+                .is_none_or(|cached| cached.stamp != stamp);
+            if fresh {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                let (description, alias) = read(&file, &name);
+                self.cache.insert(
+                    name.clone(),
+                    Cached {
+                        stamp,
+                        description,
+                        alias,
+                    },
+                );
+            }
+            seen.push(name.clone());
+            let cached = &self.cache[&name];
+            listing.skills.push(Found {
+                skill: HubSkill {
+                    name,
+                    description: cached.description.clone(),
+                    alias: cached.alias.clone(),
+                },
+                source,
+            });
+        }
+        self.cache.retain(|name, _| seen.contains(name));
+        listing
+            .skills
+            .sort_by(|a, b| a.skill.name.cmp(&b.skill.name));
+        listing.skipped.sort();
+        Some(listing)
+    }
+}
+
+fn read(file: &Path, folder: &str) -> (String, Option<String>) {
+    let Some(value) = fs::read_to_string(file)
+        .ok()
+        .and_then(|text| frontmatter(&text))
+    else {
+        return (String::new(), None);
+    };
+    let field = |key: &str| value.get(key).and_then(serde_yaml_ng::Value::as_str);
+    let description = field("description")
+        .map(|d| d.chars().take(SKILL_DESCRIPTION_MAX).collect())
+        .unwrap_or_default();
+    let alias = field("name")
+        .filter(|name| *name != folder)
+        .map(str::to_owned);
+    (description, alias)
+}
+
+fn frontmatter(text: &str) -> Option<serde_yaml_ng::Value> {
+    let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
+    if lines.next() != Some("---") {
+        return None;
+    }
+    let mut yaml = Vec::new();
+    for line in lines {
+        if line == "---" {
+            return serde_yaml_ng::from_str(&yaml.join("\n")).ok();
+        }
+        yaml.push(line);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
@@ -44,7 +191,11 @@ mod tests {
             let elsewhere = dir.path().join("elsewhere");
             std::fs::create_dir_all(&hub).unwrap();
             skill(&hub, "zeta", &described("zeta", "last one"));
-            skill(&elsewhere, "linked-real", &described("pretty-name", "linked"));
+            skill(
+                &elsewhere,
+                "linked-real",
+                &described("pretty-name", "linked"),
+            );
             symlink(elsewhere.join("linked-real"), hub.join("alpha")).unwrap();
             symlink(dir.path().join("nowhere"), hub.join("dangling")).unwrap();
             std::fs::create_dir_all(hub.join("empty-folder")).unwrap();
@@ -54,7 +205,11 @@ mod tests {
 
             let listing = list(&hub).unwrap();
 
-            let names: Vec<_> = listing.skills.iter().map(|f| f.skill.name.as_str()).collect();
+            let names: Vec<_> = listing
+                .skills
+                .iter()
+                .map(|f| f.skill.name.as_str())
+                .collect();
             assert_eq!(names, ["alpha", "zeta"]);
             assert_eq!(
                 listing.skills[0].skill,

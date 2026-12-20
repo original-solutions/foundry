@@ -1814,6 +1814,22 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<HubSkill>>"))]
+    pub hub: Option<Vec<HubSkill>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HubSkill {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub alias: Option<String>,
 }
 
 impl MachineHeld {
@@ -2774,6 +2790,8 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            hub: None,
+            skipped: Vec::new(),
         }
     }
 
@@ -3236,6 +3254,8 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                hub: None,
+                skipped: Vec::new(),
             }
         );
     }
@@ -3347,7 +3367,10 @@ pub(crate) mod tests {
                 hub: Some(Vec::new()),
                 ..MachineHeld::default()
             };
-            assert_eq!(serde_json::to_value(&held).unwrap()["hub"], serde_json::json!([]));
+            assert_eq!(
+                serde_json::to_value(&held).unwrap()["hub"],
+                serde_json::json!([])
+            );
             assert_round_trip(&held);
         }
     }

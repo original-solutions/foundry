@@ -911,6 +911,8 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        hub: None,
+        skipped: Vec::new(),
     }
 }
 
