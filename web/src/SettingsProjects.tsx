@@ -1090,7 +1090,7 @@ export function AddProjectForm({
           spellCheck={false}
           value={repo}
           onChange={(e) => typed(setRepo)(e.target.value)}
-          placeholder="git@github.com:org/repo.git"
+          placeholder="https://github.com/org/repo"
           className={`${field} font-mono`}
         />
       </label>
