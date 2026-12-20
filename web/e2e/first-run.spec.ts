@@ -6,6 +6,8 @@ const api = (route: string) => `http://127.0.0.1:${process.env.FOUNDRY_E2E_API_P
 
 type Item = { kind: string; todo: string };
 
+type Held = Record<string, { gateway: { key: boolean; management: boolean; url?: string } | null }>;
+
 const gettingStarted = (page: Page) => page.getByRole("list", { name: "Getting started" });
 
 const steps = (page: Page) => gettingStarted(page).locator(":scope > li");
@@ -33,6 +35,15 @@ test("with no gateway, the attention list says Claude Code is logged out and nam
     .toContain("claude_logged_out");
   expect(items.find((item) => item.kind === "claude_logged_out")?.todo).toContain("claude auth login");
   expect(items.map((item) => item.kind)).not.toContain("gateway_unhealthy");
+});
+
+test("the fresh machine holds no gateway key and has no gateway URL", async ({ request }) => {
+  const { me } = (await (await request.get(api("/api/machines"))).json()) as { me: string };
+  const gateway = async () => {
+    const { held } = (await (await request.get(api("/api/state"))).json()) as { held?: Held };
+    return held?.[me]?.gateway;
+  };
+  await expect.poll(gateway, { timeout: 60_000 }).toEqual({ key: false, management: false });
 });
 
 test("adding an https://github.com/ repo on the first-run list marks that step done and moves on to the task", async ({ page }) => {
