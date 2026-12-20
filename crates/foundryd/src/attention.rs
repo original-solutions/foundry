@@ -90,7 +90,9 @@ use foundry_proto::state::{SessionState, TerminalState};
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
+use crate::factory::messages::{
+    MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
+};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
@@ -832,10 +834,7 @@ fn factory_items(
                 run,
                 writer,
                 "Director's token is missing".to_owned(),
-                format!(
-                    "Waiting: the Director's token is not set on {}",
-                    fleet.name(writer)
-                ),
+                director_token_waiting(&fleet.name(writer)),
                 "Set the token of the project's Director login on that machine in Settings → \
                  Machines; the ruling is asked on the next pass once the coordinator holds it"
                     .to_owned(),

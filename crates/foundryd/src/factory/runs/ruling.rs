@@ -115,8 +115,8 @@ struct Log {
 
 pub(crate) const TOKEN_WAIT_LISTED_AFTER_MS: u64 = 30 * 60 * 1000;
 
-pub(crate) fn token_wait_since(events: &[RunEvent]) -> Option<u64> {
-    Log::read(events).token_wait_since()
+pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
+    Log::read(events).token_wait_listed(now_ms)
 }
 
 const QUEUED_LABEL: &str = "ruling";
@@ -244,6 +244,11 @@ impl Log {
             return None;
         }
         self.waiting_ms
+    }
+
+    fn token_wait_listed(&self, now_ms: u64) -> bool {
+        self.token_wait_since()
+            .is_some_and(|since| now_ms.saturating_sub(since) >= TOKEN_WAIT_LISTED_AFTER_MS)
     }
 
     fn rulings(&self) -> Vec<arbiter::Ruling> {
@@ -799,18 +804,13 @@ impl Arbiter<'_, '_> {
     }
 
     fn tell_waiting(&self, log: &Log) -> Result<(), RunError> {
-        let Some(since) = log.token_wait_since() else {
-            return Ok(());
-        };
         let k = log.next_k();
-        if log.waiting != Some(k)
+        if !log.token_wait_listed(self.ctx.ledger.now_ms())
+            || log.waiting != Some(k)
             || log.posted.contains(&k)
-            || self.ctx.ledger.now_ms().saturating_sub(since) < TOKEN_WAIT_LISTED_AFTER_MS
         {
             return Ok(());
         }
-        let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
-        let body = format!("Waiting: the Director's token is not set on {machine}");
         let cause = self
             .cause("ruling-secret-posted")
             .label(&format!("turn {}", self.turn));
@@ -818,15 +818,27 @@ impl Arbiter<'_, '_> {
             .commenting
             .filter(|(at, _)| *at == k)
             .map(|(_, above)| above);
-        super::post_once(
-            self.ctx,
-            self.run,
-            self.run.issue(),
-            |above| Step::RulingSecretCommenting { above },
-            intended,
-            &body,
-            &cause,
-        )?;
+        let landed = match intended {
+            Some(above) => super::newest_comment_starts_with(
+                self.ctx,
+                self.run.issue(),
+                messages::DIRECTOR_TOKEN_WAITING,
+                above,
+            )?,
+            None => false,
+        };
+        if !landed {
+            let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
+            super::post_once(
+                self.ctx,
+                self.run,
+                self.run.issue(),
+                |above| Step::RulingSecretCommenting { above },
+                intended,
+                &messages::director_token_waiting_comment(&machine),
+                &cause,
+            )?;
+        }
         self.ctx
             .write_step(self.run, &Step::RulingSecretPosted { k }, &cause)
     }
@@ -1179,11 +1191,15 @@ fn wrote(read: &RulingRead, head: &str) -> bool {
 mod director_token_missing {
     use foundry_proto::factory::{RunEvent, RunId};
 
-    use super::{TOKEN_WAIT_LISTED_AFTER_MS, token_wait_since};
+    use super::{Log, TOKEN_WAIT_LISTED_AFTER_MS, token_wait_listed};
     use crate::factory::ledger::events::Event;
     use crate::factory::ledger::steps::Step;
 
     const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn token_wait_since(events: &[RunEvent]) -> Option<u64> {
+        Log::read(events).token_wait_since()
+    }
 
     fn step(ms: u64, step: &Step) -> RunEvent {
         let (name, data) = Event::StepChanged {
@@ -1213,6 +1229,16 @@ mod director_token_missing {
     #[test]
     fn the_list_waits_thirty_minutes() {
         assert_eq!(TOKEN_WAIT_LISTED_AFTER_MS, 30 * 60 * 1000);
+    }
+
+    #[test]
+    fn a_wait_is_listed_from_thirty_minutes_after_its_own_step() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert!(!token_wait_listed(
+            &events,
+            10 + TOKEN_WAIT_LISTED_AFTER_MS - 1
+        ));
+        assert!(token_wait_listed(&events, 10 + TOKEN_WAIT_LISTED_AFTER_MS));
     }
 
     #[test]

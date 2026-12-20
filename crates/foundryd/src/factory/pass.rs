@@ -2560,9 +2560,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable => self.results.unreadable.push(run),
                 _ if !k.info.confirmed => {}
                 state => {
-                    if ruling::token_wait_since(&k.events).is_some_and(|since| {
-                        now_ms.saturating_sub(since) >= ruling::TOKEN_WAIT_LISTED_AFTER_MS
-                    }) {
+                    if ruling::token_wait_listed(&k.events, now_ms) {
                         self.results.director_token_missing.push(run.clone());
                     }
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
