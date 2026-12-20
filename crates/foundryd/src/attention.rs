@@ -483,6 +483,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Machine(id) => format!("the machine {}", fleet.name(*id)),
             SettingKey::Priority => "the coordinator order".to_owned(),
             SettingKey::Limits(id) => format!("the limits of {}", fleet.name(*id)),
+            SettingKey::Paused(id) => format!("the pause of {}", fleet.name(*id)),
             SettingKey::Project(id) => {
                 let named = fleet.settings.projects.iter().find(|p| p.id == *id);
                 let held = [&overwritten.kept, &overwritten.lost]
@@ -574,6 +575,10 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 }
             }
         };
+        let text = |value: Option<&SettingValue>| match (key, value) {
+            (SettingKey::Paused(_), None) => "unpaused".to_owned(),
+            _ => value_text(fleet, value),
+        };
         items.push(fleet.item_detailed(
             Kind::SettingOverwritten,
             key,
@@ -581,8 +586,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             format!("Two sides of a split both edited {setting}"),
             format!(
                 "kept {}; replaced {}, the edit made on {}",
-                value_text(fleet, overwritten.kept.as_ref()),
-                value_text(fleet, overwritten.lost.as_ref()),
+                text(overwritten.kept.as_ref()),
+                text(overwritten.lost.as_ref()),
                 fleet.name(machine)
             ),
             "Check it holds what you want, then dismiss this".to_owned(),
@@ -1017,6 +1022,7 @@ fn idle(
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
     match value {
         None => "removed".to_owned(),
+        Some(SettingValue::Paused) => "paused".to_owned(),
         Some(SettingValue::Machine(machine)) => format!("{} ({})", machine.name, machine.address),
         Some(SettingValue::Priority(order)) => order
             .iter()
@@ -3519,6 +3525,55 @@ mod tests {
                     "{}: 1\r\nContent-Type: application/json\r\n",
                     crate::sync::call::CARRIED
                 )
+            }
+
+            mod director_held {
+                use super::*;
+                use foundry_proto::factory::{HeldDraft, HeldDraftKind, HeldRetry};
+
+                fn held_retry() -> HeldUp {
+                    HeldUp {
+                        draft: Some(HeldDraft {
+                            kind: HeldDraftKind::StuckRetry,
+                            state: "held".into(),
+                            reason: Some("Waits for `test` to pass on `main`.".into()),
+                            retry: Some(HeldRetry {
+                                reason: "`test` is failing on `main` too, at `0123456`.".into(),
+                                checks: vec!["test".into()],
+                                commit: Some("0123456".into()),
+                            }),
+                            ..HeldDraft::default()
+                        }),
+                        ..held_up(12, HeldUpKind::Stuck, "no")
+                    }
+                }
+
+                #[tokio::test]
+                async fn a_send_or_leave_on_a_held_retry_reaches_the_desk_as_on_a_drafted_one() {
+                    for (route, act) in acts() {
+                        let desk = desk(None);
+                        let peer = MachineId::random();
+                        let (served, id) = served_desking(
+                            None,
+                            Some(desk.clone() as Arc<dyn Desking>),
+                            Arc::new(NoDial),
+                            held_retry(),
+                            move |me, settings| {
+                                settings.machines =
+                                    named(&[(me, "forge-mac"), (peer, "trilogy-mac")]);
+                                settings.priority = vec![me, peer];
+                            },
+                        )
+                        .await;
+                        let (status, body) = served.call("POST", &path(&id, route)).await;
+                        assert_eq!(status, 204, "{route}: {body}");
+                        assert_eq!(
+                            *desk.acts.lock().unwrap(),
+                            [(run(12), act, served.me, "forge-mac".to_owned())],
+                            "{route}"
+                        );
+                    }
+                }
             }
 
             #[tokio::test]
@@ -8483,6 +8538,54 @@ mod tests {
             let json = serde_json::to_value(&items[0]).unwrap();
             assert!(json.get("detail").is_none(), "{json}");
             assert!(json.get("title").is_some(), "{json}");
+        }
+    }
+
+    mod machine_pause {
+        use super::*;
+
+        fn overwritten_pause(kept: Option<SettingValue>, lost: Option<SettingValue>) -> Item {
+            let mut world = World::new();
+            let (me, peer) = (world.me, world.peer);
+            world.settings.overwritten.insert(
+                SettingKey::Paused(peer),
+                Overwritten {
+                    kept,
+                    lost,
+                    lost_stamp: Stamp { seq: 2, by: me },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = items.into_iter().next().unwrap();
+            assert_eq!(
+                item.id,
+                format!("setting_overwritten:{}", SettingKey::Paused(peer))
+            );
+            assert_eq!(item.machine, me);
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Two sides of a split both edited the pause of trilogy-mac")
+            );
+            item
+        }
+
+        #[test]
+        fn a_kept_pause_over_a_lost_unpause_reads_paused_and_unpaused() {
+            let item = overwritten_pause(Some(SettingValue::Paused), None);
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("kept paused; replaced unpaused, the edit made on this-mac")
+            );
+        }
+
+        #[test]
+        fn a_kept_unpause_over_a_lost_pause_reads_unpaused_and_paused() {
+            let item = overwritten_pause(None, Some(SettingValue::Paused));
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("kept unpaused; replaced paused, the edit made on this-mac")
+            );
         }
     }
 }

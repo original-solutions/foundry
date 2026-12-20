@@ -323,6 +323,16 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         )
     }
 
+    pub(in crate::factory::runs::gating::tests) fn on_attempt(
+        attempt: u32,
+    ) -> (Rig, RunId, Arc<Hub>) {
+        on_in(
+            built_attempt(attempt),
+            gate_machine(),
+            foundry_proto::messages::REVIEW_SESSION_SINCE,
+        )
+    }
+
     fn on_with(held: MachineHeld, protocol: u16) -> (Rig, RunId, Arc<Hub>) {
         on_in(built(), held, protocol)
     }

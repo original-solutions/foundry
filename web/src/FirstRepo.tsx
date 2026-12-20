@@ -38,7 +38,7 @@ export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
           disabled={sent}
           value={repo}
           onChange={(e) => typed(setRepo)(e.target.value)}
-          placeholder="git@github.com:you/repo.git"
+          placeholder="https://github.com/you/repo"
           className="block w-full min-w-0 rounded-t-2xl bg-transparent px-5 pt-4 pb-3 font-mono text-base text-neutral-100 outline-none placeholder:text-neutral-600 disabled:text-neutral-400"
         />
         <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400">

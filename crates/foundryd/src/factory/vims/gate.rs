@@ -118,7 +118,7 @@ mod tests {
     use foundry_proto::state::TerminalState;
 
     use super::*;
-    use crate::factory::config::Limits;
+    use crate::factory::config::{Autonomy, Limits, MergeConfig, Review};
     use crate::factory::gate::{self, GateResult, RAN_TOO_LONG};
 
     fn connection(id: &str, provider: Option<&str>) -> Connection {
@@ -139,6 +139,13 @@ mod tests {
             required_checks: Vec::new(),
             gate_in_ci: false,
             review_gate: false,
+            review: Review::Off,
+            autonomy: Autonomy::Pr,
+            merge: MergeConfig {
+                max_lines: 400,
+                protected: vec![],
+            },
+            merge_notes: vec![],
             arbiter_set: false,
             limits: Limits {
                 minutes: 180,

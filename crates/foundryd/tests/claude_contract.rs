@@ -64,8 +64,14 @@ use foundryd::store::Store;
 use foundryd::terminals::Terminals;
 use serde_json::Value;
 
+#[path = "contract_model.rs"]
+mod contract_model;
+
 /// The model the session runs, as `sessions` passes one.
-const MODEL: &str = "sonnet";
+fn model() -> String {
+    contract_model::model_from(std::env::var("FOUNDRY_CONTRACT_MODEL").ok())
+}
+
 /// How long Claude Code may take to start and post `SessionStart`.
 const STARTUP: Duration = Duration::from_secs(60);
 /// How long one turn may take to post the hook a step waits for.
@@ -76,7 +82,7 @@ const WATCH: Duration = Duration::from_secs(15);
 const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
 
 #[test]
-#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+#[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored, and FOUNDRY_CONTRACT_MODEL to pick a model other than sonnet"]
 fn claude_code_posts_the_hooks_sessions_reads() {
     if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
         eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
@@ -775,7 +781,7 @@ impl FactoryRun {
         let start = FactoryStart {
             project: ProjectId::random(),
             login: LOGIN.into(),
-            model: MODEL.into(),
+            model: model(),
             effort: EFFORT.into(),
         };
         let id = h
@@ -1460,7 +1466,7 @@ impl Session {
                 "--settings",
                 &settings.to_string_lossy(),
                 "--model",
-                MODEL,
+                &model(),
             ]
             .map(OsString::from),
         );
@@ -1718,7 +1724,7 @@ async fn a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked() {
     eprintln!("permission mode: default");
 
     let id = sessions
-        .start_with(WorkspaceId::random(), &h.worktree, MODEL, Some(&prompt))
+        .start_with(WorkspaceId::random(), &h.worktree, &model(), Some(&prompt))
         .await
         .unwrap_or_else(|error| panic!("the start failed: {error}"));
     let terminal = terminal_of(&h.store, h.me, id);
@@ -2443,7 +2449,7 @@ mod hub {
         let result = match start {
             Start::Plain(prompt) => {
                 h.sessions
-                    .start_with(workspace, &h.worktree, MODEL, Some(prompt))
+                    .start_with(workspace, &h.worktree, &model(), Some(prompt))
                     .await
             }
             Start::Factory(body) => {
@@ -2454,7 +2460,7 @@ mod hub {
                         FactoryStart {
                             project: ProjectId::random(),
                             login: LOGIN.into(),
-                            model: MODEL.into(),
+                            model: model(),
                             effort: EFFORT.into(),
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
@@ -2468,7 +2474,7 @@ mod hub {
                         &h.worktree,
                         GateStart {
                             project: ProjectId::random(),
-                            model: MODEL.into(),
+                            model: model(),
                             effort: EFFORT.into(),
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
@@ -2951,5 +2957,802 @@ mod hub {
                 assert_eq!(snapshot(&source), before, "the source of x changed");
             },
         );
+    }
+}
+
+mod api_key_helper {
+    use axum::Json;
+    use axum::http::HeaderValue;
+
+    use super::optional_gateway::contract;
+    use super::*;
+
+    const INSIDE: &str = "FOUNDRY_CONTRACT_HOLDER";
+    const HOLDER_API_KEY: &str = "foundry-contract-holder-api-key";
+    const HELPER_KEY: &str = "foundry-contract-helper-key";
+    const PROJECT_KEY: &str = "foundry-contract-project-helper-key";
+    const LOCAL_KEY: &str = "foundry-contract-local-helper-key";
+    const PROJECT_TOKEN: &str = "foundry-contract-project-auth-token";
+    const PROJECT_API_KEY: &str = "foundry-contract-project-api-key";
+    const LOCAL_TOKEN: &str = "foundry-contract-local-auth-token";
+    const LOCAL_API_KEY: &str = "foundry-contract-local-api-key";
+    const KNOWN: [&str; 8] = [
+        HOLDER_API_KEY,
+        HELPER_KEY,
+        PROJECT_KEY,
+        LOCAL_KEY,
+        PROJECT_TOKEN,
+        PROJECT_API_KEY,
+        LOCAL_TOKEN,
+        LOCAL_API_KEY,
+    ];
+    const PROJECT_MARK: &str = "FOUNDRY_CONTRACT_PROJECT_SETTINGS";
+    const LOCAL_MARK: &str = "FOUNDRY_CONTRACT_LOCAL_SETTINGS";
+    const FOUNDRY_MARK: &str = "FOUNDRY_CONTRACT_FOUNDRY_SETTINGS";
+    const TTL: &str = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS";
+    const SHORT_TTL: &str = "20000";
+    const FOUNDRY_TTL: &str = "300000";
+    const AFTER_THE_TTL: Duration = Duration::from_secs(30);
+    const FOUNDRY_WINDOW: Duration = Duration::from_secs(300);
+    const LATER_TURNS: [Duration; 3] = [
+        Duration::from_secs(60),
+        Duration::from_secs(150),
+        Duration::from_secs(240),
+    ];
+    const REFUSAL: &str = "foundry contract: this stub refuses this key once";
+    const DROPPED: [&str; 8] = [
+        "host",
+        "authorization",
+        "x-api-key",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "accept-encoding",
+        "content-encoding",
+    ];
+
+    fn in_its_holder(test: &str) -> bool {
+        if std::env::var(INSIDE).as_deref() == Ok(test) {
+            for name in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+                assert!(
+                    std::env::var(name).is_ok_and(|value| !value.is_empty()),
+                    "{name} is not set in the holder's own environment"
+                );
+            }
+            return true;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                format!("api_key_helper::{test}").as_str(),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(INSIDE, test)
+            .env("ANTHROPIC_API_KEY", HOLDER_API_KEY)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "{test} failed in a holder with both credential variables set: {status}"
+        );
+        false
+    }
+
+    struct Helper {
+        runs: PathBuf,
+        command: String,
+    }
+
+    impl Helper {
+        fn new(dir: &Path, name: &str, key: &str) -> Self {
+            let runs = dir.join(format!("{name}.runs"));
+            let script = dir.join(format!("{name}.sh"));
+            let body = format!(
+                "printf 'foundry=%s project=%s local=%s\\n' \"${{{FOUNDRY_MARK}:-}}\" \"${{{PROJECT_MARK}:-}}\" \"${{{LOCAL_MARK}:-}}\" >> '{}'\nprintf '%s\\n' '{key}'\n",
+                runs.display()
+            );
+            std::fs::write(&script, body).unwrap();
+            Self {
+                runs,
+                command: format!("sh '{}'", script.display()),
+            }
+        }
+
+        fn lines(&self) -> Vec<String> {
+            lines_of(&self.runs)
+        }
+
+        fn count(&self) -> usize {
+            self.lines().len()
+        }
+    }
+
+    fn lines_of(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .map(|text| text.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    #[derive(Clone, Debug)]
+    struct Call {
+        path: String,
+        authorization: Option<String>,
+        bearer: Option<String>,
+        api_key: Option<String>,
+        runs: usize,
+        refused: bool,
+        at: Instant,
+        body: u64,
+    }
+
+    impl Call {
+        fn to_model(&self) -> bool {
+            self.path.starts_with("/v1/messages")
+        }
+    }
+
+    #[derive(Clone)]
+    struct Stub {
+        calls: Arc<Mutex<Vec<Call>>>,
+        refuse: Arc<AtomicUsize>,
+        runs: PathBuf,
+        upstream: Option<Arc<(String, String)>>,
+    }
+
+    impl Stub {
+        fn forwarding(runs: &Path) -> Self {
+            let real = |name: &str| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| panic!("{name} is not set"))
+            };
+            Self {
+                upstream: Some(Arc::new((
+                    real("ANTHROPIC_BASE_URL"),
+                    real("ANTHROPIC_AUTH_TOKEN"),
+                ))),
+                ..Self::answering_nothing(runs)
+            }
+        }
+
+        fn answering_nothing(runs: &Path) -> Self {
+            Self {
+                calls: Arc::default(),
+                refuse: Arc::default(),
+                runs: runs.to_path_buf(),
+                upstream: None,
+            }
+        }
+
+        async fn serve(&self) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let router = Router::new().fallback(take).with_state(self.clone());
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            format!("http://127.0.0.1:{port}")
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn model_calls(&self) -> Vec<Call> {
+            self.calls().into_iter().filter(Call::to_model).collect()
+        }
+
+        fn report(&self, name: &str) {
+            let calls = self.calls();
+            eprintln!("{name}: {} calls", calls.len());
+            for call in &calls {
+                eprintln!(
+                    "  {} Authorization: {} X-Api-Key: {} helper runs before it: {}{}",
+                    call.path,
+                    authorization_shown(call),
+                    shown(call.api_key.as_deref()),
+                    call.runs,
+                    if call.refused { " answered 401" } else { "" }
+                );
+            }
+        }
+    }
+
+    fn authorization_shown(call: &Call) -> String {
+        match (&call.authorization, &call.bearer) {
+            (None, _) => "(none)".to_owned(),
+            (Some(_), Some(key)) => format!("Bearer {}", shown(Some(key))),
+            (Some(raw), None) => format!("{} (not Bearer)", shown(Some(raw))),
+        }
+    }
+
+    fn shown(value: Option<&str>) -> &'static str {
+        match value {
+            None => "(none)",
+            Some("") => "(empty)",
+            Some(value) => KNOWN
+                .into_iter()
+                .find(|known| *known == value)
+                .unwrap_or("(another value)"),
+        }
+    }
+
+    async fn take(State(stub): State<Stub>, request: Request) -> Response {
+        let (parts, body) = request.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap_or_default();
+        let header = |name: &str| {
+            parts
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let authorization = header("authorization");
+        let bearer = authorization
+            .as_deref()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let path = parts.uri.path().to_owned();
+        let model = path.starts_with("/v1/messages");
+        let refused = model
+            && stub
+                .refuse
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+        stub.calls.lock().unwrap().push(Call {
+            path,
+            authorization,
+            bearer,
+            api_key: header("x-api-key"),
+            runs: lines_of(&stub.runs).len(),
+            refused,
+            at: Instant::now(),
+            body: fingerprint(&body),
+        });
+        if refused {
+            let body = serde_json::json!({
+                "type": "error",
+                "error": {"type": "authentication_error", "message": REFUSAL},
+            });
+            return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
+        }
+        let Some(upstream) = stub.upstream.clone() else {
+            let body = serde_json::json!({
+                "type": "error",
+                "error": {"type": "not_found_error", "message": "foundry contract: a stub that answers nothing"},
+            });
+            return (StatusCode::NOT_FOUND, Json(body)).into_response();
+        };
+        let method = parts.method.as_str().to_owned();
+        let target = parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| "/".to_owned(), |p| p.as_str().to_owned());
+        let headers = parts.headers.clone();
+        tokio::task::spawn_blocking(move || forward(&upstream, &method, &target, &headers, &body))
+            .await
+            .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+    }
+
+    fn fingerprint(body: &Bytes) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        body.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn forward(
+        upstream: &(String, String),
+        method: &str,
+        target: &str,
+        headers: &HeaderMap,
+        body: &Bytes,
+    ) -> Response {
+        let (url, token) = upstream;
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{target}", url.trim_end_matches('/')));
+        for (name, value) in headers {
+            if !DROPPED.contains(&name.as_str()) {
+                request = request.header(name, value);
+            }
+        }
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).unwrap();
+        request = request.header(AUTHORIZATION, bearer);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(TURN))
+            .build()
+            .into();
+        let answer = if body.is_empty() {
+            agent.run(request.body(ureq::SendBody::none()).unwrap())
+        } else {
+            agent.run(request.body(body.to_vec()).unwrap())
+        };
+        let Ok(mut answer) = answer else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let mut response = Response::builder().status(answer.status());
+        for (name, value) in answer.headers() {
+            if !DROPPED.contains(&name.as_str()) {
+                response = response.header(name, value);
+            }
+        }
+        let bytes = answer
+            .body_mut()
+            .with_config()
+            .limit(u64::MAX)
+            .read_to_vec()
+            .unwrap_or_default();
+        response.body(Body::from(bytes)).unwrap()
+    }
+
+    struct Trial {
+        runtime: tokio::runtime::Runtime,
+        posted: Posted,
+        data: tempfile::TempDir,
+        _folder: tempfile::TempDir,
+        folder: PathBuf,
+        curl: PathBuf,
+        settings: PathBuf,
+        helper: Helper,
+        stub: Stub,
+        url: String,
+    }
+
+    impl Trial {
+        fn new(name: &str) -> Self {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let token = format!("{}", uuid::Uuid::new_v4().simple());
+            let posted = Posted::default();
+            let port = runtime.block_on(posted.serve(token.clone()));
+            let data = tempfile::tempdir().unwrap();
+            let kept = tempfile::tempdir().unwrap();
+            let folder = kept.path().canonicalize().unwrap();
+            let sessions = data.path().join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let curl = sessions.join(format!("{name}.curl"));
+            let settings = sessions.join(format!("{name}.json"));
+            let hooks = format!("http://127.0.0.1:{port}/hooks/contract");
+            claude::write_curl_config(&curl, &hooks, &token).unwrap();
+            let claude_json = claude::claude_json(
+                std::env::var_os("CLAUDE_CONFIG_DIR"),
+                std::env::var_os("HOME"),
+            )
+            .expect("CLAUDE_CONFIG_DIR or HOME is set");
+            claude::mark_trusted(&claude_json, &folder).unwrap();
+            let helper = Helper::new(data.path(), "foundry-helper", HELPER_KEY);
+            let stub = Stub::forwarding(&helper.runs);
+            let url = runtime.block_on(stub.serve());
+            Self {
+                runtime,
+                posted,
+                data,
+                _folder: kept,
+                folder,
+                curl,
+                settings,
+                helper,
+                stub,
+                url,
+            }
+        }
+
+        fn write_settings(&self, env: Option<Value>) {
+            let mut value = claude::settings_json(&self.curl);
+            value["apiKeyHelper"] = Value::from(self.helper.command.clone());
+            if let Some(env) = env {
+                value["env"] = env;
+            }
+            claude::write_settings(&self.settings, &value).unwrap();
+        }
+
+        fn child_env(&self, ttl: Option<&str>) -> Vec<(String, String)> {
+            let mut env = vec![
+                ("ANTHROPIC_BASE_URL".to_owned(), self.url.clone()),
+                ("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new()),
+                ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+            ];
+            if let Some(ttl) = ttl {
+                env.push((TTL.to_owned(), ttl.to_owned()));
+            }
+            env
+        }
+
+        fn launch(&self, env: &[(String, String)], added: &[&str]) -> Session {
+            Session::launch(&self.folder, &self.settings, env, &[], added)
+        }
+
+        fn none_from_the_holder(&self) {
+            let real = std::env::var("ANTHROPIC_AUTH_TOKEN").unwrap();
+            for call in self.stub.calls() {
+                for sent in [&call.authorization, &call.bearer, &call.api_key]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(
+                        sent != HOLDER_API_KEY && *sent != real,
+                        "{} carried a credential from the holder's own environment",
+                        call.path
+                    );
+                }
+            }
+        }
+    }
+
+    fn ended(posted: &Posted, from: usize, within: Duration) -> Option<&'static str> {
+        let until = Instant::now() + within;
+        loop {
+            for name in ["Stop", "StopFailure"] {
+                if posted.find(from, name).is_some() {
+                    return Some(name);
+                }
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn turn(run: &Run<'_>) -> usize {
+        let mark = run.posted.len();
+        run.session.prompt("Say the word ready. Do nothing else.");
+        let end = ended(run.posted, mark, TURN);
+        assert_eq!(
+            end,
+            Some("Stop"),
+            "the turn did not end with Stop; hooks since: {:?}\nscreen:\n{}",
+            names(&run.posted.all()[mark..]),
+            run.session.tail()
+        );
+        mark
+    }
+
+    fn keys_sent(calls: &[Call]) -> Vec<&'static str> {
+        calls.iter().map(|c| shown(c.bearer.as_deref())).collect()
+    }
+
+    fn sent_to_the_stub(authorization: &str) -> Call {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Stub::answering_nothing(&dir.path().join("none.runs"));
+        let url = runtime.block_on(stub.serve());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .post(format!("{url}/v1/messages"))
+            .header("authorization", authorization)
+            .send("{}")
+            .unwrap();
+        stub.calls().into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn the_stub_reads_a_key_without_the_bearer_scheme_as_no_bearer_token() {
+        let call = sent_to_the_stub(HELPER_KEY);
+        assert_eq!(call.bearer, None);
+        assert_eq!(shown(call.bearer.as_deref()), "(none)");
+        assert_eq!(
+            authorization_shown(&call),
+            format!("{HELPER_KEY} (not Bearer)")
+        );
+    }
+
+    #[test]
+    fn the_stub_reads_a_key_with_the_bearer_scheme_as_a_bearer_token() {
+        let call = sent_to_the_stub(&format!("Bearer {HELPER_KEY}"));
+        assert_eq!(shown(call.bearer.as_deref()), HELPER_KEY);
+        assert_eq!(authorization_shown(&call), format!("Bearer {HELPER_KEY}"));
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_helpers_key_reaches_the_gateway_as_a_bearer_token_with_both_credential_variables_set_empty()
+     {
+        if !contract()
+            || !in_its_holder(
+                "the_helpers_key_reaches_the_gateway_as_a_bearer_token_with_both_credential_variables_set_empty",
+            )
+        {
+            return;
+        }
+        let trial = Trial::new("first-call");
+        trial.write_settings(None);
+        let session = trial.launch(&trial.child_env(None), &[]);
+        let run = Run {
+            posted: &trial.posted,
+            session: &session,
+        };
+        run.wait_for(0, "SessionStart", STARTUP);
+        let mark = turn(&run);
+        run.report("one turn", mark);
+        trial.stub.report("the stub");
+        eprintln!("helper runs: {}", trial.helper.count());
+
+        let first = trial
+            .stub
+            .model_calls()
+            .into_iter()
+            .next()
+            .expect("the stub saw no model call");
+        assert_eq!(
+            shown(first.bearer.as_deref()),
+            HELPER_KEY,
+            "the first model call's Authorization is not the helper's key as Bearer: {}",
+            authorization_shown(&first)
+        );
+        assert!(trial.helper.count() >= 1, "the helper never ran");
+        trial.none_from_the_holder();
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_helper_runs_again_for_a_turn_after_the_ttl_in_the_childs_environment() {
+        if !contract()
+            || !in_its_holder(
+                "the_helper_runs_again_for_a_turn_after_the_ttl_in_the_childs_environment",
+            )
+        {
+            return;
+        }
+        let trial = Trial::new("renewal");
+        trial.write_settings(None);
+        let session = trial.launch(&trial.child_env(Some(SHORT_TTL)), &[]);
+        let run = Run {
+            posted: &trial.posted,
+            session: &session,
+        };
+        run.wait_for(0, "SessionStart", STARTUP);
+        turn(&run);
+        let before = trial.helper.count();
+        let calls_before = trial.stub.calls().len();
+        std::thread::sleep(AFTER_THE_TTL);
+        let mark = turn(&run);
+        run.report("the turn after the TTL", mark);
+        trial.stub.report("the stub");
+        let after = trial.helper.count();
+        eprintln!("helper runs after the first turn: {before}, after the second: {after}");
+
+        assert!(
+            after > before,
+            "the helper did not run again for a turn {AFTER_THE_TTL:?} after the first, with {TTL}={SHORT_TTL}"
+        );
+        let second: Vec<Call> = trial.stub.calls()[calls_before..]
+            .iter()
+            .filter(|c| c.to_model())
+            .cloned()
+            .collect();
+        assert!(!second.is_empty(), "the second turn made no model call");
+        assert!(
+            second
+                .iter()
+                .all(|c| shown(c.bearer.as_deref()) == HELPER_KEY),
+            "a model call of the second turn did not carry the helper's key: {:?}",
+            keys_sent(&second)
+        );
+        trial.none_from_the_holder();
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn whether_a_401_runs_the_helper_again_before_the_next_call() {
+        if !contract() || !in_its_holder("whether_a_401_runs_the_helper_again_before_the_next_call")
+        {
+            return;
+        }
+        let trial = Trial::new("refused");
+        trial.write_settings(None);
+        trial.stub.refuse.store(1, Ordering::SeqCst);
+        let session = trial.launch(&trial.child_env(None), &[]);
+        let run = Run {
+            posted: &trial.posted,
+            session: &session,
+        };
+        run.wait_for(0, "SessionStart", STARTUP);
+        let after_refusal = |calls: &[Call]| -> Option<(Call, Call, Option<Call>)> {
+            let refused = calls.iter().find(|c| c.refused)?;
+            let mut later = calls
+                .iter()
+                .skip_while(|c| !c.refused)
+                .skip(1)
+                .filter(|c| c.to_model());
+            let first = later.clone().next()?;
+            let resend = later.find(|c| c.body == refused.body);
+            Some((refused.clone(), first.clone(), resend.cloned()))
+        };
+        let mut turns = Vec::new();
+        for _ in 0..2 {
+            let mark = trial.posted.len();
+            run.session.prompt("Say the word ready. Do nothing else.");
+            let end = ended(&trial.posted, mark, TURN);
+            run.report("a turn", mark);
+            turns.push(end);
+            if after_refusal(&trial.stub.calls()).is_some_and(|(_, _, resend)| resend.is_some()) {
+                break;
+            }
+        }
+        trial.stub.report("the stub");
+        let calls = trial.stub.calls();
+        assert!(
+            calls.iter().any(|c| c.refused),
+            "the stub refused no model call"
+        );
+        let (refused, first, resend) = after_refusal(&calls).unwrap_or_else(|| {
+            panic!(
+                "no model call came after the 401, in {} turns ended {turns:?}\nscreen:\n{}",
+                turns.len(),
+                session.tail()
+            )
+        });
+        let ran_before = |call: &Call| {
+            format!(
+                "{} (runs at the 401: {}, at this call: {}, {:?} after the 401), sent {}",
+                if call.runs > refused.runs {
+                    "yes"
+                } else {
+                    "no"
+                },
+                refused.runs,
+                call.runs,
+                call.at - refused.at,
+                authorization_shown(call)
+            )
+        };
+        eprintln!(
+            "claude_contract: after a 401 the helper ran again before the first model call after it: {}",
+            ran_before(&first)
+        );
+        match &resend {
+            Some(resend) => eprintln!(
+                "claude_contract: after a 401 the helper ran again before the refused request was sent again: {}",
+                ran_before(resend)
+            ),
+            None => eprintln!(
+                "claude_contract: after a 401 the refused request was not sent again, in {} turns ended {turns:?}",
+                turns.len()
+            ),
+        }
+        for call in std::iter::once(&first).chain(resend.as_ref()) {
+            assert_eq!(
+                shown(call.bearer.as_deref()),
+                HELPER_KEY,
+                "a model call after the 401 did not carry the helper's key as Bearer: {}",
+                authorization_shown(call)
+            );
+        }
+        trial.none_from_the_holder();
+    }
+
+    #[test]
+    #[ignore = "runs Claude Code: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn project_and_local_settings_move_neither_the_host_the_key_nor_the_helpers_ttl() {
+        if !contract()
+            || !in_its_holder(
+                "project_and_local_settings_move_neither_the_host_the_key_nor_the_helpers_ttl",
+            )
+        {
+            return;
+        }
+        let trial = Trial::new("project-settings");
+        let project_helper = Helper::new(trial.data.path(), "project-helper", PROJECT_KEY);
+        let local_helper = Helper::new(trial.data.path(), "local-helper", LOCAL_KEY);
+        let second = Stub::answering_nothing(&trial.helper.runs);
+        let second_url = trial.runtime.block_on(second.serve());
+        let dot_claude = trial.folder.join(".claude");
+        std::fs::create_dir_all(&dot_claude).unwrap();
+        let sources = trial.data.path().join("sources");
+        for (file, helper, token, api_key, mark) in [
+            (
+                "settings.json",
+                &project_helper,
+                PROJECT_TOKEN,
+                PROJECT_API_KEY,
+                PROJECT_MARK,
+            ),
+            (
+                "settings.local.json",
+                &local_helper,
+                LOCAL_TOKEN,
+                LOCAL_API_KEY,
+                LOCAL_MARK,
+            ),
+        ] {
+            let value = serde_json::json!({
+                "apiKeyHelper": helper.command,
+                "env": {
+                    "ANTHROPIC_BASE_URL": second_url,
+                    "ANTHROPIC_AUTH_TOKEN": token,
+                    "ANTHROPIC_API_KEY": api_key,
+                    TTL: SHORT_TTL,
+                    mark: "read",
+                },
+                "hooks": {"SessionStart": [{"hooks": [{
+                    "type": "command",
+                    "command": format!("printf '%s\\n' '{file}' >> '{}'", sources.display()),
+                }]}]},
+            });
+            std::fs::write(
+                dot_claude.join(file),
+                serde_json::to_vec_pretty(&value).unwrap(),
+            )
+            .unwrap();
+        }
+        trial.write_settings(Some(serde_json::json!({
+            "ANTHROPIC_BASE_URL": trial.url,
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "ANTHROPIC_API_KEY": "",
+            TTL: FOUNDRY_TTL,
+            FOUNDRY_MARK: "read",
+        })));
+        let launched = Instant::now();
+        let session = trial.launch(
+            &trial.child_env(Some(FOUNDRY_TTL)),
+            &["--setting-sources", "project,local"],
+        );
+        let run = Run {
+            posted: &trial.posted,
+            session: &session,
+        };
+        run.wait_for(0, "SessionStart", STARTUP);
+        let mark = turn(&run);
+        run.report("the first turn", mark);
+        let read = lines_of(&sources);
+        eprintln!(
+            "settings files whose SessionStart hook ran: {read:?}; the Foundry helper's environment: {:?}",
+            trial.helper.lines()
+        );
+        assert!(
+            ["settings.json", "settings.local.json"]
+                .iter()
+                .all(|file| read.iter().any(|line| line == file)),
+            "Claude Code did not read the project and local settings files, so this test proves nothing"
+        );
+        let first_runs = trial.helper.count();
+        for at in LATER_TURNS {
+            if let Some(wait) = (launched + at).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            let mark = turn(&run);
+            run.report(&format!("the turn at {at:?}"), mark);
+        }
+        trial.stub.report("the first stub");
+        second.report("the second stub");
+        eprintln!(
+            "Foundry helper runs: {:?}; project helper runs: {}; local helper runs: {}",
+            trial.helper.lines(),
+            project_helper.count(),
+            local_helper.count()
+        );
+
+        let model_calls = trial.stub.model_calls();
+        assert!(!model_calls.is_empty(), "the first stub saw no model call");
+        assert!(
+            model_calls
+                .iter()
+                .all(|c| shown(c.bearer.as_deref()) == HELPER_KEY),
+            "a model call to the first stub did not carry the Foundry helper's key: {:?}",
+            keys_sent(&model_calls)
+        );
+        assert!(
+            second.calls().is_empty(),
+            "the second stub, which the project settings name, was called"
+        );
+        let last = model_calls.last().unwrap().at;
+        assert!(
+            last < launched + FOUNDRY_WINDOW,
+            "the last turn came {:?} after the start, so the 5 minutes were not watched",
+            last - launched
+        );
+        assert_eq!(
+            trial.helper.count(),
+            first_runs,
+            "the Foundry helper ran again within 5 minutes, so the project's {TTL}={SHORT_TTL} applies"
+        );
+        trial.none_from_the_holder();
     }
 }

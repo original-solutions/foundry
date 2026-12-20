@@ -40,7 +40,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -451,8 +451,8 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   const kind = draftKind(draft);
   if (!draft || !kind || !draftHead(draft)) return null;
   const drafted = draft.state === "drafted";
-  const body = drafted ? kind.body(draft) : undefined;
-  const rests = drafted ? kind.rests(draft) : undefined;
+  const body = decidable(draft) ? kind.body(draft) : undefined;
+  const rests = decidable(draft) ? kind.rests(draft) : undefined;
   const row = (term: string, value: string) => (
     <div key={term} className="flex items-center gap-3 border-b border-(--flow-border) px-0.5 py-[9px]">
       <dt className="w-24 shrink-0 text-[12px] text-(--flow-muted)">{term}</dt>
@@ -487,7 +487,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
         </section>
       )}
       {edit && editable !== undefined && <EditField card={card} edit={edit} draft={editable} />}
-      {drafted && (
+      {decidable(draft) && (
         <dl>
           {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
           {login && row("Sends as", login)}

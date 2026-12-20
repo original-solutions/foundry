@@ -2822,6 +2822,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .retry(&done.run.run, seen)
                             .map_err(|_| Ended::Lost)?;
                     }
+                    if let (true, Some(events)) = (kind == HeldUpKind::Stuck, &events) {
+                        desk.send_held(&done.run.run, events, self.config.gate_in_ci)
+                            .map_err(|_| Ended::Lost)?;
+                    }
                     if let (Some(director), Some(seen)) = (directing, &progress) {
                         let ready = director
                             .direct(&done.run.run, seen)

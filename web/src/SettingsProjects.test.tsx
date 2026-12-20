@@ -2255,6 +2255,14 @@ describe("SettingsProjects: the projects table", () => {
   });
 });
 
+describe("SettingsProjects: the repo field's example", () => {
+  it("shows an HTTPS repo address in the Add form, the shape the factory can use", async () => {
+    await show();
+    openAdd();
+    expect(within(screen.getByRole("dialog", { name: "Add project" })).getByLabelText<HTMLInputElement>("Repo URL").placeholder).toBe("https://github.com/org/repo");
+  });
+});
+
 describe("SettingsProjects: factory config", () => {
   const loaded: FactoryConfig = { text: "factory:\n  base: main\n", head: "abc123", branch: "main", errors: [] };
   const path = "/api/projects/p2/factory-config";
@@ -2298,6 +2306,47 @@ describe("SettingsProjects: factory config", () => {
       expect(area().value).toBe(loaded.text);
       expect(notes()).toHaveLength(0);
       expect(within(block("foundry")).queryByText(/is ignored/)).toBeNull();
+    });
+  });
+
+  describe("the merge notes", () => {
+    const NOTE = "factory.autonomy: merge needs factory.review: council; the factory will not merge.";
+    const OTHER = "factory.merge.max_lines: must be an integer of at least 1; the factory will not merge.";
+    const lines = () => within(block("foundry")).queryAllByText((_, el) => el?.tagName === "P" && /the factory will not merge\.$/.test(el.textContent ?? ""));
+
+    it("shows each note as its own neutral line directly after the arbiter note", async () => {
+      await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, arbiter_set: true, merge_notes: [NOTE, OTHER] } satisfies FactoryConfig) });
+      await waitFor(() => expect(lines()).toHaveLength(2));
+      const [first, second] = lines();
+      expect(first.textContent).toBe(NOTE);
+      expect(second.textContent).toBe(OTHER);
+      expect(first.className).toBe("mt-2 text-xs text-neutral-400");
+      expect(first.closest('[role="alert"]')).toBeNull();
+      const arbiter = within(block("foundry")).getByText((_, el) => el?.tagName === "P" && /factory\.arbiter/.test(el.textContent ?? ""));
+      expect(arbiter.nextElementSibling).toBe(first);
+      expect(first.nextElementSibling).toBe(second);
+      expect(within(screen.getByRole("region", { name: "In effect" })).getByText((_, el) => el === first)).toBe(first);
+    });
+
+    it("shows a note with no arbiter note", async () => {
+      await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, merge_notes: [NOTE] } satisfies FactoryConfig) });
+      await waitFor(() => expect(lines()).toHaveLength(1));
+    });
+
+    it.each([
+      ["the key absent", loaded],
+      ["an empty list", { ...loaded, merge_notes: [] }],
+      ["not an array", { ...loaded, merge_notes: NOTE }],
+    ])("shows no note with %s", async (_, answer) => {
+      await showConfig({ [`GET ${path}`]: () => json(200, answer) });
+      expect(area().value).toBe(loaded.text);
+      expect(lines()).toHaveLength(0);
+    });
+
+    it("keeps only the strings of the list", async () => {
+      await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, merge_notes: [5, NOTE, null, { a: 1 }, OTHER] }) });
+      await waitFor(() => expect(lines()).toHaveLength(2));
+      expect(lines().map((el) => el.textContent)).toEqual([NOTE, OTHER]);
     });
   });
 

@@ -39,10 +39,15 @@ With a gateway, set its address in the shell you install from. `install` writes 
 export FOUNDRY_GATEWAY_URL=https://your-gateway.example
 ```
 
-Store the two gateway keys. Each command reads one line from stdin.
+Store the gateway key. The command reads one line from stdin.
 
 ```sh
 ./foundryd secret set gateway
+```
+
+When the gateway is CLIProxyAPI, store its management key the same way, so the daemon can read the health of its accounts. Store it only then. A gateway with no `gateway-management` key, such as a provider's Anthropic-compatible endpoint, shows no health: the daemon sends it no health read and lists no item for it.
+
+```sh
 ./foundryd secret set gateway-management
 ```
 
@@ -264,6 +269,15 @@ For the runner, pick `--since` so its window holds its last 30 runs. `retro` pri
 The exit criterion asks for a gate pass rate and a stuck rate no worse than the runner's. `retro` prints no gate pass rate. Its nearest line is `reached pr-open without a person`: the share of runs that passed the gate and reached `pr-open` before any question or stop. Foundry passes when that share is no lower than the runner's and its `stuck` share is no higher.
 
 ### Check a `.dw/config.yml` before it merges
+
+A repo with no factory block yet can start from the one `foundryd factory init` prints. From the repo's root:
+
+```sh
+mkdir -p .dw
+foundryd factory init --login <login> --gate '<test command>' > .dw/config.yml
+```
+
+`<login>` is the GitHub login whose comments instruct the factory, and becomes the only entry of `instructors`. Repeat `--gate` for each command the gate runs, in order. `--base <branch>` names the branch runs start from, `main` when left out. The file has an empty `provision`, `limits` with `gate_retries: 2`, and `autonomy: pr`, and `factory check` accepts it. The command prints to stdout and writes no file, and reads no network, no secret and no file. Commit `.dw/config.yml` to the repo's default branch yourself: Foundry never commits it.
 
 Check that a repo's factory block will load, with the loader the factory itself uses, from the repo's root:
 

@@ -219,6 +219,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Account => "an account setting",
         Family::Director => "a Director setting",
         Family::Learning => "a learning",
+        Family::Pause => "a machine pause",
     }
 }
 
@@ -244,7 +245,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Skill
         | Family::Lesson
         | Family::Director
-        | Family::Learning => "a",
+        | Family::Learning
+        | Family::Pause => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2679,80 +2681,97 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
-                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE,
+                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
-                    "which does not carry host, schedule, skill, lesson, account, director or \
-                     learning settings, so the edit was not sent; a host setting can be edited once the \
-                     acting coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
-                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, \
-                     a lesson once it speaks protocol {LESSONS_SINCE}, an account setting once \
-                     it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}"
+                    "which does not carry host, schedule, skill, lesson, account, director, \
+                     learning or machine pause settings, so the edit was not sent; a host setting \
+                     can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, a \
+                     schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
+                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
+                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director or learning \
-                     settings, so the edit was not sent; a schedule can be edited once the acting \
-                     coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
-                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE} and a learning \
-                     once it speaks protocol {LEARNINGS_SINCE}"
+                    "which does not carry schedule, skill, lesson, account, director, learning \
+                     or machine pause settings, so the edit was not sent; a schedule can be \
+                     edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}, a \
+                     skill once it speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
+                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill, lesson, account, director or learning settings, \
-                     so the edit was not sent; a skill can be edited once the acting coordinator speaks \
-                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE} and a learning \
-                     once it speaks protocol {LEARNINGS_SINCE}"
+                    "which does not carry skill, lesson, account, director, learning or machine \
+                     pause settings, so the edit was not sent; a skill can be edited once the \
+                     acting coordinator speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
+                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson, account, director or learning settings, so \
-                     the edit was not sent; a lesson can be edited once the acting coordinator \
-                     speaks protocol {LESSONS_SINCE}, an account setting once it speaks \
-                     protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}"
+                    "which does not carry lesson, account, director, learning or machine pause \
+                     settings, so the edit was not sent; a lesson can be edited once the acting \
+                     coordinator speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account, director or learning settings, so the edit \
-                     was not sent; an account setting can be edited once the acting coordinator \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}"
+                    "which does not carry account, director, learning or machine pause \
+                     settings, so the edit was not sent; an account setting can be edited once \
+                     the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a Director setting \
+                     once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
+                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director or learning settings, so the edit was not \
-                     sent; a Director setting can be edited once the acting coordinator speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE} and a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}"
+                    "which does not carry director, learning or machine pause settings, so the \
+                     edit was not sent; a Director setting can be edited once the acting \
+                     coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
+                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning settings, so the edit was not sent; a \
-                     learning can be edited once the acting coordinator speaks protocol \
-                     {LEARNINGS_SINCE}"
+                    "which does not carry learning or machine pause settings, so the edit was \
+                     not sent; a learning can be edited once the acting coordinator speaks \
+                     protocol {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(LEARNINGS_SINCE),
+                format!(
+                    "which does not carry machine pause settings, so the edit was not sent; a \
+                     machine pause can be edited once the acting coordinator speaks protocol \
+                     {MACHINE_PAUSE_SINCE}"
                 )
             );
         }
@@ -2784,6 +2803,7 @@ mod tests {
                     Family::Learning,
                     SettingKey::Learning(ProjectId::random(), 1),
                 ),
+                (Family::Pause, SettingKey::Paused(id(9))),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -11026,6 +11046,280 @@ mod tests {
             assert_ne!(other, first);
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.learnings[&portal()].len(), 2);
+        }
+    }
+
+    mod machine_pause {
+        use foundry_proto::messages::{LEARNINGS_SINCE, MACHINE_PAUSE_SINCE};
+
+        use super::*;
+
+        const BEFORE_PAUSE: u16 = LEARNINGS_SINCE;
+
+        fn pause(paused: bool) -> Edit {
+            Edit::SetPaused {
+                machine: id(B),
+                paused,
+            }
+        }
+
+        fn paused_key() -> StampKey {
+            StampKey::Setting(SettingKey::Paused(id(B)))
+        }
+
+        fn limited() -> SharedSettings {
+            numbered(
+                &base(),
+                &Edit::SetLimits {
+                    machine: id(B),
+                    limits: limits(3),
+                },
+                id(A),
+            )
+        }
+
+        fn facts() -> Facts {
+            Facts {
+                me: id(A),
+                protocols: [(id(A), MACHINE_PAUSE_SINCE), (id(B), MACHINE_PAUSE_SINCE)].into(),
+                now: 0,
+                vims: None,
+                sender_speaks: None,
+            }
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit) -> Result<Edit, Refusal> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, &facts()).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal),
+                Verdict::Ask(_) => panic!("asked Vims about a pause"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled"),
+            }
+        }
+
+        #[test]
+        fn a_pause_and_an_unpause_change_only_the_pause_and_leave_the_limits() {
+            let held = limited();
+            let paused = numbered(&held, &pause(true), id(A));
+            assert_eq!(paused.paused, [id(B)].into());
+            assert_eq!(paused.limits, held.limits);
+            assert_eq!(paused.machines, held.machines);
+            assert_eq!(
+                paused.stamps[&paused_key()],
+                Stamp {
+                    seq: held.seq + 1,
+                    by: id(A)
+                }
+            );
+            assert_eq!(paused.pause_seen.get(&id(A)), Some(&(held.seq + 1)));
+            let unpaused = numbered(&paused, &pause(false), id(A));
+            assert!(unpaused.paused.is_empty());
+            assert_eq!(unpaused.limits, held.limits);
+            assert_eq!(
+                unpaused.stamps[&paused_key()],
+                Stamp {
+                    seq: held.seq + 2,
+                    by: id(A)
+                }
+            );
+        }
+
+        #[test]
+        fn removing_a_paused_machine_clears_its_pause_under_the_removal_s_number() {
+            let paused = numbered(&limited(), &pause(true), id(A));
+            let gone = numbered(&paused, &Edit::RemoveMachine { id: id(B) }, id(A));
+            assert!(gone.is_removed(id(B)));
+            assert!(gone.paused.is_empty());
+            assert_eq!(
+                gone.stamps[&paused_key()],
+                Stamp {
+                    seq: gone.seq,
+                    by: id(A)
+                }
+            );
+            assert_eq!(gone.pause_seen.get(&id(A)), Some(&gone.seq));
+            let back = numbered(
+                &gone,
+                &Edit::SetMachine {
+                    machine: base().machines[1].clone(),
+                    protocol: None,
+                },
+                id(A),
+            );
+            assert!(back.machines.iter().any(|m| m.id == id(B)));
+            assert!(back.paused.is_empty());
+        }
+
+        #[test]
+        fn removing_a_machine_that_is_not_paused_writes_no_pause() {
+            let gone = numbered(&limited(), &Edit::RemoveMachine { id: id(B) }, id(A));
+            assert!(!gone.stamps.contains_key(&paused_key()));
+            assert!(gone.pause_seen.is_empty());
+        }
+
+        #[test]
+        fn a_removal_on_one_side_wins_over_a_later_pause_on_the_other() {
+            let start = limited();
+            let gone = numbered(&start, &Edit::RemoveMachine { id: id(B) }, id(A));
+            let paused = numbered(&numbered(&start, &pause(false), id(B)), &pause(true), id(B));
+            let both = merged(&gone, &paused);
+            assert!(both.is_removed(id(B)));
+            assert!(both.paused.is_empty());
+            let paused_first = numbered(&start, &pause(true), id(A));
+            let gone_later = numbered(&paused_first, &Edit::RemoveMachine { id: id(B) }, id(B));
+            let both = merged(&paused_first, &gone_later);
+            assert!(both.is_removed(id(B)));
+            assert!(both.paused.is_empty());
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_machine_pause_since_keeps_the_held_pause() {
+            let held = numbered(&limited(), &pause(true), id(A));
+            let mut copy = limited();
+            copy.seq = held.seq + 5;
+            let out = with_copy(&held, BEFORE_PAUSE, copy);
+            assert_eq!(out.paused, held.paused);
+            assert_eq!(out.pause_seen, held.pause_seen);
+            assert_eq!(
+                out.stamps.get(&paused_key()),
+                held.stamps.get(&paused_key())
+            );
+            assert_eq!(out.limits, held.limits);
+            let speaks = BTreeMap::from([(id(B), BEFORE_PAUSE)]);
+            let (out, _) = with_copy_among(&held, BEFORE_PAUSE, limited(), &speaks);
+            assert_eq!(out.paused, held.paused);
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_machine_pause_since_that_differs_only_by_the_pause_merges_to_the_held_copy()
+         {
+            let held = numbered(&limited(), &pause(true), id(A));
+            let copy = held.for_protocol(BEFORE_PAUSE);
+            assert_ne!(copy, held);
+            let out = with_copy(&held, BEFORE_PAUSE, copy);
+            assert_eq!(out, held);
+        }
+
+        #[test]
+        fn a_pause_with_no_stamp_is_kept_by_a_merge() {
+            let mut paused = limited();
+            paused.paused.insert(id(B));
+            let out = merged(&paused, &limited());
+            assert_eq!(out.paused, [id(B)].into());
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
+        fn a_removal_in_a_copy_from_a_peer_below_machine_pause_since_still_clears_the_pause() {
+            let held = numbered(&limited(), &pause(true), id(A));
+            let copy = numbered(
+                &held.for_protocol(BEFORE_PAUSE),
+                &Edit::RemoveMachine { id: id(B) },
+                id(B),
+            );
+            let out = with_copy(&held, BEFORE_PAUSE, copy);
+            assert!(out.is_removed(id(B)));
+            assert!(out.paused.is_empty());
+        }
+
+        #[test]
+        fn a_pause_is_not_sent_to_an_acting_machine_below_machine_pause_since() {
+            let (_dir, coordinator) = alone();
+            lock(&coordinator.speaks).insert(id(B), BEFORE_PAUSE);
+            for edit in [pause(true), pause(false)] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Held::default()),
+                    Some(BEFORE_PAUSE),
+                    "{edit:?}"
+                );
+            }
+            let set_limits = Edit::SetLimits {
+                machine: id(B),
+                limits: limits(2),
+            };
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_limits, Held::default()),
+                None
+            );
+            lock(&coordinator.speaks).insert(id(B), MACHINE_PAUSE_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &pause(true), Held::default()),
+                None
+            );
+        }
+
+        #[test]
+        fn a_pause_passed_on_to_an_older_acting_machine_is_refused_naming_machine_pause() {
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Paused(id(B)), acting, BEFORE_PAUSE),
+                format!(
+                    "cannot pass a machine pause setting on to {acting}, the acting coordinator, \
+                     which speaks protocol {BEFORE_PAUSE}: machine pause settings need protocol \
+                     {MACHINE_PAUSE_SINCE}"
+                )
+            );
+        }
+
+        #[test]
+        fn pausing_a_machine_that_is_not_listed_is_refused_naming_machine_and_unpausing_holds() {
+            let held = limited();
+            assert_eq!(judged(&held, &pause(true)), Ok(pause(true)));
+            assert_eq!(judged(&held, &pause(false)), Ok(pause(false)));
+            let unknown = Edit::SetPaused {
+                machine: id(9),
+                paused: true,
+            };
+            let refusal = judged(&held, &unknown).unwrap_err();
+            assert_eq!(refusal.field, Some("machine"), "{refusal:?}");
+            let gone = numbered(&held, &Edit::RemoveMachine { id: id(B) }, id(A));
+            let refusal = judged(&gone, &pause(true)).unwrap_err();
+            assert_eq!(refusal.field, Some("machine"), "{refusal:?}");
+            assert_eq!(judged(&gone, &pause(false)), Ok(pause(false)));
+        }
+
+        #[tokio::test]
+        async fn a_pause_edit_made_on_the_acting_machine_is_held_and_leaves_the_limits() {
+            let (_dir, coordinator) = alone();
+            let me = coordinator.me;
+            let mut only_me = base().machines[1].clone();
+            only_me.id = me;
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    machines: vec![only_me],
+                    ..SharedSettings::default()
+                })
+                .unwrap();
+            coordinator
+                .edit(Edit::SetLimits {
+                    machine: me,
+                    limits: limits(4),
+                })
+                .await
+                .unwrap();
+            coordinator
+                .edit(Edit::SetPaused {
+                    machine: me,
+                    paused: true,
+                })
+                .await
+                .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.paused, [me].into());
+            assert_eq!(held.limits[&me], limits(4));
+            coordinator
+                .edit(Edit::SetPaused {
+                    machine: me,
+                    paused: false,
+                })
+                .await
+                .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.paused.is_empty());
+            assert_eq!(held.limits[&me], limits(4));
         }
     }
 
