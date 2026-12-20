@@ -297,6 +297,8 @@ Under **Manual sessions and schedules start with**, **Provider**, **Model** and 
 
 Under **Claude**, each account signed in on a machine has its row, preferred top to bottom where it is signed in. **Add Claude account** asks for a machine and opens a terminal there running `claude auth login`. You finish the sign-in in your browser, in Anthropic's own flow, and Foundry never sees the token.
 
+An Anthropic Console account signs in the same way, by choosing Claude Code's Console login in that terminal; its row shows no plan, and Foundry never holds an API key.
+
 ## Integrations
 
 **Settings → Integrations** lists the hosts runs can build on besides the fleet's machines. Vims is the only one. Click it to open its page. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
