@@ -1798,6 +1798,8 @@ mod tests {
                 Step::ClaimRepairedReleased => "ClaimRepairedReleased",
                 Step::ClaimAssigning => "ClaimAssigning",
                 Step::TurnModeRelay => "TurnModeRelay",
+                Step::CouncilFinding { .. } => "CouncilFinding",
+                Step::CouncilSaved { .. } => "CouncilSaved",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2750,6 +2752,224 @@ mod tests {
                 Step::ReviewRequested { k: 3, .. }
             ));
             assert_eq!(Step::parse("gate-unseen 1"), Step::GateUnseen { k: 1 });
+        }
+    }
+
+    mod council {
+        use super::super::{CouncilKind, CouncilSettle, CouncilSite, Step};
+        use super::super::{
+            director_forms, end_forms, gate_forms, launch_forms, round_forms, send_forms,
+        };
+
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        const BASE: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+
+        fn accepted() -> Vec<(String, Step)> {
+            vec![
+                (
+                    format!(
+                        r#"council-finding 7 review c1 {HEAD} {{"site":{{"path":"src/a b.rs","line":12}},"text":"the | split is lost"}}"#
+                    ),
+                    Step::CouncilFinding {
+                        pr: 7,
+                        kind: CouncilKind::Review,
+                        id: "c1".to_owned(),
+                        head: HEAD.to_owned(),
+                        site: Some(CouncilSite {
+                            path: "src/a b.rs".to_owned(),
+                            line: 12,
+                        }),
+                        text: "the | split is lost".to_owned(),
+                    },
+                ),
+                (
+                    format!(
+                        r#"council-finding 12 shadow c30 {HEAD} {{"site":null,"text":"no test pins the retry"}}"#
+                    ),
+                    Step::CouncilFinding {
+                        pr: 12,
+                        kind: CouncilKind::Shadow,
+                        id: "c30".to_owned(),
+                        head: HEAD.to_owned(),
+                        site: None,
+                        text: "no test pins the retry".to_owned(),
+                    },
+                ),
+                (
+                    format!(
+                        r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":["c1","c2"],"closed":[],"settled":[]}}"#
+                    ),
+                    Step::CouncilSaved {
+                        pr: 7,
+                        kind: CouncilKind::Review,
+                        review: 1,
+                        head: HEAD.to_owned(),
+                        base: BASE.to_owned(),
+                        clean: false,
+                        open: vec!["c1".to_owned(), "c2".to_owned()],
+                        closed: Vec::new(),
+                        settled: Vec::new(),
+                    },
+                ),
+                (
+                    format!(
+                        r#"council-saved 7 shadow 3 {HEAD} {BASE} {{"clean":true,"open":[],"closed":["c1"],"settled":[{{"id":"c2","login":"octo-cat","reason":"out of scope: a later issue"}}]}}"#
+                    ),
+                    Step::CouncilSaved {
+                        pr: 7,
+                        kind: CouncilKind::Shadow,
+                        review: 3,
+                        head: HEAD.to_owned(),
+                        base: BASE.to_owned(),
+                        clean: true,
+                        open: Vec::new(),
+                        closed: vec!["c1".to_owned()],
+                        settled: vec![CouncilSettle {
+                            id: "c2".to_owned(),
+                            login: "octo-cat".to_owned(),
+                            reason: "out of scope: a later issue".to_owned(),
+                        }],
+                    },
+                ),
+            ]
+        }
+
+        #[test]
+        fn each_council_step_round_trips_byte_for_byte() {
+            for (text, step) in accepted() {
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, step, "{text:?}");
+                assert_eq!(parsed.to_string(), text);
+                assert_eq!(step.to_string(), text);
+            }
+        }
+
+        #[test]
+        fn a_council_step_in_another_key_order_or_spacing_still_parses() {
+            let finding = format!(
+                r#"council-finding 7 review c1 {HEAD} {{ "text": "t", "site": {{ "line": 3, "path": "a.rs" }} }}"#
+            );
+            assert_eq!(
+                Step::parse(&finding),
+                Step::CouncilFinding {
+                    pr: 7,
+                    kind: CouncilKind::Review,
+                    id: "c1".to_owned(),
+                    head: HEAD.to_owned(),
+                    site: Some(CouncilSite {
+                        path: "a.rs".to_owned(),
+                        line: 3,
+                    }),
+                    text: "t".to_owned(),
+                }
+            );
+            let saved = format!(
+                r#"council-saved 7 review 2 {HEAD} {BASE} {{"settled":[],"closed":["c1"],"open":[],"clean":false}}"#
+            );
+            assert!(matches!(
+                Step::parse(&saved),
+                Step::CouncilSaved { review: 2, .. }
+            ));
+        }
+
+        #[test]
+        fn a_malformed_council_step_is_unknown_and_prints_back_whole() {
+            let site = r#"{"site":null,"text":"t"}"#;
+            let saved = r#"{"clean":false,"open":["c1"],"closed":[],"settled":[]}"#;
+            let rejected = [
+                format!("council-finding 07 review c1 {HEAD} {site}"),
+                format!("council-finding 0 review c1 {HEAD} {site}"),
+                format!("council-finding x review c1 {HEAD} {site}"),
+                format!("council-finding 7 REVIEW c1 {HEAD} {site}"),
+                format!("council-finding 7 gate c1 {HEAD} {site}"),
+                format!("council-finding 7 review f1 {HEAD} {site}"),
+                format!("council-finding 7 review c0 {HEAD} {site}"),
+                format!("council-finding 7 review c01 {HEAD} {site}"),
+                format!("council-finding 7 review c {HEAD} {site}"),
+                format!("council-finding 7 review C1 {HEAD} {site}"),
+                format!("council-finding 7 review c1 nothead {site}"),
+                format!("council-finding 7 review c1 {HEAD}"),
+                format!("council-finding 7 review c1 {HEAD} not json"),
+                format!(r#"council-finding 7 review c1 {HEAD} {{"site":null,"text":""}}"#),
+                format!(r#"council-finding 7 review c1 {HEAD} {{"site":null}}"#),
+                format!(
+                    r#"council-finding 7 review c1 {HEAD} {{"site":{{"path":"a.rs","line":0}},"text":"t"}}"#
+                ),
+                format!(
+                    r#"council-finding 7 review c1 {HEAD} {{"site":{{"path":"","line":1}},"text":"t"}}"#
+                ),
+                format!(
+                    r#"council-finding 7 review c1 {HEAD} {{"site":{{"path":"a.rs"}},"text":"t"}}"#
+                ),
+                format!(
+                    r#"council-finding 7 review c1 {HEAD} {{"site":null,"text":"t","token":"ghs_x"}}"#
+                ),
+                "council-finding".to_owned(),
+                format!("council-saved 07 review 1 {HEAD} {BASE} {saved}"),
+                format!("council-saved 0 review 1 {HEAD} {BASE} {saved}"),
+                format!("council-saved 7 Shadow 1 {HEAD} {BASE} {saved}"),
+                format!("council-saved 7 review 0 {HEAD} {BASE} {saved}"),
+                format!("council-saved 7 review 01 {HEAD} {BASE} {saved}"),
+                format!("council-saved 7 review 1 nothead {BASE} {saved}"),
+                format!("council-saved 7 review 1 {HEAD} notbase {saved}"),
+                format!("council-saved 7 review 1 {HEAD} {BASE}"),
+                format!("council-saved 7 review 1 {HEAD} {BASE} []"),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"open":[],"closed":[],"settled":[]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":["c1","c1"],"closed":[],"settled":[]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":["c1"],"closed":["c1"],"settled":[]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":["f1"],"closed":[],"settled":[]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":[],"closed":["c2"],"settled":[{{"id":"c2","login":"octocat","reason":"r"}}]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":[],"closed":[],"settled":[{{"id":"c2","login":"not a login","reason":"r"}}]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":[],"closed":[],"settled":[{{"id":"c2","login":"octocat","reason":""}}]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":[],"closed":[],"settled":[{{"id":"c2","login":"octocat"}}]}}"#
+                ),
+                format!(
+                    r#"council-saved 7 review 1 {HEAD} {BASE} {{"clean":false,"open":[],"closed":[],"settled":[],"token":"ghs_x"}}"#
+                ),
+                "council-saved".to_owned(),
+            ];
+            for text in rejected {
+                let parsed = Step::parse(&text);
+                assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                assert_eq!(parsed.to_string(), text);
+            }
+        }
+
+        #[test]
+        fn an_old_ledger_never_parses_as_a_council_step() {
+            let old = gate_forms::ACCEPTED
+                .iter()
+                .chain(end_forms::ACCEPTED)
+                .chain(round_forms::ACCEPTED)
+                .chain(launch_forms::ACCEPTED)
+                .chain(send_forms::ACCEPTED)
+                .chain(director_forms::ACCEPTED);
+            for (_, text) in old {
+                let parsed = Step::parse(text);
+                assert!(
+                    !matches!(
+                        parsed,
+                        Step::CouncilFinding { .. } | Step::CouncilSaved { .. } | Step::Unknown(_)
+                    ),
+                    "{text:?}"
+                );
+                assert_eq!(parsed.to_string(), *text);
+            }
         }
     }
 }

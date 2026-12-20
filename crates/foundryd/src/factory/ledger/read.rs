@@ -667,4 +667,72 @@ mod tests {
         assert_eq!(text(&data, "pr"), None);
         assert_eq!(text(&json!(["step"]), "step"), None);
     }
+
+    mod council_record {
+        use foundry_proto::factory::RunId;
+        use foundry_proto::ids::MachineId;
+        use serde_json::Value;
+
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::testing::*;
+
+        fn attempt(repo: &str, issue: u64, attempt: u32) -> RunId {
+            RunId::new(repo, issue, attempt).unwrap()
+        }
+
+        #[test]
+        fn every_run_of_an_issue_is_read_finished_or_not_in_attempt_then_event_order() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+            let write = |run: &RunId, name: &str| {
+                ledger.write(run, &step(name), &test_cause()).unwrap();
+            };
+            write(&attempt("rawphp/softfac", 8, 2), "two-a");
+            write(&attempt("rawphp/softfac", 8, 1), "one-a");
+            write(&attempt("rawphp/softfac", 8, 10), "ten-a");
+            write(&attempt("rawphp/softfac", 8, 1), "one-b");
+            ledger
+                .finish(
+                    &attempt("rawphp/softfac", 8, 1),
+                    Outcome::Stuck,
+                    None,
+                    None,
+                    &test_cause(),
+                    None,
+                )
+                .unwrap();
+            write(&attempt("rawphp/softfac", 8, 2), "two-b");
+            write(&attempt("rawphp/softfac", 80, 1), "other issue");
+            write(&attempt("rawphp/softfac", 7, 1), "other issue");
+            write(&attempt("rawphp/other", 8, 1), "other repo");
+            let read: Vec<(u32, Option<String>)> = ledger
+                .issue_events("rawphp/softfac", 8)
+                .unwrap()
+                .into_iter()
+                .map(|event| {
+                    (
+                        event.run.attempt(),
+                        event
+                            .data
+                            .get("step")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    )
+                })
+                .collect();
+            let wanted: Vec<(u32, Option<String>)> = [
+                (1, Some("one-a")),
+                (1, Some("one-b")),
+                (1, None),
+                (2, Some("two-a")),
+                (2, Some("two-b")),
+                (10, Some("ten-a")),
+            ]
+            .into_iter()
+            .map(|(attempt, step)| (attempt, step.map(str::to_owned)))
+            .collect();
+            assert_eq!(read, wanted);
+            assert_eq!(ledger.issue_events("rawphp/softfac", 9).unwrap(), []);
+        }
+    }
 }
