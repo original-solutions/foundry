@@ -1785,3 +1785,24 @@ mod refused_start {
         assert!(log.unseen.is_empty());
     }
 }
+
+#[cfg(test)]
+mod director_words {
+    use super::{NOT_ON_RECORD, RULED_AGAIN_REASON, UNSURE_REASON};
+
+    #[test]
+    fn the_stuck_reasons_say_the_director() {
+        assert_eq!(
+            NOT_ON_RECORD,
+            "The Director could not rule: the disputed findings are not on record."
+        );
+        assert_eq!(
+            UNSURE_REASON,
+            "The Director could not settle every disputed finding, so nothing was settled."
+        );
+        assert_eq!(
+            RULED_AGAIN_REASON,
+            "The build session disputed a finding the Director already ruled on in this run."
+        );
+    }
+}

@@ -727,7 +727,7 @@ mod tests {
             assert_eq!(
                 comment(&run(), 1, HEAD, &read),
                 format!(
-                    "The factory arbiter ruled on findings the build session disputed, on commit 0123456.\n\nsettle f1: the issue says a failed read is a log line\n\nStands:\n- f6: the retry is needed\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
+                    "The Director ruled on findings the build session disputed, on commit 0123456.\n\nsettle f1: the issue says a failed read is a log line\n\nStands:\n- f6: the retry is needed\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
                 )
             );
         }
@@ -741,7 +741,7 @@ mod tests {
             assert_eq!(
                 comment(&run(), 2, HEAD, &read),
                 format!(
-                    "The factory arbiter ruled on findings the build session disputed, on commit 0123456.\n\nsettle f1: a\nsettle f2: b\n\n<!-- foundry-arbiter 1304-1-a2 {HEAD} -->"
+                    "The Director ruled on findings the build session disputed, on commit 0123456.\n\nsettle f1: a\nsettle f2: b\n\n<!-- foundry-arbiter 1304-1-a2 {HEAD} -->"
                 )
             );
         }
@@ -752,7 +752,7 @@ mod tests {
             assert_eq!(
                 comment(&run(), 1, HEAD, &read),
                 format!(
-                    "The factory arbiter ruled on findings the build session disputed, on commit 0123456.\n\nStands:\n- f1: a\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
+                    "The Director ruled on findings the build session disputed, on commit 0123456.\n\nStands:\n- f1: a\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
                 )
             );
         }
@@ -1031,7 +1031,7 @@ mod tests {
             ];
             assert_eq!(
                 unsure_text(&read),
-                "The factory arbiter could not settle every disputed finding, so nothing was settled.\n- f1 unsure: a product choice\n- f6 wrong: out of scope"
+                "The Director could not settle every disputed finding, so nothing was settled.\n- f1 unsure: a product choice\n- f6 wrong: out of scope"
             );
         }
 
@@ -1130,14 +1130,14 @@ mod tests {
         }
 
         #[test]
-        fn a_search_under_no_login_names_the_arbiter() {
+        fn a_search_under_no_login_names_the_director() {
             let posted = Posted {
                 logins: Vec::new(),
                 pull_request: "https://github.com/original-solutions/foundry/pull/1442".to_string(),
             };
             let text = could_not_rule_text(&Failure::WorkerLost, Some(&posted));
             assert!(
-                text.contains("a comment from the arbiter that settles"),
+                text.contains("a comment from the Director that settles"),
                 "{text}"
             );
             assert!(!text.contains('`'), "{text}");
@@ -1234,6 +1234,196 @@ mod tests {
         #[test]
         fn a_line_with_too_few_fields_is_none() {
             assert_eq!(Finding::parse("f1 | action | a.rs"), None);
+        }
+    }
+
+    mod the_director_words {
+        use super::*;
+
+        const OLD_FIRST_LINE: &str =
+            "The factory arbiter ruled on findings the build session disputed, on commit 0123456.";
+
+        fn earlier(n: u32) -> RunId {
+            RunId::new("original-solutions/foundry", 1304, n).unwrap()
+        }
+
+        fn failures() -> Vec<Failure> {
+            vec![
+                Failure::NoMachine,
+                Failure::NoLastMessage,
+                Failure::TimedOut,
+                Failure::HeadMoved,
+                Failure::WorkspaceWritten,
+                Failure::TokenMissing,
+                Failure::MachineGone {
+                    machine: "mac-mini".to_string(),
+                },
+                Failure::StateUnreadable,
+                Failure::WorkerLost,
+                Failure::CommentRefused,
+            ]
+        }
+
+        #[test]
+        fn the_comment_opens_with_the_director() {
+            let text = comment(&run(), 1, HEAD, &[ruling("f1", Verdict::Wrong, "a")]);
+            assert_eq!(
+                text.lines().next(),
+                Some(
+                    "The Director ruled on findings the build session disputed, on commit 0123456."
+                )
+            );
+        }
+
+        #[test]
+        fn a_comment_posted_with_the_old_first_line_still_reads() {
+            let text = format!(
+                "{OLD_FIRST_LINE}\n\nsettle f1: a\n\nStands:\n- f2: b\n\n<!-- foundry-arbiter 1304-1-a1 {HEAD} -->"
+            );
+            let read = vec![
+                ruling("f1", Verdict::Wrong, "a"),
+                ruling("f2", Verdict::Stands, "b"),
+            ];
+            assert_eq!(
+                read_comment(&text, &run(), 1, HEAD, &ids(&["f1", "f2"])),
+                Some(read.clone())
+            );
+            assert_eq!(
+                read_earlier_comment(&text, &earlier(2), HEAD, &ids(&["f1", "f2"])),
+                Some(Earlier {
+                    attempt: 1,
+                    k: 1,
+                    rulings: read,
+                })
+            );
+        }
+
+        #[test]
+        fn each_unsure_reason_names_the_director() {
+            assert_eq!(NO_RULING, "the Director gave no ruling for this finding");
+            assert_eq!(
+                RULED_TWICE,
+                "the Director gave more than one ruling for this finding"
+            );
+            assert_eq!(
+                NOT_A_FORM,
+                "the Director's ruling line for this finding was not in one of the three forms"
+            );
+            assert_eq!(
+                NO_REASON,
+                "the Director's ruling for this finding gave no reason"
+            );
+            assert_eq!(
+                NOT_IN_COMMENT,
+                "the Director's comment gave no ruling for this finding"
+            );
+            assert_eq!(
+                TWICE_IN_COMMENT,
+                "the Director's comment gave more than one ruling for this finding"
+            );
+        }
+
+        #[test]
+        fn the_reasons_a_ruling_reads_with_name_the_director() {
+            let read = rulings(
+                "FACTORY-RULING: f2 wrong: a\nFACTORY-RULING: f2 wrong: b\nFACTORY-RULING: f3 waived: c\nFACTORY-RULING: f4 wrong:",
+                &ids(&["f1", "f2", "f3", "f4"]),
+            );
+            let reasons: Vec<&str> = read.iter().map(|ruling| ruling.reason.as_str()).collect();
+            assert_eq!(reasons, vec![NO_RULING, RULED_TWICE, NOT_A_FORM, NO_REASON]);
+        }
+
+        #[test]
+        fn the_stuck_texts_say_the_director() {
+            let earlier = vec![ruling("f1", Verdict::Stands, "the retry is needed")];
+            assert_eq!(
+                ruled_again_text(&earlier),
+                "The build session disputed a finding the Director already ruled on in this run, and a finding the Director has ruled on cannot be disputed again. The earlier ruling:\n- f1 stands: the retry is needed"
+            );
+            assert_eq!(
+                unsure_text(&earlier),
+                "The Director could not settle every disputed finding, so nothing was settled.\n- f1 stands: the retry is needed"
+            );
+        }
+
+        #[test]
+        fn every_failure_says_the_director_could_not_rule_and_never_says_arbiter() {
+            let posted = Posted {
+                logins: Vec::new(),
+                pull_request: "https://github.com/original-solutions/foundry/pull/1442".to_string(),
+            };
+            for failure in failures() {
+                for text in [
+                    could_not_rule_text(&failure, None),
+                    could_not_rule_text(&failure, Some(&posted)),
+                ] {
+                    assert!(text.starts_with("The Director could not rule: "), "{text}");
+                    assert!(!text.to_lowercase().contains("arbiter"), "{text}");
+                }
+            }
+        }
+
+        #[test]
+        fn each_failure_is_worded_for_the_director() {
+            let words: Vec<String> = failures()
+                .iter()
+                .map(|failure| could_not_rule_text(failure, None))
+                .collect();
+            assert_eq!(
+                words,
+                vec![
+                    "The Director could not rule: no machine could take the Director's session.",
+                    "The Director could not rule: the Director's session ended with no last message.",
+                    "The Director could not rule: the Director's session was stopped at 30 minutes.",
+                    "The Director could not rule: the pull request's head moved while the Director ruled.",
+                    "The Director could not rule: the Director's session wrote to its workspace.",
+                    "The Director could not rule: the Director's token is missing.",
+                    "The Director could not rule: the Director's machine mac-mini was unreachable for 5 minutes.",
+                    "The Director could not rule: the Director's session state could not be read for 6 passes.",
+                    "The Director could not rule: the worker restarted and lost the Director's ruling.",
+                    "The Director could not rule: GitHub refused the Director's comment.",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_post_that_may_have_landed_says_the_directors_comment() {
+            let posted = Posted {
+                logins: Vec::new(),
+                pull_request: "https://github.com/o/r/pull/7".to_string(),
+            };
+            assert_eq!(
+                posted_text(&posted),
+                "The Director's comment may still have reached the pull request: check https://github.com/o/r/pull/7 for a comment from the Director that settles a finding before you set the label back."
+            );
+        }
+
+        #[test]
+        fn the_text_a_program_reads_keeps_its_words() {
+            assert_eq!(RULING_LINE, "FACTORY-RULING: ");
+            assert_eq!(SETTLE, "settle ");
+            assert_eq!(STANDS, "Stands:");
+            assert_eq!(
+                marker(&run(), 2, HEAD),
+                format!("<!-- foundry-arbiter 1304-1-a2 {HEAD} -->")
+            );
+            let text = comment(
+                &run(),
+                1,
+                HEAD,
+                &[
+                    ruling("f1", Verdict::Wrong, "a"),
+                    ruling("f2", Verdict::Stands, "b"),
+                ],
+            );
+            assert!(
+                text.contains("\n\nsettle f1: a\n\nStands:\n- f2: b\n\n"),
+                "{text}"
+            );
+            assert!(
+                first_message(&ids(&["f1"])).contains("You are the arbiter, and nobody else"),
+                "the first message is a prompt and keeps its words"
+            );
         }
     }
 }
