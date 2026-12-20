@@ -324,6 +324,9 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       const vimsEdited = touched([keyVims(p.id)]);
       const hostChanged = touched(hostKeys(p.id));
       const outcome: Outcome = {};
+      const lockedKey = (keys: string[]) => keys.find((key) => key in sent) ?? keys[0];
+      if (factoryChanged && !factoryAccess.editable) return { refusal: { key: lockedKey(factoryKeys(p.id)), message: factoryAccess.reason } };
+      if (hostChanged && !hostAccess.editable) return { refusal: { key: lockedKey(hostKeys(p.id)), message: hostAccess.reason } };
       const sendFactory = async (): Promise<boolean> => {
         try {
           outcome.factory = await saveProjectFactory(

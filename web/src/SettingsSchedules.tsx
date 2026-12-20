@@ -132,6 +132,7 @@ function Row({
         <ScheduleEdit
           schedule={s}
           pending={change.isPending}
+          locked={reason !== undefined}
           onSave={(c) => {
             if (reason === undefined) change.mutate(c);
           }}

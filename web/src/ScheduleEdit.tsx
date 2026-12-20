@@ -12,11 +12,13 @@ function sameWhen(a: When, b: When): boolean {
 export function ScheduleEdit({
   schedule: s,
   pending,
+  locked = false,
   onSave,
   onCancel,
 }: {
   schedule: Schedule;
   pending: boolean;
+  locked?: boolean;
   onSave: (change: ScheduleChange) => void;
   onCancel: () => void;
 }) {
@@ -28,7 +30,7 @@ export function ScheduleEdit({
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
   const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || !sameWhen(when, s.when));
-  const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && !pending && changed;
+  const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && !pending && !locked && changed;
   return (
     <form
       className="space-y-2"

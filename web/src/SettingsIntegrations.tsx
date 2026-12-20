@@ -88,6 +88,7 @@ function VimsForm({ state, machines, here }: FormProps) {
       setRefusals(found);
       return found;
     };
+    if (!access.editable) return refuse([{ message: access.reason }]);
     const limit = values.vcpu_limit.trim() === "" ? NaN : Number(values.vcpu_limit);
     if (!Number.isInteger(limit) || limit < 1) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
     if (limit > VCPU_MAX) return refuse([{ key: "vcpu_limit", message: `The vCPU limit must be a whole number, 1 or more, and at most ${VCPU_MAX.toLocaleString("en-US")}` }]);
