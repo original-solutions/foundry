@@ -1411,6 +1411,36 @@ describe("a long Need you reason", () => {
   });
 });
 
+describe("director edit from the card", () => {
+  const ANSWER = "1. Keep the bill amounts.\n2. Yes, reseed the Late tab too.";
+  const held = heldUp({ run: "o__r__5__1", title: "five", kind: "needs_info", reason: "Run asked 2 questions", draft: { kind: "needs_info", state: "drafted", answer: { text: ANSWER, citations: [] } } });
+  const asking: AttentionItem = { id: "ask:o__r__5__1", kind: "run_needs_info", project: "p1", machine: ME, machine_name: "studio", what: "Run needs info: o/r#5", todo: "answer it", terminal: null, issue_url: "https://github.com/o/r/issues/5", pr_url: null, retryable: false };
+
+  it("Edit on the card opens its peek with the answer in a focused text field, and takes card out of the address", async () => {
+    const { router } = await showFlow(fleet({ factory: { p1: status("p1", { held_up: [held] }) } }), undefined, {}, { "/api/attention": () => json(200, { items: [asking] }) });
+    const card = await screen.findByRole("article", { name: "five" });
+    fireEvent.click(await within(card).findByRole("button", { name: "Edit" }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at five" });
+    const field = await within(peek).findByRole("textbox", { name: "Edited answer" });
+    expect((field as HTMLTextAreaElement).value).toBe(ANSWER);
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
+  it("opens the peek again without the field once the edit was cancelled", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [held] }) } }), undefined, {}, { "/api/attention": () => json(200, { items: [asking] }) });
+    const card = await screen.findByRole("article", { name: "five" });
+    fireEvent.click(await within(card).findByRole("button", { name: "Edit" }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at five" });
+    fireEvent.click(await within(peek).findByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(peek).getByRole("button", { name: "Close peek" }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Peek at five" })).toBeNull());
+    fireEvent.click(card);
+    const again = await screen.findByRole("complementary", { name: "Peek at five" });
+    expect(within(again).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+  });
+});
+
 describe("opening a card from the jump palette", () => {
   const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
   const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
