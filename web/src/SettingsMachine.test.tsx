@@ -113,11 +113,11 @@ describe("SettingsMachine", () => {
     expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
   });
 
-  it("says Paused (Max sessions 0) beside the limits, and how to resume, for a machine whose session limit is 0", async () => {
+  it("says Paused (Max sessions 0) beside the limits, which gates still come, and how to resume, for a machine whose session limit is 0", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
-    expect(shared.textContent).toContain("Placement starts no new runs here, but gates still come. To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(shared.textContent).toContain("Placement starts no new runs, Director sessions or gates of projects with review_gate on here, but other gates still come. To resume, set Max sessions back to what it was, or clear the limits.");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
