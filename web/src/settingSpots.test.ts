@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactorySettings } from "./api";
+import type { DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
@@ -131,6 +132,66 @@ describe("spotOn", () => {
     expect(spotOn("factory")("relay")).toBeUndefined();
     expect(spotOn("notifications")("poll_seconds")).toBeUndefined();
     expect(spotOn("factory")("")).toBeUndefined();
+  });
+});
+
+describe("jump palette entries for the Director, AI accounts and machine pause", () => {
+  const director: DirectorSettings = { paused: true, needs_info: "draft", stuck_retry: "send", disputed_finding: "rule", answers_per_issue: 3 };
+
+  it("lists the Director's pause, each mode and answers per issue with the values it holds, each opening its row on Settings → Director", () => {
+    const all = settingsToFind({ ...base, director });
+    expect(all.filter((s) => s.where === "Director").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Pause Director", "On", "/settings/director#paused"],
+      ["Run needs info", "Draft", "/settings/director#needs_info"],
+      ["Stuck on a fault that is not the run's", "Send", "/settings/director#stuck_retry"],
+      ["Disputed finding", "Rule", "/settings/director#disputed_finding"],
+      ["Answers per issue", "3", "/settings/director#answers_per_issue"],
+    ]);
+    expect(named(all, "Pause Director")?.help).toBe("Drafts stay. Nothing is sent, and no ruling is asked.");
+    expect(named(all, "Disputed finding")?.help).toContain("the Director rules on it with no person");
+  });
+
+  it("shows the Director's defaults when the fleet holds no Director settings", () => {
+    const all = settingsToFind(base);
+    expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Off", "Off", "Off", "Off", "1"]);
+  });
+
+  it("lists AI accounts' default model and effort, each opening its row on Settings → AI accounts", () => {
+    const all = settingsToFind({ ...base, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } });
+    expect(all.filter((s) => s.where === "AI accounts").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Model", "sonnet", "/settings/accounts#model"],
+      ["Effort", "medium", "/settings/accounts#effort"],
+    ]);
+    expect(named(all, "Model", "AI accounts")?.help).toBe("The model a new session starts with.");
+    expect(settingsToFind(base).filter((s) => s.where === "AI accounts").map((s) => s.value)).toEqual(["opus", "high"]);
+  });
+
+  it("lists each listed machine's pause first on that machine's page, as Paused or Taking work", () => {
+    const all = settingsToFind({ ...base, machines: [machine("m1", "studio", { paused: true }), machine("m2", "mini"), machine("m3", "joining", { listed: false })] });
+    expect(all.filter((s) => s.label === "Pause this machine").map((s) => [s.where, s.value, s.href])).toEqual([
+      ["Machines › studio", "Paused", "/settings/machines/m1#pause"],
+      ["Machines › mini", "Taking work", "/settings/machines/m2#pause"],
+    ]);
+    expect(all.filter((s) => s.where === "Machines › studio")[0].label).toBe("Pause this machine");
+    expect(named(all, "Pause this machine", "Machines › mini")?.help).toContain("A paused mini takes no new factory run");
+  });
+
+  it("finds each new entry by its page and its kind of setting", () => {
+    const all = settingsToFind({ ...base, factory, director, machines: [machine("m1", "studio")] });
+    expect(new Set(all.map((s) => s.href)).size).toBe(all.length);
+    expect(named(all, "Disputed finding")?.words).toContain("Director");
+    expect(named(all, "Run needs info")?.words).toContain("mode");
+    expect(named(all, "Effort", "AI accounts")?.words).toContain("default");
+    expect(named(all, "Pause this machine")?.words).toContain("paused");
+  });
+
+  it("reads each new field as a spot on its own page only", () => {
+    expect(spotOn("director")("#disputed_finding")).toEqual({ mark: "disputed_finding", kept: false });
+    expect(spotOn("director")("paused")).toEqual({ mark: "paused", kept: false });
+    expect(spotOn("accounts")("#effort")).toEqual({ mark: "effort", kept: false });
+    expect(spotOn("machine")("#pause")).toEqual({ mark: "pause", kept: false });
+    expect(spotOn("director")("model")).toBeUndefined();
+    expect(spotOn("accounts")("paused")).toBeUndefined();
   });
 });
 
