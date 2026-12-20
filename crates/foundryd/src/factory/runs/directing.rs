@@ -474,6 +474,7 @@ impl Director<'_> {
             .filter(|record| {
                 matches!(record.stop, DirectorStop::StuckRetry { .. })
                     && (record.state == DirectorState::Waiting
+                        || record.state == DirectorState::Held
                         || (record.state == DirectorState::Drafted && record.decision.is_none()))
             })
             .collect()
@@ -621,7 +622,7 @@ impl Director<'_> {
         let Some(draft) = draft.filter(|_| state == DirectorState::Waiting) else {
             return Ok(Ok(true));
         };
-        Ok(self.place(&records, run, draft))
+        Ok(self.place(&records, run, draft, self.settings.stuck_retry))
     }
 
     fn recover(
@@ -657,7 +658,10 @@ impl Director<'_> {
                 },
             )));
         }
-        Ok(self.place(&records, run, draft))
+        let DirectorStop::StuckRetry { mode } = own.record.stop else {
+            return Ok(Ok(false));
+        };
+        Ok(self.place(&records, run, draft, mode))
     }
 
     fn classified(&self, run: &RunId, seen: &Seen) -> Option<Option<DirectorDraft>> {
@@ -679,10 +683,14 @@ impl Director<'_> {
         records: &DirectorRecords,
         run: &RunId,
         draft: DirectorDraft,
+        mode: StuckRetryMode,
     ) -> Result<bool, DirectorRecordError> {
         let waiting = self.holding().map(|reason| self.tracker.hide(&reason));
+        let sends = director_sends(mode, self.settings);
         let state = if waiting.is_some() {
             DirectorState::Waiting
+        } else if sends {
+            DirectorState::Held
         } else {
             DirectorState::Drafted
         };
@@ -1743,6 +1751,24 @@ pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     above.unwrap_or(0)
 }
 
+fn director_sends(first: StuckRetryMode, settings: &DirectorSettings) -> bool {
+    first == StuckRetryMode::Send && settings.stuck_retry == StuckRetryMode::Send
+}
+
+pub fn waits_for(checks: &[String], branch: Option<&str>) -> String {
+    let named: Vec<String> = checks.iter().map(|name| format!("`{name}`")).collect();
+    let names = match named.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let on = match branch {
+        Some(branch) => format!("`{branch}`"),
+        None => "the default branch".to_owned(),
+    };
+    format!("Waits for {names} to pass on {on}.")
+}
+
 pub fn not_sendable(record: &DirectorRecord) -> String {
     match &record.state {
         DirectorState::Left => WAS_LEFT.into(),
@@ -1765,14 +1791,14 @@ impl Desk<'_> {
             Ok(record) => record,
             Err(reason) => return Ok(Err(reason)),
         };
-        if record.state != DirectorState::Drafted {
+        if !matches!(record.state, DirectorState::Drafted | DirectorState::Held) {
             return Ok(Err(not_sendable(&record)));
         }
         let left = Move {
             decision: Some(DirectorDecision::Left { machine }),
             ..Move::to(DirectorState::Left)
         };
-        Ok(self.decide(run, left)?.map(drop))
+        Ok(self.decide(run, record.state.named(), left)?.map(drop))
     }
 
     pub fn send(
@@ -1809,7 +1835,7 @@ impl Desk<'_> {
             Ok(record) => record,
             Err(reason) => return Ok(Err(reason)),
         };
-        if record.state != DirectorState::Drafted {
+        if !matches!(record.state, DirectorState::Drafted | DirectorState::Held) {
             return Ok(Err(not_sendable(&record)));
         }
         let Some(draft) = record.draft.clone() else {
@@ -1845,7 +1871,7 @@ impl Desk<'_> {
             decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
-        let sending = match self.decide(run, sending)? {
+        let sending = match self.decide(run, record.state.named(), sending)? {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -1891,6 +1917,131 @@ impl Desk<'_> {
             })),
             _ => Ok(Ok(())),
         }
+    }
+
+    pub fn send_held(
+        &self,
+        run: &RunId,
+        events: &[RunEvent],
+        gate_in_ci: bool,
+    ) -> Result<(), LeaseLost> {
+        if !self
+            .record(run)
+            .is_ok_and(|record| record.state == DirectorState::Held)
+        {
+            return Ok(());
+        }
+        let Some(_flight) = self.sending.hold(self.me, run) else {
+            return Ok(());
+        };
+        self.guard.check()?;
+        let Ok(record) = self.record(run) else {
+            return Ok(());
+        };
+        let from = DirectorState::Held;
+        if record.state != from {
+            return Ok(());
+        }
+        let Some(DirectorDraft::Retry {
+            reason: retry,
+            checks,
+            ..
+        }) = record.draft.clone()
+        else {
+            self.settle(run, &from, Move::to(DirectorState::Drafted), None)?;
+            return Ok(());
+        };
+        let sends = matches!(
+            record.stop,
+            DirectorStop::StuckRetry { mode } if director_sends(mode, self.settings)
+        );
+        if self.settings.paused || !sends {
+            let reason = if self.settings.paused {
+                Some(PAUSED.to_owned())
+            } else if self.settings.stuck_retry == StuckRetryMode::Off {
+                Some(KIND_OFF.to_owned())
+            } else {
+                None
+            };
+            self.settle(run, &from, Move::to(DirectorState::Drafted), reason)?;
+            return Ok(());
+        }
+        if let Err(reason) = self.gate(&record.stop) {
+            self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+            return Ok(());
+        }
+        if !checks.is_empty() {
+            let (branch, passed) = self.passed_on_default(run, &checks, gate_in_ci);
+            if !passed {
+                let waits = waits_for(&checks, branch.as_deref());
+                self.settle(run, &from, Move::to(from.clone()), Some(waits))?;
+                return Ok(());
+            }
+        }
+        match self.read(&record, events, None) {
+            Ok(Read::Holds | Read::Landed) => {}
+            Ok(Read::Dead(reason)) => {
+                self.settle(
+                    run,
+                    &from,
+                    Move::to(DirectorState::Dead),
+                    Some(reason.into()),
+                )?;
+                return Ok(());
+            }
+            Err(reason) => {
+                self.settle(run, &from, Move::to(from.clone()), Some(reason))?;
+                return Ok(());
+            }
+        }
+        let sending = Move {
+            decision: Some(DirectorDecision::Director),
+            ..Move::to(DirectorState::Sending)
+        };
+        let Ok(sending) = self.decide(run, from.named(), sending)? else {
+            return Ok(());
+        };
+        let body =
+            director::retry_comment(run.issue(), run.attempt(), &retry, &director::Sent::Nobody);
+        self.post(&sending, events, &body)
+    }
+
+    fn passed_on_default(
+        &self,
+        run: &RunId,
+        checks: &[String],
+        gate_in_ci: bool,
+    ) -> (Option<String>, bool) {
+        let branch = match self.tracker.default_branch(self.repo) {
+            Ok(branch) => branch,
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the default branch a held retry waits on could not be read, so it waits this pass: {error}"
+                );
+                return (None, false);
+            }
+        };
+        let read = self.tracker.branch_tip(self.repo, &branch).and_then(|tip| {
+            read_required_checks(self.tracker, self.repo, &tip, checks, gate_in_ci)
+        });
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the checks a held retry waits for could not be read, so it waits this pass: {error}"
+                );
+                return (Some(branch), false);
+            }
+        };
+        let passed = checks.iter().all(|name| {
+            read.iter()
+                .any(|check| check.name == *name && check.state == CheckState::Passed)
+        });
+        (Some(branch), passed)
     }
 
     pub fn carry_on(&self, run: &RunId, events: &[RunEvent]) -> Result<(), LeaseLost> {
@@ -2210,11 +2361,16 @@ impl Desk<'_> {
         }
     }
 
-    fn decide(&self, run: &RunId, to: Move) -> Result<Result<DirectorRecord, String>, LeaseLost> {
+    fn decide(
+        &self,
+        run: &RunId,
+        from: DirectorStateName,
+        to: Move,
+    ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self
             .records
-            .move_to(run, DirectorState::Drafted.named(), to)
+            .move_to(run, from, to)
             .map_err(|error| match error {
                 DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
                     match self.record(run) {
@@ -3777,6 +3933,287 @@ mod tests {
                 .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
                 .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Sending);
+        }
+
+        mod director_sends_retries {
+            use super::*;
+            use crate::factory::runs::directing::{Desk, Sending, waits_for};
+
+            fn sending() -> Rig {
+                let mut rig = Rig::new();
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig
+            }
+
+            #[test]
+            fn under_send_a_fitting_stop_is_held_for_the_director_with_its_mode() {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(held.reason, None);
+                assert_eq!(
+                    held.stop,
+                    DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Send
+                    }
+                );
+                assert_eq!(held.draft, Some(the_test_retry()));
+                assert_eq!(held.decision, None);
+            }
+
+            #[test]
+            fn a_draft_written_under_draft_stays_a_persons_once_the_mode_is_send() {
+                let mut rig = Rig::new();
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                let version = rig.record().unwrap().version;
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig.retry(&seen);
+                let kept = rig.record().unwrap();
+                assert_eq!(kept.version, version);
+                assert_eq!(kept.record.state, DirectorState::Drafted);
+                assert_eq!(
+                    kept.record.stop,
+                    DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft
+                    }
+                );
+            }
+
+            #[test]
+            fn a_draft_first_written_waiting_under_pause_is_a_persons_once_pause_lifts() {
+                let mut rig = sending();
+                rig.settings.paused = true;
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
+                rig.settings.paused = false;
+                rig.retry(&seen);
+                let drafted = rig.record().unwrap().record;
+                assert_eq!(drafted.state, DirectorState::Drafted);
+                assert_eq!(drafted.reason, None);
+                assert_eq!(drafted.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_draft_first_written_waiting_on_a_refused_login_is_a_persons_once_it_clears() {
+                let mut rig = sending();
+                rig.refusal = Some("The director login is an instructor.".into());
+                let seen = stopped(StuckCode::SessionStuck, None);
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
+                rig.refusal = None;
+                rig.retry(&seen);
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            }
+
+            #[test]
+            fn a_waiting_record_with_no_draft_under_send_is_held_once_recovered() {
+                let rig = sending();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(held.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_held_retry_whose_default_branch_cannot_be_read_waits_on_the_default_branch_and_says_so_in_the_log()
+             {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                rig.hub.fail(Op::DefaultBranch, 1);
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+
+                let records = rig.records();
+                let sending = Sending::default();
+                let desk = Desk {
+                    repo: REPO,
+                    me: rig.me,
+                    sending: &sending,
+                    guard: &AlwaysHeld(5),
+                    tracker: &rig.hub,
+                    records: &records,
+                    settings: &rig.settings,
+                    refusal: None,
+                    instructors: &[],
+                    bot: None,
+                };
+                desk.send_held(&run(), &[], false).unwrap();
+
+                let held = rig.record().unwrap().record;
+                assert_eq!(held.state, DirectorState::Held);
+                assert_eq!(
+                    held.reason.as_deref(),
+                    Some("Waits for `test` to pass on the default branch.")
+                );
+                assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+                assert!(
+                    logged.warnings().iter().any(|line| {
+                        line.contains(&run().to_string())
+                            && line.contains(
+                                "the default branch a held retry waits on could not be read",
+                            )
+                    }),
+                    "{}",
+                    logged.text()
+                );
+            }
+
+            #[test]
+            fn what_a_held_retry_waits_for_names_each_check_and_the_branch_or_the_default_branch() {
+                let checks = ["test".to_string(), "lint".into(), "build".into()];
+                assert_eq!(
+                    waits_for(&checks, Some("main")),
+                    "Waits for `test`, `lint` and `build` to pass on `main`."
+                );
+                assert_eq!(
+                    waits_for(&checks[..1], None),
+                    "Waits for `test` to pass on the default branch."
+                );
+            }
+
+            #[test]
+            fn a_waiting_record_first_written_under_send_is_drafted_once_recovered_under_draft() {
+                let mut rig = Rig::new();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.settings.stuck_retry = StuckRetryMode::Draft;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let drafted = rig.record().unwrap().record;
+                assert_eq!(drafted.state, DirectorState::Drafted);
+                assert_eq!(drafted.draft, Some(the_test_retry()));
+            }
+
+            #[test]
+            fn a_waiting_record_first_written_under_draft_is_drafted_once_recovered_under_send() {
+                let mut rig = Rig::new();
+                rig.records()
+                    .write(New {
+                        run: run(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Draft,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.settings.stuck_retry = StuckRetryMode::Send;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+            }
+
+            #[test]
+            fn a_held_retry_is_one_of_the_retries_and_dies_once_its_issue_leaves_factory_stuck() {
+                let rig = sending();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                let held = rig.record().unwrap();
+                let director = rig.director();
+                let retries = director.retries(std::slice::from_ref(&held));
+                assert_eq!(retries, vec![held.record.clone()]);
+                director
+                    .sweep_retries(&retries, &BTreeSet::new(), &BTreeMap::new())
+                    .unwrap();
+                let dead = rig.record().unwrap().record;
+                assert_eq!(dead.state, DirectorState::Dead);
+                assert_eq!(dead.reason.as_deref(), Some(LEFT_STUCK));
+            }
+
+            #[test]
+            fn under_send_the_answers_per_issue_limit_still_leaves_the_stop_for_a_person() {
+                let mut rig = sending();
+                rig.settings.answers_per_issue = AnswersPerIssue::new(1).unwrap();
+                let first = RunId::new(REPO, 5, 1).unwrap();
+                rig.records()
+                    .write(New {
+                        run: first.clone(),
+                        stop: DirectorStop::StuckRetry {
+                            mode: StuckRetryMode::Send,
+                        },
+                        title: "Add the retry",
+                        body: "## Outcome",
+                        approved_at: "2026-12-18T09:00:00Z",
+                        approved_by: "tomkaczocha",
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Waiting,
+                        Move {
+                            draft: Some(retry(SERVER_FAILED, &[], None)),
+                            ..Move::to(DirectorState::Held)
+                        },
+                    )
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Held,
+                        Move {
+                            decision: Some(foundry_proto::factory::DirectorDecision::Director),
+                            ..Move::to(DirectorState::Sending)
+                        },
+                    )
+                    .unwrap();
+                rig.records()
+                    .move_to(
+                        &first,
+                        foundry_proto::factory::DirectorStateName::Sending,
+                        Move {
+                            comment: Some(
+                                "https://github.com/acme/app/issues/5#issuecomment-1".into(),
+                            ),
+                            ..Move::to(DirectorState::Posted)
+                        },
+                    )
+                    .unwrap();
+                let second = RunId::new(REPO, 5, 2).unwrap();
+                rig.retry_at(&second, &stopped(StuckCode::SessionStuck, None));
+                let left = rig
+                    .store
+                    .lock()
+                    .unwrap()
+                    .director_record(&second)
+                    .unwrap()
+                    .unwrap()
+                    .record;
+                assert_eq!(left.state, DirectorState::LeftForPerson);
+                assert_eq!(left.reason.as_deref(), Some(ANSWERED));
+            }
         }
     }
 }

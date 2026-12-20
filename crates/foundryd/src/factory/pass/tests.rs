@@ -13687,6 +13687,617 @@ mod director {
             assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
         }
 
+        mod director_sends {
+            use super::super::retry::{stuck_on_a_server_error, stuck_on_a_server_error_at};
+            use super::*;
+            use crate::factory::runs::directing::{ANSWERED, PAUSED, SERVER_FAILED};
+
+            const CHECKS_FAILED: &str = "`test` is failing on `main` too, at `0123456`. The run's own change did not cause it.";
+            const WAITS: &str = "Waits for `test` to pass on `main`.";
+
+            #[derive(Clone, Copy, PartialEq)]
+            enum Check {
+                Passed,
+                Pending,
+                Missing,
+                Unreadable,
+                Failing,
+                PassedWithLintPending,
+            }
+
+            struct Checked {
+                hub: Arc<Hub>,
+                check: Arc<Mutex<Check>>,
+                comments_fail: Arc<Mutex<bool>>,
+            }
+
+            impl Gh for Checked {
+                fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                    if *self.comments_fail.lock().unwrap()
+                        && args.iter().any(|arg| arg.contains("issues/5/comments"))
+                    {
+                        return Err(timeout());
+                    }
+                    if !args.iter().any(|arg| arg.contains("/check-runs")) {
+                        return self.hub.gh(args);
+                    }
+                    let run = |name: &str, status: &str, conclusion: Option<&str>| {
+                        serde_json::json!({
+                            "name": name,
+                            "status": status,
+                            "conclusion": conclusion,
+                            "html_url": null,
+                        })
+                    };
+                    let runs =
+                        |runs: Vec<serde_json::Value>| Ok(serde_json::json!(runs).to_string());
+                    match *self.check.lock().unwrap() {
+                        Check::Passed => runs(vec![run("test", "completed", Some("success"))]),
+                        Check::Pending => runs(vec![run("test", "in_progress", None)]),
+                        Check::Missing => runs(Vec::new()),
+                        Check::Unreadable => Err(timeout()),
+                        Check::Failing => runs(vec![run("test", "completed", Some("failure"))]),
+                        Check::PassedWithLintPending => runs(vec![
+                            run("test", "completed", Some("success")),
+                            run("lint", "in_progress", None),
+                        ]),
+                    }
+                }
+
+                fn label_writes(&self, repo: &str) -> u64 {
+                    self.hub.label_writes(repo)
+                }
+            }
+
+            struct Sends {
+                run: RunId,
+                hand: Hand,
+                check: Arc<Mutex<Check>>,
+                comments_fail: Arc<Mutex<bool>>,
+            }
+
+            impl Sends {
+                fn checks(&self, check: Check) {
+                    *self.check.lock().unwrap() = check;
+                }
+
+                fn comments_fail(&self) {
+                    *self.comments_fail.lock().unwrap() = true;
+                }
+            }
+
+            fn sends(rig: &mut Rig) -> Sends {
+                rig.shared.director.stuck_retry = StuckRetryMode::Send;
+                rig.fleet_settings(|f| f.max_gates = 0);
+                let check = Arc::new(Mutex::new(Check::Passed));
+                let comments_fail = Arc::new(Mutex::new(false));
+                let hand = hand(
+                    rig,
+                    Arc::new(Checked {
+                        hub: rig.hub.clone(),
+                        check: check.clone(),
+                        comments_fail: comments_fail.clone(),
+                    }),
+                );
+                rig.hub.issue(5, &["factory:stuck"]);
+                rig.hub.comment_as(
+                    5,
+                    LOGIN,
+                    "**Factory status:** stuck: the model's server failed\n\n<!-- foundry:held 5 -->",
+                );
+                let run = stuck_on_a_server_error(rig, 5);
+                Sends {
+                    run,
+                    hand,
+                    check,
+                    comments_fail,
+                }
+            }
+
+            fn checks_retry() -> DirectorDraft {
+                DirectorDraft::Retry {
+                    reason: CHECKS_FAILED.into(),
+                    checks: vec!["test".into()],
+                    default_commit: Some(SHA.into()),
+                }
+            }
+
+            fn held_on_checks(rig: &mut Rig) -> Sends {
+                held_with(rig, StuckRetryMode::Send, checks_retry())
+            }
+
+            fn held_with(rig: &mut Rig, mode: StuckRetryMode, draft: DirectorDraft) -> Sends {
+                let sends = sends(rig);
+                put(
+                    rig,
+                    me(),
+                    DirectorRecord {
+                        stop: DirectorStop::StuckRetry { mode },
+                        draft: Some(draft),
+                        ..held(&sends.run, 1, DirectorState::Held)
+                    },
+                );
+                sends
+            }
+
+            fn nothing_sent(rig: &Rig, sends: &Sends) {
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(rig).is_empty());
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+            }
+
+            fn sent_by_nobody(reason: &str) -> Vec<String> {
+                vec![director::retry_comment(
+                    5,
+                    1,
+                    reason,
+                    &director::Sent::Nobody,
+                )]
+            }
+
+            fn posted_and_moved() -> Vec<String> {
+                vec![
+                    "post".to_string(),
+                    "move factory:stuck factory:ready".to_string(),
+                ]
+            }
+
+            #[test]
+            fn under_send_the_pass_posts_a_server_error_retry_and_readies_the_issue_with_no_person()
+            {
+                let mut rig = Rig::new();
+                let sends = sends(&mut rig);
+
+                let report = directed(&mut rig, DIRECTOR);
+
+                assert_eq!(report.failed, None, "{report:?}");
+                assert_eq!(sends.hand.log(), posted_and_moved());
+                let sent = record(&rig, &sends.run).unwrap();
+                assert_eq!(
+                    (sent.state, sent.reason, sent.decision),
+                    (readied(), None, Some(DirectorDecision::Director))
+                );
+                assert_eq!(director_comments(&rig), sent_by_nobody(SERVER_FAILED));
+                assert!(director_comments(&rig)[0].contains("No person sent this."));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn a_retry_drafted_under_draft_is_not_sent_once_the_mode_is_send() {
+                let mut rig = Rig::new();
+                let sends = sends(&mut rig);
+                rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+
+                rig.shared.director.stuck_retry = StuckRetryMode::Send;
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(&rig).is_empty());
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+            }
+
+            #[test]
+            fn a_retry_first_written_waiting_under_pause_is_not_sent_once_pause_lifts() {
+                let mut rig = Rig::new();
+                let sends = sends(&mut rig);
+                rig.shared.director.paused = true;
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("waiting", Some(PAUSED.into())))
+                );
+
+                rig.shared.director.paused = false;
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(&rig).is_empty());
+            }
+
+            #[test]
+            fn a_held_retry_is_kept_for_a_person_once_pause_is_on_and_not_sent_once_it_lifts() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Pending);
+                rig.shared.director.paused = true;
+
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("drafted", Some(PAUSED.into())))
+                );
+
+                rig.shared.director.paused = false;
+                sends.checks(Check::Passed);
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    record(&rig, &sends.run).unwrap().state,
+                    DirectorState::Drafted
+                );
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(&rig).is_empty());
+            }
+
+            #[test]
+            fn a_held_retry_is_kept_for_a_person_once_the_mode_is_no_longer_send() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+            }
+
+            #[test]
+            fn a_held_retry_is_kept_for_a_person_once_its_kind_is_off() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                rig.shared.director.stuck_retry = StuckRetryMode::Off;
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("drafted", Some(KIND_OFF.into())))
+                );
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+            }
+
+            #[test]
+            fn a_checks_retry_is_held_while_its_check_is_pending_missing_unreadable_or_failing_on_main()
+             {
+                for check in [
+                    Check::Pending,
+                    Check::Missing,
+                    Check::Unreadable,
+                    Check::Failing,
+                ] {
+                    let mut rig = Rig::new();
+                    let sends = held_on_checks(&mut rig);
+                    sends.checks(check);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(
+                        state_of(&rig, &sends.run),
+                        Some(("held", Some(WAITS.into())))
+                    );
+                    assert_eq!(sends.hand.log(), Vec::<String>::new());
+                    assert!(director_comments(&rig).is_empty());
+                    assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+                    assert_eq!(
+                        draft_of(&rig, &sends.run),
+                        Some(HeldDraft {
+                            kind: HeldDraftKind::StuckRetry,
+                            state: "held".into(),
+                            reason: Some(WAITS.into()),
+                            retry: Some(foundry_proto::factory::HeldRetry {
+                                reason: CHECKS_FAILED.into(),
+                                checks: vec!["test".into()],
+                                commit: Some(SHA.into()),
+                            }),
+                            ..HeldDraft::default()
+                        })
+                    );
+                }
+            }
+
+            #[test]
+            fn a_held_retry_whose_checks_on_main_cannot_be_read_stays_held_and_says_so_in_the_log()
+            {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Unreadable);
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some(WAITS.into())))
+                );
+                nothing_sent(&rig, &sends);
+                let warned = logged
+                    .warnings()
+                    .into_iter()
+                    .filter(|line| {
+                        line.contains(&sends.run.to_string())
+                            && line.contains("the checks a held retry waits for could not be read")
+                    })
+                    .count();
+                assert_eq!(warned, 1, "{}", logged.text());
+            }
+
+            #[test]
+            fn a_held_retry_is_sent_by_the_pass_once_its_check_passes_on_main() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Pending);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some(WAITS.into())))
+                );
+
+                sends.checks(Check::Passed);
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(sends.hand.log(), posted_and_moved());
+                let sent = record(&rig, &sends.run).unwrap();
+                assert_eq!(
+                    (sent.state, sent.reason, sent.decision),
+                    (readied(), None, Some(DirectorDecision::Director))
+                );
+                assert_eq!(director_comments(&rig), sent_by_nobody(CHECKS_FAILED));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn a_held_retry_whose_read_before_posting_fails_at_release_is_not_sent() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Pending);
+                directed(&mut rig, DIRECTOR);
+                rig.hub.comment_as(5, "someone", "I pushed a fix to main.");
+
+                sends.checks(Check::Passed);
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("dead", Some(COMMENTED.into())))
+                );
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(&rig).is_empty());
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+            }
+
+            #[test]
+            fn a_held_retry_first_written_under_draft_is_drafted_and_not_sent_under_send() {
+                let mut rig = Rig::new();
+                let sends = held_with(&mut rig, StuckRetryMode::Draft, checks_retry());
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_whose_check_passes_stays_held_while_the_director_cannot_post() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                let checked = Arc::new(Checked {
+                    hub: rig.hub.clone(),
+                    check: sends.check.clone(),
+                    comments_fail: sends.comments_fail.clone(),
+                });
+                rig.tracker = Hiding::new(checked, Arc::new(|text: &str| text.to_string()))
+                    .with_director_poster(DirectorPosting::new(
+                        || Err(refused(true)),
+                        || Err(refused(true)),
+                    ));
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some("the App is not installed on the repo".into())))
+                );
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_whose_check_passes_stays_held_while_its_issue_cannot_be_read() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.comments_fail();
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("held", Some(timeout().to_string())))
+                );
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_held_retry_waits_while_any_one_of_its_checks_has_not_passed_on_main() {
+                let mut rig = Rig::new();
+                let sends = held_with(
+                    &mut rig,
+                    StuckRetryMode::Send,
+                    DirectorDraft::Retry {
+                        reason: CHECKS_FAILED.into(),
+                        checks: vec!["test".into(), "lint".into()],
+                        default_commit: Some(SHA.into()),
+                    },
+                );
+                sends.checks(Check::PassedWithLintPending);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some((
+                        "held",
+                        Some("Waits for `test` and `lint` to pass on `main`.".into())
+                    ))
+                );
+                nothing_sent(&rig, &sends);
+            }
+
+            #[test]
+            fn a_persons_retry_on_a_held_draft_sends_it_at_once_as_theirs() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+                sends.checks(Check::Pending);
+
+                assert_eq!(send(&rig, &sends.run), Ok(()));
+
+                assert_eq!(sends.hand.log(), posted_and_moved());
+                let sent = record(&rig, &sends.run).unwrap();
+                assert_eq!(
+                    (sent.state, sent.decision),
+                    (readied(), Some(DirectorDecision::Sent { machine: me() }))
+                );
+                assert_eq!(
+                    director_comments(&rig),
+                    vec![director::retry_comment(
+                        5,
+                        1,
+                        CHECKS_FAILED,
+                        &director::Sent::Person { machine: "studio" }
+                    )]
+                );
+                assert!(director_comments(&rig)[0].contains("Sent by a person from studio."));
+            }
+
+            #[test]
+            fn a_persons_leave_on_a_held_draft_declines_it() {
+                let mut rig = Rig::new();
+                let sends = held_on_checks(&mut rig);
+
+                assert_eq!(leave(&rig, &sends.run), Ok(()));
+
+                let left = record(&rig, &sends.run).unwrap();
+                assert_eq!(
+                    (left.state, left.decision),
+                    (
+                        DirectorState::Left,
+                        Some(DirectorDecision::Left { machine: me() })
+                    )
+                );
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(record(&rig, &sends.run).unwrap().state, DirectorState::Left);
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+            }
+
+            #[test]
+            fn pause_between_a_director_sent_post_and_its_label_move_keeps_the_label_until_it_lifts()
+             {
+                let mut rig = Rig::new();
+                let sends = sends(&mut rig);
+                {
+                    let mut faults = sends.hand.faults();
+                    faults.posts.push_back(Fault::Lose);
+                    faults.reads = 1;
+                }
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    record(&rig, &sends.run).unwrap().state,
+                    DirectorState::Sending
+                );
+                assert_eq!(director_comments(&rig), sent_by_nobody(SERVER_FAILED));
+
+                rig.shared.director.paused = true;
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run),
+                    Some(("posted", Some(PAUSED.into())))
+                );
+                assert_eq!(sends.hand.moves(), 0);
+                assert_eq!(sends.hand.posts(), 1);
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+
+                rig.shared.director.paused = false;
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &sends.run), Some((readied().name(), None)));
+                assert_eq!(sends.hand.posts(), 1);
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn with_one_answer_per_issue_the_second_stop_readied_by_the_director_is_left_for_a_person()
+             {
+                let mut rig = Rig::new();
+                let sends = sends(&mut rig);
+                assert_eq!(rig.shared.director.answers_per_issue.get(), 1);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(record(&rig, &sends.run).unwrap().state, readied());
+
+                rig.hub
+                    .edit(5, |issue| issue.labels = vec!["factory:stuck".into()]);
+                rig.hub.comment_as(
+                    5,
+                    LOGIN,
+                    "**Factory status:** stuck again\n\n<!-- foundry:held 5 -->",
+                );
+                let second = stuck_on_a_server_error_at(&rig, 5, 2);
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &second),
+                    Some(("left_for_person", Some(ANSWERED.into())))
+                );
+                assert_eq!(sends.hand.posts(), 1);
+                assert_eq!(director_comments(&rig).len(), 1);
+                assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
+            }
+
+            #[test]
+            fn under_send_a_retry_on_an_issue_its_stuck_endings_hold_is_left_for_a_person() {
+                let mut rig = Rig::new();
+                rig.hub.lock().config = CONFIG.replace(
+                    "interruption_resumes: 2 }",
+                    "interruption_resumes: 2, stuck_rounds: 1 }",
+                );
+                let sends = sends(&mut rig);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &sends.run).map(|s| s.0),
+                    Some("left_for_person")
+                );
+                assert_eq!(sends.hand.log(), Vec::<String>::new());
+                assert!(director_comments(&rig).is_empty());
+            }
+
+            #[test]
+            fn a_drafted_answer_is_not_posted_by_a_pass_under_the_most_permissive_settings() {
+                let mut rig = Rig::new();
+                let (run, hand) = sendable(&mut rig);
+                rig.shared.director.stuck_retry = StuckRetryMode::Send;
+                rig.shared.director.answers_per_issue =
+                    foundry_proto::settings::AnswersPerIssue::new(
+                        foundry_proto::settings::AnswersPerIssue::LAST,
+                    )
+                    .unwrap();
+
+                directed(&mut rig, DIRECTOR);
+                rig.clock.advance(SNAPSHOT_EVERY);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
+                assert_eq!(hand.posts(), 0);
+                assert!(director_comments(&rig).is_empty());
+                assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+            }
+        }
+
         mod counter {
             use super::*;
             use crate::factory::github::Hider;
@@ -14143,11 +14754,11 @@ mod director {
             posting(rig)
         }
 
-        fn stuck_on_a_server_error(rig: &Rig, issue: u64) -> RunId {
+        pub(super) fn stuck_on_a_server_error(rig: &Rig, issue: u64) -> RunId {
             stuck_on_a_server_error_at(rig, issue, 1)
         }
 
-        fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+        pub(super) fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
             let run = RunId::new(REPO, issue, attempt).unwrap();
             let cause = Cause::new(CauseStep::Start, "test");
             let decision = StuckStop {
