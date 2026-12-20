@@ -4308,6 +4308,190 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(disputes_f2(&mut flow), GateStep::NotReady);
                         assert_eq!(arbiter_calls(&flow), 1);
                     }
+
+                    #[test]
+                    fn a_first_attempt_reads_no_comments_for_an_earlier_ruling() {
+                        let mut flow = attempt(1);
+                        sent_back(&mut flow);
+                        let reads = |flow: &Flow| {
+                            flow.rig
+                                .sim
+                                .calls()
+                                .into_iter()
+                                .filter(|call| {
+                                    call.iter().any(|arg| arg.contains("/issues/12/comments"))
+                                })
+                                .count()
+                        };
+                        let before = reads(&flow);
+                        assert_eq!(asked_on(&mut flow, STOP, 1), GateStep::Running);
+                        assert_eq!(reads(&flow), before);
+                    }
+
+                    fn found_written(flow: &Flow, saved: Option<Verdict>) {
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingRequested {
+                                    k: 1,
+                                    head: HEAD.into(),
+                                    machine: "-".into(),
+                                    ids: vec!["F1".into()],
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
+                            )
+                            .unwrap();
+                        let Some(verdict) = saved else {
+                            return;
+                        };
+                        flow.rig
+                            .ctx()
+                            .write_step(
+                                &flow.run,
+                                &Step::RulingSaved {
+                                    k: 1,
+                                    comment: Some(format!("{URL12}#issuecomment-1")),
+                                    rulings: vec![crate::factory::ledger::steps::Ruling {
+                                        id: "F1".into(),
+                                        ruling: match verdict {
+                                            Verdict::Stands => {
+                                                crate::factory::ledger::steps::Ruled::Stands
+                                            }
+                                            Verdict::Wrong => {
+                                                crate::factory::ledger::steps::Ruled::Wrong
+                                            }
+                                            Verdict::Unsure => {
+                                                crate::factory::ledger::steps::Ruled::Unsure
+                                            }
+                                        },
+                                        reason: "the earlier attempt's reason".into(),
+                                    }],
+                                },
+                                &Cause::new(CauseStep::Gate, "ruling-saved"),
+                            )
+                            .unwrap();
+                    }
+
+                    fn crashed_after(saved: Option<Verdict>) -> Flow {
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", Verdict::Wrong)]);
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        found_written(&flow, saved);
+                        flow
+                    }
+
+                    fn events(flow: &Flow) -> Vec<RunEvent> {
+                        flow.rig.ledger.read(&flow.run).unwrap()
+                    }
+
+                    #[test]
+                    fn a_found_ask_left_unsaved_holds_no_slot_and_the_next_pass_records_it_and_asks_the_rest()
+                     {
+                        let mut flow = crashed_after(None);
+                        assert!(!ruling::holds_slot(&events(&flow)));
+                        let step = stops(&mut flow, BOTH);
+                        let BuildStep::Ruling(ruled) = step else {
+                            panic!("the stop did not go to the arbiter: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(3)));
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        let asks = requested(&flow);
+                        assert_eq!(
+                            asks[1..],
+                            [
+                                format!("ruling-requested 2 {HEAD} - F1"),
+                                format!("ruling-requested 3 {HEAD} {} F2", machine()),
+                            ],
+                            "{asks:?}"
+                        );
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-saved 2 "));
+                        assert_eq!(arbiter_calls(&flow), 1);
+                        assert!(ruling::holds_slot(&events(&flow)));
+                    }
+
+                    #[test]
+                    fn a_found_pair_with_no_fresh_ask_asks_the_rest_of_the_turns_ids_on_the_next_pass()
+                     {
+                        let mut flow = crashed_after(Some(Verdict::Wrong));
+                        assert!(!ruling::holds_slot(&events(&flow)));
+                        let reads = step_count(&flow.rig, &flow.run, "turn-read ");
+                        let step = stops(&mut flow, BOTH);
+                        let BuildStep::Ruling(ruled) = step else {
+                            panic!("the stop did not go to the arbiter: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(2)));
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                        let asks = requested(&flow);
+                        assert_eq!(
+                            asks,
+                            [
+                                format!("ruling-requested 1 {HEAD} - F1"),
+                                format!("ruling-requested 2 {HEAD} {} F2", machine()),
+                            ],
+                        );
+                        assert_eq!(step_count(&flow.rig, &flow.run, "ruling-saved "), 1);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "turn-read "), reads);
+                        fleet(&mut flow, 2, &[2], None);
+                        assert_eq!(
+                            ruled_on(&flow, HEAD, "ruling F2 wrong: the doc says so"),
+                            GateStep::NotReady
+                        );
+                        assert_eq!(step_count(&flow.rig, &flow.run, "turn-read "), reads + 1);
+                    }
+
+                    #[test]
+                    fn a_found_pair_that_covers_every_disputed_id_ends_as_its_ruling_says() {
+                        let mut flow = crashed_after(Some(Verdict::Wrong));
+                        let reads = step_count(&flow.rig, &flow.run, "turn-read ");
+                        let step = stops(&mut flow, STOP);
+                        let BuildStep::Ruling(ruled) = step else {
+                            panic!("the stop did not go to the arbiter: {step:?}");
+                        };
+                        assert_eq!(rule_on(&flow, &ruled), GateStep::NotReady);
+                        assert_eq!(requested(&flow).len(), 1);
+                        assert_eq!(arbiter_calls(&flow), 0);
+                        assert_eq!(step_count(&flow.rig, &flow.run, "turn-read "), reads + 1);
+                    }
+
+                    #[test]
+                    fn a_found_ruling_that_stands_is_not_owed_to_a_resume_while_its_fresh_half_is_asked()
+                     {
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", Verdict::Stands)]);
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        assert_eq!(asked_on(&mut flow, BOTH, 2), GateStep::Running);
+                        flow.rig
+                            .ctx()
+                            .record(
+                                &flow.run,
+                                Event::SessionInterrupted {
+                                    resumes: 1,
+                                    relaunch: false,
+                                    run_ordinal: None,
+                                    branch: None,
+                                    t3_error: None,
+                                    ended_in_pass: 0,
+                                },
+                                &Cause::new(CauseStep::Gate, "session-interrupted"),
+                            )
+                            .unwrap();
+                        let events = events(&flow);
+                        assert_eq!(
+                            crate::factory::runs::gating::owed_attempt(&events),
+                            None,
+                            "{:?}",
+                            flow.rig.steps(&flow.run)
+                        );
+                    }
                 }
 
                 mod the_recorded_login {
