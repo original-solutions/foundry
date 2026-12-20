@@ -2,7 +2,8 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "./api";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
+import { LESSONS_SINCE, SKILLS_SINCE } from "./generated/limits";
 import type { HeldLesson } from "./generated/rest";
 import { forgetAdding, SettingsSkills } from "./SettingsSkills";
 import { get, put } from "./skillHandles";
@@ -1375,6 +1376,60 @@ describe("SettingsSkills lessons", () => {
     fireEvent.click(within(item).getByRole("button", { name: "Discard lesson" }));
     expect((await within(item).findByRole("alert")).textContent).toBe("no such lesson");
     expect(server.posts()).toHaveLength(0);
+  });
+});
+
+describe("SettingsSkills setting access", () => {
+  const PEER = "machine-2";
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const skillReason = `A skill can be edited once the acting coordinator speaks protocol ${SKILLS_SINCE}`;
+  const lessonReason = `A lesson can be edited once the acting coordinator speaks protocol ${LESSONS_SINCE}`;
+
+  afterEach(() => {
+    vi.mocked(get).mockImplementation(async () => undefined);
+    vi.restoreAllMocks();
+  });
+
+  async function behind(coordinator: number) {
+    picker(dir("lib", { one: { "SKILL.md": skillText("one") } }));
+    const server = lessonServer([held(1, "review", "- a"), held(2, "lint", "- b")]);
+    const state = { ...emptyState, synced: true, settings: settings({ skills: { k1: skill("k1", "review"), k2: skill("k2", "lint") } }), protocol: 33, protocols: { [PEER]: coordinator } };
+    await renderApp(<SettingsSkills {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />);
+    await screen.findByText(BAND("2 new lessons", "2 skills"));
+    return server;
+  }
+
+  it("disables Add skills and each Remove, says why on each skill's row, and a click sends nothing", async () => {
+    const server = await behind(SKILLS_SINCE - 1);
+    expect(addButton().disabled).toBe(true);
+    expect(screen.getAllByText(skillReason).length).toBeGreaterThan(0);
+    const remove = within(rowOf("review")).getByRole("button", { name: "Remove review" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    expect(within(rowOf("review")).getByText(skillReason)).toBeDefined();
+    fireEvent.click(remove);
+    fireEvent.click(addButton());
+    expect(within(rowOf("review")).queryByRole("button", { name: "Remove skill" })).toBeNull();
+    expect(shown).not.toHaveBeenCalled();
+    expect(server.posts()).toEqual([]);
+  });
+
+  it("disables writing and discarding lessons, with the lesson reason on the row, while skills stay editable, and a click sends nothing", async () => {
+    const server = await behind(SKILLS_SINCE);
+    expect(addButton().disabled).toBe(false);
+    expect(screen.queryByText(skillReason)).toBeNull();
+    const review = rowOf("review");
+    expect((within(review).getByRole("button", { name: "Remove review" }) as HTMLButtonElement).disabled).toBe(false);
+    const write = within(review).getByRole("button", { name: "Write 1 lesson to folder" }) as HTMLButtonElement;
+    expect(write.disabled).toBe(true);
+    expect(within(review).getByText(lessonReason)).toBeDefined();
+    expect((screen.getByRole("button", { name: "Write all" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(screen.getByRole("region", { name: "Lessons to write" })).getByText(lessonReason)).toBeDefined();
+    fireEvent.click(within(review).getByRole("button", { name: "Show lessons for review" }));
+    const discard = within(within(review).getByRole("list", { name: "New lessons" })).getByRole("button", { name: "Discard" }) as HTMLButtonElement;
+    expect(discard.disabled).toBe(true);
+    fireEvent.click(write);
+    fireEvent.click(discard);
+    expect(server.posts()).toEqual([]);
   });
 });
 

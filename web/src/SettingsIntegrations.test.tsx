@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VimsHost } from "./api";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
+import { HOSTS_SINCE } from "./generated/limits";
 import { refusalKey, SettingsIntegrations } from "./SettingsIntegrations";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
@@ -258,6 +259,38 @@ describe("SettingsIntegrations", () => {
       expect(row("Login").getAttribute("data-stale")).toBeNull();
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
     });
+  });
+});
+
+describe("SettingsIntegrations setting access", () => {
+  const PEER = "machine-2";
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const reason = `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`;
+
+  async function behind(coordinator: number) {
+    const calls = mockFetch();
+    const state = { ...emptyState, synced: true, settings: settings({ host: { vims: vims() } }), protocol: 33, protocols: { [PEER]: coordinator } };
+    await renderApp(<SettingsIntegrations {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} integration="vims" />);
+    return calls;
+  }
+
+  it("disables each Vims field, says why on its row, and an edit keeps no draft and sends nothing", async () => {
+    const calls = await behind(HOSTS_SINCE - 1);
+    const login = screen.getByLabelText("Login") as HTMLInputElement;
+    expect(login.disabled).toBe(true);
+    expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Relay") as HTMLInputElement).disabled).toBe(true);
+    expect(within(row("Login")).getByText(reason)).toBeDefined();
+    expect(within(row("Relay")).getByText(reason)).toBeDefined();
+    type("Login", "other");
+    expect(bar()).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("leaves the Vims fields editable when the acting coordinator speaks the host protocol", async () => {
+    await behind(HOSTS_SINCE);
+    expect((screen.getByLabelText("Login") as HTMLInputElement).disabled).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
   });
 });
 
