@@ -686,8 +686,7 @@ impl Director<'_> {
         mode: StuckRetryMode,
     ) -> Result<bool, DirectorRecordError> {
         let waiting = self.holding().map(|reason| self.tracker.hide(&reason));
-        let sends =
-            mode == StuckRetryMode::Send && self.settings.stuck_retry == StuckRetryMode::Send;
+        let sends = director_sends(mode, self.settings);
         let state = if waiting.is_some() {
             DirectorState::Waiting
         } else if sends {
@@ -1752,6 +1751,10 @@ pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     above.unwrap_or(0)
 }
 
+fn director_sends(first: StuckRetryMode, settings: &DirectorSettings) -> bool {
+    first == StuckRetryMode::Send && settings.stuck_retry == StuckRetryMode::Send
+}
+
 pub fn waits_for(checks: &[String], branch: Option<&str>) -> String {
     let named: Vec<String> = checks.iter().map(|name| format!("`{name}`")).collect();
     let names = match named.split_last() {
@@ -1950,10 +1953,8 @@ impl Desk<'_> {
         };
         let sends = matches!(
             record.stop,
-            DirectorStop::StuckRetry {
-                mode: StuckRetryMode::Send
-            }
-        ) && self.settings.stuck_retry == StuckRetryMode::Send;
+            DirectorStop::StuckRetry { mode } if director_sends(mode, self.settings)
+        );
         if self.settings.paused || !sends {
             let reason = if self.settings.paused {
                 Some(PAUSED.to_owned())
@@ -1970,7 +1971,7 @@ impl Desk<'_> {
             return Ok(());
         }
         if !checks.is_empty() {
-            let (branch, passed) = self.passed_on_default(&checks, gate_in_ci);
+            let (branch, passed) = self.passed_on_default(run, &checks, gate_in_ci);
             if !passed {
                 let waits = waits_for(&checks, branch.as_deref());
                 self.settle(run, &from, Move::to(from.clone()), Some(waits))?;
@@ -2005,18 +2006,40 @@ impl Desk<'_> {
         self.post(&sending, events, &body)
     }
 
-    fn passed_on_default(&self, checks: &[String], gate_in_ci: bool) -> (Option<String>, bool) {
-        let Ok(branch) = self.tracker.default_branch(self.repo) else {
-            return (None, false);
+    fn passed_on_default(
+        &self,
+        run: &RunId,
+        checks: &[String],
+        gate_in_ci: bool,
+    ) -> (Option<String>, bool) {
+        let branch = match self.tracker.default_branch(self.repo) {
+            Ok(branch) => branch,
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the default branch a held retry waits on could not be read, so it waits this pass: {error}"
+                );
+                return (None, false);
+            }
         };
         let read = self.tracker.branch_tip(self.repo, &branch).and_then(|tip| {
             read_required_checks(self.tracker, self.repo, &tip, checks, gate_in_ci)
         });
-        let passed = read.is_ok_and(|read| {
-            checks.iter().all(|name| {
-                read.iter()
-                    .any(|check| check.name == *name && check.state == CheckState::Passed)
-            })
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(
+                    repo = %self.repo,
+                    run = %run,
+                    "factory: the checks a held retry waits for could not be read, so it waits this pass: {error}"
+                );
+                return (Some(branch), false);
+            }
+        };
+        let passed = checks.iter().all(|name| {
+            read.iter()
+                .any(|check| check.name == *name && check.state == CheckState::Passed)
         });
         (Some(branch), passed)
     }
