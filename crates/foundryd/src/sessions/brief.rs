@@ -635,4 +635,42 @@ mod tests {
             assert_eq!((blank.now, blank.said), (None, None));
         }
     }
+
+    mod issued_keys_hidden_by_form {
+        use super::*;
+
+        fn held() -> String {
+            let tail: String = "abcDEF_-ghiJKL".chars().cycle().take(43).collect();
+            format!("fsk_{tail}")
+        }
+
+        #[test]
+        fn a_prompt_holding_an_issued_key_shows_none_of_it() {
+            let key = held();
+            let brief = noted(&[prompt(&format!("use {key} for the call"))]);
+            let title = brief.title.clone().unwrap_or_default();
+            assert!(!title.contains(&key[4..]), "{title}");
+            let shown = now(&brief)
+                .map(|(_, text)| text.to_owned())
+                .unwrap_or_default();
+            assert!(!shown.contains(&key[4..]), "{shown}");
+            assert!(
+                title.contains("***") && shown.contains("***"),
+                "{title} / {shown}"
+            );
+        }
+
+        #[test]
+        fn a_tool_input_holding_an_issued_key_shows_none_of_it() {
+            let key = held();
+            let brief = noted(&[tool_use(
+                "Bash",
+                json!({"command": format!("curl -H 'x-api-key: {key}' https://gw/v1")}),
+            )]);
+            let shown = now(&brief)
+                .map(|(_, text)| text.to_owned())
+                .unwrap_or_default();
+            assert!(!shown.contains(&key[4..]), "{shown}");
+        }
+    }
 }
