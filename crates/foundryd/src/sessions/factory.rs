@@ -6097,10 +6097,6 @@ exec "$agent" "$@""#;
 
     mod skill_delivery {
         use super::*;
-        use crate::raise::{Fleet, Kind, Source as _};
-        use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
-        use crate::skills::fetch::Fetcher;
-
         const BYE: &str = "- print_args\n- print: args-done\n- hook: {event: SessionStart}\n- stop: {last_assistant_message: \"bye\"}\n- wait_input\n";
 
         fn skills_of(f: &Fx, id: SessionId) -> PathBuf {
@@ -6118,70 +6114,8 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
-        async fn a_factory_start_does_not_wait_for_a_missing_bundle_wants_it_and_gets_the_rest() {
-            let f = Fx::new(BYE).await;
-            let fetcher = Arc::new(Fetcher::new(
-                f.me,
-                f.data.path().to_owned(),
-                f.store.clone(),
-                Arc::new(NoPeer),
-            ));
-            f.sessions.set_skills(fetcher.clone());
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-            live(&f.store, &[&held, &missing]);
-            let began = Instant::now();
-
-            let id = f
-                .start_factory(WorkspaceId::random(), ProjectId::random())
-                .await;
-
-            assert!(
-                began.elapsed() < Duration::from_secs(10),
-                "{:?}",
-                began.elapsed()
-            );
-            let plugin = std::fs::canonicalize(skills_of(&f, id))
-                .unwrap()
-                .join("foundry");
-            let seen = f.shown(id, |text| text.contains("args-done")).await;
-            let flags: Vec<String> = args(&seen)
-                .windows(2)
-                .filter(|pair| pair[0] == "--plugin-dir")
-                .map(|pair| pair[1].clone())
-                .collect();
-            assert_eq!(flags, vec![plugin.to_string_lossy().into_owned(); 2]);
-            let settings: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
-            assert_eq!(
-                settings["permissions"]["additionalDirectories"],
-                serde_json::json!([
-                    plugin.to_string_lossy(),
-                    plugin.with_file_name("lessons").to_string_lossy(),
-                ])
-            );
-            assert!(plugin.join("skills/triage/SKILL.md").is_file());
-            assert!(!plugin.join("skills/weekly-deps").exists());
-            let fleet = Fleet {
-                me: f.me,
-                records: Vec::new(),
-                settings: f.store.lock().unwrap().settings().unwrap(),
-                online: [f.me].into(),
-            };
-            let raised: Vec<String> = fetcher
-                .items(&fleet)
-                .into_iter()
-                .filter(|item| item.kind == Kind::SkillMissing)
-                .map(|item| item.id)
-                .collect();
-            assert_eq!(raised, [format!("skill_missing:{}", missing.id)]);
-        }
-
-        #[tokio::test]
         async fn an_ended_factory_session_loses_its_skills_folder_and_keeps_its_own() {
             let f = Fx::new(BYE).await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
             let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
             let id = f.start_factory(workspace, project).await;
             f.until_turn(id, 1, 0).await;
@@ -6200,8 +6134,6 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn the_sweeper_leaves_a_session_whose_skills_folder_is_still_there() {
             let f = Fx::new(BYE).await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
             let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
             let id = f.start_factory(workspace, project).await;
             f.until_turn(id, 1, 0).await;
@@ -6227,16 +6159,15 @@ exec "$agent" "$@""#;
         use super::*;
         use crate::lessons::Queue;
         use crate::lessons::fixture::Recorder;
-        use crate::skills::deliver::fixture::{bundle, hold, live};
-
         #[tokio::test]
         async fn a_factory_turn_end_harvest_hides_the_hook_token_and_the_given_values() {
             let f = Fx::new(&format!(
                 "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
             ))
             .await;
-            let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-            live(&f.store, &[&held]);
+            let skill = f.git_home.path().join(".claude/skills/triage");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
             let queue = Queue::new();
             assert!(f.sessions.inner.lessons.set(queue.sender()).is_ok());
             let recorder = Arc::new(Recorder::default());
@@ -7193,6 +7124,109 @@ exec "$agent" "$@""#;
                     .unwrap(),
                 "# Factory build"
             );
+        }
+
+        mod lessons {
+            use super::*;
+
+            const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
+
+            async fn argv(f: &Fx, id: SessionId) -> Vec<String> {
+                args(&f.shown(id, |t| t.contains("args-done")).await)
+            }
+
+            fn values(args: &[String], flag: &str) -> Vec<String> {
+                args.windows(2)
+                    .filter(|pair| pair[0] == flag)
+                    .map(|pair| pair[1].clone())
+                    .collect()
+            }
+
+            fn lessons_dir(f: &Fx, id: SessionId) -> PathBuf {
+                crate::skills::folder(f.data.path(), id).join("lessons")
+            }
+
+            #[tokio::test]
+            async fn a_factory_build_and_a_gate_session_get_the_lessons_files_prompt_and_grant() {
+                let f = Fx::new(ARGS).await;
+                let project = ProjectId::random();
+                let built = f.start_factory(WorkspaceId::random(), project).await;
+                let gated = f
+                    .sessions
+                    .start_gate_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        gate(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                for id in [built, gated] {
+                    let args = argv(&f, id).await;
+                    let folder =
+                        std::fs::canonicalize(crate::skills::folder(f.data.path(), id)).unwrap();
+                    assert_eq!(
+                        values(&args, "--append-system-prompt"),
+                        [crate::lessons::lessons_prompt(&folder)]
+                    );
+                    assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
+                    assert!(
+                        crate::lessons::lessons_file(&folder, "factory-build").is_file(),
+                        "{folder:?}"
+                    );
+                    let settings = settings_of(&f, id);
+                    assert!(
+                        rules(&settings, "allow")
+                            .contains(&format!("Edit(/{}/lessons/*.md)", folder.display())),
+                        "{settings}"
+                    );
+                    assert!(
+                        rules(&settings, "additionalDirectories")
+                            .contains(&folder.join("lessons").to_string_lossy().into_owned()),
+                        "{settings}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn a_review_session_and_an_arbiter_session_get_no_lessons_files_prompt_or_grant() {
+                let f = Fx::new(ARGS).await;
+                let project = ProjectId::random();
+                let review = f
+                    .sessions
+                    .start_review_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        gate(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                let ruled = f
+                    .sessions
+                    .start_arbiter_session(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        arbiter(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                for id in [review, ruled] {
+                    let args = argv(&f, id).await;
+                    assert!(values(&args, "--append-system-prompt").is_empty(), "{args:?}");
+                    assert!(values(&args, "--plugin-dir").is_empty(), "{args:?}");
+                    assert!(!lessons_dir(&f, id).exists());
+                    let settings = settings_of(&f, id);
+                    assert!(
+                        !rules(&settings, "allow")
+                            .iter()
+                            .any(|rule| rule.contains("lessons")),
+                        "{settings}"
+                    );
+                    assert!(rules(&settings, "additionalDirectories").is_empty(), "{settings}");
+                }
+            }
         }
     }
 }

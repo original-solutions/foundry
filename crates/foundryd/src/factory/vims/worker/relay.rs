@@ -602,7 +602,7 @@ impl VimsWorker<'_> {
                 "--plugin-dir".to_owned(),
                 format!("{folder}/skills/foundry"),
                 "--append-system-prompt".to_owned(),
-                crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills"))),
+                crate::lessons::bundle_prompt(std::path::Path::new(&format!("{folder}/skills"))),
             ]),
             None => Err(WorkerError::Unreachable(
                 "the skills are still being delivered".into(),

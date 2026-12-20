@@ -2558,249 +2558,6 @@ mod long_prompts {
     }
 }
 
-mod skill_delivery {
-    use super::*;
-    use crate::skills::bundle as stored;
-    use crate::skills::deliver::fixture::{NoPeer, bundle, hold, live, skill_of};
-    use crate::skills::fetch::Fetcher;
-
-    const SCRIPT: &str = "- print_args\n- print: args-done\n- wait_input\n";
-
-    fn session_dir(f: &Fixture, id: SessionId) -> PathBuf {
-        f.data.path().join("sessions").join(id.to_string())
-    }
-
-    fn plugin_of(f: &Fixture, id: SessionId) -> PathBuf {
-        std::fs::canonicalize(crate::skills::folder(f.data.path(), id))
-            .unwrap()
-            .join("foundry")
-    }
-
-    fn settings_of(f: &Fixture, id: SessionId) -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
-    }
-
-    async fn args_of(f: &Fixture, id: SessionId) -> Vec<String> {
-        Shown::until(f, id, |shown| shown.text.contains("args-done"))
-            .await
-            .args()
-    }
-
-    fn plugin_flags(args: &[String]) -> Vec<String> {
-        args.windows(2)
-            .filter(|pair| pair[0] == "--plugin-dir")
-            .map(|pair| pair[1].clone())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn a_session_with_live_skills_starts_the_agent_with_the_plugin_folder_and_grants_it() {
-        let f = Fixture::new(SCRIPT).await;
-        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&skill]);
-
-        let id = f.start().await;
-
-        let plugin = plugin_of(&f, id);
-        let shown = plugin.to_string_lossy().into_owned();
-        assert_eq!(
-            plugin_flags(&args_of(&f, id).await),
-            std::slice::from_ref(&shown)
-        );
-        assert_eq!(
-            settings_of(&f, id)["permissions"]["additionalDirectories"],
-            serde_json::json!([shown, plugin.with_file_name("lessons").to_string_lossy()])
-        );
-        assert!(plugin.join(".claude-plugin/plugin.json").is_file());
-        assert!(plugin.join("skills/weekly-deps/SKILL.md").is_file());
-    }
-
-    #[tokio::test]
-    async fn with_no_live_skills_there_is_no_folder_no_flag_and_no_additional_directories() {
-        let f = Fixture::new(SCRIPT).await;
-
-        let id = f.start().await;
-
-        let args = args_of(&f, id).await;
-        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
-        assert!(settings_of(&f, id)["permissions"]["additionalDirectories"].is_null());
-        assert!(!session_dir(&f, id).exists());
-    }
-
-    #[tokio::test]
-    async fn a_skill_whose_bundle_is_not_held_is_left_out_and_the_rest_delivered() {
-        let f = Fixture::new(SCRIPT).await;
-        let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-        let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&held, &missing]);
-
-        let id = f.start().await;
-
-        let plugin = plugin_of(&f, id);
-        assert_eq!(
-            plugin_flags(&args_of(&f, id).await),
-            [plugin.to_string_lossy().into_owned()]
-        );
-        assert!(plugin.join("skills/triage/SKILL.md").is_file());
-        assert!(!plugin.join("skills/weekly-deps").exists());
-    }
-
-    #[tokio::test]
-    async fn a_manual_start_waits_for_a_missing_bundle_and_gets_it_when_it_lands() {
-        let f = Fixture::new(SCRIPT).await;
-        let fetcher = Arc::new(Fetcher::new(
-            f.me,
-            f.data.path().to_owned(),
-            f.store.clone(),
-            Arc::new(NoPeer),
-        ));
-        f.sessions.set_skills(fetcher);
-        let late = bundle("weekly-deps", "# Deps", &[]);
-        live(&f.store, &[&skill_of(&late)]);
-        let landing = {
-            let data = f.data.path().to_owned();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-                stored::store(&data, &late.digest, &late.tar).unwrap();
-            })
-        };
-
-        let id = f.start().await;
-
-        landing.await.unwrap();
-        assert!(
-            plugin_of(&f, id)
-                .join("skills/weekly-deps/SKILL.md")
-                .is_file()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_delivery_that_fails_fails_the_start_before_any_file_is_written() {
-        let f = Fixture::new(SCRIPT).await;
-        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&skill]);
-        let sessions = f.data.path().join("sessions");
-        std::fs::create_dir(&sessions).unwrap();
-        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        let error = f
-            .sessions
-            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
-            .await
-            .unwrap_err();
-
-        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(
-            matches!(&error, SessionError::Io { what, .. } if what.contains("deliver the skills")),
-            "{error:?}"
-        );
-        assert_eq!(session_records(&f.store, f.me), 0);
-        assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
-    }
-
-    fn left_in_sessions(f: &Fixture) -> Vec<PathBuf> {
-        std::fs::read_dir(f.data.path().join("sessions"))
-            .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default()
-    }
-
-    #[tokio::test]
-    async fn a_start_whose_first_prompt_is_refused_leaves_no_skills_folder() {
-        let f = Fixture::new(SCRIPT).await;
-        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&skill]);
-        let prompt = format!("/{}\nmore", "n".repeat(480));
-
-        let error = f
-            .sessions
-            .start_with(
-                WorkspaceId::random(),
-                f.worktree.path(),
-                MODEL,
-                Some(&prompt),
-            )
-            .await
-            .unwrap_err();
-
-        assert!(matches!(error, SessionError::PromptLine), "{error:?}");
-        let left = left_in_sessions(&f);
-        assert!(left.is_empty(), "{left:?}");
-    }
-
-    #[tokio::test]
-    async fn an_unpack_that_fails_part_way_fails_the_start_and_leaves_no_folder() {
-        let f = Fixture::new(SCRIPT).await;
-        let held = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-        let broken = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        std::fs::create_dir(stored::path(f.data.path(), &broken.digest)).unwrap();
-        live(&f.store, &[&held, &broken]);
-
-        let error = f
-            .sessions
-            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
-            .await
-            .unwrap_err();
-
-        assert!(
-            matches!(&error, SessionError::Io { what, .. } if what.contains("deliver the skills")),
-            "{error:?}"
-        );
-        assert_eq!(session_records(&f.store, f.me), 0);
-        let left = left_in_sessions(&f);
-        assert!(left.is_empty(), "{left:?}");
-    }
-
-    #[tokio::test]
-    async fn the_folder_and_its_empty_parent_are_gone_once_the_session_exits() {
-        let f = Fixture::new("- wait_input\n").await;
-        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&skill]);
-        let id = f.start().await;
-        assert!(crate::skills::folder(f.data.path(), id).is_dir());
-        let terminal = f.record(id).unwrap().body.terminal;
-
-        f.terminals.close(terminal).await.unwrap();
-
-        until("the session's files and folder to go", || {
-            f.files_gone(id) && !session_dir(&f, id).exists()
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn a_start_that_fails_after_the_delivery_leaves_no_folder() {
-        let mut f = Fixture::new("- wait_input\n").await;
-        let skill = hold(f.data.path(), &bundle("weekly-deps", "# Deps", &[]));
-        live(&f.store, &[&skill]);
-        let config = Config {
-            claude: vec!["/nonexistent/claude".into()],
-            claude_json: f.claude_json(),
-            hook_port: f.port,
-            gateway_url: Some("http://127.0.0.1:9".into()),
-        };
-        f.sessions = Sessions::new(
-            f.me,
-            f.store.clone(),
-            f.terminals.clone(),
-            f.data.path(),
-            config,
-        )
-        .with_secrets(f.secrets.clone());
-
-        let error = f
-            .sessions
-            .start(WorkspaceId::random(), f.worktree.path(), MODEL)
-            .await
-            .unwrap_err();
-
-        assert!(matches!(error, SessionError::Terminal(_)), "{error:?}");
-        let left: Vec<PathBuf> = std::fs::read_dir(f.data.path().join("sessions"))
-            .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default();
-        assert!(left.is_empty(), "{left:?}");
-    }
-}
 
 mod field_lessons {
     use std::sync::atomic::Ordering::SeqCst;
@@ -2812,8 +2569,6 @@ mod field_lessons {
     use super::*;
     use crate::lessons::Queue;
     use crate::lessons::fixture::Recorder;
-    use crate::skills::deliver::fixture::{bundle, hold, live};
-
     const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
     const STOP: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#;
     const STOP_AWAITING: &str =
@@ -2901,8 +2656,10 @@ mod field_lessons {
     }
 
     fn with_triage(f: &Fixture) {
-        let skill = hold(f.data.path(), &bundle("triage", "# Triage", &[]));
-        live(&f.store, &[&skill]);
+        let skill = f.home.path().join(".claude/skills/triage");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Triage").unwrap();
+        let _ = f.sessions.inner.git_home.set(f.home.path().to_path_buf());
     }
 
     fn hold_lesson(f: &Fixture, text: &str) {
@@ -2961,13 +2718,8 @@ mod field_lessons {
     }
 
     #[tokio::test]
-    async fn a_session_with_skills_gets_the_lessons_prompt_naming_its_folder_and_one_edit_rule() {
+    async fn a_session_with_a_hub_gets_the_lessons_prompt_naming_its_folder_and_one_edit_rule() {
         let f = Fixture::new(ARGS).await;
-        f.sessions
-            .inner
-            .git_home
-            .set(f.home.path().to_path_buf())
-            .unwrap();
         with_triage(&f);
 
         let id = f.start().await;
@@ -2983,31 +2735,38 @@ mod field_lessons {
             .collect();
         assert_eq!(prompts, [&crate::lessons::lessons_prompt(&folder)]);
         assert!(
-            prompts[0].contains(&format!("`{}/lessons/<skill name>.md`", folder.display())),
+            prompts[0].contains(&format!("`{}/lessons/<name>.md`", folder.display())),
             "{prompts:?}"
         );
         let settings = settings_of(&f, id);
+        let allow: Vec<&str> = settings["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| rule.as_str().unwrap())
+            .collect();
         assert_eq!(
-            settings["permissions"]["allow"],
-            serde_json::json!([edit_rule(&folder)])
+            allow
+                .iter()
+                .filter(|rule| rule.starts_with("Edit("))
+                .collect::<Vec<_>>(),
+            [&edit_rule(&folder).as_str()]
         );
-        assert_eq!(
-            settings["permissions"]["additionalDirectories"],
-            serde_json::json!([
-                folder.join("foundry").to_string_lossy(),
-                folder.join("lessons").to_string_lossy(),
-            ])
+        let dirs = settings["permissions"]["additionalDirectories"]
+            .as_array()
+            .unwrap();
+        assert!(dirs.contains(&serde_json::json!(folder.join("lessons").to_string_lossy())));
+        assert!(
+            !dirs
+                .iter()
+                .any(|dir| dir.as_str().unwrap().ends_with("/foundry")),
+            "{dirs:?}"
         );
     }
 
     #[tokio::test]
     async fn the_edit_rule_sits_beside_the_read_rule_of_a_long_first_prompt() {
         let f = Fixture::new("- wait_input\n").await;
-        f.sessions
-            .inner
-            .git_home
-            .set(f.home.path().to_path_buf())
-            .unwrap();
         with_triage(&f);
 
         let id = f
@@ -3029,13 +2788,13 @@ mod field_lessons {
             .iter()
             .map(|rule| rule.as_str().unwrap())
             .collect();
-        assert_eq!(rules.len(), 2, "{rules:?}");
         assert!(rules[0].starts_with("Read(//"), "{rules:?}");
-        assert_eq!(rules[1], edit_rule(&folder));
+        let edit = rules.iter().position(|rule| *rule == edit_rule(&folder));
+        assert!(edit.is_some_and(|at| at > 0), "{rules:?}");
     }
 
     #[tokio::test]
-    async fn with_no_skills_there_is_no_prompt_and_no_rule() {
+    async fn with_no_hub_there_is_no_prompt_and_no_rule() {
         let f = Fixture::new(ARGS).await;
         f.sessions
             .inner
@@ -3073,20 +2832,15 @@ mod field_lessons {
     }
 
     #[tokio::test]
-    async fn an_uploaded_lessons_file_is_carried_outside_the_plugin_and_removed_from_it() {
+    async fn a_hub_skills_lessons_file_starts_the_sessions_file_and_the_source_stays() {
         let f = Fixture::new("- wait_input\n").await;
-        let skill = hold(
-            f.data.path(),
-            &bundle(
-                "triage",
-                "# Triage",
-                &[(
-                    "references/field-lessons.md",
-                    "# triage field lessons\n- uploaded\n",
-                )],
-            ),
-        );
-        live(&f.store, &[&skill]);
+        with_triage(&f);
+        let source = f
+            .home
+            .path()
+            .join(".claude/skills/triage/references/field-lessons.md");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "# triage field lessons\n- uploaded\n").unwrap();
         hold_lesson(&f, "- held");
 
         let id = f.start().await;
@@ -3100,8 +2854,10 @@ mod field_lessons {
             std::fs::read_to_string(lessons_file(&f, id)).unwrap(),
             "# triage field lessons\n- uploaded\n\n- held\n"
         );
-        assert!(!crate::lessons::uploaded_file(&folder, "triage").exists());
-        assert!(folder.join("foundry/skills/triage/SKILL.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            "# triage field lessons\n- uploaded\n"
+        );
     }
 
     #[tokio::test]
@@ -7254,4 +7010,90 @@ mod skills_hub {
         assert!(!stage_of(&f).exists());
         assert!(rules(&f, id, "deny").is_empty());
     }
+
+    mod lessons {
+        use super::*;
+
+        const ARGS: &str = "- print_args\n- print: args-done\n- wait_input\n";
+
+        fn put_lessons(home: &Path) {
+            let refs = home.join(".claude/skills/one/references");
+            std::fs::create_dir_all(&refs).unwrap();
+            std::fs::write(refs.join("field-lessons.md"), "# one field lessons\n- from hub\n")
+                .unwrap();
+        }
+
+        async fn argv(f: &Fixture, id: SessionId) -> Vec<String> {
+            Shown::until(f, id, |shown| shown.text.contains("args-done"))
+                .await
+                .args()
+        }
+
+        fn flag_values(args: &[String], flag: &str) -> Vec<String> {
+            args.windows(2)
+                .filter(|pair| pair[0] == flag)
+                .map(|pair| pair[1].clone())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_default_account_session_with_a_hub_gets_the_lessons_files_prompt_and_grant() {
+            let f = Fixture::new(ARGS).await;
+            hub_in(f.home.path());
+            put_lessons(f.home.path());
+            f.sessions
+                .inner
+                .git_home
+                .set(f.home.path().to_path_buf())
+                .unwrap();
+
+            let id = f.start().await;
+
+            let folder = std::fs::canonicalize(crate::skills::folder(f.data.path(), id)).unwrap();
+            let args = argv(&f, id).await;
+            assert_eq!(
+                flag_values(&args, "--append-system-prompt"),
+                [crate::lessons::lessons_prompt(&folder)]
+            );
+            assert!(flag_values(&args, "--plugin-dir").is_empty(), "{args:?}");
+            assert_eq!(
+                std::fs::read_to_string(crate::lessons::lessons_file(&folder, "one")).unwrap(),
+                "# one field lessons\n- from hub\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(crate::lessons::delivered_copy(&folder, "one")).unwrap(),
+                "# one field lessons\n- from hub\n"
+            );
+            assert!(rules(&f, id, "allow").contains(&format!("Edit(/{}/lessons/*.md)", folder.display())));
+            assert!(
+                rules(&f, id, "additionalDirectories")
+                    .contains(&folder.join("lessons").to_string_lossy().into_owned())
+            );
+            assert!(
+                !rules(&f, id, "additionalDirectories")
+                    .iter()
+                    .any(|dir| dir.ends_with("/foundry")),
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_on_a_machine_with_no_hub_gets_no_lessons_files_prompt_or_grant() {
+            let f = Fixture::new(ARGS).await;
+            f.sessions
+                .inner
+                .git_home
+                .set(f.home.path().to_path_buf())
+                .unwrap();
+
+            let id = f.start().await;
+
+            let args = argv(&f, id).await;
+            assert!(flag_values(&args, "--append-system-prompt").is_empty(), "{args:?}");
+            assert!(flag_values(&args, "--plugin-dir").is_empty(), "{args:?}");
+            assert!(rules(&f, id, "allow").is_empty());
+            assert!(rules(&f, id, "additionalDirectories").is_empty());
+            assert!(!crate::skills::folder(f.data.path(), id).join("lessons").exists());
+        }
+    }
 }
+

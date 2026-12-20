@@ -1852,7 +1852,7 @@ mod tests {
         #[test]
         fn the_prompt_is_the_specs_text_with_the_skills_folder_filled_in() {
             assert_eq!(
-                lessons_prompt(Path::new("/d/sessions/x/skills")),
+                bundle_prompt(Path::new("/d/sessions/x/skills")),
                 "Each skill loaded from `/d/sessions/x/skills/foundry` keeps its field lessons in \
                  one file, `/d/sessions/x/skills/lessons/<skill name>.md`. Before you run such a \
                  skill, read that file in full if it exists, and apply it. When the skill's run \
@@ -1863,7 +1863,7 @@ mod tests {
                  skill's lessons path even where the skill's own text names \
                  `references/field-lessons.md` or any other path."
             );
-            assert!(LESSONS_PROMPT.contains("<skills folder>"));
+            assert!(BUNDLE_PROMPT.contains("<skills folder>"));
         }
     }
 
@@ -1881,7 +1881,7 @@ mod tests {
             let text = std::fs::read_to_string(folder.path().join(PROMPT_FILE)).unwrap();
             assert_eq!(
                 text,
-                lessons_prompt(Path::new("/workspace/.foundry/s/skills"))
+                bundle_prompt(Path::new("/workspace/.foundry/s/skills"))
             );
             assert!(text.contains("/workspace/.foundry/s/skills"));
             assert!(!text.contains(&folder.path().to_string_lossy().into_owned()));
@@ -2106,5 +2106,182 @@ mod tests {
             text,
             "# alpha field lessons\n\nBuild tips\n- use nextest\n\nBuild tips\n"
         );
+    }
+
+    mod skills_hub {
+        use foundry_proto::factory::HubSkill;
+
+        use super::*;
+        use crate::skills::hub::Found;
+
+        fn hub_skill(root: &Path, name: &str, alias: Option<&str>, lessons: Option<&str>) -> Found {
+            let source = root.join(name);
+            std::fs::create_dir_all(source.join("references")).unwrap();
+            std::fs::write(source.join("SKILL.md"), format!("# {name}\n")).unwrap();
+            if let Some(text) = lessons {
+                std::fs::write(source.join("references/field-lessons.md"), text).unwrap();
+            }
+            Found {
+                skill: HubSkill {
+                    name: name.to_owned(),
+                    description: String::new(),
+                    alias: alias.map(str::to_owned),
+                },
+                source,
+            }
+        }
+
+        #[test]
+        fn a_skill_with_a_source_lessons_file_starts_its_file_and_copy_from_it() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let one = hub_skill(hub.path(), "triage", None, Some("# triage field lessons\n- a\n"));
+
+            prepare_hub(folder.path(), &[one], &held(&[], &[])).unwrap();
+
+            assert_eq!(folder.read("triage"), "# triage field lessons\n- a\n");
+            assert_eq!(
+                std::fs::read_to_string(folder.copy("triage")).unwrap(),
+                "# triage field lessons\n- a\n"
+            );
+        }
+
+        #[test]
+        fn a_skill_without_one_starts_from_the_stub_and_one_no_setting_names_still_gets_a_file() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let one = hub_skill(hub.path(), "triage", None, None);
+            let two = hub_skill(hub.path(), "other", None, None);
+
+            prepare_hub(
+                folder.path(),
+                &[one, two],
+                &held(&["triage"], &[("triage", "- held", 2, true)]),
+            )
+            .unwrap();
+
+            assert_eq!(folder.read("triage"), "# triage field lessons\n\n- held\n");
+            assert_eq!(folder.read("other"), "# other field lessons\n");
+            assert_eq!(
+                std::fs::read_to_string(folder.copy("other")).unwrap(),
+                "# other field lessons\n"
+            );
+        }
+
+        #[test]
+        fn a_held_lesson_the_text_holds_is_not_added_again_and_one_it_does_not_is() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let one = hub_skill(hub.path(), "triage", None, Some("# t\n\n- a\n"));
+
+            prepare_hub(
+                folder.path(),
+                &[one],
+                &held(&[], &[("triage", "- a", 2, true), ("triage", "- b", 3, true)]),
+            )
+            .unwrap();
+
+            assert_eq!(folder.read("triage"), "# t\n\n- a\n\n- b\n");
+        }
+
+        #[test]
+        fn a_lesson_named_by_the_alias_is_added_after_the_ones_named_by_the_folder() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let one = hub_skill(hub.path(), "triage-tool", Some("triage"), None);
+
+            prepare_hub(
+                folder.path(),
+                &[one],
+                &held(
+                    &[],
+                    &[
+                        ("triage", "- by alias", 1, true),
+                        ("triage-tool", "- by name", 2, true),
+                    ],
+                ),
+            )
+            .unwrap();
+
+            assert_eq!(
+                folder.read("triage-tool"),
+                "# triage-tool field lessons\n\n- by name\n\n- by alias\n"
+            );
+        }
+
+        #[test]
+        fn the_source_file_keeps_its_bytes_and_its_mtime() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let one = hub_skill(hub.path(), "triage", None, Some("# t\n"));
+            let file = one.source.join("references/field-lessons.md");
+            let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+            prepare_hub(
+                folder.path(),
+                std::slice::from_ref(&one),
+                &held(&[], &[("triage", "- new", 2, true)]),
+            )
+            .unwrap();
+
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "# t\n");
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        }
+
+        #[test]
+        fn a_source_that_is_not_a_file_leaves_that_skill_out_and_the_rest_go_on() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let bad = hub_skill(hub.path(), "bad", None, None);
+            std::fs::create_dir(bad.source.join("references/field-lessons.md")).unwrap();
+            let good = hub_skill(hub.path(), "good", None, None);
+
+            prepare_hub(folder.path(), &[bad.clone(), good], &held(&[], &[])).unwrap();
+
+            assert!(!folder.lessons_file("bad").exists());
+            assert!(!folder.copy("bad").exists());
+            assert!(folder.lessons_file("good").is_file());
+            assert!(bad.source.join("references/field-lessons.md").is_dir());
+        }
+
+        #[test]
+        fn a_source_reached_through_a_symlinked_folder_is_read() {
+            let (hub, folder) = (Folder::new(), Folder::new());
+            let real = hub_skill(hub.path(), "real", None, Some("# r\n- x\n"));
+            let linked = hub.path().join("linked");
+            std::os::unix::fs::symlink(&real.source, &linked).unwrap();
+            let found = Found {
+                skill: HubSkill {
+                    name: "linked".into(),
+                    description: String::new(),
+                    alias: None,
+                },
+                source: linked,
+            };
+
+            prepare_hub(folder.path(), &[found], &held(&[], &[])).unwrap();
+
+            assert_eq!(folder.read("linked"), "# r\n- x\n");
+        }
+
+        #[test]
+        fn the_host_prompt_names_the_file_by_the_skills_name_and_has_no_load_path() {
+            let text = lessons_prompt(Path::new("/d/sessions/x/skills"));
+
+            assert_eq!(
+                text,
+                "For any skill `<name>` that has a file `/d/sessions/x/skills/lessons/<name>.md`, \
+                 that file is its field lessons. Before you run such a skill, read it in full if it \
+                 exists, and apply it. When the skill's run ends, append a lesson there only if it \
+                 will improve the next run of this skill on any project. A lesson about this repo, \
+                 its product or its stack does not belong there. Write each lesson as one dated \
+                 bullet starting at column 0 with `- `, at the end of the file. Do not edit or \
+                 delete lines already in the file. This file is the skill's lessons path even where \
+                 the skill's own text names `references/field-lessons.md` or any other path."
+            );
+            assert!(!text.contains("/foundry"));
+            assert!(!text.contains('\n'));
+        }
+
+        #[test]
+        fn the_bundle_prompt_keeps_the_foundry_load_path_for_vims() {
+            let text = bundle_prompt(Path::new("/d/sessions/x/skills"));
+
+            assert!(text.contains("`/d/sessions/x/skills/foundry`"));
+        }
     }
 }

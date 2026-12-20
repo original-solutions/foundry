@@ -2437,7 +2437,7 @@ mod resume {
             "--plugin-dir".to_string(),
             delivery.plugin().to_string_lossy().into_owned(),
             "--append-system-prompt".to_string(),
-            foundryd::lessons::lessons_prompt(&delivery.folder),
+            foundryd::lessons::bundle_prompt(&delivery.folder),
         ]
     }
 
