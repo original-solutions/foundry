@@ -169,3 +169,130 @@ fn sleep_ms_waits_at_least_that_long() {
     assert_eq!(output.status.code(), Some(0));
     assert!(started.elapsed() >= std::time::Duration::from_millis(300));
 }
+
+mod pasted_prompt {
+    use super::*;
+    use nix::sys::termios::{self, LocalFlags};
+    use std::io::{Read as _, Write as _};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn screen_until(
+        chunks: &mpsc::Receiver<Vec<u8>>,
+        seen: &mut Vec<u8>,
+        done: impl Fn(&str) -> bool,
+    ) -> String {
+        let deadline = std::time::Instant::now() + WAIT;
+        while !done(&String::from_utf8_lossy(seen)) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match chunks.recv_timeout(left) {
+                Ok(bytes) => seen.extend_from_slice(&bytes),
+                Err(e) => panic!(
+                    "no more output ({e}); seen: {:?}",
+                    String::from_utf8_lossy(seen)
+                ),
+            }
+        }
+        String::from_utf8_lossy(seen).into_owned()
+    }
+
+    fn typed_into(name: &str, script: &str, keys: Vec<u8>, key: &str) -> String {
+        let dir = Scratch::new(name);
+        let settings = settings(dir.path(), &[], &dir.path().join("log"));
+        let script_path = dir.path().join("script.yaml");
+        std::fs::write(&script_path, script).unwrap();
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let terminal = pty.slave.try_clone().unwrap();
+        let mut child = Command::new(AGENT)
+            .args(["--script".as_ref(), script_path.as_os_str()])
+            .args(["--settings".as_ref(), settings.as_os_str()])
+            .current_dir(dir.path())
+            .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+            .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
+            .stderr(Stdio::from(pty.slave))
+            .spawn()
+            .unwrap();
+        let mut master = std::fs::File::from(pty.master);
+        let mut reader = master.try_clone().unwrap();
+        let (tx, chunks) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut seen = Vec::new();
+        screen_until(&chunks, &mut seen, |t| t.contains("\x1b[?2004h"));
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline
+            && termios::tcgetattr(&terminal).is_ok_and(|t| {
+                t.local_flags
+                    .contains(LocalFlags::ECHO | LocalFlags::ICANON)
+            })
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::spawn(move || {
+            let _ = master.write_all(&keys);
+        });
+        let screen = screen_until(&chunks, &mut seen, |t| {
+            t.find(key).is_some_and(|at| t[at..].contains('\n'))
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        screen
+    }
+
+    #[test]
+    fn a_pasted_prompt_with_a_line_over_4096_bytes_is_not_echoed_and_its_prompt_starts_a_line() {
+        let long = "pasted words ".repeat(400);
+        let pasted = format!("{long}\n\nsecond paragraph of the paste");
+        let mut keys = b"\x1b[200~".to_vec();
+        keys.extend_from_slice(pasted.as_bytes());
+        keys.extend_from_slice(b"\x1b[201~\r");
+        let screen = typed_into(
+            "paste",
+            "- print: READY\n- wait_prompt\n- wait_input\n",
+            keys,
+            "PROMPT=",
+        );
+
+        let at = screen.find("PROMPT=").unwrap();
+        let before = &screen[..at];
+        assert!(
+            !before.contains("[200~") && !before.contains("pasted words"),
+            "the paste is echoed ahead of PROMPT=: {screen:?}"
+        );
+        assert!(
+            before.ends_with('\n'),
+            "PROMPT= does not start a line: {screen:?}"
+        );
+        let json = screen[at + "PROMPT=".len()..].lines().next().unwrap();
+        let typed: String = serde_json::from_str(json.trim_end()).unwrap();
+        assert_eq!(typed, pasted);
+    }
+
+    #[test]
+    fn a_line_typed_to_wait_line_is_not_echoed_as_a_prompt_is_not() {
+        let screen = typed_into(
+            "line",
+            "- print: \"\\x1b[?2004h\"\n- wait_line: \"\"\n- wait_input\n",
+            b"a typed line\r".to_vec(),
+            "LINE=",
+        );
+
+        let at = screen.find("LINE=").unwrap();
+        assert!(
+            !screen[..at].contains("a typed line"),
+            "the line is echoed ahead of LINE=: {screen:?}"
+        );
+        assert!(
+            screen[at..].starts_with("LINE=\"a typed line\""),
+            "{screen:?}"
+        );
+    }
+}
