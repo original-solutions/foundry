@@ -21,7 +21,9 @@ const ISSUE_ROUTE: &str = "/v0/foundry/session-keys";
 const REVOKE_ROUTE: &str = "/v0/foundry/session-keys/revoke";
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_AT_MOST: u64 = 64 * 1024;
-const TTL_RANGE: std::ops::RangeInclusive<u64> = 1800..=3600;
+const LONGEST_TTL: u64 = 3600;
+const TTL_RANGE: std::ops::RangeInclusive<u64> = 1800..=LONGEST_TTL;
+const ENDED_KEPT: Duration = Duration::from_secs(LONGEST_TTL);
 
 pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
     let mut bytes = Keys::GATEWAY_CONTEXT.as_bytes().to_vec();
@@ -406,7 +408,7 @@ struct State {
     backoff: BTreeMap<String, Backoff>,
     asked: BTreeMap<String, BTreeSet<String>>,
     issuing: BTreeSet<String>,
-    ended: BTreeSet<String>,
+    ended: BTreeMap<String, Duration>,
 }
 
 impl State {
@@ -415,6 +417,12 @@ impl State {
             .get(gateway)
             .filter(|backoff| now < backoff.until)
             .map(|backoff| backoff.refused.clone())
+    }
+
+    fn end(&mut self, session: &str, now: Duration) {
+        self.ended
+            .retain(|_, at| now < at.saturating_add(ENDED_KEPT));
+        self.ended.insert(session.to_owned(), now);
     }
 
     fn begin_issue(&mut self, gateway: &str, session: &str) {
@@ -467,7 +475,7 @@ impl SessionKeys {
         while state.issuing.contains(session) {
             state = self.wait(state);
         }
-        if state.ended.contains(session) {
+        if state.ended.contains_key(session) {
             return Err(Refused::of(Refusal::Ended, None));
         }
         if let Some(refused) = state.backed_off(gateway, self.clock.now()) {
@@ -482,7 +490,7 @@ impl SessionKeys {
     pub fn key(&self, gateway: &str, session: &str) -> Result<IssuedKey, NoValidKey> {
         let mut state = lock(&self.state);
         loop {
-            if state.ended.contains(session) {
+            if state.ended.contains_key(session) {
                 return Err(NoValidKey);
             }
             let now = self.clock.now();
@@ -505,6 +513,9 @@ impl SessionKeys {
                     Ok(issued) => Ok(issued.key),
                     Err(refused) => {
                         tracing::warn!(%refused, "a session key was not issued");
+                        if lock(&self.state).ended.contains_key(session) {
+                            return Err(NoValidKey);
+                        }
                         valid.ok_or(NoValidKey)
                     }
                 };
@@ -519,7 +530,7 @@ impl SessionKeys {
     pub fn end(&self, session: &str) {
         let gateways = {
             let mut state = lock(&self.state);
-            state.ended.insert(session.to_owned());
+            state.end(session, self.clock.now());
             while state.issuing.contains(session) {
                 state = self.wait(state);
             }
@@ -550,7 +561,7 @@ impl SessionKeys {
         match &result {
             Ok(issued) => {
                 state.backoff.remove(gateway);
-                if state.ended.contains(session) {
+                if state.ended.contains_key(session) {
                     return Err(Refused::of(Refusal::Ended, None));
                 }
                 state.held.insert(
@@ -1580,7 +1591,7 @@ mod tests {
                 let asking = scope.spawn(|| rig.keys.key(GATEWAY, "s-1"));
                 rig.entered.recv().unwrap();
                 let ending = scope.spawn(|| rig.keys.end("s-1"));
-                until(|| lock(&rig.keys.state).ended.contains("s-1"));
+                until(|| lock(&rig.keys.state).ended.contains_key("s-1"));
                 std::thread::sleep(Duration::from_millis(200));
                 let sent_before_the_issue_landed = stub.count();
                 rig.release.send(()).unwrap();
