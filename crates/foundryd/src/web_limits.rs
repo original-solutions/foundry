@@ -16,6 +16,7 @@ use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
+use crate::sessions::claude::ARBITER_MODEL;
 use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
@@ -72,6 +73,7 @@ fn build() -> String {
         ("LEARNINGS_SINCE", None, json!(LEARNINGS_SINCE)),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
+        ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),
         (
             "FACTORY_DEFAULTS",
             Some("FactorySettings"),
@@ -399,5 +401,15 @@ mod setting_access {
             let line = format!("export const {} = {};", constant(family), family.since());
             assert!(text.lines().any(|l| l == line), "{line} in {text}");
         }
+    }
+}
+
+mod the_director_model {
+    use super::*;
+
+    #[test]
+    fn the_model_a_director_session_starts_on_reaches_the_web() {
+        let line = format!("export const DIRECTOR_MODEL = \"{ARBITER_MODEL}\";\n");
+        assert!(build().contains(&line), "{}", build());
     }
 }

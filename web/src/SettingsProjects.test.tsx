@@ -3,13 +3,13 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
-import type { HostKind } from "./generated/wire";
+import type { FactorySettings, HostKind } from "./generated/wire";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
-import { heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { FactoryConfig } from "./generated/rest";
 import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Routes } from "./test-utils";
 
@@ -32,6 +32,7 @@ type Given = {
   vims?: VimsHost;
   projectHost?: Record<string, ProjectHost>;
   statuses?: Record<string, FactoryStatus>;
+  fleetFactory?: FactorySettings;
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -43,7 +44,7 @@ function Harness({ initial }: { initial: Given }) {
   const state = {
     ...emptyState,
     synced: true,
-    settings: settings({ projects, ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }) }),
+    settings: settings({ projects, ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }) }),
     held: given.held ?? {},
     factory: given.statuses,
   };
@@ -2022,6 +2023,93 @@ describe("SettingsProjects: the projects table", () => {
     });
   });
 
+  describe("the Director login's coverage line", () => {
+    const DIR = "fm-director";
+    const at = (m: MachineView): MachineView => ({ ...m, acting: true });
+    const on = (director: string) => ({ p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" as const, director } });
+    const three = (acting?: string) => [machine("m1", "personal-mac"), machine("m2", "studio-mini"), machine("m3", "build-box")].map((m) => (m.id === acting ? at(m) : m));
+    const directorLine = (name: string) => input(`Director login for ${name}`).closest("td")!.querySelector<HTMLElement>('[data-testid="coverage"]');
+
+    it("reads held on N/N machines when every machine holds the Director login, titled with the login", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([DIR]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe("held on 3/3 machines");
+      expect(line.getAttribute("title")).toBe(DIR);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("is the factory logins' line when some machines hold it and the acting coordinator is among them", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box`);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("is amber and ends naming the acting coordinator, once, when it does not hold the login", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini · not on build-box, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+      expect(within(line).getAllByRole("link", { name: "build-box" })).toHaveLength(1);
+      expect(within(line).getByRole("link", { name: "build-box" }).getAttribute("href")).toBe("/settings/machines/m3");
+    });
+
+    it("is amber and names the acting coordinator as not holding it when its holding is unknown, leaving it out of unknown on", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([DIR]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("is amber and names each machine when no machine holds it", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · not on studio-mini, build-box · not on personal-mac, the acting coordinator`);
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("is the factory logins' line, with its colours and wording, when no machine is marked acting", async () => {
+      await show({ factory: on(DIR), machines: three(), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini, build-box`);
+      expect(line.className).not.toContain("text-amber-300");
+    });
+
+    it("keeps the factory logins' amber wording when no machine is marked acting and none holds it", async () => {
+      await show({ factory: on(DIR), machines: three(), held: { m1: held([]), m2: held([]), m3: held([]) } });
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe("No online machine reports holding this login.");
+      expect(line.className).toContain("text-amber-300");
+    });
+
+    it("leaves the factory logins' line alone when the acting coordinator does not hold a factory login", async () => {
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held(["os-factory", DIR]), m2: held(["os-factory", DIR]), m3: held([DIR]) } });
+      const logins = input("GitHub logins for demo").closest("td")!.querySelector<HTMLElement>('[data-testid="coverage"]')!;
+      expect(logins.textContent).toBe("os-factory · held on personal-mac, studio-mini · not on build-box");
+      expect(logins.className).not.toContain("text-amber-300");
+      expect(directorLine("demo")!.textContent).toBe("held on 3/3 machines");
+    });
+
+    it("shows no line for a project with no saved Director login, or whose factory is off", async () => {
+      await show({ factory: { ...on(""), p2: { ...off, director: DIR } }, machines: three("m1"), held: { m1: held([DIR]) } });
+      expect(directorLine("demo")).toBeNull();
+      expect(directorLine("foundry")).toBeNull();
+    });
+
+    it("follows the saved Director login, not the one being typed", async () => {
+      await show({ factory: on(""), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([DIR]) } });
+      type("Director login for demo", DIR);
+      expect(directorLine("demo")).toBeNull();
+    });
+
+    it("fetches no secret to draw the line", async () => {
+      const calls = mockFetch();
+      await show({ factory: on(DIR), machines: three("m3"), held: { m1: held([DIR]), m2: held([]), m3: held([]) } });
+      expect(directorLine("demo")).not.toBeNull();
+      expect(calls.filter((c) => /secret|token/i.test(c.url))).toEqual([]);
+    });
+  });
+
   describe("Add project", () => {
     it("opens the Add form in a dialog from the header, and closes it and picks the project once added", async () => {
       mockFetch(json(201, { id: "p9" }));
@@ -2069,7 +2157,7 @@ describe("SettingsProjects: factory config", () => {
     const NOTE = "factory.arbiter is ignored. Turn rulings on in Settings → Director.";
     const notes = () => within(block("foundry")).queryAllByText((_, el) => el?.tagName === "P" && el.textContent === NOTE);
 
-    it("shows the note in neutral text under the Factory config heading when the config sets the key", async () => {
+    it("shows the note once, in neutral text inside the In effect block, when the config sets the key", async () => {
       await showConfig({ [`GET ${path}`]: () => json(200, { ...loaded, arbiter_set: true } satisfies FactoryConfig) });
       await waitFor(() => expect(notes()).toHaveLength(1));
       const note = notes()[0];
@@ -2077,7 +2165,8 @@ describe("SettingsProjects: factory config", () => {
       expect(note.closest('[role="alert"]')).toBeNull();
       expect(note.getAttribute("role")).toBeNull();
       expect(within(block("foundry")).queryByRole("alert")).toBeNull();
-      before(within(block("foundry")).getByRole("heading", { name: "Factory config" }), note);
+      expect(within(screen.getByRole("region", { name: "In effect" })).getByText((_, el) => el === note)).toBe(note);
+      before(note, within(block("foundry")).getByRole("heading", { name: "Factory config" }));
       before(note, area());
     });
 
@@ -2090,6 +2179,119 @@ describe("SettingsProjects: factory config", () => {
       expect(area().value).toBe(loaded.text);
       expect(notes()).toHaveLength(0);
       expect(within(block("foundry")).queryByText(/is ignored/)).toBeNull();
+    });
+  });
+
+  describe("In effect", () => {
+    const limits = [
+      { key: "minutes", value: 60, default: false },
+      { key: "gate_retries", value: 1, default: false },
+      { key: "checks_minutes", value: 30, default: true },
+      { key: "interruption_resumes", value: 2, default: true },
+      { key: "review_rounds", value: 10, default: true },
+      { key: "stuck_rounds", value: 0, default: true },
+      { key: "stuck_window_hours", value: 24, default: true },
+    ];
+    const withLimits: FactoryConfig = { ...loaded, limits };
+    const effect = () => screen.getByRole("region", { name: "In effect" });
+    const entries = () =>
+      Array.from(effect().querySelectorAll("dl > div")).map((entry) => [
+        entry.querySelector("dt")?.textContent ?? "",
+        ...Array.from(entry.querySelector("dd")?.children ?? []).map((part) => part.textContent ?? ""),
+      ]);
+    const showEffect = async (answer: unknown, given: Given = { factory: both }) => {
+      fakeDaemon({ [`GET ${path}`]: () => json(200, answer) });
+      await show(given);
+      openRuns("foundry");
+      await waitFor(() => expect(area()).toBeDefined());
+    };
+
+    it("sits after the Vims block and above the Factory config heading and its editor", async () => {
+      await showEffect(withLimits);
+      const heading = within(effect()).getByRole("heading", { name: "In effect" });
+      before(within(block("foundry")).getByTestId("vims-block"), heading);
+      before(heading, within(block("foundry")).getByRole("heading", { name: "Factory config" }));
+      before(effect(), area());
+    });
+
+    it("shows the fleet model and effort for Factory, marked fleet, and fable at that effort for Director, every limit in the order answered with default where the file leaves it out, and Loads", async () => {
+      await showEffect(withLimits, { factory: both, fleetFactory: { paused: false, poll_seconds: 30, feedback_seconds: 600, max_runs: 3, max_gates: 2, model: "sonnet", effort: "max" } });
+      expect(entries()).toEqual([
+        ["Factory", "sonnet · max", "fleet"],
+        ["Director", "fable · max"],
+        ["minutes", "60"],
+        ["gate_retries", "1"],
+        ["checks_minutes", "30", "default"],
+        ["interruption_resumes", "2", "default"],
+        ["review_rounds", "10", "default"],
+        ["stuck_rounds", "0", "default"],
+        ["stuck_window_hours", "24", "default"],
+        ["Config", "Loads"],
+      ]);
+    });
+
+    it("shows the fleet defaults when the shared settings hold no factory settings", async () => {
+      await showEffect(withLimits);
+      expect(entries().slice(0, 2)).toEqual([
+        ["Factory", "opus · high", "fleet"],
+        ["Director", "fable · high"],
+      ]);
+    });
+
+    it("links Factory and Director to Settings → Factory", async () => {
+      await showEffect(withLimits);
+      for (const name of ["Factory", "Director"]) expect(within(effect()).getByRole("link", { name }).getAttribute("href")).toBe("/settings/factory");
+    });
+
+    it("shows each error of a config that does not load in place of Loads, once in the whole block", async () => {
+      await showEffect({ ...loaded, errors: [{ field: "factory.gate", message: "must not be empty" }, { message: "the .dw/config.yml on main is missing" }] } satisfies FactoryConfig);
+      expect(within(effect()).queryByText("Loads")).toBeNull();
+      const title = within(effect()).getByText("This config does not load:");
+      const first = within(effect()).getByText("factory.gate: must not be empty");
+      before(title, first);
+      before(first, within(effect()).getByText("the .dw/config.yml on main is missing"));
+      expect(within(block("foundry")).getAllByText("This config does not load:")).toHaveLength(1);
+      expect(within(block("foundry")).getAllByText("factory.gate: must not be empty")).toHaveLength(1);
+      expect(entries().map((entry) => entry[0])).toEqual(["Factory", "Director", "Config"]);
+    });
+
+    it("shows only the model lines and the state for an answer with no limits, as an older daemon gives", async () => {
+      await showEffect(loaded);
+      expect(entries()).toEqual([
+        ["Factory", "opus · high", "fleet"],
+        ["Director", "fable · high"],
+        ["Config", "Loads"],
+      ]);
+    });
+
+    it("leaves out a limit entry that is not a key, a number and a flag", async () => {
+      await showEffect({ ...loaded, limits: [{ key: "minutes", value: 60, default: false }, { key: "gate_retries", value: "1", default: false }, { key: 5, value: 1, default: true }, { key: "review_rounds", value: 10 }, null, "stuck_rounds"] });
+      expect(entries()).toEqual([
+        ["Factory", "opus · high", "fleet"],
+        ["Director", "fable · high"],
+        ["minutes", "60"],
+        ["Config", "Loads"],
+      ]);
+    });
+
+    it("shows the model lines but no state while the config is read, and Loading… once", async () => {
+      fakeDaemon({ [`GET ${path}`]: () => new Promise<Response>(() => {}) });
+      await show();
+      openRuns("foundry");
+      await waitFor(() => expect(entries()).toEqual([
+        ["Factory", "opus · high", "fleet"],
+        ["Director", "fable · high"],
+      ]));
+      expect(within(block("foundry")).getAllByText("Loading…")).toHaveLength(1);
+    });
+
+    it("does not read the factory's idle reason", async () => {
+      fakeDaemon({ [`GET ${path}`]: () => json(200, withLimits) });
+      await show({ factory: both, statuses: { p2: { ...factoryStatus("p2", {}).p2, idle: "the gate is red on main" } } });
+      openRuns("foundry");
+      await waitFor(() => expect(area()).toBeDefined());
+      expect(within(effect()).queryByText(/the gate is red on main/)).toBeNull();
+      expect(entries().at(-1)).toEqual(["Config", "Loads"]);
     });
   });
 

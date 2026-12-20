@@ -27,5 +27,6 @@ export const DIRECTOR_SETTINGS_SINCE = 30;
 export const LEARNINGS_SINCE = 34;
 export const EFFORTS = ["low","medium","high","xhigh","max"];
 export const KNOWN_MODELS = ["opus","sonnet","haiku","fable"];
+export const DIRECTOR_MODEL = "fable";
 export const FACTORY_DEFAULTS: FactorySettings = {"effort":"high","feedback_seconds":600,"max_gates":2,"max_runs":3,"model":"opus","paused":false,"poll_seconds":30};
 export const DIRECTOR_DEFAULTS: DirectorSettings = {"answers_per_issue":1,"disputed_finding":"off","needs_info":"off","paused":false,"stuck_retry":"off"};

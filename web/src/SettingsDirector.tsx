@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ApiError, refusedField } from "./api";
 import { numberIn } from "./dial";
-import { addLearning, changeLearning, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
+import { addLearning, changeLearning, directorCounts, directorDefaults, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
 import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
+import type { DirectorCount } from "./generated/rest";
 import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
 import { button, dangerButton, field, primaryButton } from "./Modal";
@@ -97,7 +98,7 @@ export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
           </select>
         </Row>
       )}
-      <Form saved={saved} send={send} access={access} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
+      <Form saved={saved} send={send} access={access} counted={project && !project.removed ? { project: project.id, seq } : undefined} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
     </Page>
   );
 };
@@ -166,8 +167,27 @@ function Modes<M extends Mode>({ name, offered, value, stored, disabled, onChang
   );
 }
 
-function Form({ saved, send, access, between }: { saved: DirectorSettings; send: Send; access: Access; between: ReactNode }) {
+function Count({ count }: { count: DirectorCount | undefined }) {
+  if (!count) return null;
+  if (count.decided === 0) return <p className="mb-2 font-mono text-[11px] text-(--set-dim)">no drafts decided yet</p>;
+  return (
+    <div className="mb-2">
+      <p className="font-mono text-[11px] text-(--set-dim)">
+        {count.unchanged} of last {count.decided} sent unchanged
+      </p>
+      <div data-count-bar aria-hidden="true" className="mt-1 h-1 max-w-48 overflow-hidden rounded-full bg-(--set-border)">
+        <div className="h-full rounded-full bg-(--set-ok)" style={{ width: `${(count.unchanged / count.decided) * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+const countsKey = ["director-counts"];
+
+function Form({ saved, send, access, counted, between }: { saved: DirectorSettings; send: Send; access: Access; counted: { project: string; seq: number } | undefined; between: ReactNode }) {
   const id = useId();
+  const counts = useQuery({ queryKey: [...countsKey, counted?.project, counted?.seq], queryFn: () => directorCounts(counted!.project), enabled: counted !== undefined, retry: false });
+  const shownCounts = counted ? counts.data : undefined;
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const now = texts(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
@@ -244,12 +264,14 @@ function Form({ saved, send, access, between }: { saved: DirectorSettings; send:
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first." className="mt-8">
         <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
+          <Count count={shownCounts?.needs_info} />
           <Locked access={access}>
             <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
             {needsInfo.reset}
           </Locked>
         </Row>
         <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} {...mark("stuck_retry")}>
+          <Count count={shownCounts?.stuck_retry} />
           <Locked access={access}>
             <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
             {stuckRetry.reset}
