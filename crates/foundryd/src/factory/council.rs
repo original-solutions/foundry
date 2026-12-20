@@ -675,6 +675,631 @@ pub fn no_progress(history: &[Mark]) -> bool {
     false
 }
 
+use crate::factory::arbiter::for_github;
+
+pub const NOT_MERGED: &str = "Not merged by the factory: ";
+pub const WILL_MERGE: &str = "The factory will merge this once <wait> clears.";
+pub const COULD_NOT_READ: &str = "<what> could not be read.";
+pub const PASS_SECOND_TURN: &str = "the council passed on its second turn, not its first.";
+pub const RISK_MEDIUM: &str = "a seat rated the risk medium.";
+pub const RISK_HIGH: &str = "a seat rated the risk high.";
+pub const WIN_MEDIUM: &str = "a seat rated the win medium.";
+pub const WIN_LOW: &str = "a seat rated the win low.";
+pub const NOT_GATED_IN_CI: &str = "the run was not gated in CI.";
+pub const BUILT_ON_VIMS: &str = "the run was built on Vims.";
+pub const NO_REQUIRED_CHECK: &str = "no required check is set for the default branch.";
+pub const CHECK_NOT_BOUND: &str =
+    "the required check <name> is not from a workflow run of this pull request.";
+pub const CHECK_TIMED_OUT: &str = "the required check <name> did not finish in time.";
+pub const CHECK_FAILED: &str = "the required check <name> failed.";
+pub const SETTLED: &str = "a finding on this pull request was settled by a person or a ruling.";
+pub const PROTECTED_PATH: &str = "the change touches the protected path <path>.";
+pub const LINK_PATH: &str = "the change touches a symlink or submodule at <path>.";
+pub const TOO_MANY_LINES: &str = "the change is <n> lines, over the limit of <max>.";
+pub const BINARY_FILE: &str = "the change includes the binary file <path>.";
+pub const NOT_OWN: &str = "the pull request is not the factory's own.";
+pub const CLOSED: &str = "the pull request is closed.";
+pub const DRAFT: &str = "the pull request is a draft.";
+pub const OTHER_REPOSITORY: &str = "the pull request comes from another repository.";
+pub const NOT_DEFAULT_BRANCH: &str = "the pull request does not target the default branch.";
+pub const BASE_MOVED: &str = "the default branch moved after the review.";
+pub const NO_RULESET: &str =
+    "the default branch has no ruleset requiring checks and up-to-date branches.";
+pub const RULESET_BYPASSABLE: &str = "the ruleset <name> can be bypassed by the merging login.";
+pub const RULESET_SILENT: &str =
+    "the ruleset <name> does not say whether the merging login can bypass it.";
+pub const CONFLICT: &str = "GitHub reports a merge conflict.";
+pub const MERGEABLE_UNKNOWN: &str =
+    "GitHub did not say the pull request is mergeable after three reads.";
+pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review thread.";
+pub const CHANGES_REQUESTED: &str = "a review requests changes.";
+pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
+pub const WAIT_CHECK: &str = "the required check <name>";
+pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
+pub const WAIT_SWITCH: &str = "the project's Factory switch";
+pub const WAIT_MACHINE_PAUSE: &str = "the pause on this machine";
+
+const WHAT_PASS: &str = "the council's pass";
+const WHAT_SEATS: &str = "the seats' verdicts";
+const WHAT_GATE: &str = "the run's gate";
+const WHAT_MACHINE: &str = "the run's machine";
+const WHAT_CHECKS: &str = "the required checks";
+const WHAT_FINDINGS: &str = "the pull request's findings";
+const WHAT_FILES: &str = "the change's file list";
+const WHAT_PULL_REQUEST: &str = "the pull request";
+const WHAT_TIP: &str = "the default branch's tip";
+const WHAT_RULES: &str = "the default branch's rules";
+const WHAT_RULESETS: &str = "the rulesets";
+const WHAT_MERGEABILITY: &str = "GitHub's mergeability";
+const WHAT_THREADS: &str = "the pull request's review threads";
+const WHAT_REVIEWS: &str = "the pull request's reviews";
+
+const FIXED_PROTECTED: [&str; 7] = [
+    ".github",
+    ".dw",
+    ".claude",
+    ".review.md",
+    "claude.md",
+    "agents.md",
+    ".gitmodules",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatVerdict {
+    pub win: Win,
+    pub risk: Risk,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Green,
+    Pending { within_checks_minutes: bool },
+    Red,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequiredCheck {
+    pub name: String,
+    pub state: Option<CheckState>,
+    pub bound: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ruleset {
+    pub name: String,
+    pub current_user_can_bypass: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mergeable {
+    Clean,
+    Conflicting,
+    Unknown { passes: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeFacts {
+    pub clean_pass: Option<bool>,
+    pub seats: Option<Vec<SeatVerdict>>,
+    pub ci_attempt: Option<bool>,
+    pub built_on_vims: Option<bool>,
+    pub checks: Option<Vec<RequiredCheck>>,
+    pub settled_by_person_or_ruling: Option<bool>,
+    pub diff_facts: Option<Vec<u8>>,
+    pub protected: Vec<String>,
+    pub max_lines: u64,
+    pub own: Option<bool>,
+    pub open: Option<bool>,
+    pub draft: Option<bool>,
+    pub same_repo: Option<bool>,
+    pub targets_default: Option<bool>,
+    pub base_is_tip: Option<bool>,
+    pub rules_require_checks_and_up_to_date: Option<bool>,
+    pub rulesets: Option<Vec<Ruleset>>,
+    pub mergeable: Option<Mergeable>,
+    pub unresolved_threads: Option<u32>,
+    pub changes_requested: Option<u32>,
+    pub factory_paused: Option<bool>,
+    pub factory_switch_on: Option<bool>,
+    pub coordinator_paused: Option<bool>,
+    pub head_moved: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Condition {
+    Holds,
+    Fails(String),
+    Waits(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    GateGone,
+    Fails { condition: usize, words: String },
+    Waits { wait: String },
+    Merge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileFact {
+    pub old_path: String,
+    pub new_path: String,
+    pub old_mode: String,
+    pub new_mode: String,
+    pub status: char,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
+pub fn will_merge_once(wait: &str) -> String {
+    WILL_MERGE.replace("<wait>", wait)
+}
+
+fn fail(words: &str) -> Condition {
+    Condition::Fails(format!("{NOT_MERGED}{words}"))
+}
+
+fn unread(what: &str) -> Condition {
+    fail(&COULD_NOT_READ.replace("<what>", what))
+}
+
+fn with_name(template: &str, name: &str) -> String {
+    template.replace("<name>", &for_github(name))
+}
+
+fn with_path(template: &str, path: &str) -> String {
+    template.replace("<path>", &for_github(path))
+}
+
+fn first_failure(items: impl IntoIterator<Item = Condition>) -> Condition {
+    items
+        .into_iter()
+        .find(|item| item != &Condition::Holds)
+        .unwrap_or(Condition::Holds)
+}
+
+fn flag(value: Option<bool>, what: &str, holds_when: bool, words: &str) -> Option<Condition> {
+    match value {
+        None => Some(unread(what)),
+        Some(got) if got != holds_when => Some(fail(words)),
+        Some(_) => None,
+    }
+}
+
+fn condition_1(facts: &MergeFacts) -> Condition {
+    flag(facts.clean_pass, WHAT_PASS, true, PASS_SECOND_TURN).unwrap_or(Condition::Holds)
+}
+
+fn condition_2(facts: &MergeFacts) -> Condition {
+    let Some(seats) = facts.seats.as_ref().filter(|seats| seats.len() == 3) else {
+        return unread(WHAT_SEATS);
+    };
+    if seats.iter().any(|seat| seat.risk == Risk::High) {
+        fail(RISK_HIGH)
+    } else if seats.iter().any(|seat| seat.risk == Risk::Medium) {
+        fail(RISK_MEDIUM)
+    } else if seats.iter().any(|seat| seat.win == Win::Low) {
+        fail(WIN_LOW)
+    } else if seats.iter().any(|seat| seat.win == Win::Medium) {
+        fail(WIN_MEDIUM)
+    } else {
+        Condition::Holds
+    }
+}
+
+fn condition_3(facts: &MergeFacts) -> Condition {
+    if let Some(found) = flag(facts.ci_attempt, WHAT_GATE, true, NOT_GATED_IN_CI) {
+        return found;
+    }
+    if let Some(found) = flag(facts.built_on_vims, WHAT_MACHINE, false, BUILT_ON_VIMS) {
+        return found;
+    }
+    let Some(checks) = &facts.checks else {
+        return unread(WHAT_CHECKS);
+    };
+    if checks.is_empty() {
+        return fail(NO_REQUIRED_CHECK);
+    }
+    let mut wait = None;
+    for check in checks {
+        match (&check.state, check.bound) {
+            (None, _) => return unread(&with_name(WAIT_CHECK, &check.name)),
+            (_, false) => return fail(&with_name(CHECK_NOT_BOUND, &check.name)),
+            (Some(CheckState::Red), _) => return fail(&with_name(CHECK_FAILED, &check.name)),
+            (
+                Some(CheckState::Pending {
+                    within_checks_minutes: false,
+                }),
+                _,
+            ) => return fail(&with_name(CHECK_TIMED_OUT, &check.name)),
+            (
+                Some(CheckState::Pending {
+                    within_checks_minutes: true,
+                }),
+                _,
+            ) => {
+                wait.get_or_insert_with(|| with_name(WAIT_CHECK, &check.name));
+            }
+            (Some(CheckState::Green), _) => {}
+        }
+    }
+    wait.map_or(Condition::Holds, Condition::Waits)
+}
+
+fn condition_4(facts: &MergeFacts) -> Condition {
+    flag(
+        facts.settled_by_person_or_ruling,
+        WHAT_FINDINGS,
+        false,
+        SETTLED,
+    )
+    .unwrap_or(Condition::Holds)
+}
+
+fn condition_5(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
+    let Some(files) = files else {
+        return unread(WHAT_FILES);
+    };
+    match touch(files, &facts.protected) {
+        Some(Touch::Path(path)) => fail(&with_path(PROTECTED_PATH, &path)),
+        Some(Touch::Link(path)) => fail(&with_path(LINK_PATH, &path)),
+        None => Condition::Holds,
+    }
+}
+
+fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
+    let Some(files) = files else {
+        return unread(WHAT_FILES);
+    };
+    let total: u64 = files
+        .iter()
+        .map(|file| {
+            file.additions
+                .unwrap_or(0)
+                .saturating_add(file.deletions.unwrap_or(0))
+        })
+        .fold(0, u64::saturating_add);
+    if total > facts.max_lines {
+        return fail(
+            &TOO_MANY_LINES
+                .replace("<n>", &total.to_string())
+                .replace("<max>", &facts.max_lines.to_string()),
+        );
+    }
+    match files
+        .iter()
+        .find(|file| file.additions.is_none() || file.deletions.is_none())
+    {
+        Some(file) => fail(&with_path(BINARY_FILE, &file.new_path)),
+        None => Condition::Holds,
+    }
+}
+
+fn condition_7(facts: &MergeFacts) -> Condition {
+    first_failure(
+        [
+            flag(facts.own, WHAT_PULL_REQUEST, true, NOT_OWN),
+            flag(facts.open, WHAT_PULL_REQUEST, true, CLOSED),
+            flag(facts.draft, WHAT_PULL_REQUEST, false, DRAFT),
+            flag(facts.same_repo, WHAT_PULL_REQUEST, true, OTHER_REPOSITORY),
+            flag(
+                facts.targets_default,
+                WHAT_PULL_REQUEST,
+                true,
+                NOT_DEFAULT_BRANCH,
+            ),
+        ]
+        .into_iter()
+        .map(|found| found.unwrap_or(Condition::Holds)),
+    )
+}
+
+fn condition_8(facts: &MergeFacts) -> Condition {
+    if let Some(found) = flag(facts.base_is_tip, WHAT_TIP, true, BASE_MOVED) {
+        return found;
+    }
+    if let Some(found) = flag(
+        facts.rules_require_checks_and_up_to_date,
+        WHAT_RULES,
+        true,
+        NO_RULESET,
+    ) {
+        return found;
+    }
+    let Some(rulesets) = &facts.rulesets else {
+        return unread(WHAT_RULESETS);
+    };
+    if rulesets.is_empty() {
+        return fail(NO_RULESET);
+    }
+    for ruleset in rulesets {
+        match ruleset.current_user_can_bypass.as_deref() {
+            None => return fail(&with_name(RULESET_SILENT, &ruleset.name)),
+            Some("never") => {}
+            Some(_) => return fail(&with_name(RULESET_BYPASSABLE, &ruleset.name)),
+        }
+    }
+    Condition::Holds
+}
+
+fn condition_9(facts: &MergeFacts) -> Condition {
+    match &facts.mergeable {
+        None => unread(WHAT_MERGEABILITY),
+        Some(Mergeable::Clean) => Condition::Holds,
+        Some(Mergeable::Conflicting) => fail(CONFLICT),
+        Some(Mergeable::Unknown { passes }) if *passes < 3 => {
+            Condition::Waits(WAIT_MERGEABILITY.to_owned())
+        }
+        Some(Mergeable::Unknown { .. }) => fail(MERGEABLE_UNKNOWN),
+    }
+}
+
+fn condition_10(facts: &MergeFacts) -> Condition {
+    match (facts.unresolved_threads, facts.changes_requested) {
+        (None, _) => unread(WHAT_THREADS),
+        (Some(threads), _) if threads > 0 => fail(UNRESOLVED_THREAD),
+        (_, None) => unread(WHAT_REVIEWS),
+        (_, Some(reviews)) if reviews > 0 => fail(CHANGES_REQUESTED),
+        _ => Condition::Holds,
+    }
+}
+
+fn condition_11(facts: &MergeFacts) -> Condition {
+    let (Some(paused), Some(switch_on), Some(machine_paused)) = (
+        facts.factory_paused,
+        facts.factory_switch_on,
+        facts.coordinator_paused,
+    ) else {
+        return if facts.factory_paused.is_none() {
+            unread(WAIT_FACTORY_PAUSE)
+        } else if facts.factory_switch_on.is_none() {
+            unread(WAIT_SWITCH)
+        } else {
+            unread(WAIT_MACHINE_PAUSE)
+        };
+    };
+    if paused {
+        Condition::Waits(WAIT_FACTORY_PAUSE.to_owned())
+    } else if !switch_on {
+        Condition::Waits(WAIT_SWITCH.to_owned())
+    } else if machine_paused {
+        Condition::Waits(WAIT_MACHINE_PAUSE.to_owned())
+    } else {
+        Condition::Holds
+    }
+}
+
+pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {
+    let files = facts
+        .diff_facts
+        .as_deref()
+        .and_then(|raw| diff_facts(raw).ok());
+    [
+        condition_1(facts),
+        condition_2(facts),
+        condition_3(facts),
+        condition_4(facts),
+        condition_5(facts, files.as_deref()),
+        condition_6(facts, files.as_deref()),
+        condition_7(facts),
+        condition_8(facts),
+        condition_9(facts),
+        condition_10(facts),
+        condition_11(facts),
+    ]
+}
+
+pub fn decide(facts: &MergeFacts) -> Decision {
+    let red = facts.checks.as_ref().is_some_and(|checks| {
+        checks
+            .iter()
+            .any(|check| check.state == Some(CheckState::Red))
+    });
+    if facts.head_moved || red {
+        return Decision::GateGone;
+    }
+    let all = conditions(facts);
+    for (index, found) in all.iter().enumerate() {
+        if let Condition::Fails(words) = found {
+            return Decision::Fails {
+                condition: index + 1,
+                words: words.clone(),
+            };
+        }
+    }
+    for found in &all {
+        if let Condition::Waits(wait) = found {
+            return Decision::Waits { wait: wait.clone() };
+        }
+    }
+    Decision::Merge
+}
+
+enum Touch {
+    Path(String),
+    Link(String),
+}
+
+fn is_protected_path(path: &str, prefixes: &[String]) -> bool {
+    let lower = path.to_lowercase();
+    let segments: Vec<&str> = lower.split('/').collect();
+    if segments
+        .iter()
+        .any(|segment| FIXED_PROTECTED.contains(segment))
+    {
+        return true;
+    }
+    prefixes.iter().any(|prefix| {
+        let prefix = prefix.to_lowercase();
+        let wanted: Vec<&str> = prefix.split('/').collect();
+        !prefix.is_empty()
+            && segments.len() >= wanted.len()
+            && segments[..wanted.len()] == wanted[..]
+    })
+}
+
+fn is_link_mode(mode: &str) -> bool {
+    mode == "120000" || mode == "160000"
+}
+
+fn touch(files: &[FileFact], prefixes: &[String]) -> Option<Touch> {
+    for file in files {
+        let paths = if file.old_path == file.new_path {
+            vec![&file.old_path]
+        } else {
+            vec![&file.old_path, &file.new_path]
+        };
+        if let Some(path) = paths
+            .into_iter()
+            .find(|path| is_protected_path(path, prefixes))
+        {
+            return Some(Touch::Path(path.clone()));
+        }
+        if is_link_mode(&file.old_mode) || is_link_mode(&file.new_mode) {
+            return Some(Touch::Link(file.new_path.clone()));
+        }
+    }
+    None
+}
+
+pub fn protected(files: &[FileFact], prefixes: &[String]) -> Option<String> {
+    touch(files, prefixes).map(|found| match found {
+        Touch::Path(path) | Touch::Link(path) => path,
+    })
+}
+
+struct RawEntry {
+    old_path: String,
+    new_path: String,
+    old_mode: String,
+    new_mode: String,
+    status: char,
+}
+
+fn mode_of(text: &str) -> Result<String, Unreadable> {
+    if text.len() == 6 && text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        Ok(text.to_owned())
+    } else {
+        Err(Unreadable)
+    }
+}
+
+fn status_of(text: &str) -> Result<char, Unreadable> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.as_str()) {
+        (Some(letter @ ('A' | 'D' | 'M' | 'T')), "") => Ok(letter),
+        (Some('R'), score) if score.bytes().all(|b| b.is_ascii_digit()) => Ok('R'),
+        _ => Err(Unreadable),
+    }
+}
+
+fn path_token<'a>(tokens: &[&'a str], at: usize) -> Result<&'a str, Unreadable> {
+    match tokens.get(at) {
+        Some(path) if !path.is_empty() => Ok(path),
+        _ => Err(Unreadable),
+    }
+}
+
+fn raw_entry(tokens: &[&str], at: &mut usize) -> Result<RawEntry, Unreadable> {
+    let header = tokens[*at].strip_prefix(':').ok_or(Unreadable)?;
+    let fields: Vec<&str> = header.split(' ').collect();
+    let [old_mode, new_mode, _, _, status] = fields[..] else {
+        return Err(Unreadable);
+    };
+    let old_mode = mode_of(old_mode)?;
+    let new_mode = mode_of(new_mode)?;
+    let status = status_of(status)?;
+    let first = path_token(tokens, *at + 1)?.to_owned();
+    let (old_path, new_path) = if status == 'R' {
+        let second = path_token(tokens, *at + 2)?.to_owned();
+        *at += 3;
+        (first, second)
+    } else {
+        *at += 2;
+        (first.clone(), first)
+    };
+    Ok(RawEntry {
+        old_path,
+        new_path,
+        old_mode,
+        new_mode,
+        status,
+    })
+}
+
+fn count_of(text: &str) -> Result<Option<u64>, Unreadable> {
+    if text == "-" {
+        return Ok(None);
+    }
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Unreadable);
+    }
+    text.parse().map(Some).map_err(|_| Unreadable)
+}
+
+pub fn diff_facts(raw: &[u8]) -> Result<Vec<FileFact>, Unreadable> {
+    let Some((&last, body)) = raw.split_last() else {
+        return Ok(Vec::new());
+    };
+    if last != 0 {
+        return Err(Unreadable);
+    }
+    let tokens = body
+        .split(|byte| *byte == 0)
+        .map(|token| std::str::from_utf8(token).map_err(|_| Unreadable))
+        .collect::<Result<Vec<&str>, Unreadable>>()?;
+    let mut at = 0;
+    let mut entries = Vec::new();
+    while tokens.get(at).is_some_and(|token| token.starts_with(':')) {
+        entries.push(raw_entry(&tokens, &mut at)?);
+    }
+    let mut files = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let header = tokens.get(at).ok_or(Unreadable)?;
+        let mut parts = header.splitn(3, '\t');
+        let (Some(additions), Some(deletions), Some(path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Unreadable);
+        };
+        let additions = count_of(additions)?;
+        let deletions = count_of(deletions)?;
+        if additions.is_none() != deletions.is_none() {
+            return Err(Unreadable);
+        }
+        if entry.status == 'R' {
+            if !path.is_empty()
+                || tokens.get(at + 1) != Some(&entry.old_path.as_str())
+                || tokens.get(at + 2) != Some(&entry.new_path.as_str())
+            {
+                return Err(Unreadable);
+            }
+            at += 3;
+        } else {
+            if path != entry.new_path {
+                return Err(Unreadable);
+            }
+            at += 1;
+        }
+        files.push(FileFact {
+            old_path: entry.old_path,
+            new_path: entry.new_path,
+            old_mode: entry.old_mode,
+            new_mode: entry.new_mode,
+            status: entry.status,
+            additions,
+            deletions,
+        });
+    }
+    if at != tokens.len() {
+        return Err(Unreadable);
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -2104,6 +2729,8 @@ mod tests {
         use super::super::*;
         use tempfile::TempDir;
 
+        type Change = fn(&mut MergeFacts);
+
         struct Entry<'a> {
             old_mode: &'a str,
             new_mode: &'a str,
@@ -2132,8 +2759,11 @@ mod tests {
             let mut out = Vec::new();
             for e in entries {
                 out.extend(
-                    format!(":{} {} 1111111 2222222 {}\0", e.old_mode, e.new_mode, e.status)
-                        .bytes(),
+                    format!(
+                        ":{} {} 1111111 2222222 {}\0",
+                        e.old_mode, e.new_mode, e.status
+                    )
+                    .bytes(),
                 );
                 for path in e.paths {
                     out.extend(path.bytes());
@@ -2377,18 +3007,31 @@ mod tests {
 
         #[test]
         fn condition_5_fails_on_a_protected_path_or_a_link() {
-            failing(5, "the change touches the protected path .github/w.yml.", |f| {
-                f.diff_facts = Some(modified(".github/w.yml", 1, 0))
-            });
-            failing(5, "the change touches the protected path src/auth/x.rs.", |f| {
-                f.diff_facts = Some(modified("src/auth/x.rs", 1, 0))
-            });
-            failing(5, "the change touches a symlink or submodule at link.", |f| {
-                f.diff_facts = Some(stream(&[entry("000000", "120000", "A", &["link"], "1\t0")]))
-            });
-            failing(5, "the change touches a symlink or submodule at sub.", |f| {
-                f.diff_facts = Some(stream(&[entry("000000", "160000", "A", &["sub"], "1\t0")]))
-            });
+            failing(
+                5,
+                "the change touches the protected path .github/w.yml.",
+                |f| f.diff_facts = Some(modified(".github/w.yml", 1, 0)),
+            );
+            failing(
+                5,
+                "the change touches the protected path src/auth/x.rs.",
+                |f| f.diff_facts = Some(modified("src/auth/x.rs", 1, 0)),
+            );
+            failing(
+                5,
+                "the change touches a symlink or submodule at link.",
+                |f| {
+                    f.diff_facts =
+                        Some(stream(&[entry("000000", "120000", "A", &["link"], "1\t0")]))
+                },
+            );
+            failing(
+                5,
+                "the change touches a symlink or submodule at sub.",
+                |f| {
+                    f.diff_facts = Some(stream(&[entry("000000", "160000", "A", &["sub"], "1\t0")]))
+                },
+            );
         }
 
         #[test]
@@ -2447,9 +3090,11 @@ mod tests {
             failing(7, "the pull request comes from another repository.", |f| {
                 f.same_repo = Some(false)
             });
-            failing(7, "the pull request does not target the default branch.", |f| {
-                f.targets_default = Some(false)
-            });
+            failing(
+                7,
+                "the pull request does not target the default branch.",
+                |f| f.targets_default = Some(false),
+            );
         }
 
         #[test]
@@ -2508,21 +3153,27 @@ mod tests {
 
         #[test]
         fn condition_10_fails_on_a_thread_or_a_review_asking_for_changes() {
-            failing(10, "the pull request has an unresolved review thread.", |f| {
-                f.unresolved_threads = Some(2)
-            });
+            failing(
+                10,
+                "the pull request has an unresolved review thread.",
+                |f| f.unresolved_threads = Some(2),
+            );
             failing(10, "a review requests changes.", |f| {
                 f.changes_requested = Some(1)
             });
-            failing(10, "the pull request has an unresolved review thread.", |f| {
-                f.unresolved_threads = Some(1);
-                f.changes_requested = Some(1);
-            });
+            failing(
+                10,
+                "the pull request has an unresolved review thread.",
+                |f| {
+                    f.unresolved_threads = Some(1);
+                    f.changes_requested = Some(1);
+                },
+            );
         }
 
         #[test]
         fn missing_evidence_fails_its_condition_with_the_could_not_read_sentence() {
-            let cases: Vec<(usize, &str, fn(&mut MergeFacts))> = vec![
+            let cases: Vec<(usize, &str, Change)> = vec![
                 (1, "the council's pass", |f| f.clean_pass = None),
                 (2, "the seats' verdicts", |f| f.seats = None),
                 (3, "the run's gate", |f| f.ci_attempt = None),
@@ -2548,10 +3199,16 @@ mod tests {
                 (10, "the pull request's review threads", |f| {
                     f.unresolved_threads = None
                 }),
-                (10, "the pull request's reviews", |f| f.changes_requested = None),
+                (10, "the pull request's reviews", |f| {
+                    f.changes_requested = None
+                }),
                 (11, "the factory pause", |f| f.factory_paused = None),
-                (11, "the project's Factory switch", |f| f.factory_switch_on = None),
-                (11, "the pause on this machine", |f| f.coordinator_paused = None),
+                (11, "the project's Factory switch", |f| {
+                    f.factory_switch_on = None
+                }),
+                (11, "the pause on this machine", |f| {
+                    f.coordinator_paused = None
+                }),
             ];
             for (n, what, change) in cases {
                 failing(n, &format!("{what} could not be read."), change);
@@ -2568,7 +3225,8 @@ mod tests {
             for diff in unreadable {
                 let facts = facts_with(|f| f.diff_facts = diff);
                 let got = conditions(&facts);
-                let expected = Condition::Fails(sentence("the change's file list could not be read."));
+                let expected =
+                    Condition::Fails(sentence("the change's file list could not be read."));
                 assert_eq!(got[4], expected);
                 assert_eq!(got[5], expected);
                 for (i, c) in got.iter().enumerate() {
@@ -2600,7 +3258,11 @@ mod tests {
                     ),
                 ])
             });
-            only_condition(&pending, 3, Condition::Waits("the required check build".into()));
+            only_condition(
+                &pending,
+                3,
+                Condition::Waits("the required check build".into()),
+            );
             assert_eq!(
                 decide(&pending),
                 Decision::Waits {
@@ -2609,7 +3271,11 @@ mod tests {
             );
             for passes in 0..=2 {
                 let facts = facts_with(|f| f.mergeable = Some(Mergeable::Unknown { passes }));
-                only_condition(&facts, 9, Condition::Waits("GitHub's mergeability check".into()));
+                only_condition(
+                    &facts,
+                    9,
+                    Condition::Waits("GitHub's mergeability check".into()),
+                );
                 assert_eq!(
                     decide(&facts),
                     Decision::Waits {
@@ -2617,7 +3283,7 @@ mod tests {
                     }
                 );
             }
-            let pauses: Vec<(&str, fn(&mut MergeFacts))> = vec![
+            let pauses: Vec<(&str, Change)> = vec![
                 ("the factory pause", |f| f.factory_paused = Some(true)),
                 ("the project's Factory switch", |f| {
                     f.factory_switch_on = Some(false)
@@ -2769,7 +3435,10 @@ mod tests {
 
         #[test]
         fn a_moved_head_is_gate_gone_over_any_failure() {
-            assert_eq!(decide(&facts_with(|f| f.head_moved = true)), Decision::GateGone);
+            assert_eq!(
+                decide(&facts_with(|f| f.head_moved = true)),
+                Decision::GateGone
+            );
             let facts = facts_with(|f| {
                 f.head_moved = true;
                 f.clean_pass = Some(false);
@@ -2800,7 +3469,9 @@ mod tests {
             let at = "@\u{200b}octo";
             failing(
                 3,
-                &format!("the required check {at} is not from a workflow run of this pull request."),
+                &format!(
+                    "the required check {at} is not from a workflow run of this pull request."
+                ),
                 |f| f.checks = Some(vec![check("@octo", Some(CheckState::Green), false)]),
             );
             failing(
@@ -3132,7 +3803,7 @@ mod tests {
         fn diff_facts_is_unreadable_for_a_path_that_is_not_utf8() {
             let mut raw = b":100644 100644 1111111 2222222 M\0src/".to_vec();
             raw.extend([0xff, 0xfe]);
-            raw.extend(b".rs\01\t0\tsrc/");
+            raw.extend(b".rs\x001\t0\tsrc/");
             raw.extend([0xff, 0xfe]);
             raw.extend(b".rs\0");
             assert_eq!(diff_facts(&raw), Err(Unreadable));
@@ -3175,7 +3846,7 @@ mod tests {
 
         #[test]
         fn diff_facts_is_unreadable_for_a_rename_without_two_paths() {
-            let raw = b":100644 100644 1111111 2222222 R100\0old.rs\01\t0\t\0old.rs\0new.rs\0";
+            let raw = b":100644 100644 1111111 2222222 R100\0old.rs\x001\t0\t\0old.rs\0new.rs\0";
             assert_eq!(diff_facts(raw), Err(Unreadable));
             let missing = b":100644 100644 1111111 2222222 M\0";
             assert_eq!(diff_facts(missing), Err(Unreadable));
@@ -3216,7 +3887,7 @@ mod tests {
             let mut no_numstat = head.to_vec();
             assert_eq!(diff_facts(&no_numstat), Err(Unreadable));
 
-            no_numstat.extend(b"1\t0\ta\01\t0\tb\0");
+            no_numstat.extend(b"1\t0\ta\x001\t0\tb\0");
             assert_eq!(diff_facts(&no_numstat), Err(Unreadable));
 
             let mut other_path = head.to_vec();
@@ -3315,7 +3986,10 @@ mod tests {
 
             let gone = find(&files, "gone.txt");
             assert_eq!(gone.status, 'D');
-            assert_eq!((gone.old_mode.as_str(), gone.new_mode.as_str()), ("100644", "000000"));
+            assert_eq!(
+                (gone.old_mode.as_str(), gone.new_mode.as_str()),
+                ("100644", "000000")
+            );
             assert_eq!((gone.additions, gone.deletions), (Some(0), Some(2)));
 
             let bin = find(&files, "bin.dat");
