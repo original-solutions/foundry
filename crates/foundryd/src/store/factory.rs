@@ -2883,6 +2883,7 @@ mod director_records {
             draft: None,
             comment: None,
             decision: None,
+            decided: None,
         }
     }
 

@@ -6313,29 +6313,541 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         never_leaks(&flow);
                     }
 
+                    mod secret_wait {
+                        use super::*;
+                        use crate::factory::lifecycle::result_line::SAID_STUCK;
+                        use crate::factory::placing::Slots;
+                        use foundry_proto::factory::RunActivity;
+
+                        const MISSING: &str =
+                            "the fleet holds no secret github:softfac-arbiter for the Director";
+
+                        fn missing(flow: &mut Flow) {
+                            no_poster(flow, || NoPoster::Missing(MISSING.into()));
+                        }
+
+                        fn waits(flow: &Flow) -> usize {
+                            step_count(&flow.rig, &flow.run, "ruling-secret-waiting ")
+                        }
+
+                        fn helds(flow: &Flow) -> usize {
+                            step_count(&flow.rig, &flow.run, "ruling-secret-held ")
+                        }
+
+                        fn activity(flow: &Flow) -> Option<RunActivity> {
+                            crate::factory::runs::activity::activity_now(
+                                &flow.rig.events(&flow.run),
+                            )
+                            .0
+                        }
+
+                        fn still_building(flow: &Flow) {
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                            assert_eq!(flow.rig.sim.labels(), ["factory:building"]);
+                            assert!(
+                                flow.rig
+                                    .events(&flow.run)
+                                    .iter()
+                                    .all(|event| event.event != "stuck")
+                            );
+                            never_leaks(flow);
+                        }
+
+                        fn first_ask_waiting(flow: &mut Flow) -> Ruling {
+                            let ruled = stopped(flow);
+                            missing(flow);
+                            let creates = creates_of(&flow.rig).len();
+                            let mut slots = Slots {
+                                runs_free: 1,
+                                gates_free: 1,
+                            };
+                            let step = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut slots,
+                                &Alone,
+                                &ruled,
+                            )
+                            .unwrap();
+                            assert_eq!(step, GateStep::NotReady);
+                            assert_eq!(slots.gates_free, 1);
+                            assert_eq!(creates_of(&flow.rig).len(), creates);
+                            assert_eq!(arbiter_calls(flow), 0);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                            assert!(!has_step(&flow.rig, &flow.run, "gate-queued "));
+                            assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"));
+                            assert_eq!(
+                                step_count(&flow.rig, &flow.run, "ruling-secret-waiting 1"),
+                                1
+                            );
+                            still_building(flow);
+                            ruled
+                        }
+
+                        #[test]
+                        fn a_first_ask_with_no_secret_waits_once_and_asks_and_spends_nothing() {
+                            let mut flow = arbitrated();
+                            let ruled = first_ask_waiting(&mut flow);
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::NotReady);
+                            fleet(&mut flow, 2, &[], None);
+                            assert_eq!(pass(&flow), GateStep::NotReady);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_first_ask_is_made_on_a_later_pass_once_the_secret_is_held() {
+                            let mut flow = arbitrated();
+                            first_ask_waiting(&mut flow);
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested 1 "), 1);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(flow.arbiter.arbiter_starts()[0].token, ARB_TOKEN);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-secret-held 1"), 1);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_ruling_asked_with_the_token_held_writes_no_held_step() {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(helds(&flow), 0);
+                        }
+
+                        #[test]
+                        fn a_token_found_while_the_gate_queue_is_full_ends_the_wait_once_before_queueing()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = first_ask_waiting(&mut flow);
+                            let flow = arbitrated_on(flow);
+                            let queued = || {
+                                ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &shared(),
+                                    &mut Slots {
+                                        runs_free: 1,
+                                        gates_free: 0,
+                                    },
+                                    &Alone,
+                                    &ruled,
+                                )
+                                .unwrap()
+                            };
+                            assert_eq!(queued(), GateStep::Queued);
+                            assert_eq!(queued(), GateStep::Queued);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-secret-held 1"), 1);
+                            let steps = flow.rig.steps(&flow.run);
+                            let held = steps
+                                .iter()
+                                .position(|step| step.starts_with("ruling-secret-held "))
+                                .unwrap();
+                            let queue = steps
+                                .iter()
+                                .position(|step| step.starts_with("gate-queued "))
+                                .unwrap();
+                            assert!(held < queue, "{steps:?}");
+                            assert_eq!(activity(&flow), Some(RunActivity::GateSlot));
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_ruling_queued_before_its_token_went_missing_leaves_the_queue_and_queues_again_once_it_is_found()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let full = |flow: &Flow| {
+                                ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &shared(),
+                                    &mut Slots {
+                                        runs_free: 1,
+                                        gates_free: 0,
+                                    },
+                                    &Alone,
+                                    &ruled,
+                                )
+                                .unwrap()
+                            };
+                            let queues =
+                                |flow: &Flow| step_count(&flow.rig, &flow.run, "gate-queued ");
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(queues(&flow), 1);
+                            assert!(ruling::queued(&flow.rig.events(&flow.run), None).is_some());
+
+                            missing(&mut flow);
+                            assert_eq!(full(&flow), GateStep::NotReady);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            let events = flow.rig.events(&flow.run);
+                            assert_eq!(
+                                ruling::queued(
+                                    &events,
+                                    crate::factory::runs::gating::queued(&events)
+                                ),
+                                None
+                            );
+
+                            let flow = arbitrated_on(flow);
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(full(&flow), GateStep::Queued);
+                            assert_eq!(helds(&flow), 1);
+                            assert_eq!(queues(&flow), 2);
+                            let steps = flow.rig.steps(&flow.run);
+                            let held = steps
+                                .iter()
+                                .position(|step| step.starts_with("ruling-secret-held "))
+                                .unwrap();
+                            let queue = steps
+                                .iter()
+                                .rposition(|step| step.starts_with("gate-queued "))
+                                .unwrap();
+                            assert!(held < queue, "{steps:?}");
+                            assert_eq!(activity(&flow), Some(RunActivity::GateSlot));
+                            assert!(ruling::queued(&flow.rig.events(&flow.run), None).is_some());
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_resend_whose_token_is_found_but_whose_machine_is_unreachable_no_longer_reads_as_the_wait()
+                         {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            missing(&mut flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            unanswered(&flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 3);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-secret-held 1"), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::Ruling));
+                            assert_eq!(waits(&flow), 1);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_resend_after_a_first_ask_wait_is_a_new_wait_and_written_again() {
+                            let mut flow = arbitrated();
+                            first_ask_waiting(&mut flow);
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            unanswered(&flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested 1 "), 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-started "));
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            fleet(&mut flow, 2, &[1], None);
+                            missing(&mut flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(
+                                step_count(&flow.rig, &flow.run, "ruling-secret-waiting 1"),
+                                2
+                            );
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn the_director_paused_ends_a_first_ask_wait_as_session_stuck() {
+                            let mut flow = arbitrated();
+                            first_ask_waiting(&mut flow);
+                            flow.rig.settings.director.paused = true;
+                            let step = stops(&mut flow, STOP);
+                            assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                            says_reason(
+                                &flow.rig,
+                                &format!("{SAID_STUCK}; the Director was paused"),
+                            );
+                            assert_eq!(arbiter_calls(&flow), 0);
+                        }
+
+                        #[test]
+                        fn disputed_finding_turned_off_ends_a_first_ask_wait_as_session_stuck() {
+                            let mut flow = arbitrated();
+                            first_ask_waiting(&mut flow);
+                            flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                            let step = stops(&mut flow, STOP);
+                            assert!(!matches!(step, BuildStep::Ruling(_)), "{step:?}");
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                            says_reason(
+                                &flow.rig,
+                                &format!("{SAID_STUCK}; Disputed finding was turned off"),
+                            );
+                        }
+
+                        #[test]
+                        fn a_paused_director_with_no_wait_sticks_the_stop_as_before() {
+                            let mut flow = arbitrated();
+                            sent_back(&mut flow);
+                            flow.rig.settings.director.paused = true;
+                            stops(&mut flow, STOP);
+                            assert_eq!(stuck_code(&flow.rig, &flow.run), "session-stuck");
+                            says_reason(&flow.rig, SAID_STUCK);
+                            let comment = flow
+                                .rig
+                                .sim
+                                .comments()
+                                .into_iter()
+                                .find(|comment| comment.contains("could not finish"))
+                                .unwrap();
+                            assert!(!comment.contains("the Director was paused"), "{comment}");
+                        }
+
+                        #[test]
+                        fn a_resend_with_no_secret_waits_keeping_its_ask_and_slot_and_sends_once_held()
+                         {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            missing(&mut flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(
+                                step_count(&flow.rig, &flow.run, "ruling-secret-waiting 1"),
+                                1
+                            );
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            assert_eq!(state_reads(&flow), 0);
+                            let events = flow.rig.ledger.read(&flow.run).unwrap();
+                            assert!(ruling::holds_slot(&events));
+                            assert!(!calls(&flow.rig).contains(&Call::EndSessions {
+                                workspace: arb_ws(1)
+                            }));
+                            still_building(&flow);
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-started 1"), 1);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
+                        }
+
+                        #[test]
+                        fn a_waiting_resend_stays_waiting_when_the_director_is_paused() {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            missing(&mut flow);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            flow.rig.settings.director.paused = true;
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(waits(&flow), 1);
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_relaunch_with_its_workspace_gone_and_no_secret_waits_and_makes_nothing()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let name = gate::arbiter_name(&flow.run, 1);
+                            let made = |flow: &Flow| {
+                                creates_of(&flow.rig)
+                                    .into_iter()
+                                    .filter(|request| request.name == name)
+                                    .count()
+                            };
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(made(&flow), 1);
+                            missing(&mut flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(made(&flow), 1);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            let events = flow.rig.ledger.read(&flow.run).unwrap();
+                            assert!(ruling::holds_slot(&events));
+                            still_building(&flow);
+                        }
+
+                        #[test]
+                        fn a_relaunch_whose_token_is_found_but_whose_machine_is_unreachable_no_longer_reads_as_the_wait()
+                         {
+                            let mut flow = arbitrated();
+                            let ruled = stopped(&mut flow);
+                            let name = gate::arbiter_name(&flow.run, 1);
+                            let made = |flow: &Flow| {
+                                creates_of(&flow.rig)
+                                    .into_iter()
+                                    .filter(|request| request.name == name)
+                                    .count()
+                            };
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(made(&flow), 1);
+                            missing(&mut flow);
+                            fleet(&mut flow, 2, &[], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(made(&flow), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::WaitingForDirectorToken));
+                            let mut flow = arbitrated_on(flow);
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig
+                                .worker
+                                .on_create(Err(WorkerError::Unreachable("down".into())))
+                                .on_create(Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(made(&flow), 2);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(made(&flow), 3);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-secret-held 1"), 1);
+                            assert_eq!(activity(&flow), Some(RunActivity::Ruling));
+                            assert_eq!(waits(&flow), 1);
+                            assert_eq!(arbiter_calls(&flow), 0);
+                            still_building(&flow);
+                        }
+
+                        mod refused_with_no_secret {
+                            use super::super::a_director_refused_before_the_resend::{
+                                INSTRUCTOR_WHY, instructor, not_sent_again, posts_nothing, said,
+                            };
+                            use super::*;
+
+                            fn never_asked(flow: &Flow, step: &GateStep) {
+                                let comment = stuck_as(flow, step, "session-stuck");
+                                assert!(
+                                    comment.contains(&said(&format!(
+                                        "no ruling was asked: {INSTRUCTOR_WHY}"
+                                    ))),
+                                    "{comment}"
+                                );
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+                                assert_eq!(arbiter_calls(flow), 0);
+                                posts_nothing(flow);
+                            }
+
+                            #[test]
+                            fn a_first_ask_sticks_with_the_d10_reason_and_writes_no_wait() {
+                                let mut flow = arbitrated();
+                                let ruled = stopped(&mut flow);
+                                missing(&mut flow);
+                                instructor(&mut flow);
+                                let step = rule_on(&flow, &ruled);
+                                never_asked(&flow, &step);
+                                assert_eq!(waits(&flow), 0);
+                            }
+
+                            #[test]
+                            fn a_first_ask_already_waiting_sticks_with_the_d10_reason_and_writes_no_more_waits()
+                             {
+                                let mut flow = arbitrated();
+                                let ruled = first_ask_waiting(&mut flow);
+                                instructor(&mut flow);
+                                fleet(&mut flow, 2, &[], None);
+                                let step = rule_on(&flow, &ruled);
+                                never_asked(&flow, &step);
+                                assert_eq!(waits(&flow), 1);
+                            }
+
+                            #[test]
+                            fn a_resend_sticks_with_the_d10_reason_and_writes_no_wait() {
+                                let mut flow = arbitrated();
+                                started_unanswered(&mut flow);
+                                missing(&mut flow);
+                                instructor(&mut flow);
+                                fleet(&mut flow, 2, &[1], None);
+                                let step = pass(&flow);
+                                let comment = stuck_as(&flow, &step, "session-stuck");
+                                assert!(
+                                    comment.contains(&not_sent_again(INSTRUCTOR_WHY)),
+                                    "{comment}"
+                                );
+                                assert_eq!(waits(&flow), 0);
+                                assert_eq!(arbiter_calls(&flow), 1);
+                                assert_eq!(state_reads(&flow), 0);
+                                assert!(calls(&flow.rig).contains(&Call::EndSessions {
+                                    workspace: arb_ws(1)
+                                }));
+                                posts_nothing(&flow);
+                            }
+
+                            #[test]
+                            fn a_relaunch_with_its_workspace_gone_sticks_with_the_d10_reason_and_writes_no_wait()
+                             {
+                                let mut flow = arbitrated();
+                                let ruled = stopped(&mut flow);
+                                let name = gate::arbiter_name(&flow.run, 1);
+                                let made = |flow: &Flow| {
+                                    creates_of(&flow.rig)
+                                        .into_iter()
+                                        .filter(|request| request.name == name)
+                                        .count()
+                                };
+                                flow.rig
+                                    .worker
+                                    .on_create(Err(WorkerError::Unreachable("down".into())));
+                                assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                                assert_eq!(made(&flow), 1);
+                                missing(&mut flow);
+                                instructor(&mut flow);
+                                fleet(&mut flow, 2, &[], None);
+                                flow.rig.worker.on_create(Ok(arb_ws(1)));
+                                let step = pass(&flow);
+                                let comment = stuck_as(&flow, &step, "session-stuck");
+                                assert!(
+                                    comment.contains(&not_sent_again(INSTRUCTOR_WHY)),
+                                    "{comment}"
+                                );
+                                assert_eq!(waits(&flow), 0);
+                                assert_eq!(made(&flow), 1);
+                                assert_eq!(arbiter_calls(&flow), 0);
+                                posts_nothing(&flow);
+                            }
+                        }
+                    }
+
                     mod a_director_refused_before_the_resend {
                         use super::*;
 
-                        const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
+                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
 
-                        fn instructor(flow: &mut Flow) {
+                        pub(super) fn instructor(flow: &mut Flow) {
                             flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
                         }
 
-                        fn said(rest: &str) -> String {
+                        pub(super) fn said(rest: &str) -> String {
                             format!(
                                 "Reason: {}; {rest}",
                                 crate::factory::lifecycle::result_line::SAID_STUCK
                             )
                         }
 
-                        fn not_sent_again(why: &str) -> String {
+                        pub(super) fn not_sent_again(why: &str) -> String {
                             said(&format!(
                                 "the ruling asked earlier was not sent again: {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
                             ))
                         }
 
-                        fn posts_nothing(flow: &Flow) {
+                        pub(super) fn posts_nothing(flow: &Flow) {
                             assert!(
                                 flow.rig
                                     .sim

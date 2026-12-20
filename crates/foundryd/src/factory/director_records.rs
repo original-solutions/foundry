@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDecision, DirectorDraft, DirectorLearning, DirectorRecord,
-    DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
+    DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
+    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
 };
 use foundry_proto::ids::MachineId;
 
@@ -145,6 +145,7 @@ impl DirectorRecords {
             draft: None,
             comment: None,
             decision: None,
+            decided: None,
             run: new.run,
         };
         self.store(&mut store, record)
@@ -183,7 +184,9 @@ impl DirectorRecords {
         }
         if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
             record.decision = None;
+            record.decided = None;
         }
+        let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
             if let Some(stands) = &record.decision {
                 return Err(DirectorRecordError::Decided {
@@ -212,6 +215,12 @@ impl DirectorRecords {
             return Err(DirectorRecordError::NoComment { run: run.clone() });
         }
         record.generation = self.generation;
+        if decides {
+            record.decided = Some(DirectorDecided {
+                generation: self.generation,
+                version: store.own_next_factory_version()?,
+            });
+        }
         self.store(&mut store, record)
     }
 
@@ -307,11 +316,19 @@ pub fn newest_decided(
     of: impl Fn(&DirectorStop) -> bool,
     sample: usize,
 ) -> Result<Vec<DirectorDecision>, StoreError> {
-    Ok(store
+    let mut held: Vec<_> = store
         .director_records(repo)?
         .into_iter()
-        .rev()
         .filter(|held| of(&held.record.stop))
+        .collect();
+    held.sort_by_key(|held| {
+        std::cmp::Reverse(held.record.decided.unwrap_or(DirectorDecided {
+            generation: held.record.generation,
+            version: held.version,
+        }))
+    });
+    Ok(held
+        .into_iter()
         .filter_map(|held| held.record.decision)
         .filter(|decision| !matches!(decision, DirectorDecision::Director))
         .take(sample)
@@ -1292,6 +1309,290 @@ mod tests {
 
             let names: Vec<_> = held.iter().map(DirectorDecision::name).collect();
             assert_eq!(names, vec!["left"]);
+        }
+    }
+
+    mod ordered_by_decision {
+        use std::sync::{Arc, Mutex};
+
+        use foundry_proto::factory::{
+            DirectorDecided, DirectorDecision, DirectorRecord, DirectorState, DirectorStateName,
+            DirectorStop, FactoryBody, RunId,
+        };
+        use foundry_proto::ids::MachineId;
+        use foundry_proto::settings::NeedsInfoMode;
+
+        use super::super::{DECIDED_SAMPLE, newest_decided};
+        use super::{DirectorRecords, Move, answer, drafted, records, run, setup, version};
+        use crate::factory::text::sha256;
+        use crate::store::{Applied, Store};
+
+        fn decide(records: &DirectorRecords, stopped: &RunId, decision: DirectorDecision) {
+            drafted(records, stopped);
+            let to = match decision {
+                DirectorDecision::Left { .. } => DirectorState::Left,
+                _ => DirectorState::Sending,
+            };
+            records
+                .move_to(
+                    stopped,
+                    DirectorStateName::Drafted,
+                    Move {
+                        decision: Some(decision),
+                        ..Move::to(to)
+                    },
+                )
+                .unwrap();
+        }
+
+        fn post_and_ready(records: &DirectorRecords, stopped: &RunId) -> DirectorRecord {
+            records
+                .move_to(
+                    stopped,
+                    DirectorStateName::Sending,
+                    Move {
+                        comment: Some(format!(
+                            "https://github.com/acme/app/issues/{}#issuecomment-1",
+                            stopped.issue()
+                        )),
+                        ..Move::to(DirectorState::Posted)
+                    },
+                )
+                .unwrap();
+            records
+                .move_to(
+                    stopped,
+                    DirectorStateName::Posted,
+                    Move::to(DirectorState::Readied { attempt: 2 }),
+                )
+                .unwrap()
+        }
+
+        fn decided_of(store: &Arc<Mutex<Store>>, stopped: &RunId) -> Option<DirectorDecided> {
+            store
+                .lock()
+                .unwrap()
+                .director_record(stopped)
+                .unwrap()
+                .unwrap()
+                .record
+                .decided
+        }
+
+        fn sent_unchanged(store: &Arc<Mutex<Store>>) -> (usize, usize) {
+            let held = newest_decided(
+                &store.lock().unwrap(),
+                "acme/app",
+                |stop| matches!(stop, DirectorStop::NeedsInfo { .. }),
+                DECIDED_SAMPLE,
+            )
+            .unwrap();
+            let sent = held
+                .iter()
+                .filter(|decision| matches!(decision, DirectorDecision::Sent { .. }))
+                .count();
+            (sent, held.len())
+        }
+
+        fn written_before_the_position(
+            store: &Arc<Mutex<Store>>,
+            me: MachineId,
+            stopped: RunId,
+            generation: u64,
+            decision: DirectorDecision,
+        ) {
+            let record = DirectorRecord {
+                run: stopped,
+                generation,
+                stop: DirectorStop::NeedsInfo {
+                    mode: NeedsInfoMode::Draft,
+                },
+                title_digest: sha256("Add the director record"),
+                body_digest: sha256("## Outcome"),
+                approved_at: "2026-12-18T09:00:00Z".into(),
+                approved_by: "tomkaczocha".into(),
+                state: DirectorState::Left,
+                reason: None,
+                draft: Some(answer("Use the run and the generation.")),
+                comment: None,
+                decision: Some(decision),
+                decided: None,
+            };
+            let (_, applied) = store
+                .lock()
+                .unwrap()
+                .write_own_factory(me, FactoryBody::Director(record))
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+        }
+
+        #[test]
+        fn the_write_that_sets_the_decision_stores_its_generation_and_its_place_among_the_versions()
+        {
+            let (_dir, store, me, stopped) = setup();
+            let records = records(&store, me, 3);
+            drafted(&records, &stopped);
+            assert_eq!(decided_of(&store, &stopped), None);
+            let before = version(&store, &stopped);
+            let sending = records
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Drafted,
+                    Move {
+                        decision: Some(DirectorDecision::Sent { machine: me }),
+                        ..Move::to(DirectorState::Sending)
+                    },
+                )
+                .unwrap();
+            let after = version(&store, &stopped);
+            let decided = sending
+                .decided
+                .expect("the decision write stores its position");
+            assert_eq!(decided.generation, 3);
+            assert!(
+                before < decided.version && decided.version <= after,
+                "{before} < {} <= {after}",
+                decided.version
+            );
+            assert_eq!(decided_of(&store, &stopped), Some(decided));
+        }
+
+        #[test]
+        fn later_moves_and_a_failover_keep_the_position_the_decision_was_written_at() {
+            let (_dir, store, first, stopped) = setup();
+            let old = records(&store, first, 1);
+            decide(&old, &stopped, DirectorDecision::Sent { machine: first });
+            let decided = decided_of(&store, &stopped).unwrap();
+            let readied = post_and_ready(&old, &stopped);
+            assert_eq!(readied.decided, Some(decided));
+            let carried = records(&store, MachineId::random(), 2)
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Readied,
+                    Move::to(DirectorState::Held),
+                )
+                .unwrap();
+            assert_eq!(carried.generation, 2);
+            assert_eq!(carried.decided, Some(decided));
+            assert_eq!(decided_of(&store, &stopped), Some(decided));
+        }
+
+        #[test]
+        fn a_record_back_from_sending_to_drafted_loses_its_position_and_its_next_decision_sets_a_new_one()
+         {
+            let (_dir, store, me, stopped) = setup();
+            let records = records(&store, me, 1);
+            decide(&records, &stopped, DirectorDecision::Sent { machine: me });
+            let first = decided_of(&store, &stopped).unwrap();
+            let back = records
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Sending,
+                    Move::to(DirectorState::Drafted),
+                )
+                .unwrap();
+            assert_eq!(back.decided, None);
+            let left = records
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Drafted,
+                    Move {
+                        decision: Some(DirectorDecision::Left { machine: me }),
+                        ..Move::to(DirectorState::Left)
+                    },
+                )
+                .unwrap();
+            let second = left.decided.unwrap();
+            assert!(second > first, "{second:?} > {first:?}");
+        }
+
+        #[test]
+        fn a_move_that_sets_no_decision_writes_no_position() {
+            let (_dir, store, me, stopped) = setup();
+            let records = records(&store, me, 1);
+            let drafted = drafted(&records, &stopped);
+            assert_eq!(drafted.decided, None);
+            let left = records
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Drafted,
+                    Move::to(DirectorState::LeftForPerson),
+                )
+                .unwrap();
+            assert_eq!(left.decided, None);
+        }
+
+        #[test]
+        fn ten_sent_then_twenty_left_then_the_sent_posted_and_readied_reads_none_of_twenty_sent_unchanged()
+         {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            for issue in 1..=10 {
+                decide(&records, &run(issue, 1), DirectorDecision::Sent { machine });
+            }
+            for issue in 11..=30 {
+                decide(&records, &run(issue, 1), DirectorDecision::Left { machine });
+            }
+            for issue in 1..=10 {
+                post_and_ready(&records, &run(issue, 1));
+            }
+
+            assert_eq!(sent_unchanged(&store), (0, 20));
+        }
+
+        #[test]
+        fn a_failover_that_restamps_the_generation_does_not_lift_earlier_sent_drafts_above_later_left_ones()
+         {
+            let (_dir, store, first, _) = setup();
+            let old = records(&store, first, 1);
+            let machine = MachineId::random();
+            for issue in 1..=10 {
+                decide(&old, &run(issue, 1), DirectorDecision::Sent { machine });
+            }
+            for issue in 11..=30 {
+                decide(&old, &run(issue, 1), DirectorDecision::Left { machine });
+            }
+            let new_coordinator = records(&store, MachineId::random(), 2);
+            for issue in 1..=10 {
+                post_and_ready(&new_coordinator, &run(issue, 1));
+            }
+
+            assert_eq!(sent_unchanged(&store), (0, 20));
+        }
+
+        #[test]
+        fn a_record_written_before_the_position_sorts_by_its_record_generation_and_version() {
+            let (_dir, store, me, _) = setup();
+            let records = records(&store, me, 1);
+            let machine = MachineId::random();
+            decide(&records, &run(1, 1), DirectorDecision::Sent { machine });
+            written_before_the_position(
+                &store,
+                me,
+                run(2, 1),
+                1,
+                DirectorDecision::Left { machine },
+            );
+            decide(&records, &run(3, 1), DirectorDecision::Sent { machine });
+            written_before_the_position(
+                &store,
+                me,
+                run(4, 1),
+                0,
+                DirectorDecision::Left { machine },
+            );
+
+            let held = newest_decided(
+                &store.lock().unwrap(),
+                "acme/app",
+                |stop| matches!(stop, DirectorStop::NeedsInfo { .. }),
+                DECIDED_SAMPLE,
+            )
+            .unwrap();
+
+            let names: Vec<_> = held.iter().map(DirectorDecision::name).collect();
+            assert_eq!(names, vec!["sent", "left", "sent", "left"]);
         }
     }
 }

@@ -7,6 +7,7 @@ import type { FactorySettings, HostKind } from "./generated/wire";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
+import { HOSTS_SINCE, MIN_PROTOCOL } from "./generated/limits";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
 import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -1463,6 +1464,124 @@ describe("SettingsProjects: Vims", () => {
       await showVims({ factory: { p1: off, p2: fleetOn() }, statuses: { p2: idle } });
       expect(vimsBlock().getByText(`Idle: GitHub's REST limit for softfac-bot is spent until ${slotText(Date.parse(instant), browserZone())}`)).toBeDefined();
     });
+  });
+});
+
+describe("SettingsProjects setting access", () => {
+  const PEER = "machine-2";
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const hostReason = `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`;
+  const factoryReason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
+  const hostOn: ProjectHost = { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl" };
+
+  async function behind(coordinator: number) {
+    const calls = mockFetch();
+    const state = {
+      ...emptyState,
+      synced: true,
+      settings: settings({ projects, host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } }, project_host: { p2: hostOn } }),
+      protocol: 33,
+      protocols: { [PEER]: coordinator },
+    };
+    await renderApp(
+      <FactoryContext.Provider value={both}>
+        <SettingsProjects {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
+      </FactoryContext.Provider>,
+    );
+    openRuns("foundry");
+    return calls;
+  }
+  const vimsRow = (label: string) => within(block("foundry")).getByLabelText(label).closest("[data-row]") as HTMLElement;
+
+  it("disables Overflow to Vims and both templates, says why on each Vims row, and an edit keeps no draft and sends nothing", async () => {
+    const calls = await behind(HOSTS_SINCE - 1);
+    const template = input("Vims template for foundry");
+    expect(template.disabled).toBe(true);
+    expect(input("Vims gate template for foundry").disabled).toBe(true);
+    expect((within(block("foundry")).getByRole("switch", { name: "Overflow to Vims for foundry" }) as HTMLInputElement).disabled).toBe(true);
+    expect(within(vimsRow("Vims template for foundry")).getByText(hostReason)).toBeDefined();
+    expect(within(vimsRow("Overflow to Vims for foundry")).getByText(hostReason)).toBeDefined();
+    expect((within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }) as HTMLInputElement).disabled).toBe(false);
+    expect(screen.queryByText(factoryReason)).toBeNull();
+    type("Vims template for foundry", "other");
+    expect(bar()).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("disables the factory switch, priority, logins and the Director login with the reason on the project's row, and an edit sends nothing", async () => {
+    const calls = await behind(MIN_PROTOCOL - 1);
+    const demo = within(block("demo"));
+    expect((demo.getByRole("switch", { name: "Factory for demo" }) as HTMLInputElement).disabled).toBe(true);
+    expect((demo.getByLabelText("Priority for demo") as HTMLSelectElement).disabled).toBe(true);
+    expect(input("GitHub logins for demo").disabled).toBe(true);
+    expect(input("Director login for demo").disabled).toBe(true);
+    expect(demo.getByText(factoryReason)).toBeDefined();
+    flip("demo");
+    type("GitHub logins for demo", "other");
+    type("Director login for demo", "director-bot");
+    expect(bar()).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  async function shifting(since: number) {
+    const calls = mockFetch();
+    let lower: () => void = () => {};
+    function Shifting() {
+      const [coordinator, setCoordinator] = useState(since);
+      useEffect(() => {
+        lower = () => setCoordinator(since - 1);
+      }, []);
+      const state = {
+        ...emptyState,
+        synced: true,
+        settings: settings({ projects, host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } }, project_host: { p2: hostOn } }),
+        protocol: 33,
+        protocols: { [PEER]: coordinator },
+      };
+      return (
+        <FactoryContext.Provider value={both}>
+          <SettingsProjects {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
+        </FactoryContext.Provider>
+      );
+    }
+    await renderApp(<Shifting />);
+    openRuns("foundry");
+    return { calls, lower: () => act(() => lower()) };
+  }
+  const saveAfterLock = async () => {
+    fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+
+  it("refuses Save of a factory edit made before the acting coordinator turned too old, and sends nothing", async () => {
+    const { calls, lower } = await shifting(MIN_PROTOCOL);
+    type("Director login for demo", "director-bot");
+    expect(bar()).not.toBeNull();
+    lower();
+    expect(input("Director login for demo").disabled).toBe(true);
+    await saveAfterLock();
+    expect(posts(calls)).toEqual([]);
+    expect(screen.getAllByText(factoryReason).length).toBeGreaterThan(1);
+  });
+
+  it("refuses Save of a Vims edit made before the acting coordinator turned too old, and sends nothing", async () => {
+    const { calls, lower } = await shifting(HOSTS_SINCE);
+    type("Vims template for foundry", "other");
+    expect(bar()).not.toBeNull();
+    lower();
+    expect(input("Vims template for foundry").disabled).toBe(true);
+    await saveAfterLock();
+    expect(posts(calls)).toEqual([]);
+    expect(screen.getAllByText(hostReason).length).toBeGreaterThan(3);
+  });
+
+  it("leaves the Director login editable while the factory family is, so its own protocol gate stays a refusal at Save", async () => {
+    await behind(HOSTS_SINCE - 1);
+    expect(input("Director login for demo").disabled).toBe(false);
+    type("Director login for demo", "director-bot");
+    expect(bar()).not.toBeNull();
   });
 });
 

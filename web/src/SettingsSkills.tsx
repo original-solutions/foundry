@@ -7,6 +7,8 @@ import { plural } from "./labels";
 import { canWrite, messageOf, useLessonWrites, writeText, type Written } from "./lessonWrite";
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton, primaryButton } from "./Modal";
+import { actingCoordinator, settingAccess } from "./settingAccess";
+import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 import { finds, wordsOf } from "./findSkills";
 import { FindSkill, Marked } from "./SkillFinder";
@@ -79,7 +81,12 @@ function duplicates(skills: Skill[], stamps: Stamps): Set<string> {
   return flagged;
 }
 
-export function SettingsSkills({ state }: PageProps) {
+export function SettingsSkills({ state, machines, here }: PageProps) {
+  const acting = actingCoordinator(machines, here);
+  const skillAccess = settingAccess("skill", acting, state.protocols, state.protocol);
+  const lessonAccess = settingAccess("lesson", acting, state.protocols, state.protocol);
+  const skillReason = skillAccess.editable ? undefined : skillAccess.reason;
+  const lessonReason = lessonAccess.editable ? undefined : lessonAccess.reason;
   const skills = Object.values(state.settings.skills ?? {}).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const flagged = duplicates(skills, state.settings.stamps);
   const { reading, picked, none, problem } = useSyncExternalStore(subscribe, read);
@@ -123,12 +130,13 @@ export function SettingsSkills({ state }: PageProps) {
       title="Skills"
       intro="Skills you add here are kept for the whole fleet, each named by its slash command. Each new session starts with every skill kept here. Add one skill folder, or a library folder holding several."
       action={
-        <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null} className={pageAction}>
+        <button type="button" onClick={() => void add()} disabled={!supported || reading || picked !== null || !skillAccess.editable} className={pageAction}>
           Add skills
         </button>
       }
     >
       {!supported && <p className="mb-3 text-xs text-neutral-500">{NEEDS_CHROME}</p>}
+      <LockedReason reason={skillReason} className="mb-3" />
       {none && (
         <p role="status" className="mt-3 text-sm text-amber-300">
           {NO_SKILL}
@@ -148,10 +156,11 @@ export function SettingsSkills({ state }: PageProps) {
         <section aria-label="Lessons to write" className="mt-4 flex flex-wrap items-center gap-3 rounded-md border border-sky-400/30 bg-sky-400/5 px-3 py-2.5">
           <p className="min-w-0 flex-1 text-sm text-neutral-200">{`${plural(freshCount, "new lesson")} in ${plural(freshSkills.length, "skill")}. Write them to your skill folders, then run apply-field-lesson there and upload again.`}</p>
           {writes && freshSkills.length > 1 && (
-            <button type="button" onClick={() => void writeAll()} disabled={writingAll || busy.size > 0} className={primaryButton}>
+            <button type="button" onClick={() => void writeAll()} disabled={writingAll || busy.size > 0 || !lessonAccess.editable} className={primaryButton}>
               Write all
             </button>
           )}
+          <LockedReason reason={lessonReason} className="basis-full" />
         </section>
       )}
       {report && (
@@ -159,13 +168,13 @@ export function SettingsSkills({ state }: PageProps) {
           {report}
         </p>
       )}
-      {picked && <Importing picked={picked} onClose={() => change((now) => ({ ...now, picked: null }))} />}
-      <Library adding={picked !== null} skills={rows} flagged={flagged} held={held} writes={writes} results={results} busy={busy} onWrite={(name) => void writeOne(name)} />
+      {picked && <Importing picked={picked} reason={skillReason} onClose={() => change((now) => ({ ...now, picked: null }))} />}
+      <Library adding={picked !== null} skills={rows} flagged={flagged} held={held} writes={writes} results={results} busy={busy} skillReason={skillReason} lessonReason={lessonReason} onWrite={(name) => void writeOne(name)} />
     </Page>
   );
 }
 
-function Importing({ picked, onClose }: { picked: Review; onClose: () => void }) {
+function Importing({ picked, reason, onClose }: { picked: Review; reason: string | undefined; onClose: () => void }) {
   const { outcomes, at, finished } = picked;
   const importable = picked.rows.map((row, index) => ({ row, index })).filter(({ row }) => row.state !== "refused");
   const running = at !== null && !finished;
@@ -199,7 +208,7 @@ function Importing({ picked, onClose }: { picked: Review; onClose: () => void })
       </ul>
       <div className="mt-3 flex items-center gap-2">
         {!finished && (
-          <button type="button" onClick={() => void run()} disabled={running || importable.length === 0} className={primaryButton}>
+          <button type="button" onClick={() => void run()} disabled={running || importable.length === 0 || reason !== undefined} className={primaryButton}>
             Import
           </button>
         )}
@@ -255,10 +264,12 @@ interface LibraryProps {
   writes: boolean;
   results: Record<string, Written>;
   busy: Set<string>;
+  skillReason: string | undefined;
+  lessonReason: string | undefined;
   onWrite: (name: string) => void;
 }
 
-function Library({ adding, skills, flagged, held, writes, results, busy, onWrite }: LibraryProps) {
+function Library({ adding, skills, flagged, held, writes, results, busy, skillReason, lessonReason, onWrite }: LibraryProps) {
   const [query, setQuery] = useState("");
   if (skills.length === 0) return adding ? null : <p className="mt-4 text-sm text-neutral-400">No skills yet. Choose Add skills to add one.</p>;
   const words = wordsOf(query);
@@ -268,7 +279,7 @@ function Library({ adding, skills, flagged, held, writes, results, busy, onWrite
       <FindSkill query={query} onQuery={setQuery} shown={shown.length} total={skills.length} />
       <ul aria-label="Library" className="mt-1">
         {shown.map((s) => (
-          <LibraryRow key={s.id} skill={s} words={words} duplicate={flagged.has(s.id)} lessons={held.get(s.name) ?? noLessons} writes={writes} result={results[s.name]} busy={busy.has(s.name)} onWrite={() => onWrite(s.name)} />
+          <LibraryRow key={s.id} skill={s} words={words} duplicate={flagged.has(s.id)} lessons={held.get(s.name) ?? noLessons} writes={writes} result={results[s.name]} busy={busy.has(s.name)} skillReason={skillReason} lessonReason={lessonReason} onWrite={() => onWrite(s.name)} />
         ))}
       </ul>
     </>
@@ -283,10 +294,12 @@ interface RowProps {
   writes: boolean;
   result: Written | undefined;
   busy: boolean;
+  skillReason: string | undefined;
+  lessonReason: string | undefined;
   onWrite: () => void;
 }
 
-function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, onWrite }: RowProps) {
+function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, skillReason, lessonReason, onWrite }: RowProps) {
   const [confirming, setConfirming] = useState(false);
   const [open, setOpen] = useState(false);
   const { fresh, written } = lessons;
@@ -350,7 +363,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {fresh.length > 0 && (
-            <button type="button" onClick={onWrite} disabled={busy} title={writes ? undefined : DOWNLOAD_TITLE} className={button}>
+            <button type="button" onClick={onWrite} disabled={busy || lessonReason !== undefined} title={writes ? undefined : DOWNLOAD_TITLE} className={button}>
               {writes ? writeText(fresh.length) : `Download ${plural(fresh.length, "lesson")}`}
             </button>
           )}
@@ -364,7 +377,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
               <button type="button" onClick={() => setConfirming(false)} disabled={remove.isPending} className={button}>
                 Cancel
               </button>
-              <button type="button" onClick={() => remove.mutate()} disabled={remove.isPending} className={dangerButton}>
+              <button type="button" onClick={() => remove.mutate()} disabled={remove.isPending || skillReason !== undefined} className={dangerButton}>
                 Remove skill
               </button>
             </>
@@ -375,6 +388,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
                 remove.reset();
                 setConfirming(true);
               }}
+              disabled={skillReason !== undefined}
               aria-label={`Remove ${skill.name}`}
               className={button}
             >
@@ -383,6 +397,8 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
           )}
         </div>
       </div>
+      <LockedReason reason={skillReason} />
+      {any && <LockedReason reason={lessonReason} />}
       {remove.error && (
         <p role="alert" className="mt-1 text-xs text-red-400">
           {remove.error.message}
@@ -403,7 +419,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
           {fresh.length > 0 && (
             <ul aria-label="New lessons" className="space-y-2">
               {fresh.map((l) => (
-                <LessonItem key={l.id} lesson={l} />
+                <LessonItem key={l.id} lesson={l} reason={lessonReason} />
               ))}
             </ul>
           )}
@@ -412,7 +428,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
               <p className="text-xs font-medium text-neutral-400">Written to folder</p>
               <ul aria-label="Written to folder" className="mt-1 space-y-2">
                 {written.map((l) => (
-                  <LessonItem key={l.id} lesson={l} />
+                  <LessonItem key={l.id} lesson={l} reason={lessonReason} />
                 ))}
               </ul>
             </div>
@@ -423,7 +439,7 @@ function LibraryRow({ skill, words, duplicate, lessons, writes, result, busy, on
   );
 }
 
-function LessonItem({ lesson }: { lesson: HeldLesson }) {
+function LessonItem({ lesson, reason }: { lesson: HeldLesson; reason: string | undefined }) {
   const client = useQueryClient();
   const [whole, setWhole] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -448,7 +464,7 @@ function LessonItem({ lesson }: { lesson: HeldLesson }) {
             <button type="button" onClick={() => setConfirming(false)} disabled={discard.isPending} className={button}>
               Cancel
             </button>
-            <button type="button" onClick={() => discard.mutate()} disabled={discard.isPending} className={dangerButton}>
+            <button type="button" onClick={() => discard.mutate()} disabled={discard.isPending || reason !== undefined} className={dangerButton}>
               Discard lesson
             </button>
           </>
@@ -459,6 +475,7 @@ function LessonItem({ lesson }: { lesson: HeldLesson }) {
               discard.reset();
               setConfirming(true);
             }}
+            disabled={reason !== undefined}
             className={button}
           >
             Discard

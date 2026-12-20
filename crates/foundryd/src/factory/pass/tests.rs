@@ -9860,6 +9860,7 @@ mod director {
             draft: None,
             comment: None,
             decision: None,
+            decided: None,
         }
     }
 
@@ -21537,6 +21538,107 @@ mod a_dispute_the_arbiter_rules_on {
             }),
             "{report:?}"
         );
+    }
+}
+
+mod a_ruling_waits_for_the_directors_secret {
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
+    use super::*;
+    use crate::factory::github::{NoPoster, Poster};
+    use crate::factory::messages::TIME_LIMIT;
+    use crate::wall::system_ms;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    const MINUTE_MS: u64 = 60 * 1000;
+
+    fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "step_changed")
+            .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn count(rig: &Rig, run: &RunId, prefix: &str) -> usize {
+        steps_of(rig, run)
+            .iter()
+            .filter(|step| step.starts_with(prefix))
+            .count()
+    }
+
+    fn minutes_used(rig: &Rig, run: &RunId) -> u64 {
+        rig.status()
+            .runs
+            .into_iter()
+            .find(|live| &live.run == run)
+            .expect("the run is live")
+            .minutes_used
+    }
+
+    #[test]
+    fn a_wait_past_the_time_limit_is_not_charged_and_a_later_pass_asks_once_the_secret_is_held() {
+        let t0 = system_ms() - 90 * MINUTE_MS + 1_500;
+        let wall = Arc::new(AtomicU64::new(t0));
+        let read = wall.clone();
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:building"]);
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        let run = disputing(&mut rig);
+        let held = Arc::new(AtomicBool::new(false));
+        let holds = held.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(move || {
+                if holds.load(Ordering::SeqCst) {
+                    Ok(Poster {
+                        login: ARB.into(),
+                        token: "ghs_arbiter0123456789abcdefghij".into(),
+                    })
+                } else {
+                    Err(NoPoster::Missing(format!(
+                        "the fleet holds no secret github:{ARB} for the Director"
+                    )))
+                }
+            }));
+        wall.store(t0 + 89 * MINUTE_MS, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            count(&rig, &run, "ruling-secret-waiting 1"),
+            1,
+            "{report:?}"
+        );
+        assert_eq!(count(&rig, &run, "ruling-requested"), 0, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0, "{report:?}");
+        assert_eq!(rig.hub.labels(5), ["factory:building"], "{report:?}");
+
+        while system_ms() <= t0 + 90 * MINUTE_MS + 200 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        wall.store(system_ms(), Ordering::SeqCst);
+        rig.memo = Memo::default();
+        held.store(true, Ordering::SeqCst);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            report
+                .runs
+                .iter()
+                .filter(|(r, _)| r == &run)
+                .all(|(_, said)| !said.contains(TIME_LIMIT)),
+            "{report:?}"
+        );
+        assert_eq!(count(&rig, &run, "stuck"), 0, "{report:?}");
+        assert_eq!(count(&rig, &run, "ruling-requested 1"), 1, "{report:?}");
+        assert_eq!(count(&rig, &run, "ruling-secret-waiting"), 1, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 1, "{report:?}");
+        assert_eq!(rig.hub.labels(5), ["factory:building"], "{report:?}");
+        let used = minutes_used(&rig, &run);
+        assert!((88..=90).contains(&used), "{used}");
     }
 }
 

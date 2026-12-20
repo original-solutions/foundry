@@ -718,7 +718,7 @@ impl Director<'_> {
     fn never(&self) -> Option<String> {
         self.never
             .get_or_init(|| match self.tracker.director_could_post() {
-                Err(NoPoster::Never(reason)) => Some(reason),
+                Err(NoPoster::Never(reason) | NoPoster::Missing(reason)) => Some(reason),
                 Ok(()) | Err(NoPoster::Later(_)) => None,
             })
             .clone()
@@ -2114,7 +2114,7 @@ impl Desk<'_> {
 
     fn no_poster(&self, no: NoPoster) -> String {
         match no {
-            NoPoster::Never(reason) => self.tracker.hide(&reason),
+            NoPoster::Never(reason) | NoPoster::Missing(reason) => self.tracker.hide(&reason),
             NoPoster::Later(error) => self.tracker.hide(&error.to_string()),
         }
     }

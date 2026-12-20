@@ -9,11 +9,15 @@ import type { ScheduleChange } from "./generated/rest";
 import { changeSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
+import { actingCoordinator, settingAccess } from "./settingAccess";
+import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 
 const schedulesKey = ["schedules"];
 
-export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
+export function SettingsSchedules({ state, machines, here, onSchedule }: PageProps) {
+  const access = settingAccess("schedule", actingCoordinator(machines, here), state.protocols, state.protocol);
+  const reason = access.editable ? undefined : access.reason;
   const seq = state.settings.seq;
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
@@ -25,12 +29,13 @@ export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
       intro="Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room."
       action={
         onSchedule && (
-          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} className={pageAction}>
+          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} disabled={!access.editable} className={pageAction}>
             Add a schedule
           </button>
         )
       }
     >
+      <LockedReason reason={onSchedule && reason} className="mb-3" />
       {list.isError && (
         <p role="alert" className="mt-3 text-sm text-red-400">
           Could not read the schedules: {list.error.message}
@@ -39,10 +44,10 @@ export function SettingsSchedules({ state, machines, onSchedule }: PageProps) {
       {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
       {list.data && list.data.length > 0 && (
         <>
-          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={onSchedule} />
+          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />
           <ul className="mt-3">
             {list.data.map((s) => (
-              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} />
+              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} />
             ))}
           </ul>
         </>
@@ -71,12 +76,14 @@ function Row({
   fleet,
   lit,
   onLight,
+  reason,
 }: {
   schedule: ListedSchedule;
   project: string | undefined;
   fleet: MachineView[];
   lit: boolean;
   onLight: (ids: string[]) => void;
+  reason: string | undefined;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -102,6 +109,7 @@ function Row({
   });
   const started = fleet.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((session) => session.id === run.data?.session);
   const busy = pause.isPending || remove.isPending || run.isPending || change.isPending;
+  const held = busy || reason !== undefined;
   const error = pause.error ?? remove.error ?? run.error ?? change.error;
   const name = firstLine(s.prompt);
   const orphan = project === undefined;
@@ -124,7 +132,10 @@ function Row({
         <ScheduleEdit
           schedule={s}
           pending={change.isPending}
-          onSave={(c) => change.mutate(c)}
+          locked={reason !== undefined}
+          onSave={(c) => {
+            if (reason === undefined) change.mutate(c);
+          }}
           onCancel={() => {
             change.reset();
             setEditing(false);
@@ -149,7 +160,7 @@ function Row({
                 <button type="button" onClick={() => setConfirming(false)} disabled={busy} className={button}>
                   Cancel
                 </button>
-                <button type="button" onClick={() => remove.mutate()} disabled={busy} className={dangerButton}>
+                <button type="button" onClick={() => remove.mutate()} disabled={held} className={dangerButton}>
                   Remove schedule
                 </button>
               </>
@@ -180,7 +191,7 @@ function Row({
                       run.reset();
                       pause.mutate(!s.paused);
                     }}
-                    disabled={busy}
+                    disabled={held}
                     aria-label={`${s.paused ? "Resume" : "Pause"} ${name}`}
                     className={button}
                   >
@@ -199,7 +210,7 @@ function Row({
                       setConfirming(false);
                       setEditing(true);
                     }}
-                    disabled={busy}
+                    disabled={held}
                     aria-label={`Edit ${name}`}
                     className={button}
                   >
@@ -216,7 +227,7 @@ function Row({
                     setChoice("closed");
                     setConfirming(true);
                   }}
-                  disabled={busy}
+                  disabled={held}
                   aria-label={`Remove ${name}`}
                   className={button}
                 >
@@ -227,6 +238,7 @@ function Row({
           </div>
         </div>
       )}
+      <LockedReason reason={reason} />
       {choice !== "closed" && !orphan && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
           <span>{runQuestion}</span>

@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
+import { SCHEDULES_SINCE } from "./generated/limits";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
@@ -545,6 +546,84 @@ describe("SettingsSchedules add", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
     await screen.findByRole("listitem", { name: "Bump the deps" });
     expect(screen.getByRole("button", { name: "Add a schedule" })).toBeDefined();
+  });
+});
+
+describe("SettingsSchedules setting access", () => {
+  const PEER = "machine-2";
+  const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+  const reason = `A schedule can be edited once the acting coordinator speaks protocol ${SCHEDULES_SINCE}`;
+
+  async function behind(coordinator: number, onSchedule = vi.fn()) {
+    const calls = mockFetch(listed(active, orphan));
+    const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
+    await renderApp(<SettingsSchedules {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1", onSchedule })} />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+    return calls;
+  }
+
+  it("disables Pause, Edit and Remove on each row and Add a schedule, says why on each row, and a click sends nothing", async () => {
+    const onSchedule = vi.fn();
+    const calls = await behind(SCHEDULES_SINCE - 1, onSchedule);
+    const on = row("Bump the deps");
+    const pauseIt = within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement;
+    expect(pauseIt.disabled).toBe(true);
+    expect((within(on).getByRole("button", { name: "Edit Bump the deps" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(on).getByRole("button", { name: "Remove Bump the deps" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(on).getByRole("button", { name: "Run now Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(on).getByText(reason)).toBeDefined();
+    const gone = row("Summarise the week");
+    expect((within(gone).getByRole("button", { name: "Remove Summarise the week" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(gone).getByText(reason)).toBeDefined();
+    const add = screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(screen.queryByText("Pick a spot on a day to add a schedule there.")).toBeNull();
+
+    fireEvent.click(pauseIt);
+    fireEvent.click(add);
+    expect(onSchedule).not.toHaveBeenCalled();
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("leaves the schedules editable when the acting coordinator speaks the schedules protocol", async () => {
+    await behind(SCHEDULES_SINCE);
+    const on = row("Bump the deps");
+    expect((within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  it("turns off Save in an open Edit and Remove schedule in an open confirm once the acting coordinator turns too old, and a click sends nothing", async () => {
+    let lower: () => void = () => {};
+    function Shifting() {
+      const [coordinator, setCoordinator] = useState(SCHEDULES_SINCE);
+      useEffect(() => {
+        lower = () => setCoordinator(SCHEDULES_SINCE - 1);
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
+      return <SettingsSchedules {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
+    }
+    const calls = mockFetch(listed(active, orphan));
+    await renderApp(<Shifting />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: "Edit Bump the deps" }));
+    fireEvent.change(within(on).getByLabelText("Time"), { target: { value: "10:15" } });
+    const gone = row("Summarise the week");
+    fireEvent.click(within(gone).getByRole("button", { name: "Remove Summarise the week" }));
+    expect((within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(false);
+
+    act(() => lower());
+    expect(within(on).getByText(reason)).toBeDefined();
+    const save = within(on).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    const confirm = within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 });
 
