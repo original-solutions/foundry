@@ -7499,10 +7499,17 @@ mod tests {
             let held = holding(&[sched(1, Some("high"))]);
             let same = change(1, Some("high"));
             let other = change(1, Some("max"));
-            let cleared = change(1, None);
+            let cleared = change(1, Some(""));
+            let kept = change(1, None);
             assert!(!changes_schedule_effort(&same, Held::of(&held, &same)));
             assert!(changes_schedule_effort(&other, Held::of(&held, &other)));
             assert!(changes_schedule_effort(&cleared, Held::of(&held, &cleared)));
+            assert!(!changes_schedule_effort(&kept, Held::of(&held, &kept)));
+            let none = holding(&[sched(1, None)]);
+            assert!(!changes_schedule_effort(
+                &cleared,
+                Held::of(&none, &cleared)
+            ));
             let create = Edit::CreateSchedule {
                 schedule: sched(2, Some("low")),
             };
@@ -7613,21 +7620,54 @@ mod tests {
         #[test]
         fn an_older_senders_change_keeps_the_stored_effort() {
             let held = holding(&[sched(1, Some("max"))]);
-            let out = judged_from(&held, &change(1, None), Some(BEFORE_EFFORT));
-            assert_eq!(out.effort.as_deref(), Some("max"));
-            assert_eq!(out.model, "sonnet");
-            assert_eq!(out.prompt, "Sweep the dependencies.");
+            for effort in [None, Some(""), Some("low")] {
+                let out = judged_from(&held, &change(1, effort), Some(BEFORE_EFFORT));
+                assert_eq!(out.effort.as_deref(), Some("max"), "{effort:?}");
+                assert_eq!(out.model, "sonnet");
+                assert_eq!(out.prompt, "Sweep the dependencies.");
+            }
         }
 
         #[test]
         fn a_sender_that_speaks_schedule_effort_since_clears_or_sets_the_effort() {
             let held = holding(&[sched(1, Some("max"))]);
-            let cleared = judged_from(&held, &change(1, None), Some(SCHEDULE_EFFORT_SINCE));
-            assert_eq!(cleared.effort, None);
-            let set = judged_from(&held, &change(1, Some("low")), Some(SCHEDULE_EFFORT_SINCE));
-            assert_eq!(set.effort.as_deref(), Some("low"));
-            let own = judged_from(&held, &change(1, None), None);
-            assert_eq!(own.effort, None);
+            for sender in [Some(SCHEDULE_EFFORT_SINCE), None] {
+                let cleared = judged_from(&held, &change(1, Some("")), sender);
+                assert_eq!(cleared.effort, None, "{sender:?}");
+                let set = judged_from(&held, &change(1, Some("low")), sender);
+                assert_eq!(set.effort.as_deref(), Some("low"), "{sender:?}");
+            }
+        }
+
+        #[test]
+        fn a_change_with_no_effort_keeps_the_effort_the_acting_coordinator_holds() {
+            for held in [None, Some("max")] {
+                let holds = holding(&[sched(1, held)]);
+                for sender in [Some(SCHEDULE_EFFORT_SINCE), None] {
+                    let out = judged_from(&holds, &change(1, None), sender);
+                    assert_eq!(out.effort.as_deref(), held, "{sender:?}");
+                    assert_eq!(out.model, "sonnet");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_with_no_effort_made_after_a_newer_effort_keeps_the_newer_effort() {
+            let (_dir, coordinator) = alone_with(&[project(1, "portal")]);
+            coordinator
+                .edit(Edit::CreateSchedule {
+                    schedule: sched(1, None),
+                })
+                .await
+                .unwrap();
+            coordinator.edit(change(1, Some("max"))).await.unwrap();
+            coordinator.edit(change(1, None)).await.unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort.as_deref(), Some("max"));
+            assert_eq!(stored.model, "sonnet");
+            coordinator.edit(change(1, Some(""))).await.unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort, None);
         }
 
         #[tokio::test]
@@ -7646,7 +7686,7 @@ mod tests {
                     Some(older),
                     Instant::now(),
                     EditId::random(),
-                    change(1, None),
+                    change(1, Some("low")),
                 )
                 .await
                 .unwrap();
@@ -7660,7 +7700,7 @@ mod tests {
                     Some(newer),
                     Instant::now(),
                     EditId::random(),
-                    change(1, None),
+                    change(1, Some("")),
                 )
                 .await
                 .unwrap();
@@ -7693,7 +7733,7 @@ mod tests {
                         Some(older),
                         Instant::now(),
                         EditId::random(),
-                        change(1, None),
+                        change(1, Some("low")),
                     )
                     .await
             });
@@ -7709,7 +7749,7 @@ mod tests {
             let Edit::ChangeSchedule { effort, model, .. } = edit else {
                 panic!("{edit:?}");
             };
-            assert_eq!(effort.as_deref(), Some("max"));
+            assert_eq!(effort, None);
             assert_eq!(model, "sonnet");
         }
 
@@ -7766,6 +7806,47 @@ mod tests {
                 };
                 assert_eq!(schedule.effort.as_deref(), Some("max"));
             }
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_schedule_effort_since_keeps_the_efforts_of_the_overwritten_item_already_held()
+         {
+            let lost_stamp = Stamp { seq: 1, by: id(A) };
+            let item = |kept: Option<&str>, lost: Option<&str>| Overwritten {
+                kept: Some(SettingValue::Schedule(sched(1, kept))),
+                lost: Some(SettingValue::Schedule(sched(1, lost))),
+                lost_stamp,
+            };
+            let mut held = holding(&[sched(1, Some("max"))]);
+            held.overwritten.insert(
+                SettingKey::Schedule(sid(1)),
+                item(Some("high"), Some("low")),
+            );
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Schedule(sid(1))),
+                Stamp { seq: 1, by: id(A) },
+            );
+            let mut copy = copy_changed(&held, None);
+            copy.overwritten
+                .insert(SettingKey::Schedule(sid(1)), item(None, None));
+            copy.stamps.insert(
+                StampKey::Overwritten(SettingKey::Schedule(sid(1))),
+                Stamp {
+                    seq: copy.seq,
+                    by: id(B),
+                },
+            );
+            let out = with_copy(&held, BEFORE_EFFORT, copy);
+            let merged = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            let efforts: Vec<_> = [&merged.kept, &merged.lost]
+                .into_iter()
+                .map(|value| match value {
+                    Some(SettingValue::Schedule(schedule)) => schedule.effort.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(efforts, [Some("high".to_owned()), Some("low".to_owned())]);
+            assert_eq!(out.schedules[&sid(1)].effort.as_deref(), Some("max"));
         }
 
         #[test]

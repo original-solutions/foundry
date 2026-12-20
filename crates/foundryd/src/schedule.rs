@@ -2046,7 +2046,7 @@ mod firing {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_hub_rewrite_of_the_prompt_keeps_the_schedules_effort() {
+        async fn a_hub_rewrite_of_the_prompt_leaves_the_schedules_effort_to_the_coordinator() {
             let mut s = daily(1, 1, "job-1");
             s.prompt = "/foundry:weekly-deps now".into();
             s.effort = Some("max".into());
@@ -2069,7 +2069,7 @@ mod firing {
                 panic!("not a schedule change: {:?}", changes[0]);
             };
             assert_eq!(prompt, "/weekly-deps now");
-            assert_eq!(effort.as_deref(), Some("max"));
+            assert_eq!(*effort, None);
         }
     }
 }
