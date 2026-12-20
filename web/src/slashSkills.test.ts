@@ -1,7 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import type { KeyboardEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HubSkill, MachineHeld } from "./api";
+import type { MachineHeld } from "./api";
+import type { HubSkill } from "./generated/wire";
 import { hubSkills, skillCommand, skillMatches, useSkillSuggest } from "./slashSkills";
 
 function skill(name: string, description = `${name} does its job`): HubSkill {

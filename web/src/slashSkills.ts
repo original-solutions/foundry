@@ -1,8 +1,8 @@
 import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
-import type { SharedSettings, Skill } from "./api";
+import type { MachineHeld } from "./api";
+import type { HubSkill } from "./generated/wire";
 
-const PLUGIN = "foundry";
-const TYPING = /^\/(?:foundry:)?([a-z0-9-]*)$/i;
+const TYPING = /^\/([a-z0-9-]*)$/i;
 
 type Stamp = { seq: number; by: string };
 
@@ -10,38 +10,46 @@ export function newerStamp(a: Stamp, b: Stamp): boolean {
   return a.seq > b.seq || (a.seq === b.seq && a.by < b.by);
 }
 
-export function skillMatches(task: string, skills: Skill[], stamps: SharedSettings["stamps"] = {}): Skill[] {
+export function hubSkills(held: Record<string, MachineHeld>): HubSkill[] {
+  const byName = new Map<string, HubSkill>();
+  for (const id of Object.keys(held).sort()) {
+    for (const s of held[id]?.hub ?? []) {
+      const have = byName.get(s.name);
+      if (!have) byName.set(s.name, s);
+      else if (have.description === "" && s.description !== "") byName.set(s.name, s);
+    }
+  }
+  return [...byName.values()];
+}
+
+export function skillMatches(task: string, hub: HubSkill[]): HubSkill[] {
   const typed = TYPING.exec(task)?.[1]?.toLowerCase();
   if (typed === undefined) return [];
-  const stampOf = (s: Skill) => stamps[`skill:${s.id}`] ?? { seq: -1, by: "" };
-  const byName = new Map<string, Skill>();
-  for (const s of skills) {
-    const held = byName.get(s.name);
-    if (s.name.includes(typed) && (!held || newerStamp(stampOf(s), stampOf(held)))) byName.set(s.name, s);
-  }
-  const rank = (s: Skill) => (s.name.startsWith(typed) ? 0 : 1);
+  const byName = new Map<string, HubSkill>();
+  for (const s of hub) if (s.name.includes(typed) && !byName.has(s.name)) byName.set(s.name, s);
+  const rank = (s: HubSkill) => (s.name.startsWith(typed) ? 0 : 1);
   return [...byName.values()].sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 export function skillCommand(name: string): string {
-  return `/${PLUGIN}:${name} `;
+  return `/${name} `;
 }
 
 export function useSkillSuggest({
   id,
   task,
   setTask,
-  settings,
+  hub,
   box,
 }: {
   id: string;
   task: string;
   setTask: (value: string) => void;
-  settings?: SharedSettings;
+  hub: HubSkill[];
   box: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [pick, setPick] = useState({ task: "", at: 0, hidden: false });
-  const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, Object.values(settings?.skills ?? {}), settings?.stamps);
+  const matches = pick.task === task && pick.hidden ? [] : skillMatches(task, hub);
   const at = pick.task === task ? Math.min(pick.at, matches.length - 1) : 0;
   const optionId = (n: number) => `${id}-skill-${n}`;
   const active = matches.length > 0 ? optionId(at) : undefined;
