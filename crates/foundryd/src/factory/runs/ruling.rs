@@ -123,7 +123,6 @@ pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
 
 const QUEUED_LABEL: &str = "ruling";
 const ABSENT_LABEL: &str = "out of view";
-const REFUSED_LABEL: &str = "refused as stopped";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -195,14 +194,14 @@ impl Log {
                 Step::RulingUnseen { k } if cause_label(event) == Some(ABSENT_LABEL) => {
                     *log.absent.entry(k).or_default() += 1;
                 }
-                Step::RulingUnseen { k } if cause_label(event) == Some(REFUSED_LABEL) => {
-                    log.absent.remove(&k);
-                }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
                     log.absent.remove(&k);
                     log.waiting = None;
+                }
+                Step::RulingRefused { k } => {
+                    log.absent.remove(&k);
                 }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
@@ -802,11 +801,7 @@ impl Arbiter<'_, '_> {
             }
             Err(WorkerError::Unreachable(_)) => self.unanswered(target),
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
-                self.ctx.write_step(
-                    self.run,
-                    &Step::RulingUnseen { k },
-                    &self.cause("ruling-unseen").label(REFUSED_LABEL),
-                )?;
+                self.write(&Step::RulingRefused { k }, "ruling-refused")?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
@@ -1437,5 +1432,44 @@ mod director_token_missing {
             step(20, &Step::RulingSecretWaiting { k: 2 }),
         ];
         assert_eq!(token_wait_since(&events), Some(20));
+    }
+}
+
+#[cfg(test)]
+mod refused_start {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{ABSENT_LABEL, Log};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    fn step(ms: u64, step: &Step, label: Option<&str>) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: label.map(|label| serde_json::json!({ "label": label })),
+        }
+    }
+
+    #[test]
+    fn a_start_refused_as_stopped_restarts_the_out_of_view_count_and_spends_no_state_read() {
+        let events = [
+            step(10, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
+            step(20, &Step::RulingUnseen { k: 1 }, Some(ABSENT_LABEL)),
+            step(30, &Step::RulingUnseen { k: 2 }, Some(ABSENT_LABEL)),
+            step(40, &Step::RulingRefused { k: 1 }, None),
+        ];
+        let log = Log::read(&events);
+        assert_eq!(log.absent.get(&1), None);
+        assert_eq!(log.absent.get(&2), Some(&1));
+        assert!(log.unseen.is_empty());
     }
 }

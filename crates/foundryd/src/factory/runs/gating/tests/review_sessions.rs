@@ -6629,6 +6629,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
                             assert_eq!(pass(&flow), GateStep::Running);
                             assert!(archived(&flow.rig).contains(&arb_ws(1)));
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-refused 1"), 1);
                             no_workspace(&mut flow, None);
                             flow.rig.worker.on_create(Ok(arb_ws(2)));
                             flow.arbiter

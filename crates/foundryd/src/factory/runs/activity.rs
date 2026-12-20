@@ -176,6 +176,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::RulingRequested { .. }
         | Step::RulingLogin { .. }
         | Step::RulingStarted { .. }
+        | Step::RulingRefused { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingSecretHeld { .. } => Some(RunActivity::Ruling),
         Step::RulingSecretWaiting { .. }
@@ -737,6 +738,7 @@ mod arbiter_ruling {
                 login: "arb".into(),
             },
             Step::RulingStarted { k: 1 },
+            Step::RulingRefused { k: 1 },
             Step::RulingUnseen { k: 1 },
         ] {
             assert_eq!(activity_of(&step), Some(RunActivity::Ruling), "{step:?}");
