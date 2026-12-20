@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, test, type Page } from "@playwright/test";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -7,6 +7,55 @@ const api = (route: string) => `http://127.0.0.1:${process.env.FOUNDRY_E2E_API_P
 type Item = { kind: string; todo: string };
 
 type Held = Record<string, { gateway: { key: boolean; management: boolean; url?: string } | null }>;
+
+type State = {
+  records: { kind: string; deleted: boolean; body: { id: string; project?: string } }[];
+  settings: { projects: { id: string; name: string }[] };
+  accounts?: { email: string; identity: string; removed?: boolean }[];
+};
+
+const state = async (request: APIRequestContext) => (await (await request.get(api("/api/state"))).json()) as State;
+
+async function removeProject(request: APIRequestContext, name: string) {
+  await expect
+    .poll(
+      async () => {
+        const { records, settings } = await state(request);
+        const project = settings.projects.find((p) => p.name === name);
+        if (!project) return false;
+        for (const r of records) {
+          if (r.kind === "workspace" && !r.deleted && r.body.project === project.id) await request.post(api(`/api/workspaces/${r.body.id}/archive`), { data: { force: true } });
+        }
+        await request.post(api(`/api/projects/${project.id}/remove`));
+        return true;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(false);
+}
+
+async function signOut(request: APIRequestContext) {
+  await expect
+    .poll(
+      async () => {
+        const held = ((await state(request)).accounts ?? []).filter((a) => !a.removed && a.email === "first-run@example.com");
+        for (const a of held) await request.post(api("/api/accounts/remove"), { data: { provider: "claude", identity: a.identity } });
+        return held.length;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(0);
+}
+
+async function signIn(page: Page) {
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/accounts`);
+  await page.getByRole("button", { name: "Add Claude account", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Claude account" });
+  await dialog.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
+  await expect(page.getByTestId("signed-in-modal")).toContainText("Signed in as first-run@example.com (Pro)", { timeout: 60_000 });
+  await page.getByTestId("signed-in-modal").getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
 
 const gettingStarted = (page: Page) => page.getByRole("list", { name: "Getting started" });
 
@@ -46,32 +95,54 @@ test("the fresh machine holds no gateway key and has no gateway URL", async ({ r
   await expect.poll(gateway, { timeout: 60_000 }).toEqual({ key: false, management: false });
 });
 
-test("adding an https://github.com/ repo on the first-run list marks that step done and moves on to the task", async ({ page }) => {
-  await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-  const repo = steps(page).nth(0);
-  await repo.getByRole("textbox", { name: "Repo URL" }).fill("https://github.com/you/shop");
-  await repo.getByRole("button", { name: "Add", exact: true }).click();
+test("adding an https://github.com/ repo on the first-run list marks that step done and moves on to the task", async ({ page, request }) => {
+  try {
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+    const repo = steps(page).nth(0);
+    await repo.getByRole("textbox", { name: "Repo URL" }).fill("https://github.com/you/shop");
+    await repo.getByRole("button", { name: "Add", exact: true }).click();
 
-  await expect(repo.getByRole("heading", { name: "Which repo should Claude work in? (done)", exact: true })).toBeVisible();
-  await expect(repo).toContainText("shop");
-  await expect(repo).toContainText("https://github.com/you/shop");
-  await expect(repo).not.toHaveAttribute("aria-current", "step");
-  const task = steps(page).nth(1);
-  await expect(task.getByRole("heading", { name: "What should Claude work on?", exact: true })).toBeVisible();
-  await expect(task).toHaveAttribute("aria-current", "step");
+    await expect(repo.getByRole("heading", { name: "Which repo should Claude work in? (done)", exact: true })).toBeVisible();
+    await expect(repo).toContainText("shop");
+    await expect(repo).toContainText("https://github.com/you/shop");
+    await expect(repo).not.toHaveAttribute("aria-current", "step");
+    const task = steps(page).nth(1);
+    await expect(task.getByRole("heading", { name: "What should Claude work on?", exact: true })).toBeVisible();
+    await expect(task).toHaveAttribute("aria-current", "step");
+  } finally {
+    await removeProject(request, "shop");
+  }
 });
 
-test("signing in a Claude account from AI accounts lists it as Ready with its plan", async ({ page }) => {
-  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/accounts`);
-  await page.getByRole("button", { name: "Add Claude account", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add Claude account" });
-  await dialog.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
-  await expect(page.getByTestId("signed-in-modal")).toContainText("Signed in as first-run@example.com (Pro)", { timeout: 60_000 });
-  await page.getByTestId("signed-in-modal").getByRole("button", { name: "Done", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+test("signing in a Claude account from AI accounts lists it as Ready with its plan", async ({ page, request }) => {
+  try {
+    await signIn(page);
 
-  const row = page.getByRole("listitem").filter({ has: page.getByTestId("account-email").getByText("first-run@example.com", { exact: true }) });
-  await expect(row).toHaveCount(1);
-  await expect(row.getByTestId("account-plan")).toHaveText("Pro");
-  await expect(row.getByTestId("machine-chip")).toContainText("Ready");
+    const row = page.getByRole("listitem").filter({ has: page.getByTestId("account-email").getByText("first-run@example.com", { exact: true }) });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByTestId("account-plan")).toHaveText("Pro");
+    await expect(row.getByTestId("machine-chip")).toContainText("Ready");
+  } finally {
+    await signOut(request);
+  }
+});
+
+test("a task started on the fresh app runs the fake agent's session steps on the signed-in account", async ({ page, request }) => {
+  try {
+    await signIn(page);
+    const added = await request.post(api("/api/projects"), { data: { name: "local", repo: process.env.FOUNDRY_E2E_REPO } });
+    expect(added.status()).toBe(201);
+
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+    await page.getByRole("textbox", { name: "What should Claude work on?" }).fill("fresh work");
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
+    const rows = page.getByTestId(`pane-${page.url().split("/").at(-1)}`).locator(".xterm-rows");
+    await expect(rows).toContainText("fake agent ready", { timeout: 60_000 });
+    await expect(rows).toContainText('PROMPT="fresh work"');
+  } finally {
+    await removeProject(request, "local");
+    await signOut(request);
+  }
 });

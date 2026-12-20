@@ -180,6 +180,7 @@ export default async function globalSetup() {
 
     process.env.FOUNDRY_E2E_URL = `http://localhost:${uiPort}`;
     process.env.FOUNDRY_E2E_API_PORT = String(apiPort);
+    process.env.FOUNDRY_E2E_REPO = path.join(remote, "remote.git");
   } catch (error) {
     let tail = "";
     try {
