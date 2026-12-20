@@ -46,6 +46,17 @@ impl Ledger {
         }
         Ok(read)
     }
+
+    pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+        let store = self.lock();
+        let mut read = Vec::new();
+        for run in store.runs_of(repo)? {
+            if run.issue() == issue {
+                read.extend(events(&store, &run)?);
+            }
+        }
+        Ok(read)
+    }
 }
 
 /// The events of `run` that `store` holds, in order, as [`Ledger::read`] reads them.

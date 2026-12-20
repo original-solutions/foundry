@@ -64,6 +64,103 @@ fn rulings(text: &str) -> Option<Vec<Ruling>> {
     (!rulings.is_empty()).then_some(rulings)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CouncilKind {
+    Review,
+    Shadow,
+}
+
+impl CouncilKind {
+    fn parse(text: &str) -> Option<CouncilKind> {
+        match text {
+            "review" => Some(CouncilKind::Review),
+            "shadow" => Some(CouncilKind::Shadow),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CouncilKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CouncilKind::Review => "review",
+            CouncilKind::Shadow => "shadow",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CouncilSite {
+    pub path: String,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CouncilSettle {
+    pub id: String,
+    pub login: String,
+    pub reason: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CouncilFound {
+    site: Option<CouncilSite>,
+    text: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CouncilOutcome {
+    clean: bool,
+    open: Vec<String>,
+    closed: Vec<String>,
+    settled: Vec<CouncilSettle>,
+}
+
+pub(crate) fn council_number(id: &str) -> Option<u64> {
+    id.strip_prefix('c')
+        .and_then(canonical::<u64>)
+        .filter(|n| *n > 0)
+}
+
+fn council_pr(text: &str) -> Option<u64> {
+    canonical::<u64>(text).filter(|pr| *pr > 0)
+}
+
+fn council_found(text: &str) -> Option<CouncilFound> {
+    let found: CouncilFound = serde_json::from_str(text).ok()?;
+    let site_ok = found
+        .site
+        .as_ref()
+        .is_none_or(|site| !site.path.is_empty() && site.line > 0);
+    (site_ok && !found.text.is_empty()).then_some(found)
+}
+
+fn council_outcome(text: &str) -> Option<CouncilOutcome> {
+    let outcome: CouncilOutcome = serde_json::from_str(text).ok()?;
+    let mut seen: Vec<&str> = Vec::new();
+    let ids = outcome
+        .open
+        .iter()
+        .chain(&outcome.closed)
+        .map(String::as_str)
+        .chain(outcome.settled.iter().map(|settle| settle.id.as_str()));
+    for id in ids {
+        if council_number(id).is_none() || seen.contains(&id) {
+            return None;
+        }
+        seen.push(id);
+    }
+    let settles_ok = outcome
+        .settled
+        .iter()
+        .all(|settle| is_login(&settle.login) && !settle.reason.is_empty());
+    settles_ok.then_some(outcome)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     GateRequested {
@@ -250,6 +347,25 @@ pub enum Step {
         k: u32,
         comment: Option<String>,
         rulings: Vec<Ruling>,
+    },
+    CouncilFinding {
+        pr: u64,
+        kind: CouncilKind,
+        id: String,
+        head: String,
+        site: Option<CouncilSite>,
+        text: String,
+    },
+    CouncilSaved {
+        pr: u64,
+        kind: CouncilKind,
+        review: u32,
+        head: String,
+        base: String,
+        clean: bool,
+        open: Vec<String>,
+        closed: Vec<String>,
+        settled: Vec<CouncilSettle>,
     },
     RulingUnseen {
         k: u32,
@@ -1150,6 +1266,46 @@ fn parse_gate(text: &str) -> Option<Step> {
                 why: why.to_owned(),
             })
         }
+        ("council-finding", Some(rest)) => {
+            let part: Vec<&str> = rest.splitn(5, ' ').collect();
+            let [pr, kind, id, head, json] = part[..] else {
+                return None;
+            };
+            council_number(id)?;
+            if !is_commit_id(head) {
+                return None;
+            }
+            let found = council_found(json)?;
+            Some(Step::CouncilFinding {
+                pr: council_pr(pr)?,
+                kind: CouncilKind::parse(kind)?,
+                id: id.to_owned(),
+                head: head.to_owned(),
+                site: found.site,
+                text: found.text,
+            })
+        }
+        ("council-saved", Some(rest)) => {
+            let part: Vec<&str> = rest.splitn(6, ' ').collect();
+            let [pr, kind, review, head, base, json] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || !is_commit_id(base) {
+                return None;
+            }
+            let outcome = council_outcome(json)?;
+            Some(Step::CouncilSaved {
+                pr: council_pr(pr)?,
+                kind: CouncilKind::parse(kind)?,
+                review: canonical::<u32>(review).filter(|review| *review > 0)?,
+                head: head.to_owned(),
+                base: base.to_owned(),
+                clean: outcome.clean,
+                open: outcome.open,
+                closed: outcome.closed,
+                settled: outcome.settled,
+            })
+        }
         (name, Some(rest)) => parse_round(name, rest),
     }
 }
@@ -1584,6 +1740,41 @@ impl fmt::Display for Step {
             Step::ClaimRepairedReleased => f.write_str("claim-repaired released"),
             Step::ClaimAssigning => f.write_str("claim-assigning"),
             Step::TurnModeRelay => f.write_str("turn-mode relay"),
+            Step::CouncilFinding {
+                pr,
+                kind,
+                id,
+                head,
+                site,
+                text,
+            } => {
+                let json = serde_json::to_string(&CouncilFound {
+                    site: site.clone(),
+                    text: text.clone(),
+                })
+                .map_err(|_| fmt::Error)?;
+                write!(f, "council-finding {pr} {kind} {id} {head} {json}")
+            }
+            Step::CouncilSaved {
+                pr,
+                kind,
+                review,
+                head,
+                base,
+                clean,
+                open,
+                closed,
+                settled,
+            } => {
+                let json = serde_json::to_string(&CouncilOutcome {
+                    clean: *clean,
+                    open: open.clone(),
+                    closed: closed.clone(),
+                    settled: settled.clone(),
+                })
+                .map_err(|_| fmt::Error)?;
+                write!(f, "council-saved {pr} {kind} {review} {head} {base} {json}")
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }

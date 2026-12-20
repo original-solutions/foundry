@@ -1,3 +1,679 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use foundry_proto::factory::RunEvent;
+
+use crate::factory::github::read::is_instructor;
+use crate::factory::ledger::Ledger;
+use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::steps::{
+    CouncilKind, CouncilSettle, CouncilSite, Step, council_number,
+};
+use crate::secrets::is_login;
+use crate::store::StoreError;
+
+pub const FINDING_LIMIT: usize = 20;
+pub const TEXT_LIMIT: usize = 500;
+pub const NO_FINDING: &str = "a no that names no finding";
+
+const READY: &str = "COUNCIL-READY: ";
+const WIN: &str = "WIN: ";
+const RISK: &str = "RISK: ";
+const FINDING: &str = "FINDING: ";
+const STILL_OPEN: &str = "STILL-OPEN: ";
+const SETTLE: &str = "settle ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Site {
+    None,
+    At { path: String, line: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindingId {
+    New,
+    Known(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub id: FindingId,
+    pub site: Site,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub ready: bool,
+    pub win: Win,
+    pub risk: Risk,
+    pub findings: Vec<Finding>,
+    pub still_open: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoVerdict {
+    Missing,
+    Malformed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tag {
+    Ready,
+    Win,
+    Risk,
+    Finding,
+    StillOpen,
+}
+
+impl Tag {
+    fn of(line: &str) -> Option<(Tag, &str)> {
+        [
+            (READY, Tag::Ready),
+            (WIN, Tag::Win),
+            (RISK, Tag::Risk),
+            (FINDING, Tag::Finding),
+            (STILL_OPEN, Tag::StillOpen),
+        ]
+        .into_iter()
+        .find_map(|(prefix, tag)| {
+            line.strip_prefix(prefix)
+                .or_else(|| (line == prefix.trim_end()).then_some(""))
+                .map(|rest| (tag, rest))
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Tag::Ready => "COUNCIL-READY",
+            Tag::Win => "WIN",
+            Tag::Risk => "RISK",
+            Tag::Finding => "FINDING",
+            Tag::StillOpen => "STILL-OPEN",
+        }
+    }
+
+    fn follows(self, before: Tag) -> bool {
+        matches!(
+            (before, self),
+            (Tag::Ready, Tag::Win)
+                | (Tag::Win, Tag::Risk)
+                | (Tag::Risk | Tag::Finding, Tag::Finding | Tag::StillOpen)
+        )
+    }
+}
+
+fn malformed(reason: impl Into<String>) -> NoVerdict {
+    NoVerdict::Malformed(reason.into())
+}
+
+fn word<T: Copy>(value: &str, words: &[(&str, T)]) -> Option<T> {
+    let value = value.trim();
+    words
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(value))
+        .map(|(_, word)| *word)
+}
+
+fn known_id(text: &str) -> Option<String> {
+    let id = text.trim().to_ascii_lowercase();
+    council_number(&id).map(|_| id)
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(TEXT_LIMIT).collect()
+}
+
+fn finding(rest: &str) -> Result<Finding, NoVerdict> {
+    let (id, rest) = rest
+        .split_once(" | ")
+        .ok_or_else(|| malformed("a FINDING line does not have three fields"))?;
+    let (site, text) = rest
+        .split_once(" | ")
+        .ok_or_else(|| malformed("a FINDING line does not have three fields"))?;
+    let id = if id.trim().eq_ignore_ascii_case("new") {
+        FindingId::New
+    } else {
+        FindingId::Known(known_id(id).ok_or_else(|| malformed("a FINDING id is not new or c<n>"))?)
+    };
+    let site = match site.trim() {
+        "-" => Site::None,
+        site => {
+            let (path, line) = site
+                .rsplit_once(':')
+                .ok_or_else(|| malformed("a FINDING site is not <path>:<line> or -"))?;
+            let line = Some(line)
+                .filter(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|line| line.parse::<u32>().ok())
+                .filter(|line| *line > 0)
+                .ok_or_else(|| malformed("a FINDING line is not a positive whole number"))?;
+            if path.is_empty() {
+                return Err(malformed("a FINDING site has no path"));
+            }
+            Site::At {
+                path: path.to_owned(),
+                line,
+            }
+        }
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(malformed("a FINDING line has an empty text"));
+    }
+    Ok(Finding {
+        id,
+        site,
+        text: cut(text),
+    })
+}
+
+fn still_open(rest: &str, ids: &Ids) -> Result<Vec<String>, NoVerdict> {
+    if rest.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut named: Vec<String> = Vec::new();
+    for item in rest.split(',') {
+        if item.trim().eq_ignore_ascii_case("none") {
+            return Err(malformed("STILL-OPEN names none beside an id"));
+        }
+        let id = known_id(item).ok_or_else(|| malformed("a STILL-OPEN id is not c<n>"))?;
+        if named.contains(&id) {
+            return Err(malformed(format!("STILL-OPEN names {id} twice")));
+        }
+        if !ids.earlier.contains(&id) {
+            return Err(malformed(format!(
+                "STILL-OPEN names {id}, which is not open from an earlier review"
+            )));
+        }
+        named.push(id);
+    }
+    Ok(named)
+}
+
+pub fn parse(message: &str, ids: &Ids) -> Result<Verdict, NoVerdict> {
+    let lines: Vec<&str> = message.trim_end().lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| Tag::of(line).is_none())
+        .map_or(0, |at| at + 1);
+    let block = &lines[start..];
+    if !matches!(
+        block.first().and_then(|line| Tag::of(line)),
+        Some((Tag::Ready, _))
+    ) {
+        return Err(NoVerdict::Missing);
+    }
+    let mut seen: Vec<Tag> = Vec::new();
+    let mut ready = None;
+    let mut win = None;
+    let mut risk = None;
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut still: Option<Vec<String>> = None;
+    for line in block {
+        let Some((tag, rest)) = Tag::of(line) else {
+            return Err(NoVerdict::Missing);
+        };
+        if tag != Tag::Finding && seen.contains(&tag) {
+            return Err(malformed(format!("a second {} line", tag.name())));
+        }
+        if let Some(before) = seen.last()
+            && !tag.follows(*before)
+        {
+            return Err(malformed(format!(
+                "the {} line is out of order after {}",
+                tag.name(),
+                before.name()
+            )));
+        }
+        seen.push(tag);
+        match tag {
+            Tag::Ready => {
+                ready = Some(
+                    word(rest, &[("yes", true), ("no", false)])
+                        .ok_or_else(|| malformed("COUNCIL-READY is not yes or no"))?,
+                );
+            }
+            Tag::Win => {
+                win = Some(
+                    word(
+                        rest,
+                        &[
+                            ("high", Win::High),
+                            ("medium", Win::Medium),
+                            ("low", Win::Low),
+                        ],
+                    )
+                    .ok_or_else(|| malformed("WIN is not high, medium or low"))?,
+                );
+            }
+            Tag::Risk => {
+                risk = Some(
+                    word(
+                        rest,
+                        &[
+                            ("low", Risk::Low),
+                            ("medium", Risk::Medium),
+                            ("high", Risk::High),
+                        ],
+                    )
+                    .ok_or_else(|| malformed("RISK is not low, medium or high"))?,
+                );
+            }
+            Tag::Finding => {
+                if findings.len() == FINDING_LIMIT {
+                    return Err(malformed(format!(
+                        "more than {FINDING_LIMIT} FINDING lines"
+                    )));
+                }
+                let found = finding(rest)?;
+                if let FindingId::Known(id) = &found.id {
+                    if findings.iter().any(|f| f.id == found.id) {
+                        return Err(malformed(format!("{id} is on two FINDING lines")));
+                    }
+                    if !ids.allows(id) {
+                        return Err(malformed(format!(
+                            "{id} is not an open id of this pull request"
+                        )));
+                    }
+                }
+                findings.push(found);
+            }
+            Tag::StillOpen => still = Some(still_open(rest, ids)?),
+        }
+    }
+    let (Some(ready), Some(win), Some(risk)) = (ready, win, risk) else {
+        let lacking = if win.is_none() { "WIN" } else { "RISK" };
+        return Err(malformed(format!("the block has no {lacking} line")));
+    };
+    if still.is_none() && !ids.earlier.is_empty() {
+        return Err(malformed(
+            "no STILL-OPEN line, and the pull request has open findings",
+        ));
+    }
+    let named = !findings.is_empty() || still.as_ref().is_some_and(|ids| !ids.is_empty());
+    if !ready && !named {
+        return Err(malformed(NO_FINDING));
+    }
+    Ok(Verdict {
+        ready: ready && !named,
+        win,
+        risk,
+        findings,
+        still_open: still,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ids {
+    earlier: Vec<String>,
+    given: BTreeSet<String>,
+}
+
+impl Ids {
+    pub fn new(record: &Record, given: &[String]) -> Ids {
+        Ids {
+            earlier: record.open(),
+            given: given
+                .iter()
+                .filter(|id| record.get(id).is_none())
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn allows(&self, id: &str) -> bool {
+        self.earlier.iter().any(|open| open == id) || self.given.contains(id)
+    }
+
+    pub fn earlier_open(&self) -> Vec<String> {
+        self.earlier.clone()
+    }
+}
+
+pub fn number(turns: &[Verdict], next_free: u64) -> (Vec<Verdict>, u64) {
+    let mut next = next_free;
+    let numbered = turns
+        .iter()
+        .map(|verdict| {
+            let mut verdict = verdict.clone();
+            for finding in &mut verdict.findings {
+                if finding.id == FindingId::New {
+                    finding.id = FindingId::Known(format!("c{next}"));
+                    next += 1;
+                }
+            }
+            verdict
+        })
+        .collect();
+    (numbered, next)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Open,
+    Closed,
+    Settled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub id: String,
+    pub text: String,
+    pub site: Site,
+    pub state: State,
+    pub head: String,
+    pub raised_ms: u64,
+}
+
+pub type Settle = CouncilSettle;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pr: u64,
+    kind: CouncilKind,
+    held: BTreeMap<u64, Held>,
+    settled: Vec<Settle>,
+}
+
+fn step_of(event: &RunEvent) -> Option<Step> {
+    if event.event != names::STEP_CHANGED {
+        return None;
+    }
+    match Event::from_parts(&event.event, &event.data)? {
+        Event::StepChanged { step } => Some(Step::parse(&step)),
+        _ => None,
+    }
+}
+
+fn site_of(site: Option<&CouncilSite>) -> Site {
+    site.map_or(Site::None, |site| Site::At {
+        path: site.path.clone(),
+        line: site.line,
+    })
+}
+
+fn council_site(site: &Site) -> Option<CouncilSite> {
+    match site {
+        Site::None => None,
+        Site::At { path, line } => Some(CouncilSite {
+            path: path.clone(),
+            line: *line,
+        }),
+    }
+}
+
+impl Record {
+    pub fn new(pr: u64, kind: CouncilKind) -> Record {
+        Record {
+            pr,
+            kind,
+            held: BTreeMap::new(),
+            settled: Vec::new(),
+        }
+    }
+
+    pub fn read(
+        ledger: &Ledger,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        kind: CouncilKind,
+    ) -> Result<Record, StoreError> {
+        let mut record = Record::new(pr, kind);
+        for event in ledger.issue_events(repo, issue)? {
+            if let Some(step) = step_of(&event) {
+                record.fold(&step, event.ms);
+            }
+        }
+        Ok(record)
+    }
+
+    fn fold(&mut self, step: &Step, ms: u64) {
+        match step {
+            Step::CouncilFinding {
+                pr,
+                kind,
+                id,
+                head,
+                site,
+                text,
+            } if *pr == self.pr && *kind == self.kind => {
+                if let Some(n) = council_number(id) {
+                    self.held.entry(n).or_insert_with(|| Held {
+                        id: id.clone(),
+                        text: text.clone(),
+                        site: site_of(site.as_ref()),
+                        state: State::Open,
+                        head: head.clone(),
+                        raised_ms: ms,
+                    });
+                }
+            }
+            Step::CouncilSaved {
+                pr,
+                kind,
+                open,
+                closed,
+                settled,
+                ..
+            } if *pr == self.pr && *kind == self.kind => {
+                self.mark(open.iter().map(String::as_str), State::Open);
+                self.mark(closed.iter().map(String::as_str), State::Closed);
+                self.mark(
+                    settled.iter().map(|settle| settle.id.as_str()),
+                    State::Settled,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn mark<'a>(&mut self, ids: impl Iterator<Item = &'a str>, state: State) {
+        for id in ids {
+            if let Some(held) = council_number(id).and_then(|n| self.held.get_mut(&n))
+                && held.state != State::Settled
+            {
+                held.state = state;
+            }
+        }
+    }
+
+    pub fn pr(&self) -> u64 {
+        self.pr
+    }
+
+    pub fn kind(&self) -> CouncilKind {
+        self.kind
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Held> {
+        council_number(id).and_then(|n| self.held.get(&n))
+    }
+
+    pub fn open(&self) -> Vec<String> {
+        self.held
+            .values()
+            .filter(|held| held.state == State::Open)
+            .map(|held| held.id.clone())
+            .collect()
+    }
+
+    pub fn next_free(&self) -> u64 {
+        self.held.keys().next_back().map_or(1, |n| n + 1)
+    }
+
+    pub fn settle(&mut self, settles: Vec<Settle>) {
+        for settle in settles {
+            let fresh = council_number(&settle.id)
+                .and_then(|n| self.held.get_mut(&n))
+                .filter(|held| held.state != State::Settled);
+            if let Some(held) = fresh {
+                held.state = State::Settled;
+                self.settled.push(settle);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completed {
+    pub review: u32,
+    pub head: String,
+    pub base: String,
+    pub passed_in_turn_one: bool,
+    pub seats: Vec<Verdict>,
+}
+
+pub fn complete(record: &Record, review: &Completed) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut open: BTreeMap<u64, String> = BTreeMap::new();
+    let mut add = |id: &str| -> bool {
+        match council_number(id) {
+            Some(n)
+                if record
+                    .held
+                    .get(&n)
+                    .is_none_or(|held| held.state != State::Settled) =>
+            {
+                open.insert(n, id.to_owned()).is_none()
+            }
+            _ => false,
+        }
+    };
+    for verdict in &review.seats {
+        for found in &verdict.findings {
+            let FindingId::Known(id) = &found.id else {
+                continue;
+            };
+            if add(id) && record.get(id).is_none() {
+                steps.push(Step::CouncilFinding {
+                    pr: record.pr,
+                    kind: record.kind,
+                    id: id.clone(),
+                    head: review.head.clone(),
+                    site: council_site(&found.site),
+                    text: found.text.clone(),
+                });
+            }
+        }
+        for id in verdict.still_open.iter().flatten() {
+            add(id);
+        }
+    }
+    let closed = record
+        .held
+        .iter()
+        .filter(|(n, held)| held.state == State::Open && !open.contains_key(n))
+        .map(|(_, held)| held.id.clone())
+        .collect();
+    let clean = review.passed_in_turn_one
+        && open.is_empty()
+        && review.seats.iter().all(|verdict| verdict.ready);
+    steps.push(Step::CouncilSaved {
+        pr: record.pr,
+        kind: record.kind,
+        review: review.review,
+        head: review.head.clone(),
+        base: review.base.clone(),
+        clean,
+        open: open.into_values().collect(),
+        closed,
+        settled: record.settled.clone(),
+    });
+    steps
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub author: Option<String>,
+    pub typename: String,
+    pub at_ms: u64,
+    pub body: String,
+}
+
+pub fn settles(
+    comments: &[Comment],
+    instructors: &[String],
+    never: &[String],
+    record: &Record,
+) -> Vec<Settle> {
+    let mut found: Vec<Settle> = Vec::new();
+    for comment in comments {
+        let Some(author) = comment.author.as_deref() else {
+            continue;
+        };
+        let trusted = comment.typename == "User"
+            && is_login(author)
+            && is_instructor(Some(author), instructors)
+            && !never.iter().any(|login| login.eq_ignore_ascii_case(author));
+        if !trusted {
+            continue;
+        }
+        for line in comment.body.lines().map(str::trim_end) {
+            let Some((id, reason)) = line
+                .strip_prefix(SETTLE)
+                .and_then(|rest| rest.split_once(": "))
+            else {
+                continue;
+            };
+            let reason = reason.trim();
+            let settles = record
+                .get(id)
+                .is_some_and(|held| held.state != State::Settled && held.raised_ms < comment.at_ms);
+            if settles && !reason.is_empty() && !found.iter().any(|settle| settle.id == id) {
+                found.push(Settle {
+                    id: id.to_owned(),
+                    login: author.to_owned(),
+                    reason: cut(reason),
+                });
+            }
+        }
+    }
+    found
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Review {
+        open: BTreeSet<String>,
+        sent_back: bool,
+    },
+    FeedbackRound,
+}
+
+pub fn no_progress(history: &[Mark]) -> bool {
+    let Some((Mark::Review { open, .. }, earlier)) = history.split_last() else {
+        return false;
+    };
+    if open.is_empty() {
+        return false;
+    }
+    for mark in earlier.iter().rev() {
+        match mark {
+            Mark::FeedbackRound => return false,
+            Mark::Review {
+                open: before,
+                sent_back: true,
+            } => return before == open,
+            Mark::Review { .. } => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
