@@ -113,6 +113,8 @@ Vims refuses `vims exec` on a workspace that is not running, and does not wake i
 
 ### Launch
 
+Pending amendment: [machine-skills.md](machine-skills.md) (approved, building in #1909) MS6 to MS8 change this: a factory session also gets `--add-dir <folder>/skills` and the lessons prompt, and launches only once the placing host's hub has arrived. Plan task 21's `--plugin-dir` delivery is replaced.
+
 Launch, keyed `launch:<k>`, runs a small script that:
 
 1. stops with exit 4 (`EXIT_SESSION_EXISTS`) when the tmux session `foundry-<session id>` exists, so a repeated launch starts nothing. It holds the folder's `launch.lock` while it acts, so two launches at once start one session,
@@ -243,7 +245,7 @@ The New task box offers **on: Vims** for a project whose repo is on GitHub and t
 
 ## Factory sessions on the relay
 
-A Vims project's build session becomes a relay session. P2c changes in these places only:
+A run built on Vims has its build session become a relay session. P2c changes in these places only:
 
 - **V15 is replaced for relay runs.** `start_session` launches as "Launch" says, and `send` is "Sends". `turn(session, n)` is message n's result from the journal. `end_sessions` is Stop's kill. The supervisor, turn folders and result files stay for headless runs only.
 - **Turn mode per run.** `host:vims` gains `relay`, off until phase 5 ships. A claim records the run's turn mode in its `host_run` and in its claim marker, `<!-- foundry:claim <run id> vims relay -->`, so a new holder whose `host_run` lags still knows it before it sends a turn. Relay turns come with a new protocol, `RELAY_TURNS_SINCE`, since a phase 4 build speaks `HOST_SESSIONS_SINCE` and cannot run them. When phase 5 is built, it takes `PROTOCOL + 1` from main as `RELAY_TURNS_SINCE`, so it is above `HOST_SESSIONS_SINCE`. Turning `relay` on is refused unless every machine in the machine list speaks `RELAY_TURNS_SINCE`. While `relay` is on, or any relay run has not ended, `pr-open` included, a machine below `RELAY_TURNS_SINCE` is not added and every machine stays on `RELAY_TURNS_SINCE`. Once the `relay` setting is retired, relay is the only mode and `RELAY_TURNS_SINCE` stays the floor. From `RELAY_TURNS_SINCE` the claim parser (`factory/github/write.rs`) reads an optional third word as the turn mode: `relay`, or none for headless. A build below `RELAY_TURNS_SINCE` reads the claim as another factory's and leaves it alone, which that floor makes moot. The run keeps its mode through every round, resume, feedback round and lease change. Turning `relay` off sends new claims back to headless turns and lets relay runs finish. The supervisor and the `relay` setting are deleted together, once 10 relay runs meet the exit criterion and no headless run is left that has not ended, `pr-open` included, since it can still take a feedback round.
@@ -381,7 +383,7 @@ Overflow lets one project build on machines or on Vims, whichever has room. It g
 - Tests of admission:
   - each row of the table in "Admission"
   - a manual create and a factory claim in one pass, with room for one, where the claim waits
-  - two Vims projects whose templates differ in size, counted by each workspace's own vCPU
+  - two projects overflowing to Vims whose templates differ in size, counted by each workspace's own vCPU
   - a workspace in Vims's listing with no Foundry record, not counted against `vcpu_limit`
   - a workspace counted once: by its grant, then by its sent call until settled, then by its power; and a grant whose call is never sent dropped after 60 seconds
   - a start accepted by Vims and not yet settled, counted while the listing still shows the workspace asleep

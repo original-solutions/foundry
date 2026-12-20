@@ -8,6 +8,7 @@ pub const BODY_PATH: &str = ".factory/arbiter-body.md";
 pub const PATCH_PATH: &str = ".factory/arbiter.patch";
 pub const RULING_LINE: &str = "FACTORY-RULING: ";
 pub const REASON_LIMIT: usize = 500;
+pub const RULING_STOPPED: &str = "the ruling was stopped";
 pub const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 const SETTLE: &str = "settle ";

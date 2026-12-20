@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE};
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE};
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
 use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
@@ -21,7 +22,7 @@ use crate::factory::messages::{self, prepare_session_text};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
 use crate::factory::worker::{
-    CreateWorkspace, RulingRead, RulingStart, RulingState, Target, WorkerError,
+    CreateWorkspace, RulingRead, RulingStart, RulingState, RulingStop, Target, WorkerError,
 };
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
@@ -100,6 +101,7 @@ struct Log {
     asks: Vec<Ask>,
     saved: BTreeMap<u32, (Option<String>, Vec<StepRuling>)>,
     unseen: BTreeMap<u32, u32>,
+    absent: BTreeMap<u32, u32>,
     started: BTreeSet<u32>,
     read_after_ask: bool,
     review: Option<Review>,
@@ -108,9 +110,19 @@ struct Log {
     queued: Option<(u32, u64)>,
     last_queued: Option<(u32, u64)>,
     waiting: Option<u32>,
+    waiting_ms: Option<u64>,
+    commenting: Option<(u32, u64)>,
+    posted: BTreeSet<u32>,
+}
+
+pub(crate) const TOKEN_WAIT_LISTED_AFTER_MS: u64 = 30 * 60 * 1000;
+
+pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
+    Log::read(events).token_wait_listed(now_ms)
 }
 
 const QUEUED_LABEL: &str = "ruling";
+const ABSENT_LABEL: &str = "out of view";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -179,14 +191,27 @@ impl Log {
                     log.queued = Some((attempt, ms));
                     log.last_queued = Some((attempt, ms));
                 }
+                Step::RulingUnseen { k } if cause_label(event) == Some(ABSENT_LABEL) => {
+                    *log.absent.entry(k).or_default() += 1;
+                }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
                     log.started.insert(k);
+                    log.absent.remove(&k);
                     log.waiting = None;
                 }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
+                    log.waiting_ms = Some(event.ms);
                     log.queued = None;
+                }
+                Step::RulingSecretCommenting { above } => {
+                    if let Some(k) = log.waiting {
+                        log.commenting = Some((k, above));
+                    }
+                }
+                Step::RulingSecretPosted { k } => {
+                    log.posted.insert(k);
                 }
                 Step::RulingSecretHeld { .. } => log.waiting = None,
                 Step::RulingLogin { k, login } => {
@@ -218,6 +243,19 @@ impl Log {
 
     fn next_k(&self) -> u32 {
         self.asks.iter().map(|ask| ask.k).max().unwrap_or(0) + 1
+    }
+
+    fn token_wait_since(&self) -> Option<u64> {
+        let k = self.waiting?;
+        if self.asks.iter().any(|ask| ask.k == k) {
+            return None;
+        }
+        self.waiting_ms
+    }
+
+    fn token_wait_listed(&self, now_ms: u64) -> bool {
+        self.token_wait_since()
+            .is_some_and(|since| now_ms.saturating_sub(since) >= TOKEN_WAIT_LISTED_AFTER_MS)
     }
 
     fn rulings(&self) -> Vec<arbiter::Ruling> {
@@ -354,19 +392,11 @@ pub fn dispute(
     turn: u64,
     message: &str,
 ) -> Result<Dispute, RunError> {
-    let director = &ctx.settings.director;
     if !ctx.config.review_gate {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);
-    let ended = if director.paused {
-        Some(PAUSED)
-    } else if director.disputed_finding != DisputedFindingMode::Rule {
-        Some(TURNED_OFF)
-    } else {
-        None
-    };
-    if let Some(why) = ended {
+    if let Some(why) = ended(ctx) {
         return Ok(if log.waiting.is_some() {
             Dispute::Ended(why)
         } else {
@@ -406,6 +436,17 @@ pub fn dispute(
         return Ok(Dispute::Refused(why));
     }
     Ok(Dispute::Ask(disputed))
+}
+
+fn ended(ctx: &RunContext<'_>) -> Option<&'static str> {
+    let director = &ctx.settings.director;
+    if director.paused {
+        Some(PAUSED)
+    } else if director.disputed_finding != DisputedFindingMode::Rule {
+        Some(TURNED_OFF)
+    } else {
+        None
+    }
 }
 
 fn refusal(ctx: &RunContext<'_>) -> Option<String> {
@@ -621,8 +662,13 @@ impl Arbiter<'_, '_> {
         if let Some(why) = refusal(self.ctx) {
             return self.refused(&why);
         }
-        if let Err(step) = self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
-            return Ok(step);
+        match self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
+            Ok(_) => {}
+            Err(GateStep::NotReady) => {
+                self.tell_waiting(log)?;
+                return Ok(GateStep::NotReady);
+            }
+            Err(step) => return Ok(step),
         }
         if slots.gates_free == 0 {
             self.queue(log, room, false)?;
@@ -751,6 +797,10 @@ impl Arbiter<'_, '_> {
                 Ok(GateStep::Running)
             }
             Err(WorkerError::Unreachable(_)) => self.unanswered(target),
+            Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
+                self.ctx.archive(workspace)?;
+                Ok(GateStep::Running)
+            }
             Err(_) => self.could_not_rule(&Failure::WorkerLost, None),
         }
     }
@@ -765,6 +815,48 @@ impl Arbiter<'_, '_> {
             );
         }
         Ok(GateStep::Running)
+    }
+
+    fn tell_waiting(&self, log: &Log) -> Result<(), RunError> {
+        let k = log.next_k();
+        if !log.token_wait_listed(self.ctx.ledger.now_ms())
+            || log.waiting != Some(k)
+            || log.posted.contains(&k)
+        {
+            return Ok(());
+        }
+        let cause = self
+            .cause("ruling-secret-posted")
+            .label(&format!("turn {}", self.turn));
+        let intended = log
+            .commenting
+            .filter(|(at, _)| *at == k)
+            .map(|(_, above)| above);
+        let machine = self.ctx.target_name(Target::Machine(self.ctx.ledger.me()));
+        let body = messages::director_token_waiting_comment(&machine);
+        match intended {
+            Some(above) => {
+                if !super::newest_comment_starts_with(
+                    self.ctx,
+                    self.run.issue(),
+                    messages::DIRECTOR_TOKEN_WAITING,
+                    above,
+                )? {
+                    self.ctx.post_comment(self.run.issue(), &body)?;
+                }
+            }
+            None => super::post_once(
+                self.ctx,
+                self.run,
+                self.run.issue(),
+                |above| Step::RulingSecretCommenting { above },
+                None,
+                &body,
+                &cause,
+            )?,
+        }
+        self.ctx
+            .write_step(self.run, &Step::RulingSecretPosted { k }, &cause)
     }
 
     fn poster(
@@ -812,6 +904,14 @@ impl Arbiter<'_, '_> {
 
     fn withheld(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
         end_on_stop(self.ctx, self.run)?;
+        self.searched_or_stuck(
+            log,
+            ask,
+            &format!("the ruling asked earlier was not sent again: {why}"),
+        )
+    }
+
+    fn searched_or_stuck(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
         let (logins, found) = self.marked(ask)?;
         if let Some((id, rulings)) = found {
             let url = format!("{}#issuecomment-{id}", self.url);
@@ -823,10 +923,7 @@ impl Arbiter<'_, '_> {
         });
         let said = self.said()?;
         let stop = Stop {
-            reason: format!(
-                "{}; the ruling asked earlier was not sent again: {why}. {posted}",
-                result_line::SAID_STUCK
-            ),
+            reason: format!("{}; {why}. {posted}", result_line::SAID_STUCK),
             session_text: said.as_deref().and_then(prepared),
             ..Stop::default()
         };
@@ -852,6 +949,9 @@ impl Arbiter<'_, '_> {
             .machine
             .parse()
             .map_err(|_| RunError::Invalid("the ruling's machine is not on record".into()))?;
+        if let Some(why) = ended(self.ctx) {
+            return self.stopping(log, ask, target, why);
+        }
         let Some(workspace) = self.workspace(ask.k) else {
             if let Some(why) = refusal(self.ctx) {
                 return self.withheld(log, ask, &why);
@@ -881,9 +981,106 @@ impl Arbiter<'_, '_> {
             };
             return self.start(seen, ask.k, target, workspace, &ask.head, findings, poster);
         }
+        self.read(log, ask, target, workspace, None)
+    }
+
+    fn stopping(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        target: Target,
+        why: &str,
+    ) -> Result<GateStep, RunError> {
+        let Some(workspace) = self.workspace(ask.k) else {
+            return self.absent(log, ask, target, why);
+        };
+        let speaks = self
+            .ctx
+            .view
+            .protocol(target)
+            .is_some_and(|since| since >= RULING_STOP_SINCE);
+        let asked = if speaks {
+            match self.ctx.worker()?.stop_arbiter(workspace) {
+                Ok(stop) => Some(stop),
+                Err(WorkerError::Unreachable(_)) => return self.gone(log, ask, target, why),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let stop = match asked {
+            Some(stop) => stop,
+            None => match self.ctx.end_sessions(workspace) {
+                Err(RunError::Worker(WorkerError::Unreachable(_))) => {
+                    return self.gone(log, ask, target, why);
+                }
+                Ok(()) | Err(RunError::Worker(_)) => RulingStop::Posting,
+                Err(error) => return Err(error),
+            },
+        };
+        if stop == RulingStop::BeforePost {
+            return self.unposted(log, ask, why);
+        }
+        self.read(log, ask, target, workspace, Some(why))
+    }
+
+    fn absent(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        target: Target,
+        why: &str,
+    ) -> Result<GateStep, RunError> {
+        if self.ctx.view.unreachable_for(target) > Duration::ZERO {
+            return self.gone(log, ask, target, why);
+        }
+        self.ctx.write_step(
+            self.run,
+            &Step::RulingUnseen { k: ask.k },
+            &self.cause("ruling-unseen").label(ABSENT_LABEL),
+        )?;
+        let absent = log.absent.get(&ask.k).copied().unwrap_or(0) + 1;
+        if absent < UNSEEN_PASSES {
+            return Ok(GateStep::Running);
+        }
+        self.unposted(log, ask, why)
+    }
+
+    fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {
+        if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
+            return self.unposted(log, ask, why);
+        }
+        Ok(GateStep::Running)
+    }
+
+    fn unposted(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
+        let moved = self
+            .ctx
+            .tracker()?
+            .pull_request(self.ctx.repo(), self.pr)?
+            .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&ask.head));
+        if moved {
+            return self.could_not_rule(&Failure::HeadMoved, None);
+        }
+        self.searched_or_stuck(log, ask, why)
+    }
+
+    fn read(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        target: Target,
+        workspace: foundry_proto::ids::WorkspaceId,
+        stopping: Option<&str>,
+    ) -> Result<GateStep, RunError> {
         let read = match self.ctx.worker()?.arbiter_state(workspace, &ask.head) {
             Ok(read) => read,
-            Err(WorkerError::Unreachable(_)) => return self.unanswered(target),
+            Err(WorkerError::Unreachable(_)) => {
+                return match stopping {
+                    Some(why) => self.gone(log, ask, target, why),
+                    None => self.unanswered(target),
+                };
+            }
             Err(_) => return self.unseen(log, ask),
         };
         if read.state == RulingState::Unknown {
@@ -901,10 +1098,16 @@ impl Arbiter<'_, '_> {
             self.ctx.end_sessions(workspace)?;
             return self.could_not_rule(&Failure::WorkspaceWritten, None);
         }
-        match read.state {
-            RulingState::Running | RulingState::Unknown => Ok(GateStep::Running),
-            RulingState::Done => self.done(log, ask, read.result.as_deref().unwrap_or_default()),
-            RulingState::Lost => self.lost(log, ask),
+        match (read.state, stopping) {
+            (RulingState::Running | RulingState::Unknown, _) => Ok(GateStep::Running),
+            (RulingState::Done, _) => self.done(
+                log,
+                ask,
+                read.result.as_deref().unwrap_or_default(),
+                stopping,
+            ),
+            (RulingState::Lost, Some(why)) => self.unposted(log, ask, why),
+            (RulingState::Lost, None) => self.lost(log, ask),
         }
     }
 
@@ -917,12 +1120,22 @@ impl Arbiter<'_, '_> {
         self.could_not_rule(&Failure::StateUnreadable, None)
     }
 
-    fn done(&self, log: &Log, ask: &Ask, result: &str) -> Result<GateStep, RunError> {
+    fn done(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        result: &str,
+        stopping: Option<&str>,
+    ) -> Result<GateStep, RunError> {
         let mut rulings = Vec::new();
         let mut comment = None;
         for line in result.lines().map(str::trim) {
             if let Some(code) = line.strip_prefix("failed ") {
-                return self.could_not_rule(&failure(code.trim()), None);
+                let failure = failure(code.trim());
+                return match stopping {
+                    Some(why) if failure == Failure::CommentRefused => self.unposted(log, ask, why),
+                    _ => self.could_not_rule(&failure, None),
+                };
             }
             if let Some(url) = line.strip_prefix("comment ") {
                 comment = Some(url.trim().to_owned());
@@ -938,7 +1151,10 @@ impl Arbiter<'_, '_> {
             .iter()
             .any(|ruling| ruling.verdict == Verdict::Unsure);
         if rulings.is_empty() || (comment.is_none() && !unsure) {
-            return self.could_not_rule(&Failure::WorkerLost, None);
+            return match stopping {
+                Some(why) => self.unposted(log, ask, why),
+                None => self.could_not_rule(&Failure::WorkerLost, None),
+            };
         }
         self.save(log, ask, comment, rulings)
     }
@@ -1109,4 +1325,108 @@ fn wrote(read: &RulingRead, head: &str) -> bool {
         })
         .collect();
     receipt::gate_session_wrote(committed, &status)
+}
+
+#[cfg(test)]
+mod director_token_missing {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{Log, TOKEN_WAIT_LISTED_AFTER_MS, token_wait_listed};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn token_wait_since(events: &[RunEvent]) -> Option<u64> {
+        Log::read(events).token_wait_since()
+    }
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn requested(k: u32) -> Step {
+        Step::RulingRequested {
+            k,
+            head: HEAD.into(),
+            machine: "2adbf5e7-c151-48fb-a4c4-476578179f16".into(),
+            ids: vec!["f1".into()],
+        }
+    }
+
+    #[test]
+    fn the_list_waits_thirty_minutes() {
+        assert_eq!(TOKEN_WAIT_LISTED_AFTER_MS, 30 * 60 * 1000);
+    }
+
+    #[test]
+    fn a_wait_is_listed_from_thirty_minutes_after_its_own_step() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert!(!token_wait_listed(
+            &events,
+            10 + TOKEN_WAIT_LISTED_AFTER_MS - 1
+        ));
+        assert!(token_wait_listed(&events, 10 + TOKEN_WAIT_LISTED_AFTER_MS));
+    }
+
+    #[test]
+    fn a_first_ask_waiting_for_the_token_gives_the_waits_own_time() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn the_comment_does_not_move_the_waits_time() {
+        let events = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(1_800_010, &Step::RulingSecretCommenting { above: 4012 }),
+            step(1_800_020, &Step::RulingSecretPosted { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn a_wait_that_ended_gives_nothing() {
+        let held = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&held), None);
+        let asked = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+            step(30, &requested(1)),
+        ];
+        assert_eq!(token_wait_since(&asked), None);
+    }
+
+    #[test]
+    fn a_waiting_resend_is_not_listed() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), None);
+    }
+
+    #[test]
+    fn a_wait_for_the_next_ask_after_a_ruling_gives_its_own_time() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 2 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(20));
+    }
 }

@@ -187,6 +187,26 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open"]);
   });
 
+  it("director_token_missing: the machine with no token in warn, with Open Settings to Settings · Machines and no Dismiss", async () => {
+    fakeDaemon({});
+    const one = item("director_token_missing", { project: "p0", title: "Director's token is missing", detail: "Waiting: the Director's token is not set on studio", what: "Director's token is missing: Waiting: the Director's token is not set on studio" });
+    const card = await showCard(alertCard(one));
+    expect(within(card).getByRole("heading", { name: "Director's token is missing" })).toBeDefined();
+    expectReason(card, "Waiting: the Director's token is not set on studio", "warn");
+    expect(actionsOf(card)).toEqual(["Open Settings"]);
+    expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
+    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("director_token_missing on its run's card says the wait and offers Open Settings to Settings · Machines", async () => {
+    fakeDaemon({});
+    const one = item("director_token_missing", { project: "p0", title: "Director's token is missing", detail: "Waiting: the Director's token is not set on studio", what: "Director's token is missing: Waiting: the Director's token is not set on studio" });
+    const card = await showCard(placed({ key: "o__r__42__1", kind: "run", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", items: [one] }));
+    expectReason(card, "Waiting: the Director's token is not set on studio", "warn");
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
+  });
+
   it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
     fakeDaemon({});
     const card = await showCard(alertCard(item(kind, { project: "p0", what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass" })));
@@ -458,6 +478,22 @@ describe("need you actions", () => {
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
   });
 
+  it("Retry reads Retrying… and dims while the call runs, then Retried and stays off until the item leaves", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    const retry = within(card).getByRole("button", { name: "Retry" });
+    expect(retry.className).toContain("disabled:opacity-60");
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    answer(ok());
+    await waitFor(() => expect(retry.textContent).toBe("Retried"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBeNull();
+  });
+
   describe("retry sent", () => {
     const SENT = "Retry sent. The factory takes the issue up on its next pass.";
     const REASON = "Gate failed twice: 2 blockers in the review";
@@ -540,7 +576,7 @@ describe("need you actions", () => {
       fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retrying…" }) as HTMLButtonElement).disabled).toBe(true));
       expect(sentLine(card())).toBeNull();
       act(() => answer(ok()));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
@@ -592,6 +628,18 @@ describe("need you actions", () => {
       await waitFor(() => expect(sentLine(card())).toBeNull());
     });
 
+    it("keeps Retried off for the retried item after Changes drops the sent line, and offers Retry for a new item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      fireEvent.click(within(card()).getByRole("button", { name: "Changes" }));
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+      expect((within(card()).getByRole("button", { name: "Retried" }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => swap(stuckWithFailedLead([item("run_stuck", { id: "r2", retryable: true })])));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it("drops the sent line once Open is pressed on the card", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
@@ -611,6 +659,17 @@ describe("need you actions", () => {
       expect(sentLine(card())).toBeNull();
       act(() => swap(stuckWithFailedLead([])));
       expect(sentLine(card())).toBeNull();
+    });
+
+    it("offers Retry again when the card leaves Need you and comes back with the same item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const stuck = () => stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]);
+      const card = await showSwappable(stuck());
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await within(card()).findByRole("button", { name: "Retried" });
+      act(() => swap({ ...stuckWithFailedLead([]), column: "building" }));
+      act(() => swap(stuck()));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     });
   });
 

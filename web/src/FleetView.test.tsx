@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery } from "./api";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { emptyState, SETTLED_FOR } from "./fleet";
-import { keep, KEEP_AFTER, recall } from "./memory";
+import { keep, KEEP_AFTER, KEEP_EVERY, recall } from "./memory";
 import { ME, sample, session, terminal, workspace } from "./test-fixtures";
 import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 import type { MachineView } from "./fleet";
@@ -79,7 +79,7 @@ describe("useFleetView", () => {
     }
   });
 
-  it("remembers the newest telemetry-only sample, so an offline reload shows the last numbers seen", async () => {
+  it("remembers the newest telemetry-only sample when the fleet next changes, so an offline reload shows the last numbers seen", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       mockFetch(json(200, { id: ME }));
@@ -93,7 +93,10 @@ describe("useFleetView", () => {
       act(() => events.deliver(JSON.stringify({ type: "state", protocol: 1, records: [sample(ME, 1, { load: 0.2 }), workspace(ME, "w1", "fix login")], settings: emptyState.settings, held: {}, capabilities: {} })));
       await act(() => vi.advanceTimersByTimeAsync(KEEP_AFTER));
       act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: sample(ME, 2, { load: 0.9, sessions: 7 }) })));
-      await act(() => vi.advanceTimersByTimeAsync(KEEP_AFTER));
+      await act(() => vi.advanceTimersByTimeAsync(KEEP_EVERY));
+      expect(recall()?.records.find((r) => r.kind === "machine_sample")?.version).toBe(1);
+      act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: workspace(ME, "w2", "add search") })));
+      await act(() => vi.advanceTimersByTimeAsync(KEEP_EVERY));
       const kept = recall()?.records.find((r) => r.kind === "machine_sample");
       expect(kept?.version).toBe(2);
       expect(kept?.kind === "machine_sample" && kept.body.load_per_core).toBe(0.9);

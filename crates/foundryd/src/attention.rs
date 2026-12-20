@@ -91,7 +91,9 @@ use foundry_proto::state::{SessionState, TerminalState};
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{MODEL_REQUEST_FAILED, TIME_LIMIT, target_name};
+use crate::factory::messages::{
+    MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
+};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
@@ -824,6 +826,21 @@ fn factory_items(
                 }
                 None => fleet.item(Kind::GateInfra, run, writer, title, todo),
             };
+            item.issue_url = Some(issue_url(run));
+            item.project = Some(project.id);
+            items.push(item);
+        }
+        for run in &status.director_token_missing {
+            let mut item = fleet.item_detailed(
+                Kind::DirectorTokenMissing,
+                run,
+                writer,
+                "Director's token is missing".to_owned(),
+                director_token_waiting(&fleet.name(writer)),
+                "Set the token of the project's Director login on that machine in Settings → \
+                 Machines; the ruling is asked on the next pass once the coordinator holds it"
+                    .to_owned(),
+            );
             item.issue_url = Some(issue_url(run));
             item.project = Some(project.id);
             items.push(item);
@@ -5302,6 +5319,59 @@ mod tests {
         assert_eq!(world.of(Kind::GateInfra).len(), 1);
         world.status(world.peer, holding(project, 3, 8));
         assert!(world.of(Kind::GateInfra).is_empty());
+    }
+
+    mod director_token_missing {
+        use super::*;
+
+        #[test]
+        fn a_run_waiting_long_for_the_directors_token_raises_an_item_naming_the_writer() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            let items = world.of(Kind::DirectorTokenMissing);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.id, format!("director_token_missing:{}", run(30)));
+            assert_eq!(item.kind.to_string(), "director_token_missing");
+            assert_eq!(item.machine, world.peer);
+            assert_eq!(item.title.as_deref(), Some("Director's token is missing"));
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("Waiting: the Director's token is not set on trilogy-mac")
+            );
+            assert_eq!(
+                item.issue_url.as_deref(),
+                Some("https://github.com/o/foundry/issues/30")
+            );
+            assert_eq!(item.project, Some(project));
+            assert!(item.todo.contains("Settings"), "{}", item.todo);
+            assert!(!item.retryable);
+        }
+
+        #[test]
+        fn the_item_goes_when_the_wait_ends() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            assert_eq!(world.of(Kind::DirectorTokenMissing).len(), 1);
+            world.status(world.peer, holding(project, 3, 8));
+            assert!(world.of(Kind::DirectorTokenMissing).is_empty());
+        }
+
+        #[test]
+        fn a_project_whose_factory_is_off_raises_no_item() {
+            let mut world = World::new();
+            let project = world.factory_project(false);
+            let mut status = holding(project, 3, 7);
+            status.director_token_missing.push(run(30));
+            world.status(world.peer, status);
+            assert!(world.of(Kind::DirectorTokenMissing).is_empty());
+        }
     }
 
     mod run_notes_and_gate_detail {

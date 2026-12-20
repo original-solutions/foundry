@@ -4,6 +4,8 @@ Product: Foundry. A change to P2's gate, and to P2b's decision that the review i
 
 Status: approved 2026-12-03, from Tom's gate order. Gemini and Grok reviewed it over five rounds. Claude's seat failed twice and was dropped. Sol was not called. Both seats that answered said the draft was ready to approve, and Tom set it approved. See [docs/specs/README.md](README.md) for build status.
 
+Pending amendment: [council.md](council.md) (approved) changes this spec (`review: council` and `review: shadow` turn it on, G5, G6, G9, and the factory merging under CN8); see its Amends.
+
 ## Why
 
 A factory pull request is judged by the session that wrote it, and the full suite often runs twice.
@@ -30,7 +32,7 @@ Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr
 
 `limits.review_rounds` loads with it, default 10. `gate_in_ci` keeps its meaning. It chooses where the suite runs. It does not turn the receipt or the gate session on or off.
 
-With `review_gate` on, a Vims project's gate session and review session are placed on a fleet machine, never on the Vims host. A local suite for that project stays on the Vims host, in the gate workspace it uses today. The fleet session is placed only after that suite exits 0, at the same commit. The workspace fetch uses the login the placement carries, including when that project's fleet factory is off.
+With `review_gate` on, the gate session and review session of a run built on Vims are placed on a fleet machine, never on the Vims host. A local suite for that run stays on the Vims host, in the gate workspace it uses today. The fleet session is placed only after that suite exits 0, at the same commit. The workspace fetch uses the login the placement carries, including when that project's fleet factory is off.
 
 With `review_gate` on, the round runs as the review session in the gate workspace (#968), and only there. P2b's separate review workspace and its setup kind are gone (#1276). `REVIEW_SETUP_SINCE` stays as a protocol number with nothing placed on it, since protocol numbers are never reused (ADR 0110).
 
@@ -68,7 +70,7 @@ Out:
 | G6 | Suite at the end | On a CI attempt, after review-gate posts 5/5 the factory reads the checks on that commit again. Ready needs them still green. On a local attempt, the suite result is the setup terminal's exit 0 on that commit. There is no later check read. A moved head starts the attempt over |
 | G7 | Send-back | One path, the gate-failure path P2 already uses, including interruption and resume. The message names which gate failed. The build session is the only session that edits the branch |
 | G8 | What an event spends | See the table under Send-back. A failure sent back and fixed spends one counter, once |
-| G9 | Slot | With `review_gate` on, the gate workspace uses a gate slot for the receipt session and for the review session that follows in that same workspace. Each of those sessions counts against `max_sessions` while it is open. They are not open at the same time: the gate session ends when the receipt is stored, and the review session starts only after a passing receipt and a green suite. This withdraws, for that key only, the ci-gate rule that a CI attempt places no workspace and takes no slot |
+| G9 | Slot | With `review_gate` on, the gate workspace uses a gate slot for the receipt session and for the review session that follows in that same workspace. Neither counts against `max_sessions`; a machine whose `max_sessions` is 0 takes neither (`placing.rs`, `place_check`). They are not open at the same time: the gate session ends when the receipt is stored, and the review session starts only after a passing receipt and a green suite. This withdraws, for that key only, the ci-gate rule that a CI attempt places no workspace and takes no slot |
 | G10 | Who polls | The factory polls the checks. The gate session does not |
 
 ## How it runs

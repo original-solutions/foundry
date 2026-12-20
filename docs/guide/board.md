@@ -179,6 +179,7 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 
 - **Factory idle** and **Foreign claim** have **Open Settings**, which opens Settings → Factory.
 - **Gate could not run** names the step that failed and when the factory tries again. It has **Open** when the item or its run's card has a terminal.
+- **Director's token is missing** joins a factory run whose ruling has waited 30 minutes or more for the token of the project's Director login on the acting coordinator, and reads `Waiting: the Director's token is not set on <machine>`. The 30 minutes count from when the wait began. The factory also posts that sentence once as a comment on the issue, under its own login. The run is not stuck: its issue keeps `factory:building`, and the ruling is asked once the coordinator holds the token. **Open Settings** opens Settings → Machines, where you set the token. The item goes once the ruling is asked.
 - **Machine offline**, **Disk low**, **Update refused**, **Gateway unhealthy**, **Claude Code logged out** and **Skill missing** have **Open Settings**, which opens the machine's page or category in Settings.
 - **Placement waiting**, raised by a task that has waited more than five minutes for a machine, has **Open Machines**.
 - **Setting overwritten** has **Open Settings**.

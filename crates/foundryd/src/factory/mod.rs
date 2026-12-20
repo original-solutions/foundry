@@ -1545,6 +1545,12 @@ impl Worker for NoWorker {
     ) -> Result<worker::RulingRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn stop_arbiter(
+        &self,
+        _: foundry_proto::ids::WorkspaceId,
+    ) -> Result<worker::RulingStop, worker::WorkerError> {
+        Err(Self::refused())
+    }
     fn start_director(
         &self,
         _: foundry_proto::ids::WorkspaceId,

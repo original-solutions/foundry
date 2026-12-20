@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -14,7 +15,8 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::messages::Message;
-use crate::factory::worker::RulingStart;
+use crate::factory::worker::{RulingStart, RulingStop};
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -210,6 +212,7 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
 pub(crate) struct Rulings {
     host: Arc<dyn ArbiterHost>,
     jobs: Running,
+    phases: Arc<Mutex<HashMap<WorkspaceId, Arc<Mutex<Phase>>>>>,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -220,6 +223,7 @@ impl Rulings {
         Self {
             host,
             jobs: Running::default(),
+            phases: Arc::default(),
             gh: PathBuf::from("gh"),
             look_every: LOOK_EVERY,
             limit: ruling::TIME_LIMIT,
@@ -245,13 +249,46 @@ impl Rulings {
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        let mut phases = lock(&self.phases);
+        if phases
+            .get(&workspace)
+            .is_some_and(|phase| *lock(phase) != Phase::Stopped)
+        {
+            phases.remove(&workspace);
+        }
         self.jobs.stop(workspace)
     }
 
-    pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) {
+    pub(crate) fn stop_ruling(&self, workspace: WorkspaceId) -> RulingStop {
+        let mut phases = lock(&self.phases);
+        let phase = phases
+            .entry(workspace)
+            .or_insert_with(|| Arc::new(Mutex::new(Phase::Stopped)))
+            .clone();
+        let mut phase = lock(&phase);
+        match *phase {
+            Phase::Posting => return RulingStop::Posting,
+            Phase::Finished => return RulingStop::Finished,
+            Phase::Ruling | Phase::Stopped => *phase = Phase::Stopped,
+        }
+        self.jobs.stop(workspace);
+        RulingStop::BeforePost
+    }
+
+    pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) -> bool {
+        let mut phases = lock(&self.phases);
+        if phases
+            .get(&workspace)
+            .is_some_and(|phase| *lock(phase) == Phase::Stopped)
+        {
+            return false;
+        }
         let key = (start.run.clone(), start.head.clone());
+        let held = self.phases.clone();
         session_job::begin(&self.jobs, workspace, key, |stopped| {
-            Job {
+            let phase = Arc::new(Mutex::new(Phase::Ruling));
+            phases.insert(workspace, phase.clone());
+            let job = Job {
                 workspace,
                 start,
                 host: self.host.clone(),
@@ -259,10 +296,35 @@ impl Rulings {
                 look_every: self.look_every,
                 limit: self.limit,
                 stopped,
+                phase: phase.clone(),
+            };
+            async move {
+                let recorded = job.run().await;
+                let mut phases = lock(&held);
+                if *lock(&phase) == Phase::Stopped {
+                    return recorded;
+                }
+                *lock(&phase) = Phase::Finished;
+                if !recorded
+                    && phases
+                        .get(&workspace)
+                        .is_some_and(|held| Arc::ptr_eq(held, &phase))
+                {
+                    phases.remove(&workspace);
+                }
+                recorded
             }
-            .run()
         });
+        true
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Ruling,
+    Posting,
+    Finished,
+    Stopped,
 }
 
 struct Job {
@@ -273,6 +335,7 @@ struct Job {
     look_every: Duration,
     limit: Duration,
     stopped: Arc<AtomicBool>,
+    phase: Arc<Mutex<Phase>>,
 }
 
 enum Posted {
@@ -292,6 +355,15 @@ impl Job {
 
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn begin_post(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        if *phase == Phase::Stopped || self.stopped() {
+            return false;
+        }
+        *phase = Phase::Posting;
+        true
     }
 
     async fn run(self) -> bool {
@@ -417,7 +489,7 @@ impl Job {
         };
         let rulings = ruling::rulings(&self.hide(&message), ids);
         write_rulings(result, &rulings);
-        if self.stopped() || rulings.iter().any(|r| r.verdict == Verdict::Unsure) {
+        if rulings.iter().any(|r| r.verdict == Verdict::Unsure) || !self.begin_post() {
             return None;
         }
         match self.post(worktree, run, k, &rulings, ids).await {
@@ -741,6 +813,7 @@ mod tests {
              for a in \"$@\"; do printf 'arg %s\\n' \"$a\" >> \"$here/gh.log\"; done\n\
              case \" $* \" in\n\
              *' --method POST '*)\n\
+               if [ -e \"$here/slow\" ]; then : > \"$here/posting\"; while [ -e \"$here/slow\" ]; do sleep 0.01; done; fi\n\
                if [ -e \"$here/refuse\" ]; then if [ -e \"$here/lands\" ]; then cp \"$here/lands\" \"$here/comments\"; fi; echo \"HTTP 502: bad credentials $GH_TOKEN https://x:$GH_TOKEN@github.com\" >&2; exit 1; fi\n\
                echo 'https://github.com/rawphp/softfac/pull/12#issuecomment-1'; exit 0;;\n\
              *) cat \"$here/comments\" 2>/dev/null; exit 0;;\n\
@@ -1629,6 +1702,190 @@ mod tests {
                 assert_eq!(rig.host.starts(), 1);
                 assert!(result.contains("\nruling f1 wrong: "), "{result}");
             }
+        }
+    }
+
+    mod ruling_stop {
+        use super::*;
+        use crate::factory::worker::RulingStop;
+
+        async fn until(rig: &Rig, what: impl Fn(&Rig) -> bool) {
+            for _ in 0..2000 {
+                if what(rig) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("it never happened");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_before_its_post_answers_before_post_and_never_posts() {
+            let rig = rig(Script::RunsOn);
+            rig.rulings.begin(WS, rig.start());
+            assert!(rig.rulings.running(WS, &rig.repo.head));
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            assert!(!rig.rulings.running(WS, &rig.repo.head));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_while_its_session_runs_on_to_a_verdict_never_posts() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            rig.rulings.begin(WS, rig.start());
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_during_its_post_answers_posting_and_records_the_comment() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            std::fs::write(rig.tools.path().join("slow"), "").unwrap();
+            rig.rulings.begin(WS, rig.start());
+            until(&rig, |rig| rig.tools.path().join("posting").exists()).await;
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Posting);
+            std::fs::remove_file(rig.tools.path().join("slow")).unwrap();
+            until(&rig, |rig| !rig.rulings.running(WS, &rig.repo.head)).await;
+
+            assert_eq!(rig.posts(), 1);
+            let result = rig.file(RESULT_PATH);
+            assert!(
+                result.contains("comment https://github.com/rawphp/softfac/pull/12#issuecomment-1"),
+                "{result}"
+            );
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Finished);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_stopped_after_it_finished_answers_finished_and_keeps_its_result() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            let result = rig.run(rig.start()).await;
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::Finished);
+
+            assert_eq!(rig.file(RESULT_PATH), result);
+            assert!(result.contains("comment "), "{result}");
+            assert_eq!(rig.posts(), 1);
+        }
+
+        fn job(rig: &Rig, phase: Phase) -> (Job, Arc<Mutex<Phase>>) {
+            let phase = Arc::new(Mutex::new(phase));
+            let job = Job {
+                workspace: WS,
+                start: rig.start(),
+                host: rig.host.clone(),
+                gh: rig.rulings.gh.clone(),
+                look_every: rig.rulings.look_every,
+                limit: rig.rulings.limit,
+                stopped: Arc::new(AtomicBool::new(false)),
+                phase: phase.clone(),
+            };
+            (job, phase)
+        }
+
+        #[test]
+        fn a_job_whose_phase_is_stopped_declines_its_post_before_its_stop_flag_is_set() {
+            let rig = rig(Script::RunsOn);
+            let (job, phase) = job(&rig, Phase::Stopped);
+
+            assert!(!job.begin_post());
+
+            assert_eq!(*lock(&phase), Phase::Stopped);
+        }
+
+        #[test]
+        fn a_job_still_ruling_with_no_stop_begins_its_post() {
+            let rig = rig(Script::RunsOn);
+            let (job, phase) = job(&rig, Phase::Ruling);
+
+            assert!(job.begin_post());
+
+            assert_eq!(*lock(&phase), Phase::Posting);
+        }
+
+        #[tokio::test]
+        async fn a_start_that_reaches_the_worker_after_a_before_post_stop_starts_no_ruling() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            assert!(!rig.rulings.begin(WS, rig.start()));
+
+            assert!(!rig.rulings.running(WS, &rig.repo.head));
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+        }
+
+        #[tokio::test]
+        async fn a_start_sent_again_after_a_before_post_stop_starts_no_ruling() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            assert!(rig.rulings.begin(WS, rig.start()));
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+
+            rig.rulings.stop(WS);
+            assert!(!rig.rulings.begin(WS, rig.start()));
+
+            assert!(!rig.rulings.running(WS, &rig.repo.head));
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(rig.posts(), 0);
+            assert_eq!(rig.file(RESULT_PATH), "");
+        }
+
+        #[tokio::test]
+        async fn a_ruling_ended_during_its_post_leaves_no_phase_behind() {
+            let rig = rig(Script::EndsWith(wrong_both()));
+            std::fs::write(rig.tools.path().join("slow"), "").unwrap();
+            rig.rulings.begin(WS, rig.start());
+            until(&rig, |rig| rig.tools.path().join("posting").exists()).await;
+
+            assert!(rig.rulings.stop(WS));
+
+            assert!(!lock(&rig.rulings.phases).contains_key(&WS));
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+            std::fs::remove_file(rig.tools.path().join("slow")).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_ruling_that_ends_with_nothing_recorded_leaves_no_phase_behind() {
+            let rig = rig(Script::RunsOn);
+            let mut start = rig.start();
+            start.findings = Vec::new();
+
+            assert!(rig.rulings.begin(WS, start));
+
+            until(&rig, |rig| !rig.rulings.busy(WS)).await;
+            until(&rig, |rig| !lock(&rig.rulings.phases).contains_key(&WS)).await;
+        }
+
+        #[tokio::test]
+        async fn a_ruling_replaced_by_a_new_one_answers_for_the_new_one() {
+            let rig = rig(Script::RunsOn);
+            rig.rulings.begin(WS, rig.start());
+            let mut again = rig.start();
+            again.run = "9-1-a2".into();
+
+            assert!(rig.rulings.begin(WS, again));
+
+            assert_eq!(lock(&rig.rulings.phases).len(), 1);
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_with_no_ruling_answers_before_post_so_the_factory_searches() {
+            let rig = rig(Script::RunsOn);
+
+            assert_eq!(rig.rulings.stop_ruling(WS), RulingStop::BeforePost);
         }
     }
 }
