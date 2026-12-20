@@ -197,21 +197,11 @@ mod pasted_prompt {
         String::from_utf8_lossy(seen).into_owned()
     }
 
-    fn prompt_line_done(text: &str) -> bool {
-        text.find("PROMPT=")
-            .is_some_and(|at| text[at..].contains('\n'))
-    }
-
-    #[test]
-    fn a_pasted_prompt_with_a_line_over_1024_bytes_is_not_echoed_and_its_prompt_starts_a_line() {
-        let dir = Scratch::new("paste");
+    fn typed_into(name: &str, script: &str, keys: Vec<u8>, key: &str) -> String {
+        let dir = Scratch::new(name);
         let settings = settings(dir.path(), &[], &dir.path().join("log"));
         let script_path = dir.path().join("script.yaml");
-        std::fs::write(
-            &script_path,
-            "- print: READY\n- wait_prompt\n- wait_input\n",
-        )
-        .unwrap();
+        std::fs::write(&script_path, script).unwrap();
         let pty = nix::pty::openpty(None, None).unwrap();
         let mut child = Command::new(AGENT)
             .args(["--script".as_ref(), script_path.as_os_str()])
@@ -235,18 +225,30 @@ mod pasted_prompt {
         });
         let mut seen = Vec::new();
         screen_until(&chunks, &mut seen, |t| t.contains("\x1b[?2004h"));
+        std::thread::spawn(move || {
+            let _ = master.write_all(&keys);
+        });
+        let screen = screen_until(&chunks, &mut seen, |t| {
+            t.find(key).is_some_and(|at| t[at..].contains('\n'))
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        screen
+    }
 
-        let long = "pasted words ".repeat(120);
+    #[test]
+    fn a_pasted_prompt_with_a_line_over_4096_bytes_is_not_echoed_and_its_prompt_starts_a_line() {
+        let long = "pasted words ".repeat(400);
         let pasted = format!("{long}\n\nsecond paragraph of the paste");
         let mut keys = b"\x1b[200~".to_vec();
         keys.extend_from_slice(pasted.as_bytes());
         keys.extend_from_slice(b"\x1b[201~\r");
-        std::thread::spawn(move || {
-            let _ = master.write_all(&keys);
-        });
-        let screen = screen_until(&chunks, &mut seen, prompt_line_done);
-        let _ = child.kill();
-        let _ = child.wait();
+        let screen = typed_into(
+            "paste",
+            "- print: READY\n- wait_prompt\n- wait_input\n",
+            keys,
+            "PROMPT=",
+        );
 
         let at = screen.find("PROMPT=").unwrap();
         let before = &screen[..at];
@@ -261,5 +263,25 @@ mod pasted_prompt {
         let json = screen[at + "PROMPT=".len()..].lines().next().unwrap();
         let typed: String = serde_json::from_str(json.trim_end()).unwrap();
         assert_eq!(typed, pasted);
+    }
+
+    #[test]
+    fn a_line_typed_to_wait_line_is_not_echoed_as_a_prompt_is_not() {
+        let screen = typed_into(
+            "line",
+            "- print: \"\\x1b[?2004h\"\n- wait_line: \"\"\n- wait_input\n",
+            b"a typed line\r".to_vec(),
+            "LINE=",
+        );
+
+        let at = screen.find("LINE=").unwrap();
+        assert!(
+            !screen[..at].contains("a typed line"),
+            "the line is echoed ahead of LINE=: {screen:?}"
+        );
+        assert!(
+            screen[at..].starts_with("LINE=\"a typed line\""),
+            "{screen:?}"
+        );
     }
 }
