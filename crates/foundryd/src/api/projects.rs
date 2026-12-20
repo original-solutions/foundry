@@ -209,6 +209,9 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<Vec<ConfigLimit>>"))]
     limits: Vec<ConfigLimit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    merge_notes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -434,17 +437,19 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
                 branch,
                 arbiter_set: false,
                 limits: Vec::new(),
+                merge_notes: Vec::new(),
             });
         }
         Err(e) => return Err(e),
     };
-    let (errors, arbiter_set, limits) = match config::parse_with_set_limits(&text) {
+    let (errors, arbiter_set, limits, merge_notes) = match config::parse_with_set_limits(&text) {
         Ok((config, set)) => (
             Vec::new(),
             config.arbiter_set,
             limits_in_effect(&config.limits, &set),
+            config.merge_notes.iter().map(ToString::to_string).collect(),
         ),
-        Err(refused) => (problems(&refused), false, Vec::new()),
+        Err(refused) => (problems(&refused), false, Vec::new(), Vec::new()),
     };
     Ok(FactoryConfig {
         text,
@@ -453,6 +458,7 @@ fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, Track
         errors,
         arbiter_set,
         limits,
+        merge_notes,
     })
 }
 
@@ -1597,6 +1603,45 @@ mod tests {
                 let text = format!("{BROKEN}  arbiter: true\n");
                 let json = answer(&text).await;
                 assert!(json.get("arbiter_set").is_none(), "{json}");
+                assert_ne!(json["errors"], json!([]), "{json}");
+            }
+        }
+
+        mod the_merge_notes {
+            use super::*;
+
+            async fn answer(text: &str) -> Value {
+                let served = Config::new(Setup::default()).await;
+                served.on_github(HEAD).holding(Some(text));
+                let (status, body) = served.read().await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str(&body).unwrap()
+            }
+
+            #[tokio::test]
+            async fn a_config_that_loads_with_one_note_answers_its_text() {
+                let text = CONFIG.replace("autonomy: pr", "autonomy: merge");
+                let json = answer(&text).await;
+                assert_eq!(
+                    json["merge_notes"],
+                    json!([
+                        "factory.autonomy: merge needs factory.review: council; the factory will not merge."
+                    ]),
+                    "{json}"
+                );
+                assert_eq!(json["errors"], json!([]), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_with_nothing_to_say_leaves_the_key_out() {
+                let json = answer(CONFIG).await;
+                assert!(json.get("merge_notes").is_none(), "{json}");
+            }
+
+            #[tokio::test]
+            async fn a_config_that_does_not_load_leaves_the_key_out_though_it_asks_for_merge() {
+                let json = answer(BROKEN).await;
+                assert!(json.get("merge_notes").is_none(), "{json}");
                 assert_ne!(json["errors"], json!([]), "{json}");
             }
         }

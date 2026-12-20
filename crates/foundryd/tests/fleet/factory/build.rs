@@ -10,7 +10,7 @@ use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::{FakeVims, Reply};
 
 use super::{
-    HELPER_SECRET, Harness, INSTRUCTOR, LOGIN, Options, REPO, TOKEN, WAIT, config, git,
+    HELPER_SECRET, Harness, INSTRUCTOR, LOGIN, Options, Persona, REPO, TOKEN, WAIT, config, git,
     holding_statuses, isolated, live, lock,
 };
 use crate::until;
@@ -78,48 +78,76 @@ fn an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone(
     isolated(
         module_path!(),
         "an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone",
-        || async {
-            let h = issue_12_ready(Options::default()).await;
-
-            h.reaches(12, "factory:pr-open").await;
-
-            assert!(!h.github.is_draft(101), "the pull request is marked ready");
-            assert_eq!(
-                h.workspaces_named("fac/12-1").len(),
-                1,
-                "one build workspace"
-            );
-            gone(&h, "fac/12-1").await;
-            // The pass that moves the run to pr-open ends the build session itself, before the
-            // workspace is archived: the archive's own end of its sessions is not the step.
-            let steps: Vec<String> = named(&h, 12, "step_changed")
-                .iter()
-                .filter_map(|d| d["step"].as_str().map(str::to_owned))
-                .collect();
-            let ended = steps.iter().position(|s| s == "build-session-ended");
-            let archiving = steps.iter().position(|s| s == "build-archiving");
-            assert!(
-                matches!((ended, archiving), (Some(e), Some(a)) if e < a),
-                "the build session is ended before its workspace is archived: {steps:?}"
-            );
-            let builder = h.owner_of("fac/12-1").unwrap();
-            assert_ne!(
-                builder, h.fleet.daemons[0].id,
-                "the coordinator builds nothing"
-            );
-            let gates = h.workspaces_named("fac/12-1-g1");
-            assert!(
-                !gates.is_empty() && gates.iter().all(|w| w.deleted),
-                "the gate workspace is gone too: {gates:?}"
-            );
-            let first = &h.sent()[0];
-            assert!(
-                first.line.starts_with("/factory-build acme/widgets#12"),
-                "{first:?}"
-            );
-            h.no_unknown_calls();
-        },
+        || reaches_pr_open_as(Persona::Pa),
     );
+}
+
+#[test]
+fn a_console_persona_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone() {
+    isolated(
+        module_path!(),
+        "a_console_persona_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone",
+        || reaches_pr_open_as(Persona::Pb),
+    );
+}
+
+async fn reaches_pr_open_as(persona: Persona) {
+    let h = issue_12_ready(Options {
+        persona: Some(persona),
+        ..Options::default()
+    })
+    .await;
+
+    h.reaches(12, "factory:pr-open").await;
+
+    assert!(!h.github.is_draft(101), "the pull request is marked ready");
+    assert_eq!(
+        h.workspaces_named("fac/12-1").len(),
+        1,
+        "one build workspace"
+    );
+    gone(&h, "fac/12-1").await;
+    // The pass that moves the run to pr-open ends the build session itself, before the
+    // workspace is archived: the archive's own end of its sessions is not the step.
+    let steps: Vec<String> = named(&h, 12, "step_changed")
+        .iter()
+        .filter_map(|d| d["step"].as_str().map(str::to_owned))
+        .collect();
+    let ended = steps.iter().position(|s| s == "build-session-ended");
+    let archiving = steps.iter().position(|s| s == "build-archiving");
+    assert!(
+        matches!((ended, archiving), (Some(e), Some(a)) if e < a),
+        "the build session is ended before its workspace is archived: {steps:?}"
+    );
+    let builder = h.owner_of("fac/12-1").unwrap();
+    assert_ne!(
+        builder, h.fleet.daemons[0].id,
+        "the coordinator builds nothing"
+    );
+    let gates = h.workspaces_named("fac/12-1-g1");
+    assert!(
+        !gates.is_empty() && gates.iter().all(|w| w.deleted),
+        "the gate workspace is gone too: {gates:?}"
+    );
+    let first = &h.sent()[0];
+    assert!(
+        first.line.starts_with("/factory-build acme/widgets#12"),
+        "{first:?}"
+    );
+    let built: Vec<_> = h
+        .workspaces_named("fac/12-1")
+        .iter()
+        .flat_map(|w| h.sessions_in(w.body.id))
+        .collect();
+    assert!(!built.is_empty(), "the build session is recorded");
+    for session in &built {
+        assert_eq!(
+            session.body.account.as_ref().map(|a| a.identity.clone()),
+            Some(persona.identity()),
+            "the build session starts on the persona's account"
+        );
+    }
+    h.no_unknown_calls();
 }
 
 /// The template the project names, with its source key and the checkout of the project's repo.

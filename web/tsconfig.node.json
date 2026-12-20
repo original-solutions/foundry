@@ -25,6 +25,7 @@
     "eslint",
     "vite.config.ts",
     "playwright.config.ts",
+    "playwright.fresh.config.ts",
     "guide.test.ts"
   ]
 }
