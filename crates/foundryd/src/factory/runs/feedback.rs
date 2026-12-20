@@ -39,12 +39,12 @@
 //!    in one pass do not both take the last) and a machine from `placing::place_run` (reserved in
 //!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`], the
 //!    placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is
-//!    a read's ` found` step (none for a request alone; a found read is no clean read, so the floor
-//!    does not move). The issue stays `pr-open` and the wait adds nothing to `Seen::worked_ms`.
-//!    The items are not kept. While the round waits and no read is due, each pass looks at the slot
-//!    and the placement first, with no call to GitHub and nothing written; on the first pass with
-//!    room a found read is made again at once and a request alone is decided with no read. When a
-//!    read is due the feedback is read again, and a found read is written again
+//!    the read's step: ` found` (no clean read, so the floor does not move), or for a request alone
+//!    none, or ` clean` if a due read found nothing (the floor moves). The issue stays `pr-open`,
+//!    the wait adds nothing to `Seen::worked_ms`, and the items are not kept. Before a read is due,
+//!    each pass looks only at the slot and the placement, with no call to GitHub and nothing
+//!    written; on the first pass with room a found read is made again at once and a request alone
+//!    is decided with no read. A due read reads the feedback again and writes a found read again
 //!    if the round still cannot start. Then, as the runner does, the pull request is read (merged or closed ends the run with `end_run`), the
 //!    issue (closed: `abandon`), the issue text against the approval (a text a person who is not
 //!    an instructor changed, one that cannot be judged and a run with no recorded approval are
@@ -352,7 +352,7 @@ pub fn ask_to_resolve_conflicts(
     if conflicts_pending(&events) || under_way {
         return Ok(ConflictsAsk::Already);
     }
-    if !waiting_for_feedback(&seen) {
+    if feedback_window(&seen).is_none() {
         return Ok(ConflictsAsk::NotWaiting);
     }
     guard.check()?;
@@ -393,15 +393,14 @@ fn regating(seen: &Seen) -> bool {
             .is_some_and(|relaunch| matches!(relaunch.fixes, Fixes::Regate { .. }))
 }
 
-fn waiting_for_feedback(seen: &Seen) -> bool {
-    seen.thread_id.is_some()
+fn feedback_window(seen: &Seen) -> Option<(u64, u64)> {
+    let waiting = seen.thread_id.is_some()
         && seen.last_pr.is_some()
         && seen.stuck.is_none()
         && seen.stuck_stop.is_none()
         && seen.state == Some(State::PrOpen)
-        && !regating(seen)
-        && seen.pr_open_since.is_some()
-        && seen.pr_open_reached_ms.is_some()
+        && !regating(seen);
+    waiting.then_some((seen.pr_open_since?, seen.pr_open_reached_ms?))
 }
 
 /// How far before the start of the last clean read the next read pages back. GitHub's clock can
@@ -1199,13 +1198,7 @@ pub fn advance(
             return resend_first(ctx, run, &seen, round, &last);
         }
     }
-    if seen.state != Some(State::PrOpen) {
-        return Ok(FeedbackStep::None);
-    }
-    if regating(&seen) {
-        return Ok(FeedbackStep::None);
-    }
-    let (Some(since_ms), Some(reached_ms)) = (seen.pr_open_since, seen.pr_open_reached_ms) else {
+    let Some((since_ms, reached_ms)) = feedback_window(&seen) else {
         return Ok(FeedbackStep::None);
     };
     read_and_decide(
@@ -1268,8 +1261,8 @@ fn read_and_decide(
             return Ok(FeedbackStep::None);
         }
     }
-    // A round that cannot start writes the read's step and nothing else: the items are not
-    // kept, and are read again when the next read is due or a slot and a machine are free.
+    // A round that cannot start writes no more than the read's step (` clean` above, or ` found`):
+    // the items are not kept, and are read again when a read is due or a slot and machine are free.
     let found = read && !items.is_empty();
     let placed = match early.map_or_else(|| room_to_start(ctx, seen, shared, slots, reserved), Ok) {
         Ok(placed) => placed,
