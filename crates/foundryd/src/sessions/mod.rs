@@ -11,7 +11,7 @@
 //!
 //! A session's record is written whenever its state changes, under the session's own lock, so
 //! one session's writes never cross. The gateway key is read from the secret store at each start
-//! and reaches the child's environment; it is in no log line, and [`Gateway`]'s `Debug` hides
+//! and reaches the child's environment; it is in no log line, and [`Gateway`](crate::gateway::Gateway)'s `Debug` hides
 //! it. The one file that holds it, with `GH_TOKEN` and two inherited Anthropic credentials, is the
 //! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
 //! that adopts the session go on hiding what the session was given after the store has changed.
@@ -21,7 +21,6 @@
 //! their hooks still post to the same port with the same token.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,9 +39,9 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::gateway::{gateway_url, url_now};
+use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
-use crate::secrets::{GATEWAY, GATEWAY_URL, Secrets, SecretsError};
+use crate::secrets::{GATEWAY, Secrets};
 use crate::skills::Delivery;
 use crate::skills::fetch::Fetcher;
 #[cfg(test)]
@@ -162,95 +161,20 @@ fn first_prompt(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The model gateway a session's Claude Code talks to.
-#[derive(Clone)]
-pub struct Gateway {
-    /// `ANTHROPIC_BASE_URL` in the child.
-    pub base_url: String,
-    /// `ANTHROPIC_AUTH_TOKEN` in the child. Never logged. The only file it is written to is the
-    /// session's `{id}.given` file (`0600`), which is removed with the session's other files.
-    pub key: String,
-}
-
-impl Gateway {
-    pub(crate) fn env(&self) -> [(String, String); 2] {
-        [
-            ("ANTHROPIC_BASE_URL".to_string(), self.base_url.clone()),
-            ("ANTHROPIC_AUTH_TOKEN".to_string(), self.key.clone()),
-        ]
+impl crate::workspaces::tidy::Running for Sessions {
+    fn factory_sessions(&self) -> Vec<SessionId> {
+        self.all_factory_sessions()
     }
-}
 
-impl fmt::Debug for Gateway {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gateway")
-            .field("base_url", &self.base_url)
-            .field("key", &"<redacted>")
-            .finish()
+    fn at_rest(&self, session: SessionId) -> bool {
+        Sessions::at_rest(self, session)
     }
-}
 
-/// Why there is no gateway: what is missing, said two ways.
-#[derive(Debug)]
-pub(crate) struct Missing {
-    /// Plain words for a client that asked to start a session. It names the secret but holds
-    /// nothing from the secret store's error, which can name a path.
-    pub(crate) said: String,
-    /// The full reason, for the daemon's log.
-    pub(crate) log: String,
-}
-
-/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, none
-/// when there is no URL, or why a URL with no key refuses. Neither text holds the key.
-pub(crate) fn gateway(
-    url: Option<String>,
-    key: Result<Option<String>, SecretsError>,
-) -> Result<Option<Gateway>, Missing> {
-    let Some(base_url) = gateway_url(url) else {
-        return Ok(None);
-    };
-    let (said, log) = match key.map(gateway_key) {
-        Ok(Some(key)) => return Ok(Some(Gateway { base_url, key })),
-        Ok(None) => {
-            let text =
-                format!("the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)");
-            (text.clone(), text)
-        }
-        Err(error) => (
-            format!("the secret {GATEWAY} could not be read; see the daemon log"),
-            format!("the secret {GATEWAY} cannot be read: {error}"),
-        ),
-    };
-    Err(Missing {
-        said: format!("sessions cannot start: {said}"),
-        log: format!("sessions cannot start: {log}"),
-    })
-}
-
-pub(crate) fn stored_gateway(
-    url: Option<String>,
-    secrets: Option<&dyn Secrets>,
-) -> Result<Option<Gateway>, Missing> {
-    let url = match url_now(url, secrets) {
-        Ok(Some((url, _))) => url,
-        Ok(None) => return Ok(None),
-        Err(error) => {
-            return Err(Missing {
-                said: format!(
-                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
-                ),
-                log: format!(
-                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
-                ),
-            });
-        }
-    };
-    let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
-    gateway(Some(url), key)
-}
-
-pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
-    key.filter(|key| !key.is_empty())
+    fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            Sessions::expire_settled(self).await;
+        })
+    }
 }
 
 /// How sessions start Claude Code.

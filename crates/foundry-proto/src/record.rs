@@ -89,6 +89,14 @@ impl Record<Session> {
     pub fn is_live(&self) -> bool {
         !self.deleted && !self.body.state.is_ended()
     }
+
+    pub fn runs_on(&self, me: MachineId) -> bool {
+        self.owner == me && self.is_live()
+    }
+
+    pub fn runs_in(&self, me: MachineId, workspace: WorkspaceId) -> bool {
+        self.body.workspace == workspace && self.runs_on(me)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -911,5 +919,67 @@ pub(crate) mod tests {
             ..older.clone()
         };
         assert!(older.supersedes(&newer));
+    }
+
+    mod runs {
+        use super::*;
+        use crate::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+        use crate::state::SessionState;
+
+        fn record(
+            owner: MachineId,
+            deleted: bool,
+            workspace: WorkspaceId,
+            state: SessionState,
+        ) -> Record<Session> {
+            Record {
+                owner,
+                version: 1,
+                deleted,
+                body: Session {
+                    id: SessionId::random(),
+                    workspace,
+                    terminal: TerminalId::random(),
+                    model: "sonnet".into(),
+                    state,
+                    name: None,
+                    since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
+                    account: None,
+                },
+            }
+        }
+
+        #[test]
+        fn a_session_runs_in_a_workspace_only_while_its_live_record_is_this_machines_and_there() {
+            let (me, workspace) = (MachineId::random(), WorkspaceId::random());
+            for state in [
+                SessionState::Starting,
+                SessionState::Working,
+                SessionState::WaitingForYou,
+                SessionState::Idle,
+                SessionState::Stuck,
+                SessionState::Unreachable,
+            ] {
+                assert!(
+                    record(me, false, workspace, state).runs_in(me, workspace),
+                    "{state:?}"
+                );
+            }
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let ended = record(me, false, workspace, state);
+                assert!(!ended.runs_on(me), "{state:?}");
+                assert!(!ended.runs_in(me, workspace), "{state:?}");
+            }
+            let idle = SessionState::Idle;
+            assert!(!record(MachineId::random(), false, workspace, idle).runs_in(me, workspace));
+            assert!(!record(me, true, workspace, idle).runs_in(me, workspace));
+            let elsewhere = record(me, false, WorkspaceId::random(), idle);
+            assert!(elsewhere.runs_on(me));
+            assert!(!elsewhere.runs_in(me, workspace));
+        }
     }
 }

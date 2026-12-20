@@ -81,8 +81,8 @@ Every place in `crates/` that reads or passes on `ANTHROPIC_AUTH_TOKEN` or the `
 Production code:
 
 1. `crates/foundryd/src/secrets.rs`: `GATEWAY`, `storable`, `is_hidden_name`, `KEYCHAIN_NAMES`, the name lists in the `secret set` refusals, `stored_message`.
-2. `crates/foundryd/src/daemon.rs`: the read of `GATEWAY` at start and the start's log through `sessions::gateway_key` and `sessions::gateway`.
-3. `crates/foundryd/src/sessions/mod.rs`: `Gateway`, whose `key` is documented as `ANTHROPIC_AUTH_TOKEN`; `gateway()`; `Inner::start`, which calls `gateway_now`, writes the given file through `given_json`, and holds the key for hiding (the `secrets.hold`); `gateway_now`; `launch`, which puts the pair in the child's environment; `given_or_write`, which writes a given file from the store's current key for a session started by an older release.
+2. `crates/foundryd/src/daemon.rs`: the read of `GATEWAY` at start and the start's log through `gateway::gateway_key` and `gateway::gateway`.
+3. `crates/foundryd/src/gateway.rs`: `Gateway`, whose `env` gives the child `ANTHROPIC_AUTH_TOKEN`; `gateway()`; `stored_gateway`, which a session start and a review round both read. `crates/foundryd/src/sessions/mod.rs`: `Inner::start`, which calls `gateway_now`, writes the given file through `given_json`, and holds the key for hiding (the `secrets.hold`); `gateway_now`; `launch`, which puts the pair in the child's environment; `given_or_write`, which writes a given file from the store's current key for a session started by an older release.
 4. `crates/foundryd/src/sessions/claude.rs`: `given_json`, which writes `{"ANTHROPIC_AUTH_TOKEN": <key>}`; `read_given`.
 5. `crates/foundryd/src/sessions/turns.rs`: `Hider`, which hides the gateway key in what a factory session's turns keep on disk.
 6. `crates/foundryd/src/terminals.rs`: `start`, which writes the environment, the key in it, to `{id}.env` and passes `--env-file` (`launch`); `remove_env_files`.

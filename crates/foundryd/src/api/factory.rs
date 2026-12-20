@@ -179,7 +179,7 @@ use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
-use crate::sessions::factory::{FactoryStart, GateStart, SendRefused, runs_in, runs_on};
+use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -534,7 +534,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
                     let Some(record) = store.session(session)? else {
                         continue;
                     };
-                    if runs_in(&record, me, id)
+                    if record.runs_in(me, id)
                         && found.is_none_or(|(version, _)| record.version < version)
                     {
                         found = Some((record.version, record.body.id));
@@ -1101,7 +1101,7 @@ async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiErr
     let me = api.peers.me();
     let runs = on_store(&api.store, move |store| store.session(id))
         .await?
-        .is_some_and(|record| runs_on(&record, me));
+        .is_some_and(|record| record.runs_on(me));
     if runs {
         return Err(ApiError::NotFound(format!(
             "turn {} of factory session {id} is not written yet",

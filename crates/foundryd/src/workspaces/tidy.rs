@@ -10,7 +10,6 @@ use foundry_proto::state::{SessionState, TerminalState};
 use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
 use crate::clock::Clock;
 use crate::secrets::redact;
-use crate::sessions::Sessions;
 use crate::store::{Store, StoreError};
 
 pub const TIDY_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -36,22 +35,6 @@ pub trait Running: Send + Sync {
     fn factory_sessions(&self) -> Vec<SessionId>;
     fn at_rest(&self, session: SessionId) -> bool;
     fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()>;
-}
-
-impl Running for Sessions {
-    fn factory_sessions(&self) -> Vec<SessionId> {
-        self.all_factory_sessions()
-    }
-
-    fn at_rest(&self, session: SessionId) -> bool {
-        Sessions::at_rest(self, session)
-    }
-
-    fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()> {
-        Box::pin(async move {
-            Sessions::expire_settled(self).await;
-        })
-    }
 }
 
 pub(super) enum QuietArchive {

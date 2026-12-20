@@ -1091,7 +1091,7 @@ impl Workspaces {
     /// factory sessions of every project that run on this machine
     /// ([`Sessions::all_factory_sessions`](crate::sessions::Sessions::all_factory_sessions)),
     /// not only the workspace's project's, since a start names its project apart from its
-    /// workspace; of them, those that still run in this workspace ([`runs_in`], which the factory start route
+    /// workspace; of them, those that still run in this workspace ([`Record::runs_in`](foundry_proto::record::Record::runs_in), which the factory start route
     /// reads too) hold it up. It is asked under the workspace's lifecycle lock, which a factory start
     /// holds too, so no start lands between the look and the close. A forced archive does not
     /// ask it.

@@ -44,7 +44,6 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
             "lessons",
             "sessions",
             "skills",
-            "workspaces",
         ],
         "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
     ),
@@ -139,6 +138,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "sessions",
         "gateway",
         "the gateway owns where its URL comes from, and sessions read it there, so the gateway reads its URL without naming sessions",
+    ),
+    (
+        "sessions",
+        "workspaces",
+        "sessions are tidy's Running port, so tidy asks which sessions run and settles them without naming sessions",
     ),
     (
         "workspaces",
@@ -1539,26 +1543,25 @@ mod session_credentials {
             "factory/held.rs",
             "reports whether the key is set, never its value",
         ),
+        (
+            "gateway.rs",
+            "stored_gateway reads the key each start uses, a session's and a review terminal's",
+        ),
         ("secrets.rs", "holds the key and defines GATEWAY"),
         (
             "sessions/mod.rs",
-            "stored_gateway reads the key each start uses, a session's and a review terminal's, and given_or_write fills an older session's given file",
+            "given_or_write fills an older session's given file",
         ),
     ];
 
-    const BASE_URL_NAMERS: &[(&str, &str)] = &[(
-        "sessions/mod.rs",
-        "Gateway::env gives a child the gateway's URL",
-    )];
+    const BASE_URL_NAMERS: &[(&str, &str)] =
+        &[("gateway.rs", "Gateway::env gives a child the gateway's URL")];
 
     const AUTH_TOKEN_NAMERS: &[(&str, &str)] = &[
+        ("gateway.rs", "Gateway::env gives a child the gateway's key"),
         (
             "sessions/claude.rs",
             "the given file and the inherited credentials name the variable",
-        ),
-        (
-            "sessions/mod.rs",
-            "Gateway::env gives a child the gateway's key",
         ),
     ];
 
@@ -2061,5 +2064,67 @@ mod lesson_rollout_owner {
             set(&["coordinator/edit_rules.rs"]),
             "the rollout refusal's words are LESSON_ROLLOUT, and no production file but the edit rules spells them; older builds send the same words, so the coordinator sorts a refusal by that constant"
         );
+    }
+}
+
+mod gateway_credential_owner {
+    use super::*;
+
+    const OWNER: &str = "gateway.rs";
+
+    const RULE: &[(&str, &str)] = &[
+        ("struct", "Gateway"),
+        ("struct", "Missing"),
+        ("fn", "gateway"),
+        ("fn", "stored_gateway"),
+        ("fn", "gateway_key"),
+    ];
+
+    fn defines(code: &str) -> BTreeSet<String> {
+        let tokens = tokens(&strip_test_items(code));
+        tokens
+            .windows(2)
+            .filter(|pair| {
+                RULE.iter()
+                    .any(|(kind, name)| pair[0] == *kind && pair[1] == *name)
+            })
+            .map(|pair| format!("{} {}", pair[0], pair[1]))
+            .collect()
+    }
+
+    #[test]
+    fn the_gateway_a_child_is_given_is_decided_only_in_the_gateway() {
+        let mut found = BTreeMap::new();
+        for path in production_files().into_keys() {
+            let defined = defines(&code_only(&fs::read_to_string(src().join(&path)).unwrap()));
+            if !defined.is_empty() {
+                found.insert(path, defined);
+            }
+        }
+        let all: BTreeSet<String> = RULE
+            .iter()
+            .map(|(kind, name)| format!("{kind} {name}"))
+            .collect();
+        assert_eq!(
+            found,
+            BTreeMap::from([(OWNER.to_owned(), all)]),
+            "the URL and key a session or review round is given, and why a half-set gateway refuses, live in gateway.rs"
+        );
+    }
+
+    #[test]
+    fn a_definition_is_seen_and_a_call_or_test_is_not() {
+        let seen = |source: &str| defines(&code_only(source));
+        assert_eq!(
+            seen("pub(crate) fn stored_gateway(url: Option<String>) {}"),
+            set(&["fn stored_gateway"])
+        );
+        assert_eq!(
+            seen("#[derive(Clone)]\npub struct Gateway {\n    pub key: String,\n}\n"),
+            set(&["struct Gateway"])
+        );
+        assert!(seen("fn f() { crate::gateway::stored_gateway(None, None); }").is_empty());
+        assert!(seen("// fn gateway_key(k: String) {}\nfn g() {}").is_empty());
+        assert!(seen("#[cfg(test)]\nmod tests {\n    struct Missing;\n}\n").is_empty());
     }
 }

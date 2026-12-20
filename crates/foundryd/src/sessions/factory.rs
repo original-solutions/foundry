@@ -22,8 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{Record, Session};
+use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
@@ -1402,19 +1401,6 @@ impl Warned {
             load: super::Backoff::new(),
         }
     }
-}
-
-/// Whether session `record` still runs on machine `me`: the record is `me`'s and not deleted, and
-/// the session has neither finished nor failed. [`runs_in`] adds the workspace.
-pub fn runs_on(record: &Record<Session>, me: MachineId) -> bool {
-    record.owner == me && !record.deleted && !record.body.state.is_ended()
-}
-
-/// Whether session `record` still runs on machine `me` in `workspace` ([`runs_on`]). The factory
-/// start route reads it to find the build that already runs there, and an unforced archive to be
-/// held up by it, so the two never disagree on which sessions run.
-pub fn runs_in(record: &Record<Session>, me: MachineId, workspace: WorkspaceId) -> bool {
-    record.body.workspace == workspace && runs_on(record, me)
 }
 
 #[cfg(test)]
@@ -5521,58 +5507,6 @@ exec "$agent" "$@""#;
         assert!(!logged.text().contains(TOKEN));
         assert!(!logged.text().contains(SECRET));
         f.assert_nothing_left(&f.sessions, project);
-    }
-
-    #[test]
-    fn a_session_runs_in_a_workspace_only_while_its_live_record_is_this_machines_and_there() {
-        let (me, workspace) = (MachineId::random(), WorkspaceId::random());
-        let record = |owner, deleted, workspace, state| Record {
-            owner,
-            version: 1,
-            deleted,
-            body: Session {
-                id: SessionId::random(),
-                workspace,
-                terminal: foundry_proto::ids::TerminalId::random(),
-                model: MODEL.into(),
-                state,
-                name: None,
-                since: None,
-                folder: None,
-                conversation: None,
-                transcript: None,
-                resumed_from: None,
-                account: None,
-            },
-        };
-        for state in [
-            SessionState::Starting,
-            SessionState::Working,
-            SessionState::WaitingForYou,
-            SessionState::Idle,
-            SessionState::Stuck,
-            SessionState::Unreachable,
-        ] {
-            assert!(
-                runs_in(&record(me, false, workspace, state), me, workspace),
-                "{state:?}"
-            );
-        }
-        for state in [SessionState::Finished, SessionState::Failed] {
-            let ended = record(me, false, workspace, state);
-            assert!(!runs_on(&ended, me), "{state:?}");
-            assert!(!runs_in(&ended, me, workspace), "{state:?}");
-        }
-        let idle = SessionState::Idle;
-        assert!(!runs_in(
-            &record(MachineId::random(), false, workspace, idle),
-            me,
-            workspace
-        ));
-        assert!(!runs_in(&record(me, true, workspace, idle), me, workspace));
-        let elsewhere = record(me, false, WorkspaceId::random(), idle);
-        assert!(runs_on(&elsewhere, me));
-        assert!(!runs_in(&elsewhere, me, workspace));
     }
 
     mod stop_failure {
