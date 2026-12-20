@@ -14,7 +14,7 @@
 
 - P1's constraints still hold (the "Global constraints" of `P1-core-plan.md`), and [optional-gateway.md](optional-gateway.md) is built first. Every age and wait uses the sleep-counting clock (`clock.rs`), and tests move a `FakeClock`. An expiry the issuer gives is turned into a sleep-counting deadline when it arrives, and never compared with the wall clock after.
 - A model key, a signature, a nonce and the issuer's answer body never reach a log line, an error, an item, a record, a file or an API response other than `GET /hooks/{session}/key`. Each key issued is held for hiding with `Secrets::hold` and released with the session.
-- In `issued` mode no code path reads the `gateway` or `gateway-management` secret, once task 6 has merged. Until then the health read in `gateway.rs` still reads `gateway-management`, so no machine moves to `issued` before task 8, which waits on task 6. A test pins each.
+- In `issued` key mode no code path reads the `gateway` or `gateway-management` secret, once task 6 has merged. Until then the health read in `gateway.rs` still reads `gateway-management`, so no machine moves to `issued` before task 8, which waits on task 6. A test pins each.
 - Without `issued-or-static`, no refusal of the issuer leads to a static key. A test pins each refusal.
 - No test calls a real gateway or spends a model call, except task 1's contract tests. They run with `FOUNDRY_CONTRACT=1`, and the pull request pastes the run, or says it is owed and uses `Refs #N`, as `AGENTS.md` says.
 - Edit only the files a task names, plus `crates/foundryd/tests/comment_baseline.txt`. A task that adds a field fixes every full literal and exhaustive match the compiler then breaks, and the pull request names each.
@@ -61,42 +61,42 @@ Dependencies are in brackets.
 
 #### 2. Signed requests and the issuer client
 
-- **Spec:** SC1 to SC4, SC9, "The issuer's contract", "Signed requests".
+- **Spec:** SK1 to SK4, SK9, "The issuer's contract", "Signed requests".
 - **Files:** `crates/foundryd/src/session_keys.rs` (new), `crates/foundryd/src/lib.rs` (`pub mod session_keys;`), `crates/foundryd/src/join.rs` (a signing method on `Keys` with its own context string, if none fits), `crates/foundryd/src/main.rs` (`foundryd keys show`), `docs/code-map.md` (the row).
 - **Produces:** `sign(method, path, body)`, `issue(session)` and `revoke_session(session)`, each over a stub-friendly transport, with every answer of the contract mapped to a typed outcome. The machine's back-off after a refused or failed issue (`Retry-After`, else 30 seconds). The per-session cache with the 900-second rule.
 - **Tests:** the `session_keys.rs` bullets of the spec's "Testing", but for the epoch, which is task 6.
 
 #### 3. The mode and what a machine reports
 
-- **Spec:** SC7, "What a machine reports".
+- **Spec:** SK7, "What a machine reports".
 - **Files:** `crates/foundry-proto/src/factory.rs`, `web/src/generated/wire.ts`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/daemon.rs` (read `FOUNDRY_GATEWAY_KEYS`), `crates/foundryd/src/service.rs` (copy it).
 - **Produces:** `KeysMode`, `SessionKeys`, `MachineHeld.session_keys`, the mode read once at start and logged.
 - **Tests:** the `factory/held.rs` bullet but for the epoch, which is task 6; `service.rs` copies the variable and keeps one an existing service file has.
 
 #### 4. Sessions on issued keys [1, 2, 3]
 
-- **Spec:** SC5, SC11, "Renewal", "When the issuer refuses" (the start's refusals).
+- **Spec:** SK5, SK11, "Renewal", "When the issuer refuses" (the start's refusals).
 - **Files:** `crates/foundryd/src/sessions/{mod,claude,hooks,tests,factory}.rs`, `crates/foundryd/src/session_keys.rs`, `crates/foundryd/src/test_env.rs` (`CLAUDE_CODE_API_KEY_HELPER_TTL_MS` joins `VARS`), `crates/foundry-fake-agent/src/main.rs` (a script step that runs the settings file's `apiKeyHelper` and prints its output's length, never the output).
-- **Produces:** `issue_now`; `launch` in `issued` mode; the helper in the settings file and `{id}.keycurl`; `GET /hooks/{session}/key`; a session revoke at the session's end; a fresh key at adoption, with no revoke; `given_json` without the model key in `issued` mode.
+- **Produces:** `issue_now`; `launch` in `issued` key mode; the helper in the settings file and `{id}.keycurl`; `GET /hooks/{session}/key`; a session revoke at the session's end; a fresh key at adoption, with no revoke; `given_json` without the model key in `issued` key mode.
 - **Tests:** the sessions and adoption bullets of the spec's "Testing". The opt-in and the items are task 5's.
 
 #### 5. Refusals, the opt-in and their items [4]
 
-- **Spec:** SC6, "When the issuer refuses" (the items and the opt-in).
+- **Spec:** SK6, "When the issuer refuses" (the items and the opt-in).
 - **Files:** `crates/foundryd/src/sessions/mod.rs` (the `issued-or-static` path), `crates/foundryd/src/gateway.rs` (the "Gateway refuses session keys" and "Sessions use the static gateway key" items through its `Source`), `crates/foundryd/src/raise.rs` (the two `Kind` variants), `crates/foundryd/src/attention.rs` (its `//!` table is left as it is, since ADR 0001 allows no new comments), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`.
 - **Produces:** the opt-in, the two items.
 - **Tests:** the opt-in and items bullet of the spec's "Testing".
 
 #### 6. Health and epoch from the pool endpoint [2, 3, pool-pressure 1]
 
-- **Spec:** SC8, SC10, "The issuer's contract" (the pool endpoint), "The management key".
-- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/daemon.rs` (the reader built with the mode and the machine's keys, and handed to `held::run`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` mode).
-- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` mode; `keys_epoch` and `enrolled_machines` read; `Health::CoolingDown.accounts` made `Option<usize>`, with every match on it and the item's text updated; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
+- **Spec:** SK8, SK10, "The issuer's contract" (the pool endpoint), "The management key".
+- **Files:** `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/session_keys.rs` (drop on a higher epoch), `crates/foundryd/src/factory/held.rs` (the pool's `keys_epoch` into `SessionKeys.epoch`), `crates/foundryd/src/daemon.rs` (the reader built with the mode and the machine's keys, and handed to `held::run`), `crates/foundryd/src/api/machine_settings.rs` (no reader key cache in `issued` key mode).
+- **Produces:** the pool endpoint read, signed, as health in `issued` and `issued-or-static` key mode; `keys_epoch` and `enrolled_machines` read; `Health::CoolingDown.accounts` made `Option<usize>`, with every match on it and the item's text updated; the held keys dropped on a higher epoch; the reported epoch taken from the pool reading.
 - **Tests:** the `gateway.rs` bullet, the epoch bullet of the spec's "Testing", and the epoch part of the `factory/held.rs` bullet.
 
 #### 7. The removed-machine item [6]
 
-- **Spec:** SC9, "Machine removal".
+- **Spec:** SK9, "Machine removal".
 - **Files:** `crates/foundryd/src/coordinator.rs` (the item), `crates/foundryd/src/daemon.rs` (the reader handed to where the coordinator's items are raised), `crates/foundryd/src/raise.rs` (the `Kind` variant), `crates/foundryd/src/attention.rs` (its `//!` table is left as it is), `web/src/attention/attention.ts` and `web/src/attention/attention.test.ts`, `docs/guide/board.md`, `crates/foundryd/tests/fleet/coordinator.rs`.
 - **Produces:** the acting coordinator's "Removed machine not revoked at the gateway" item, from `SharedSettings::removed` and the pool reading's `enrolled_machines`. No machine sends the gateway a machine revoke.
 - **Tests:** the removal bullet.
@@ -105,7 +105,7 @@ Dependencies are in brackets.
 
 - **Spec:** "What a machine reports" (the page), "Changes to other documents".
 - **Files:** `web/src/MachineKept.tsx` and its test, `docs/install.md`, `docs/guide/settings.md`, `AGENTS.md`, `docs/specs/P1-core.md`, `docs/specs/P3-settings.md`, `docs/specs/README.md`, the ADR.
-- **Produces:** the "Session keys" line, "not used" on the gateway key rows in `issued` mode, the document changes.
+- **Produces:** the "Session keys" line, "not used" on the gateway key rows in `issued` key mode, the document changes.
 - **Tests:** the web bullet.
 
 #### 9. Deleting a secret
