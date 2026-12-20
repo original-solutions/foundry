@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::lock::lock;
-use crate::skills::deliver::{Prepare, plugin};
+use crate::skills::deliver::plugin;
 use crate::skills::hub::Found;
 
 pub const DELIVERED: &str = "lessons-delivered";
@@ -114,17 +114,6 @@ pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()> {
 
 pub fn delivered_copy(folder: &Path, skill: &str) -> PathBuf {
     folder.join(DELIVERED).join(format!("{skill}.md"))
-}
-
-pub const PREPARE: Prepare = Prepare {
-    run: prepare_counted,
-    held: held_in_order,
-};
-
-fn held_in_order(settings: &SharedSettings) -> Vec<(&str, Vec<&str>)> {
-    let mut held: Vec<(&str, Vec<&str>)> = held_by_skill(settings).into_iter().collect();
-    held.sort_unstable_by_key(|(skill, _)| *skill);
-    held
 }
 
 pub fn prepare(

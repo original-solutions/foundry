@@ -41,24 +41,6 @@ impl FileStamp {
         let changed = self.mtime_sec.max(self.ctime_sec);
         i64::try_from(now).is_ok_and(|now| now - changed >= STAMP_SETTLES_AFTER_SECS)
     }
-
-    pub fn bytes(&self) -> [u8; 60] {
-        let mut out = [0u8; 60];
-        let fields = [
-            self.dev.to_le_bytes(),
-            self.ino.to_le_bytes(),
-            self.len.to_le_bytes(),
-            self.mtime_sec.to_le_bytes(),
-            self.mtime_nsec.to_le_bytes(),
-            self.ctime_sec.to_le_bytes(),
-            self.ctime_nsec.to_le_bytes(),
-        ];
-        for (at, field) in fields.iter().enumerate() {
-            out[at * 8..at * 8 + 8].copy_from_slice(field);
-        }
-        out[56..].copy_from_slice(&self.mode.to_le_bytes());
-        out
-    }
 }
 
 #[cfg(test)]
