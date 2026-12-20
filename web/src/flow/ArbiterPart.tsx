@@ -22,7 +22,7 @@ export function ArbiterPart({ ruling }: { ruling: RunRuling }) {
       <dl className="flex w-full flex-col">
         <Row label="Ruling">{String(ruling.k)}</Row>
         <Row label="Disputed">{ruling.ids.join(", ")}</Row>
-        <Row label="Session">{`${ruling.workspace} · ${ruling.machine}`}</Row>
+        {ruling.machine !== "" && <Row label="Session">{`${ruling.workspace} · ${ruling.machine}`}</Row>}
         {ruling.login !== undefined && <Row label="Rules as">{ruling.login}</Row>}
       </dl>
       {findings.length === 0 ? (

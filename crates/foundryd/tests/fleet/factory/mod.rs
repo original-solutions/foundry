@@ -35,11 +35,12 @@ use std::time::Duration;
 
 use axum::response::IntoResponse;
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, HostKind, HostOptions,
-    HostRunBody, HostSettings, MachineHeld, PoolMode, ProjectFactory, ProjectHost, RunEvent, RunId,
-    VimsOptions, VimsSettings, VimsWorkspace,
+    AccountRecord, AccountStatus, ActingAs, FactoryBody, FactoryRecord, FactorySettings,
+    FactoryStatus, HostKind, HostOptions, HostRunBody, HostSettings, IdentityKey, MachineHeld,
+    Plan, PoolMode, ProjectFactory, ProjectHost, Provider, RunEvent, RunId, VimsOptions,
+    VimsSettings, VimsWorkspace,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
 use foundry_proto::settings::{Limits, Project};
 use foundry_proto::state::SessionState;
@@ -277,6 +278,7 @@ fn built(name: &str) -> PathBuf {
 ///
 /// `$ISSUE` is the issue's number and `$MARKS` a folder the test reads.
 const SHIM: &str = r#"agent_bin=$1; scripts=$2; marks=$3; shift 3
+if [ "$1" = auth ]; then exec "$agent_bin" "$@"; fi
 settings=; model=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -695,6 +697,86 @@ pub struct Options {
     /// the factory must hide wherever it writes or sends text.
     pub known_secrets: Vec<String>,
     pub gateway: Option<Arc<Gateway>>,
+    pub persona: Option<Persona>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Persona {
+    Pa,
+    Pb,
+}
+
+impl Persona {
+    fn email(self) -> &'static str {
+        match self {
+            Persona::Pa => "pa@example.com",
+            Persona::Pb => "pb@example.com",
+        }
+    }
+
+    fn org_id(self) -> &'static str {
+        match self {
+            Persona::Pa => "6f1c2a3e-6b1d-4c39-9d0e-0a5f3c7b2d11",
+            Persona::Pb => "9b4e7d20-3a8f-4f6c-b2e1-5c0d9a7e4f22",
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Persona::Pa => "pa",
+            Persona::Pb => "pb",
+        }
+    }
+
+    pub fn identity(self) -> IdentityKey {
+        IdentityKey::new(self.org_id(), self.email())
+    }
+
+    fn status(self) -> serde_json::Value {
+        match self {
+            Persona::Pa => serde_json::json!({
+                "loggedIn": true,
+                "authMethod": "claude.ai",
+                "email": self.email(),
+                "orgId": self.org_id(),
+                "subscriptionType": "max",
+            }),
+            Persona::Pb => serde_json::json!({
+                "loggedIn": true,
+                "authMethod": "console",
+                "email": self.email(),
+                "orgId": self.org_id(),
+            }),
+        }
+    }
+
+    fn sign_in(self, me: MachineId, store: &Mutex<foundryd::store::Store>, home: &Path) {
+        let directory = home.join("accounts").join(self.folder());
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("fake-auth-status.json"),
+            self.status().to_string(),
+        )
+        .unwrap();
+        lock(store)
+            .write_own_factory(
+                me,
+                FactoryBody::Account(AccountRecord {
+                    id: AccountId::random(),
+                    owner: me,
+                    provider: Provider::Claude,
+                    identity: self.identity(),
+                    email: self.email().into(),
+                    plan: Plan::default(),
+                    directory: directory.display().to_string(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                }),
+            )
+            .unwrap();
+    }
 }
 
 impl Default for Options {
@@ -706,6 +788,7 @@ impl Default for Options {
             vims: None,
             known_secrets: Vec::new(),
             gateway: None,
+            persona: None,
         }
     }
 }
@@ -1014,7 +1097,7 @@ impl Harness {
                     held.set(&format!("github:known-{n}"), value).unwrap();
                 }
             }
-            let machine = Machine::start(
+            let machine = Machine::launch(
                 daemon,
                 held,
                 &scripts,
@@ -1024,6 +1107,7 @@ impl Harness {
                 sent.clone(),
                 None,
                 watching.clone().map(|w| w as Arc<dyn Vims>),
+                options.persona.filter(|_| builds),
             )
             .await;
             write_held(daemon, i == 0 || builds, builds && !on_vims);
@@ -1332,6 +1416,25 @@ impl Machine {
         earlier: Option<(TempDir, TempDir)>,
         vims: Option<Arc<dyn Vims>>,
     ) -> Machine {
+        Self::launch(
+            daemon, secrets, scripts, marks, github, clock, sent, earlier, vims, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn launch(
+        daemon: &Daemon,
+        secrets: Arc<Held>,
+        scripts: &Path,
+        marks: &Path,
+        github: Arc<FakeTracker>,
+        clock: Arc<FakeClock>,
+        sent: Arc<Mutex<Vec<Sent>>>,
+        earlier: Option<(TempDir, TempDir)>,
+        vims: Option<Arc<dyn Vims>>,
+        persona: Option<Persona>,
+    ) -> Machine {
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
         let restarted = earlier.is_some();
         let (data, home) = earlier.unwrap_or_else(|| {
@@ -1381,11 +1484,22 @@ impl Machine {
                     claude,
                     claude_json: home.path().join(".claude.json"),
                     hook_port: hooks.local_addr().unwrap().port(),
-                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    gateway_url: match persona {
+                        Some(_) => None,
+                        None => Some("http://127.0.0.1:9/gateway".into()),
+                    },
                 },
             )
             .with_secrets(held),
         );
+        if let Some(persona) = persona {
+            sessions.login().hold(
+                me,
+                store.clone(),
+                sessions::claude::default_location(None, Some(home.path().into())),
+            );
+            persona.sign_in(me, &store, home.path());
+        }
         if restarted {
             sessions.adopt().await;
         }

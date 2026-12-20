@@ -265,3 +265,13 @@ FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_ACCOUNT_A=<dir> cargo test -p foundryd --tes
 To sign the directory in, run `CLAUDE_CONFIG_DIR=<dir> claude auth login` and choose the Console login. The run counts only when its output has the line `claude_contract: FOUNDRY_CONTRACT_ACCOUNT_A is signed in as ***@<domain>`. The test also reports `ok` when it does not run, with `FOUNDRY_CONTRACT` not `1` or `FOUNDRY_CONTRACT_ACCOUNT_A` unset or empty: a `claude_contract: skipped` line means it checked nothing. If the test finds no `email` or no `orgId`, a Console login is not an identity as A3 defines it, and PB cannot use Foundry until the spec says otherwise: say so on #1932 rather than changing the identity rule.
 
 This run has not been made yet. A build machine has no Console login, so the pull request that added this section uses `Refs #1932`, not `Closes`. A person runs it, records here the version, the result and the field names `auth status --json` printed (values masked), and closes #1932. `CLAUDE_CONFIG_DIR=<dir> claude auth status --json | jq -r 'keys[]'` prints the names with no values.
+
+## A provider endpoint as gateway
+
+The session test checks that Claude Code, pointed at a provider's Anthropic-compatible endpoint as the machine's gateway, finishes a turn and posts the hooks `sessions` reads (persona PC, OP-T6 of `docs/specs/onboarding-personas.md`). The test reads the gateway from `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, and the model it passes to `--model` from `FOUNDRY_CONTRACT_MODEL`, or `sonnet` when that is unset or empty. Every test in the file that starts a session passes that same model. Name a model the provider serves:
+
+```text
+FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUNDRY_CONTRACT_MODEL=<model> cargo test -p foundryd --test claude_contract -- --ignored claude_code_posts_the_hooks_sessions_reads --nocapture
+```
+
+The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.

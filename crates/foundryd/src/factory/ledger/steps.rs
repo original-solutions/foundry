@@ -257,6 +257,9 @@ pub enum Step {
     RulingStarted {
         k: u32,
     },
+    RulingRefused {
+        k: u32,
+    },
     RulingLogin {
         k: u32,
         login: String,
@@ -1065,6 +1068,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-started", Some(rest)) => Some(Step::RulingStarted {
             k: canonical(rest)?,
         }),
+        ("ruling-refused", Some(rest)) => Some(Step::RulingRefused {
+            k: canonical(rest)?,
+        }),
         ("ruling-secret-waiting", Some(rest)) => Some(Step::RulingSecretWaiting {
             k: canonical(rest)?,
         }),
@@ -1416,6 +1422,7 @@ impl fmt::Display for Step {
             }
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
+            Step::RulingRefused { k } => write!(f, "ruling-refused {k}"),
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
             Step::RulingSecretHeld { k } => write!(f, "ruling-secret-held {k}"),
@@ -1714,6 +1721,7 @@ mod tests {
                 Step::RulingSaved { .. } => "RulingSaved",
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
+                Step::RulingRefused { .. } => "RulingRefused",
                 Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
                 Step::RulingSecretHeld { .. } => "RulingSecretHeld",
@@ -2455,6 +2463,7 @@ mod tests {
                 ),
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
                 ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
+                ("ruling-refused 3".to_owned(), Step::RulingRefused { k: 3 }),
                 (
                     "ruling-login 2 foundry-arbiter".to_owned(),
                     Step::RulingLogin {
@@ -2553,6 +2562,10 @@ mod tests {
                 "ruling-started 01".to_owned(),
                 "ruling-started x".to_owned(),
                 "ruling-started 1 2".to_owned(),
+                "ruling-refused".to_owned(),
+                "ruling-refused 01".to_owned(),
+                "ruling-refused x".to_owned(),
+                "ruling-refused 1 2".to_owned(),
                 "ruling-login".to_owned(),
                 "ruling-login 1".to_owned(),
                 "ruling-login 1 ".to_owned(),
@@ -2668,6 +2681,7 @@ mod tests {
                     }
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
+                    | Step::RulingRefused { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingSecretWaiting { k: _ }
                     | Step::RulingSecretHeld { k: _ }
@@ -2717,6 +2731,7 @@ mod tests {
                             | Step::RulingSaved { .. }
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
+                            | Step::RulingRefused { .. }
                             | Step::RulingLogin { .. }
                             | Step::RulingSecretWaiting { .. }
                             | Step::RulingSecretHeld { .. }

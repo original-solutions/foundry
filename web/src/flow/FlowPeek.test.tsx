@@ -2129,6 +2129,13 @@ describe("flow peek arbiter ruling", () => {
     expect(within(part).queryByText("Ruling in progress")).toBeNull();
   });
 
+  it("shows no Session row for a ruling found on an earlier attempt's comment", async () => {
+    const { drawer } = await arbiterPeek(ruling({ machine: "", workspace: "", findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
+    const part = within(drawer).getByRole("region", { name: "Arbiter ruling" });
+    const rows = Object.fromEntries(within(part).getAllByRole("term").map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
+    expect(rows).toEqual({ Ruling: "2", Disputed: "f1, f2" });
+  });
+
   it("shows no link when the ruling has no comment", async () => {
     const { drawer } = await arbiterPeek(ruling({ findings: [{ id: "f1", ruling: "wrong", reason: "r" }] }));
     expect(within(drawer).queryByText("Comment on the pull request")).toBeNull();
