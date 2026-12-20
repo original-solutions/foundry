@@ -86,7 +86,7 @@ const ACTIVITY: Record<RunActivity, string | null> = {
   gate_session: "Gate session checking the receipt",
   checks: "Waiting for GitHub checks",
   reviewing: "Reviewing the pull request",
-  ruling: "Arbiter ruling on disputed findings",
+  ruling: "Director ruling on disputed findings",
   sending_back: "Sending findings back to the build",
   finishing: "Marking the pull request ready",
   backing_off: "Backing off after a gate error",
@@ -108,7 +108,7 @@ function ArbiterCount({ card }: { card: Placed }) {
   const findings = liveOf(card)?.ruling?.findings ?? [];
   const parts = KINDS.map((kind) => ({ kind, count: findings.filter((finding) => finding.ruling === kind).length })).filter(({ count }) => count > 0);
   if (parts.length === 0) return null;
-  return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Arbiter: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
+  return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Director: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
 }
 
 function Activity({ card, machines, now }: { card: Placed; machines: MachineView[]; now: number }) {

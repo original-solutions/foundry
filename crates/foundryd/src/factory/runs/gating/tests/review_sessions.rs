@@ -6648,7 +6648,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         };
                         assert!(
                             reason.starts_with(
-                                "waiting for room, 1 of 1 in the gate queue; no machine can take the arbiter: "
+                                "waiting for room, 1 of 1 in the gate queue; no machine can take the Director: "
                             ),
                             "{reason}"
                         );
@@ -6837,7 +6837,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn ended_unposted(flow: &Flow, step: &GateStep, why: &str) {
                         let comment = stuck_as(flow, step, "session-stuck");
                         let reason = format!(
-                            "Reason: {SAID_STUCK}; {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
+                            "Reason: {SAID_STUCK}; {why}. The Director's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
                         );
                         assert!(comment.contains(&reason), "{comment}");
                         assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
@@ -7984,7 +7984,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         fn ended_waiting(flow: &Flow, step: &GateStep, why: &str) {
                             let comment = stuck_as(flow, step, "session-stuck");
                             let reason = format!(
-                                "Reason: {SAID_STUCK}; {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
+                                "Reason: {SAID_STUCK}; {why}. The Director's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
                             );
                             assert!(comment.contains(&reason), "{comment}");
                             assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
@@ -8361,7 +8361,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                         pub(super) fn not_sent_again(why: &str) -> String {
                             said(&format!(
-                                "the ruling asked earlier was not sent again: {why}. The arbiter's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
+                                "the ruling asked earlier was not sent again: {why}. The Director's comment may still have reached the pull request: check {URL12} for a comment from `{ARB}` that settles a finding before you set the label back."
                             ))
                         }
 
