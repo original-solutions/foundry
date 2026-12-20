@@ -917,6 +917,21 @@ struct FactoryDesk {
     secrets: Arc<dyn secrets::Secrets>,
 }
 
+impl FactoryDesk {
+    fn asked<'a>(
+        act: &'a crate::attention::Act,
+        name: &'a str,
+    ) -> crate::factory::runs::directing::Asked<'a> {
+        use crate::attention::Act;
+        use crate::factory::runs::directing::Asked;
+        match act {
+            Act::Send => Asked::Send { name },
+            Act::Edited(text) => Asked::Edited { name, text },
+            Act::Leave => Asked::Leave,
+        }
+    }
+}
+
 impl crate::attention::Desking for FactoryDesk {
     fn act(
         &self,
@@ -925,8 +940,8 @@ impl crate::attention::Desking for FactoryDesk {
         machine: foundry_proto::ids::MachineId,
         name: &str,
     ) -> Result<(), crate::attention::Refusal> {
-        use crate::attention::{Act, Refusal};
-        use crate::factory::runs::directing::{Asked, Counter, Refused, Sending};
+        use crate::attention::Refusal;
+        use crate::factory::runs::directing::{Counter, Refused, Sending};
         let secrets = self.secrets.clone();
         let counter = Counter {
             me: self.me,
@@ -936,12 +951,8 @@ impl crate::attention::Desking for FactoryDesk {
             reach: &self.trackers,
             hide: Arc::new(move |text: &str| secrets::hide_known(text, &*secrets)),
         };
-        let asked = match act {
-            Act::Send => Asked::Send { name },
-            Act::Leave => Asked::Leave,
-        };
         counter
-            .act(run, asked, machine)
+            .act(run, FactoryDesk::asked(&act, name), machine)
             .map_err(|refused| match refused {
                 Refused::Conflict(reason) => Refusal::Conflict(reason),
                 Refused::Unavailable(reason) => Refusal::Unavailable(reason),
@@ -1528,6 +1539,24 @@ mod tests {
                 assert!(reason.contains("lease"), "{reason}");
                 assert!(reason.contains("try again"), "{reason}");
             }
+        }
+
+        #[test]
+        fn each_act_reaches_the_counter_as_its_ask_and_an_edited_send_keeps_its_text() {
+            use crate::factory::runs::directing::Asked;
+            let edited = Act::Edited("Use the softfac-bot token.".into());
+            assert_eq!(
+                FactoryDesk::asked(&Act::Send, "laptop"),
+                Asked::Send { name: "laptop" }
+            );
+            assert_eq!(
+                FactoryDesk::asked(&edited, "laptop"),
+                Asked::Edited {
+                    name: "laptop",
+                    text: "Use the softfac-bot token.",
+                }
+            );
+            assert_eq!(FactoryDesk::asked(&Act::Leave, "laptop"), Asked::Leave);
         }
     }
 

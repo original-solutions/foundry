@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1638,6 +1638,230 @@ describe("flow peek director", () => {
     fakeDaemon({});
     const drawer = await peekAs(card({ kind: "needs_info", state: "left" }));
     expect(partOf(drawer)).toBeNull();
+  });
+
+  describe("director edit", () => {
+    const EDITED = "1. Keep the bill amounts.\n2. No. The Late tab seed belongs to #2390. Leave it alone here.";
+    const LEARNING = "The Late tab seed belongs to its own issue";
+    const field = (drawer: HTMLElement) => within(drawer).getByRole("textbox", { name: "Edited answer" }) as HTMLTextAreaElement;
+    const sendEdited = (drawer: HTMLElement) => within(drawer).getByRole("button", { name: "Send edited answer" }) as HTMLButtonElement;
+    const learningOf = (drawer: HTMLElement) => within(drawer).queryByRole("region", { name: "Add a learning from this correction?" });
+    const learned = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/director/learnings");
+    const sends = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((c) => c.method === "POST" && c.url === "/api/attention/n1/send");
+
+    async function editing(routes: Parameters<typeof fakeDaemon>[0] = {}) {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, ...routes });
+      const drawer = await peekAs(card(drafted()));
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Edit" }));
+      return { daemon, drawer };
+    }
+
+    async function sentEdited(routes: Parameters<typeof fakeDaemon>[0] = {}) {
+      const shown = await editing(routes);
+      fireEvent.change(field(shown.drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer));
+      await waitFor(() => expect(learningOf(shown.drawer)).not.toBeNull());
+      return shown;
+    }
+
+    it("puts Edit in the foot between Send answer and Leave", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(card(drafted()));
+      const names = within(footOf(drawer)).getAllByRole("button").map((b) => b.textContent);
+      expect(names.slice(0, 3)).toEqual(["Send answer", "Edit", "Leave"]);
+    });
+
+    it("Edit opens the answer in a focused text field with Send edited answer and Cancel, and the foot's draft buttons go", async () => {
+      const { drawer } = await editing();
+      const text = field(drawer);
+      expect(text.value).toBe(ANSWER);
+      expect(document.activeElement).toBe(text);
+      expect(sendEdited(drawer)).toBeDefined();
+      expect(within(drawer).getByRole("button", { name: "Cancel" })).toBeDefined();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Send answer" })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Edit" })).toBeNull();
+      expect(within(footOf(drawer)).queryByRole("button", { name: "Leave" })).toBeNull();
+    });
+
+    it("Cancel puts back the draft's text and the first buttons", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(within(drawer).getByRole("button", { name: "Cancel" }));
+      expect(within(drawer).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+      expect(partOf(drawer)!.textContent).toContain(ANSWER);
+      const names = within(footOf(drawer)).getAllByRole("button").map((b) => b.textContent);
+      expect(names.slice(0, 3)).toEqual(["Send answer", "Edit", "Leave"]);
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Edit" }));
+      expect(field(drawer).value).toBe(ANSWER);
+    });
+
+    it("disables Send edited answer while the field is empty or says the draft", async () => {
+      const { drawer, daemon } = await editing();
+      expect(sendEdited(drawer).disabled).toBe(true);
+      fireEvent.change(field(drawer), { target: { value: "   \n " } });
+      expect(sendEdited(drawer).disabled).toBe(true);
+      fireEvent.change(field(drawer), { target: { value: `  ${ANSWER}\n` } });
+      expect(sendEdited(drawer).disabled).toBe(true);
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      expect(sendEdited(drawer).disabled).toBe(false);
+      fireEvent.change(field(drawer), { target: { value: "" } });
+      fireEvent.click(sendEdited(drawer));
+      await new Promise((done) => setTimeout(done, 20));
+      expect(sends(daemon)).toEqual([]);
+    });
+
+    it("Send edited answer posts the item's send with the person's text", async () => {
+      const { daemon, drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      expect(sends(daemon)[0].body).toEqual({ text: EDITED });
+    });
+
+    it("Send answer still posts no text", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const drawer = await peekAs(card(drafted()));
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Send answer" }));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      expect(sends(daemon)[0].body).toBeUndefined();
+    });
+
+    it("shows a 422's message and keeps the person's text in the field, with no learning block", async () => {
+      const { drawer } = await editing({ "POST /api/attention/:id/send": () => json(422, { error: "text must be 1 to 20000 characters after trimming, so nothing was sent", field: "text" }) });
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      expect((await within(drawer).findByRole("alert")).textContent).toBe("text must be 1 to 20000 characters after trimming, so nothing was sent");
+      expect(field(drawer).value).toBe(EDITED);
+      expect(learningOf(drawer)).toBeNull();
+    });
+
+    it("offers a learning after the edited send, with an empty field, its placeholder, the only-you line, Add learning and Skip", async () => {
+      const { drawer } = await sentEdited();
+      const block = learningOf(drawer)!;
+      expect(within(block).getByRole("heading", { name: "Add a learning from this correction?" })).toBeDefined();
+      const text = within(block).getByRole("textbox", { name: "Learning" }) as HTMLTextAreaElement;
+      expect(text.value).toBe("");
+      expect(text.placeholder).toBe("Type what the Director should know next time, or skip.");
+      expect(block.textContent).toContain("only you write learnings");
+      expect(within(block).getByRole("button", { name: "Add learning" })).toBeDefined();
+      expect(within(block).getByRole("button", { name: "Skip" })).toBeDefined();
+      expect(within(drawer).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("Add learning posts the project, the text and an id, then says the learning's number", async () => {
+      const { daemon, drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      const block = learningOf(drawer)!;
+      fireEvent.change(within(block).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(block).getByRole("button", { name: "Add learning" }));
+      expect(await within(drawer).findByText("Learning 12 added")).toBeDefined();
+      expect(learned(daemon)).toHaveLength(1);
+      const body = learned(daemon)[0].body as { project: string; text: string; id: string };
+      expect(body.project).toBe("p0");
+      expect(body.text).toBe(LEARNING);
+      expect(typeof body.id).toBe("string");
+      expect(body.id.length).toBeGreaterThan(0);
+    });
+
+    it("says Learning added when no number comes back", async () => {
+      const { drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, {}) });
+      const block = learningOf(drawer)!;
+      fireEvent.change(within(block).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(block).getByRole("button", { name: "Add learning" }));
+      expect(await within(drawer).findByText("Learning added")).toBeDefined();
+    });
+
+    it("Skip adds nothing and the block goes", async () => {
+      const { daemon, drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      fireEvent.click(within(learningOf(drawer)!).getByRole("button", { name: "Skip" }));
+      expect(learningOf(drawer)).toBeNull();
+      await new Promise((done) => setTimeout(done, 20));
+      expect(learned(daemon)).toEqual([]);
+    });
+
+    it("adds nothing from an empty field", async () => {
+      const { daemon, drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      const block = learningOf(drawer)!;
+      fireEvent.change(within(block).getByRole("textbox", { name: "Learning" }), { target: { value: "   " } });
+      fireEvent.click(within(block).getByRole("button", { name: "Add learning" }));
+      await new Promise((done) => setTimeout(done, 20));
+      expect(learned(daemon)).toEqual([]);
+      expect(learningOf(drawer)).not.toBeNull();
+    });
+
+    it("offers the block once: a peek opened again after it closed has none", async () => {
+      const { daemon } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      cleanup();
+      const drawer = await peekAs(card(drafted()));
+      expect(learningOf(drawer)).toBeNull();
+      expect(learned(daemon)).toEqual([]);
+    });
+
+    it("offers the learning once the edited send is answered, even when the draft turned sent while it was on its way", async () => {
+      let answer: (reply: Response) => void = () => {};
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+      const live = await peekLive(card(drafted()));
+      fireEvent.click(within(footOf(live.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(live.drawer()));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      live.swap(card({ ...drafted(), state: "sent", decision: "sent_edited" }));
+      expect(within(live.drawer()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+      await act(async () => answer(new Response(null, { status: 204 })));
+      await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
+    });
+
+    it("offers no learning when the card names no project to add it to", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const drawer = await peekAs({ ...card(drafted()), project: undefined });
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      await waitFor(() => expect(within(drawer).queryByRole("textbox", { name: "Edited answer" })).toBeNull());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(learningOf(drawer)).toBeNull();
+    });
+
+    it("opens the edit field when the address asks to edit this card", async () => {
+      fakeDaemon({});
+      await renderApp(
+        withFleet(
+          <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+            <Shell.Provider value={noShell}>
+              <FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} />
+            </Shell.Provider>
+          </FactoryContext.Provider>,
+          { connected: true },
+        ),
+        "/?edit=o__r__42__1",
+      );
+      expect(field(screen.getByRole("complementary")).value).toBe(ANSWER);
+    });
+
+    it("opens no edit field when the address asks to edit another card", async () => {
+      fakeDaemon({});
+      await renderApp(
+        withFleet(
+          <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+            <Shell.Provider value={noShell}>
+              <FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} />
+            </Shell.Provider>
+          </FactoryContext.Provider>,
+          { connected: true },
+        ),
+        "/?edit=o__r__7__1",
+      );
+      expect(within(screen.getByRole("complementary")).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("offers no learning after an unchanged Send answer", async () => {
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
+      const drawer = await peekAs(card(drafted()));
+      fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Send answer" }));
+      await within(drawer).findByRole("status");
+      expect(sends(daemon)).toHaveLength(1);
+      expect(learningOf(drawer)).toBeNull();
+    });
   });
 
   describe("a retry draft", () => {

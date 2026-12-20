@@ -1,5 +1,5 @@
-import { type MutationFilters, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import type { HeldDraft } from "../generated/wire";
@@ -10,8 +10,10 @@ import { stepStage, useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { linksIn } from "../links";
+import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
+import { newId } from "../projectApi";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
 import { TerminalPane } from "../TerminalPane";
@@ -38,7 +40,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
+import { DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -304,7 +306,14 @@ function Linked({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
-function NeedPart({ card }: { card: Placed }) {
+interface Editing {
+  text: string;
+  change: (text: string) => void;
+  cancel: () => void;
+  sent: () => void;
+}
+
+function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
   const need = needOf(card);
   return (
     <div data-need className="flex flex-col gap-1.5">
@@ -313,7 +322,7 @@ function NeedPart({ card }: { card: Placed }) {
           <Linked text={need.reason} />
         </p>
       )}
-      <DirectorPeek card={card} />
+      <DirectorPeek card={card} edit={edit} />
       <NeedActions card={card} drafts={false} />
     </div>
   );
@@ -331,9 +340,114 @@ function citationsOf(draft: HeldDraft): { key: string; title: string; text?: str
   });
 }
 
-function DirectorPeek({ card }: { card: Placed }) {
+const editedBody = (draft: HeldDraft | undefined): string | undefined => {
+  const kind = draftKind(draft);
+  return draft?.state === "drafted" && kind?.edits === true ? kind.body(draft) : undefined;
+};
+
+function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: string }) {
+  const sender = useEditedSend(card);
+  const typed = edit.text.trim();
+  return (
+    <div data-edit className="flex flex-col gap-2">
+      <textarea
+        aria-label="Edited answer"
+        autoFocus
+        rows={6}
+        value={edit.text}
+        onChange={(event) => edit.change(event.target.value)}
+        className="w-full resize-y rounded-md border border-(--flow-accent) bg-(--flow-raised) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none"
+      />
+      <div className="flex flex-wrap gap-1.5 max-md:gap-2">
+        <button
+          type="button"
+          disabled={sender.disabled || sender.item === undefined || typed === "" || typed === draft.trim()}
+          aria-busy={sender.doing || undefined}
+          onClick={(event) => {
+            if (sender.item) sender.send(event.currentTarget, sender.item, edit.text, edit.sent);
+          }}
+          className={`${look(true)} disabled:opacity-60`}
+          data-primary
+        >
+          Send edited answer
+        </button>
+        <button type="button" onClick={edit.cancel} className={look(false)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function LearningBlock({ project, onSkip }: { project: string; onSkip: () => void }) {
+  const client = useQueryClient();
+  const [text, setText] = useState("");
+  const attempt = useRef<{ text: string; id: string } | undefined>(undefined);
+  const adding = useMutation({
+    mutationFn: (typed: string) => {
+      if (attempt.current?.text !== typed) attempt.current = { text: typed, id: newId() };
+      return addLearning(project, typed, attempt.current.id);
+    },
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: directorLearningsKey });
+      await client.invalidateQueries({ queryKey: directorCountsKey });
+    },
+  });
+  const added = adding.isSuccess;
+  return (
+    <section aria-labelledby="flow-learning-head" data-learning className="flex flex-col gap-1.5 rounded-md border border-(--flow-border) bg-(--flow-raised) px-3 py-2.5">
+      <h3 id="flow-learning-head" className="text-xs font-semibold text-(--flow-text)">
+        Add a learning from this correction?
+      </h3>
+      {added ? (
+        <p role="status" className="text-xs text-(--flow-muted)">
+          {adding.data === undefined ? "Learning added" : `Learning ${adding.data} added`}
+        </p>
+      ) : (
+        <>
+          <textarea
+            aria-label="Learning"
+            rows={2}
+            value={text}
+            disabled={adding.isPending}
+            placeholder="Type what the Director should know next time, or skip."
+            onChange={(event) => setText(event.target.value)}
+            className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
+          />
+          <p className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">only you write learnings</p>
+          {adding.error && (
+            <p role="alert" className={`text-xs ${TONE.err}`}>
+              {adding.error.message}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-1.5 max-md:gap-2">
+            <button
+              type="button"
+              disabled={adding.isPending}
+              aria-busy={adding.isPending || undefined}
+              onClick={() => {
+                const typed = text.trim();
+                if (typed !== "") adding.mutate(typed);
+              }}
+              className={`${look(true)} disabled:opacity-60`}
+              data-primary
+            >
+              Add learning
+            </button>
+            <button type="button" disabled={adding.isPending} onClick={onSkip} className={`${look(false)} disabled:opacity-60`}>
+              Skip
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   const login = useProjectFactory()?.[card.project ?? ""]?.director;
   const draft = useShownDraft(card);
+  const editable = editedBody(draft);
   const kind = draftKind(draft);
   if (!draft || !kind || !draftHead(draft)) return null;
   const drafted = draft.state === "drafted";
@@ -372,6 +486,7 @@ function DirectorPeek({ card }: { card: Placed }) {
           ))}
         </section>
       )}
+      {edit && editable !== undefined && <EditField card={card} edit={edit} draft={editable} />}
       {drafted && (
         <dl>
           {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
@@ -393,6 +508,33 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const lead = leadOf(card);
 
   usePeekEscape(panel, close);
+  const shown = useShownDraft(card);
+  const editable = editedBody(shown);
+  const [edited, setEdited] = useState<string | null>(null);
+  const [learning, setLearning] = useState(false);
+  const asked = useSearch({ from: "__root__", select: (s) => s.edit });
+  const [seen, setSeen] = useState<string | undefined>(undefined);
+  const openEdit = () => {
+    if (editable === undefined) return;
+    setEdited(editable);
+    setLearning(false);
+  };
+  if (asked !== seen) {
+    setSeen(asked);
+    if (asked === card.key) openEdit();
+  }
+  const editing = edited !== null && editable !== undefined && card.column === "need";
+  const edit: Editing | null = editing
+    ? {
+        text: edited,
+        change: setEdited,
+        cancel: () => setEdited(null),
+        sent: () => {
+          setEdited(null);
+          setLearning(true);
+        },
+      }
+    : null;
 
   const title = titleOf(card);
   return (
@@ -413,7 +555,8 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
-        {card.column === "need" && <NeedPart card={card} />}
+        {card.column === "need" && <NeedPart card={card} edit={edit} />}
+        {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
         <MergeActions card={card} />
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
@@ -446,7 +589,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && <DraftFoot card={card} />}
+        {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />

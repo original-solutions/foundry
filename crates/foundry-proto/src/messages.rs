@@ -80,7 +80,8 @@ pub const FORGET_SINCE: u16 = 32;
 
 pub const SCHEDULE_CHANGES_SINCE: u16 = 33;
 pub const LEARNINGS_SINCE: u16 = 34;
-pub const RULING_STOP_SINCE: u16 = 35;
+pub const EDITED_SEND_SINCE: u16 = 35;
+pub const RULING_STOP_SINCE: u16 = 36;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -750,8 +751,8 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_ruling_stop_needs_the_protocol_after_learnings_and_this_build_speaks_it() {
-            assert_eq!(RULING_STOP_SINCE, LEARNINGS_SINCE + 1);
+        fn a_ruling_stop_needs_the_protocol_after_edited_send_and_this_build_speaks_it() {
+            assert_eq!(RULING_STOP_SINCE, EDITED_SEND_SINCE + 1);
             assert_eq!(PROTOCOL, RULING_STOP_SINCE);
         }
     }
@@ -790,6 +791,16 @@ mod tests {
                 "Name the file.",
                 "{written}"
             );
+        }
+    }
+
+    mod edited_send {
+        use super::super::*;
+
+        #[test]
+        fn an_edited_send_needs_the_protocol_after_learnings_and_this_build_speaks_it() {
+            assert_eq!(EDITED_SEND_SINCE, LEARNINGS_SINCE + 1);
+            const { assert!(PROTOCOL >= EDITED_SEND_SINCE) };
         }
     }
 
