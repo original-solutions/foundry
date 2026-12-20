@@ -17,7 +17,7 @@ type State = {
 const state = async (request: APIRequestContext) => (await (await request.get(api("/api/state"))).json()) as State;
 
 async function removeProject(request: APIRequestContext, name: string) {
-  await expect
+  await expect.soft
     .poll(
       async () => {
         const { records, settings } = await state(request);
@@ -35,7 +35,7 @@ async function removeProject(request: APIRequestContext, name: string) {
 }
 
 async function signOut(request: APIRequestContext) {
-  await expect
+  await expect.soft
     .poll(
       async () => {
         const held = ((await state(request)).accounts ?? []).filter((a) => !a.removed && a.email === "first-run@example.com");
