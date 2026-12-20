@@ -112,6 +112,10 @@ fn keys_mode(value: Option<OsString>) -> Result<KeysMode, DaemonError> {
     }
 }
 
+fn keys_from(var: impl Fn(&str) -> Option<OsString>) -> Result<KeysMode, DaemonError> {
+    keys_mode(var(KEYS_VAR))
+}
+
 fn keys_spelling(keys: KeysMode) -> &'static str {
     match keys {
         KeysMode::Issued => "issued",
@@ -378,7 +382,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
-    let gateway_keys = keys_mode(std::env::var_os(KEYS_VAR))?;
+    let gateway_keys = keys_from(|name| std::env::var_os(name))?;
     let claude_json = sessions::claude::claude_json(
         std::env::var_os(sessions::claude::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
@@ -1855,7 +1859,13 @@ mod tests {
 
         async fn started(keys: KeysMode) -> (Result<Node, DaemonError>, usize, String) {
             let dir = tempfile::tempdir().unwrap();
-            let home = dir.path();
+            started_in(dir.path(), keys).await
+        }
+
+        async fn started_in(
+            home: &Path,
+            keys: KeysMode,
+        ) -> (Result<Node, DaemonError>, usize, String) {
             make_home(&home.join("data")).unwrap();
             let reads = Arc::new(AtomicUsize::new(0));
             let logged = crate::test_log::Logged::default();
@@ -1889,6 +1899,63 @@ mod tests {
                 KeysMode::IssuedOrStatic
             );
             assert_eq!(mode_of("static").unwrap(), KeysMode::Static);
+        }
+
+        #[test]
+        fn the_start_reads_the_mode_from_foundry_gateway_keys_alone() {
+            let only = |name: &'static str| {
+                move |asked: &str| (asked == name).then(|| OsString::from("issued"))
+            };
+            assert_eq!(
+                keys_from(only("FOUNDRY_GATEWAY_KEYS")).unwrap(),
+                KeysMode::Issued
+            );
+            assert_eq!(
+                keys_from(only("FOUNDRY_GATEWAY_URL")).unwrap(),
+                KeysMode::Static
+            );
+            let typo =
+                |asked: &str| (asked == "FOUNDRY_GATEWAY_KEYS").then(|| OsString::from("isued"));
+            assert!(keys_from(typo).is_err());
+        }
+
+        #[tokio::test]
+        async fn the_held_loop_reports_the_mode_the_start_was_given() {
+            for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
+                let dir = tempfile::tempdir().unwrap();
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let at = node
+                    .services
+                    .iter()
+                    .position(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let (_, held) = node.services.swap_remove(at);
+                let task = tokio::spawn(held);
+                let mut reported = None;
+                for _ in 0..2_000 {
+                    reported = node
+                        .store
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .held(node.me)
+                        .unwrap();
+                    if reported.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                task.abort();
+                assert_eq!(
+                    reported.and_then(|held| held.session_keys),
+                    Some(foundry_proto::factory::SessionKeys {
+                        mode: keys,
+                        epoch: None,
+                        refused: None,
+                    }),
+                    "{keys:?}"
+                );
+            }
         }
 
         #[test]
