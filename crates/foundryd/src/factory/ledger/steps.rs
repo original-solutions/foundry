@@ -267,6 +267,12 @@ pub enum Step {
     RulingSecretHeld {
         k: u32,
     },
+    RulingSecretCommenting {
+        above: u64,
+    },
+    RulingSecretPosted {
+        k: u32,
+    },
     RulingGateRequested {
         attempt: u32,
         k: u32,
@@ -1065,6 +1071,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-secret-held", Some(rest)) => Some(Step::RulingSecretHeld {
             k: canonical(rest)?,
         }),
+        ("ruling-secret-commenting", Some(rest)) => Some(Step::RulingSecretCommenting {
+            above: canonical(rest)?,
+        }),
+        ("ruling-secret-posted", Some(rest)) => Some(Step::RulingSecretPosted {
+            k: canonical(rest)?,
+        }),
         ("ruling-login", Some(rest)) => {
             let (k, login) = rest.split_once(' ')?;
             if !is_login(login) {
@@ -1407,6 +1419,10 @@ impl fmt::Display for Step {
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
             Step::RulingSecretHeld { k } => write!(f, "ruling-secret-held {k}"),
+            Step::RulingSecretCommenting { above } => {
+                write!(f, "ruling-secret-commenting {above}")
+            }
+            Step::RulingSecretPosted { k } => write!(f, "ruling-secret-posted {k}"),
             Step::RulingGateRequested {
                 attempt,
                 k,
@@ -1701,6 +1717,8 @@ mod tests {
                 Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
                 Step::RulingSecretHeld { .. } => "RulingSecretHeld",
+                Step::RulingSecretCommenting { .. } => "RulingSecretCommenting",
+                Step::RulingSecretPosted { .. } => "RulingSecretPosted",
                 Step::RulingGateRequested { .. } => "RulingGateRequested",
                 Step::BuildSessionEnded => "BuildSessionEnded",
                 Step::BuildSessionWaiting { .. } => "BuildSessionWaiting",
@@ -2453,6 +2471,18 @@ mod tests {
                     Step::RulingSecretHeld { k: 2 },
                 ),
                 (
+                    "ruling-secret-commenting 4012".to_owned(),
+                    Step::RulingSecretCommenting { above: 4012 },
+                ),
+                (
+                    "ruling-secret-commenting 0".to_owned(),
+                    Step::RulingSecretCommenting { above: 0 },
+                ),
+                (
+                    "ruling-secret-posted 3".to_owned(),
+                    Step::RulingSecretPosted { k: 3 },
+                ),
+                (
                     format!("ruling-gate-requested 2 3 {HEAD} {VPS} 1"),
                     Step::RulingGateRequested {
                         attempt: 2,
@@ -2539,6 +2569,14 @@ mod tests {
                 "ruling-secret-held 01".to_owned(),
                 "ruling-secret-held x".to_owned(),
                 "ruling-secret-held 1 2".to_owned(),
+                "ruling-secret-commenting".to_owned(),
+                "ruling-secret-commenting 01".to_owned(),
+                "ruling-secret-commenting x".to_owned(),
+                "ruling-secret-commenting 1 2".to_owned(),
+                "ruling-secret-posted".to_owned(),
+                "ruling-secret-posted 01".to_owned(),
+                "ruling-secret-posted x".to_owned(),
+                "ruling-secret-posted 1 2".to_owned(),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 2"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 3"),
                 format!("ruling-gate-requested 2 3 {HEAD} {VPS} 0"),
@@ -2633,6 +2671,8 @@ mod tests {
                     | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingSecretWaiting { k: _ }
                     | Step::RulingSecretHeld { k: _ }
+                    | Step::RulingSecretCommenting { above: _ }
+                    | Step::RulingSecretPosted { k: _ }
                     | Step::RulingGateRequested {
                         attempt: _,
                         k: _,
@@ -2680,6 +2720,8 @@ mod tests {
                             | Step::RulingLogin { .. }
                             | Step::RulingSecretWaiting { .. }
                             | Step::RulingSecretHeld { .. }
+                            | Step::RulingSecretCommenting { .. }
+                            | Step::RulingSecretPosted { .. }
                             | Step::RulingGateRequested { .. }
                             | Step::Unknown(_)
                     ),

@@ -317,6 +317,16 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     )
 }
 
+pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";
+
+pub fn director_token_waiting(machine: &str) -> String {
+    format!("{DIRECTOR_TOKEN_WAITING} {machine}")
+}
+
+pub fn director_token_waiting_comment(machine: &str) -> String {
+    director_token_waiting(&name_in_prose(machine))
+}
+
 /// The public reason when the issue text changed between the approval and the session.
 pub const TEXT_CHANGED: &str = "the issue text was changed while the factory was starting";
 

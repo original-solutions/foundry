@@ -879,6 +879,7 @@ mod factory_events {
             typical_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
+            director_token_missing: vec![],
         }
     }
 
