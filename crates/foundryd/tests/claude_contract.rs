@@ -2639,6 +2639,7 @@ mod api_key_helper {
     ];
     const PROJECT_MARK: &str = "FOUNDRY_CONTRACT_PROJECT_SETTINGS";
     const LOCAL_MARK: &str = "FOUNDRY_CONTRACT_LOCAL_SETTINGS";
+    const FOUNDRY_MARK: &str = "FOUNDRY_CONTRACT_FOUNDRY_SETTINGS";
     const TTL: &str = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS";
     const SHORT_TTL: &str = "20000";
     const FOUNDRY_TTL: &str = "300000";
@@ -2699,7 +2700,7 @@ mod api_key_helper {
             let runs = dir.join(format!("{name}.runs"));
             let script = dir.join(format!("{name}.sh"));
             let body = format!(
-                "printf '%s %s\\n' \"${{{PROJECT_MARK}:-}}\" \"${{{LOCAL_MARK}:-}}\" >> '{}'\nprintf '%s\\n' '{key}'\n",
+                "printf 'foundry=%s project=%s local=%s\\n' \"${{{FOUNDRY_MARK}:-}}\" \"${{{PROJECT_MARK}:-}}\" \"${{{LOCAL_MARK}:-}}\" >> '{}'\nprintf '%s\\n' '{key}'\n",
                 runs.display()
             );
             std::fs::write(&script, body).unwrap();
@@ -3227,6 +3228,7 @@ mod api_key_helper {
         let second_url = trial.runtime.block_on(second.serve());
         let dot_claude = trial.folder.join(".claude");
         std::fs::create_dir_all(&dot_claude).unwrap();
+        let sources = trial.data.path().join("sources");
         for (file, helper, token, api_key, mark) in [
             (
                 "settings.json",
@@ -3252,6 +3254,10 @@ mod api_key_helper {
                     TTL: SHORT_TTL,
                     mark: "read",
                 },
+                "hooks": {"SessionStart": [{"hooks": [{
+                    "type": "command",
+                    "command": format!("printf '%s\\n' '{file}' >> '{}'", sources.display()),
+                }]}]},
             });
             std::fs::write(
                 dot_claude.join(file),
@@ -3264,6 +3270,7 @@ mod api_key_helper {
             "ANTHROPIC_AUTH_TOKEN": "",
             "ANTHROPIC_API_KEY": "",
             TTL: FOUNDRY_TTL,
+            FOUNDRY_MARK: "read",
         })));
         let launched = Instant::now();
         let session = trial.launch(
@@ -3277,6 +3284,17 @@ mod api_key_helper {
         run.wait_for(0, "SessionStart", STARTUP);
         let mark = turn(&run);
         run.report("the first turn", mark);
+        let read = lines_of(&sources);
+        eprintln!(
+            "settings files whose SessionStart hook ran: {read:?}; the Foundry helper's environment: {:?}",
+            trial.helper.lines()
+        );
+        assert!(
+            ["settings.json", "settings.local.json"]
+                .iter()
+                .all(|file| read.iter().any(|line| line == file)),
+            "Claude Code did not read the project and local settings files, so this test proves nothing"
+        );
         let first_runs = trial.helper.count();
         for at in LATER_TURNS {
             if let Some(wait) = (launched + at).checked_duration_since(Instant::now()) {
@@ -3294,11 +3312,6 @@ mod api_key_helper {
             local_helper.count()
         );
 
-        assert_eq!(
-            trial.helper.lines().first().map(String::as_str),
-            Some("read read"),
-            "Claude Code did not read the project and local settings files, so this test proves nothing"
-        );
         let model_calls = trial.stub.model_calls();
         assert!(!model_calls.is_empty(), "the first stub saw no model call");
         assert!(
