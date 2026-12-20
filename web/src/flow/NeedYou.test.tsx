@@ -628,6 +628,18 @@ describe("need you actions", () => {
       await waitFor(() => expect(sentLine(card())).toBeNull());
     });
 
+    it("keeps Retried off for the retried item after Changes drops the sent line, and offers Retry for a new item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      fireEvent.click(within(card()).getByRole("button", { name: "Changes" }));
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+      expect((within(card()).getByRole("button", { name: "Retried" }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => swap(stuckWithFailedLead([item("run_stuck", { id: "r2", retryable: true })])));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it("drops the sent line once Open is pressed on the card", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
@@ -647,6 +659,17 @@ describe("need you actions", () => {
       expect(sentLine(card())).toBeNull();
       act(() => swap(stuckWithFailedLead([])));
       expect(sentLine(card())).toBeNull();
+    });
+
+    it("offers Retry again when the card leaves Need you and comes back with the same item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const stuck = () => stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]);
+      const card = await showSwappable(stuck());
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await within(card()).findByRole("button", { name: "Retried" });
+      act(() => swap({ ...stuckWithFailedLead([]), column: "building" }));
+      act(() => swap(stuck()));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     });
   });
 

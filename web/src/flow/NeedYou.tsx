@@ -1,4 +1,4 @@
-import { type Mutation, type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { type Mutation, type QueryClient, skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
@@ -151,6 +151,7 @@ export function useForgetRefused(mutationKey: string[], forget: Forget = refused
         return;
       }
       held.delete(id);
+      client.removeQueries({ queryKey: [RETRIED, ...(JSON.parse(id) as string[])], exact: true });
       const cache = client.getMutationCache();
       for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: forget })) cache.remove(m);
     };
@@ -158,6 +159,8 @@ export function useForgetRefused(mutationKey: string[], forget: Forget = refused
 }
 
 const RETRY = "retry";
+
+const RETRIED = "flow-retried";
 
 type Does = typeof RETRY | "send" | "leave";
 
@@ -395,11 +398,16 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const client = useQueryClient();
   const mutationKey = needKey(card);
   const settling = useSettle(mutationKey, settle);
-  const retrying = useSettle(mutationKey, (item: AttentionItem) => retryItem(item.id), RETRY);
+  const retriedKey = [RETRIED, ...mutationKey];
+  const retried = useQuery<string[]>({ queryKey: retriedKey, queryFn: skipToken }).data ?? [];
+  const retrying = useSettle(mutationKey, async (item: AttentionItem) => {
+    await retryItem(item.id);
+    client.setQueryData<string[]>(retriedKey, (ids = []) => [...ids, item.id]);
+  }, RETRY);
   const draft = useDraftAnswer(card);
   const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
-  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY, id: (m.state.variables as AttentionItem | undefined)?.id }) });
+  const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
   const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
@@ -430,9 +438,8 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
                 </Link>
               );
             case "retry": {
-              const mine = rows.at(-1)?.retry === true && rows.at(-1)?.id === act.item.id;
-              const doing = mine && last?.status === "pending";
-              const done = mine && sent;
+              const doing = rows.at(-1)?.retry === true && last?.status === "pending";
+              const done = retried.includes(act.item.id);
               return (
                 <button key={act.key} type="button" disabled={busy || done} aria-busy={doing || undefined} onClick={(event) => {
                     pressed.current = event.currentTarget;
