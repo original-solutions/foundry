@@ -19,13 +19,16 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld};
+use foundry_proto::factory::{
+    ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld,
+};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
 use crate::process::{self, Ran};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
+use crate::sessions::claude::ClaudeVersion;
 use crate::store::{Applied, Store, StoreError};
 
 /// Why a check wrote nothing.
@@ -78,6 +81,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    claude: Vec<String>,
 ) {
     let home = std::env::var_os("HOME");
     let skill = skill_file(home.clone());
@@ -92,6 +96,7 @@ pub async fn run(
         install,
         skill,
         review,
+        claude,
         crate::clock::system(),
     )
     .await;
@@ -119,6 +124,7 @@ fn passwd_home() -> Option<PathBuf> {
 }
 
 /// [`run`] with the skill file and the clock given.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_with(
     store: Arc<Mutex<Store>>,
     me: MachineId,
@@ -126,6 +132,7 @@ pub(crate) async fn run_with(
     install: Option<String>,
     skill: Option<PathBuf>,
     review: Option<ReviewCheck>,
+    claude: Vec<String>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
@@ -159,7 +166,7 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, skill, link, probed, last) = (
+        let (store, secrets, install, skill, link, probed, last, claude, read_clock) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
@@ -167,6 +174,8 @@ pub(crate) async fn run_with(
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
             written.clone().filter(|_| !rewrite),
+            claude.clone(),
+            clock.clone(),
         );
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -181,6 +190,7 @@ pub(crate) async fn run_with(
                         })
                 })
             });
+            let claude = claude_code(&claude, &*read_clock);
             let held = check(
                 &store,
                 me,
@@ -189,6 +199,7 @@ pub(crate) async fn run_with(
                 review_ok(&review),
                 install.as_deref(),
                 last,
+                Some(claude),
             );
             (review, held)
         })
@@ -257,6 +268,7 @@ fn note_failure(failing: &mut Option<String>, error: String) {
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
 /// what the record holds.
+#[allow(clippy::too_many_arguments)]
 fn check(
     store: &Mutex<Store>,
     me: MachineId,
@@ -265,6 +277,7 @@ fn check(
     review: bool,
     install: Option<&str>,
     last: Option<MachineHeld>,
+    claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
@@ -287,6 +300,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        claude,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -328,6 +342,21 @@ fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
         Ok(checkout)
     } else {
         Err("review_gate pr-state --help does not name --poster".to_owned())
+    }
+}
+
+fn claude_code(claude: &[String], clock: &dyn Clock) -> ClaudeCode {
+    let version = claude.split_first().and_then(|(program, args)| {
+        let output = ran(
+            "claude --version",
+            Command::new(program).args(args).arg("--version"),
+            clock,
+        )
+        .ok()?;
+        ClaudeVersion::parse(output.split_whitespace().next()?)
+    });
+    ClaudeCode {
+        version: version.map(|version| version.to_string()),
     }
 }
 

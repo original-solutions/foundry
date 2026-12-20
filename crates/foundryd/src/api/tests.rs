@@ -911,6 +911,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        claude: None,
     }
 }
 

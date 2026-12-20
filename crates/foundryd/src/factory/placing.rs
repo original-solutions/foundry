@@ -36,6 +36,7 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
+use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
 /// later pick: those [`place_run`] and [`place_claim`] picked with this one.
@@ -605,7 +606,22 @@ fn not_held(
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::Run | Need::Gate => {}
     }
+    if matches!(need, Need::Run | Need::Gate | Need::GateSession) {
+        why.extend(claude_code_reason(held));
+    }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn claude_code_reason(held: &MachineHeld) -> Option<String> {
+    let claude = held.claude.as_ref()?;
+    let Some(found) = claude.version.as_deref().and_then(ClaudeVersion::parse) else {
+        return Some("Claude Code version unknown".to_owned());
+    };
+    (found < OLDEST_PASSING).then(|| {
+        format!(
+            "Claude Code {found} is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+        )
+    })
 }
 
 fn below(speaks: Option<u16>, since: u16, name: &str) -> Option<String> {
@@ -2427,7 +2443,7 @@ mod tests {
             }
         }
 
-        fn view(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
+        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
             let (mac, _, settings) = two();
             let view = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
@@ -2439,7 +2455,7 @@ mod tests {
         }
 
         fn reasons_of(held: MachineHeld) -> [Result<Target, Vec<String>>; 3] {
-            let (_, view, settings) = view(held);
+            let (_, view, settings) = one_machine(held);
             [
                 place_run(&view, &settings, LOGIN, &mut Reserved::default()),
                 place_gate(&view, &settings, LOGIN, false).map_err(|r| r.reasons),
@@ -2472,7 +2488,7 @@ mod tests {
         #[test]
         fn the_oldest_passing_version_and_newer_ones_are_placed() {
             for version in ["2.1.322", "2.1.400", "2.2.0", "3.0.0", "2.1.1000"] {
-                let (mac, view, settings) = view(running(Some(version)));
+                let (mac, view, settings) = one_machine(running(Some(version)));
                 assert_eq!(
                     place_run(&view, &settings, LOGIN, &mut Reserved::default()),
                     Ok(Target::Machine(mac)),
@@ -2539,7 +2555,7 @@ mod tests {
 
         #[test]
         fn an_arbiter_or_a_director_is_not_refused_for_the_version() {
-            let (mac, view, settings) = view(running(Some("2.1.300")));
+            let (mac, view, settings) = one_machine(running(Some("2.1.300")));
             for need in [Need::Arbiter, Need::Director] {
                 assert_eq!(
                     place_check(&view, &settings, LOGIN, need, &|_| 0, &ForGates::default()),
@@ -2547,7 +2563,7 @@ mod tests {
                 );
                 assert_eq!(could_take(&view, LOGIN, need), vec![mac]);
             }
-            let (mac, view, settings) = view(running(None));
+            let (mac, view, settings) = one_machine(running(None));
             assert_eq!(
                 place_check(
                     &view,
@@ -2563,11 +2579,11 @@ mod tests {
 
         #[test]
         fn could_take_leaves_out_a_machine_below_the_oldest_passing_version() {
-            let (_, view, _) = view(running(Some("2.1.300")));
+            let (_, view, _) = one_machine(running(Some("2.1.300")));
             assert!(could_take(&view, LOGIN, Need::Run).is_empty());
             assert!(could_take(&view, LOGIN, Need::Gate).is_empty());
             assert!(could_take(&view, LOGIN, Need::GateSession).is_empty());
-            let (mac, view, _) = view(running(Some("2.1.322")));
+            let (mac, view, _) = one_machine(running(Some("2.1.322")));
             assert_eq!(could_take(&view, LOGIN, Need::Run), vec![mac]);
         }
     }

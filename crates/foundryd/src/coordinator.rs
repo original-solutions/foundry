@@ -4289,6 +4289,7 @@ mod tests {
                         default: None,
                         gateway: None,
                         review: false,
+                        claude: None,
                     }),
                 },
                 me,
