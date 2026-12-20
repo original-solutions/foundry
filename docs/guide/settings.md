@@ -40,6 +40,10 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
+Each field on **Factory** and **Director** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
+
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Projects**, **Schedules**, **Skills** and their lessons, **AI accounts** and **Integrations**.
+
 This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines** and **Pause Director**. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
@@ -103,6 +107,7 @@ Under the Vims block, an open row has an **In effect** block, above the project'
 - **Director**. `fable` at the same effort.
 - Each of the `limits` in the repo's `.dw/config.yml` on its default branch, in the order the factory reads them, with its value. A limit the file leaves out shows its default value, marked `default`.
 - **Config**. `Loads` when the file loads, or `This config does not load:` and each error.
+- A note for each merge setting in the file that the factory will not act on, such as `factory.autonomy: merge needs factory.review: council; the factory will not merge.`
 
 **Factory** and **Director** link to [Settings → Factory](#factory), where the model and effort are set. Until the file has been read, the block shows only the two model lines. When the machine you are on runs an older Foundry, it shows no limits: only the two model lines and **Config**.
 
@@ -130,15 +135,19 @@ The week is also a way to add one. Point at a day's line and a hollow dot shows 
 
 **Run now** starts one run of the schedule's task straight away, in a fresh workspace named like a fired run with `-now` on the end, such as `nightly-deps-261207-0805-now` for its zone's date and time, so it never takes the name a fired run uses. It asks `Do you want to choose the machine to run on or let Foundry choose?`: **Let Foundry choose** starts it on any machine with room, and it may wait for one; **Choose a machine** lets you pick this machine or another online one, then **Run**, and says so on the row if the machines could not be read; **Cancel** starts nothing. The row then says `Started`, followed by any warning Foundry gave about the machine, or `Waiting for a machine with room`. If the run cannot start, the reason shows on the row. When the workspace was made but its session did not start, the reason says so, and the workspace stays. Run now leaves the schedule as it was: its next run and when it last fired do not change. A paused schedule can be run now too; one whose project was removed cannot.
 
+**Edit** turns the row into a form holding its task, its repeat (**Every day**, **Weekdays** or **Every week**, with its day), its time in its zone, and its model. **Save** changes the schedule in place, and **Cancel** or Esc leaves it as it was. A schedule whose project was removed has no **Edit**.
+
 **Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
 
-Pause, Resume and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
+Pause, Resume, Edit and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
 
 ![Settings → Schedules with two schedules: Monday invoice audit paused, with Resume and Remove, and Weekly dependency check with its next run, with Pause and Remove](images/settings-schedules.png)
 
 ## Skills
 
-In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. Every session Foundry starts on any machine gets every skill in the library, so a prompt, a schedule or a factory run can name one. A session already running keeps the copy it started with.
+In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. A factory run on [Vims](factory.md#runs-on-vims) gets every skill in the library.
+
+A session on a machine of the fleet does not get the library. It reads the machine's skills hub, `.claude/skills` in the home of the user `foundryd` runs as, as it is at that moment, so a prompt names a skill there as `/<name>`. Foundry keeps no copy of a hub skill and never writes into the hub. A factory start on a machine whose hub has no `factory-build` is refused. When the coordinator starts, it changes each schedule whose task begins `/foundry:<name>` to begin with the name of the matching skill in a machine's hub.
 
 **Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
 
@@ -231,7 +240,8 @@ A machine's page has its name as its title, and these sections, in this order:
 
 - **Update**, only while a release waits on the machine.
 - **In the shared settings**: its name and its limits.
-- **Kept on this machine**: the GitHub logins and gateway keys the machine holds in its own secret store.
+- **Model gateway**: whether the machine's sessions go through a gateway.
+- **Kept on this machine**: the GitHub logins, gateway keys and integration tokens the machine holds in its own secret store.
 - **Remove from the fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
 ![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
@@ -262,11 +272,15 @@ The machine's card then shows the limits that are set, such as `At most 3 sessio
 
 Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0 and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
 
-A pause does not stop gates. A gate starts no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
+A pause does not stop gates. A gate's checks start no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed. A gate's review session, a ruling and a Director draft do start a session, so they skip a paused machine, and while every machine they could use is paused or busy they wait for one instead of failing.
 
 The machine's card and its page say **Paused** while its session limit is 0.
 
 To resume, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before the pause, so note it first.
+
+### Route a machine through a gateway
+
+Under **Model gateway**, **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set under **Kept on this machine**. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
 
 ### What a machine keeps
 
@@ -276,7 +290,7 @@ Under **Kept on this machine**, the page shows what the machine holds in its own
 
 - **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator. **Make default** makes another login the default. A default login with no token reads `default, no token held`.
 - To add a token, type the **Login** and the **Token**, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere.
-- **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
+- **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. **Clear**, on a key that is set, asks first: while the machine has a gateway URL, clearing the gateway key means new sessions there do not start until a new key is stored. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
 - **Integration tokens**. **Vims token**, `Set` or `Not set`, stored the same way as a key. It is what lets the machine reach Vims.
 
 The machine serving the page can always be changed here. Another machine can be changed only while it is online and runs a Foundry new enough to take the change. Otherwise a banner says why, such as `build-box is offline. Its tokens and keys can be changed when it is back. What it keeps shows as last reported.`, and the section shows its last values with no controls. A machine that is older says `Changing this from here needs a newer Foundry on build-box.`, and adds `Install the update above.` when one is waiting.

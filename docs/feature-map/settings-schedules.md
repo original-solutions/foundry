@@ -17,6 +17,7 @@ Source: web/src/SettingsSchedules.tsx, web/src/ScheduleEdit.tsx, web/src/Schedul
 - **Edit**: button `Edit <task>`, between `Pause`/`Resume` and `Remove`, replaces the row's text and buttons with a form: textbox `Task` (the whole prompt), combobox `Repeat` (`Every day`, `Weekdays`, `Every week`), combobox `Day` (weekly only, `Mon` by default), the field labelled `Time` followed by the schedule's own zone, textbox `Model`, and buttons `Cancel` and `Save`. `Save` is off while the task or model is blank, the time is not `HH:MM`, a save is pending, or nothing differs; it sends `POST /api/schedules/{id}/change` with `{model, prompt, when}`. The form then closes and the same row shows the new first line, `<when> · <zone>` and `Next run`, keeping its `Last fired`. A refusal keeps the form and shows the API's message as the row's alert. `Cancel`, or `Escape` while no save is pending, closes it unchanged.
 - **Remove**: button `Remove <task>` swaps to `Cancel` and `Remove schedule`; confirming deletes the schedule for every machine.
 - **Project removed row**: a schedule whose project is gone shows `project removed` and `—`, with only `Remove` (no `Edit`).
+- **Locked by an older coordinator**: when the acting coordinator speaks a protocol older than `SCHEDULES_SINCE`, `Add a schedule`, adding from the week, `Pause`, `Resume`, `Edit` and `Remove` are disabled, and the page and each row read `A schedule can be edited once the acting coordinator speaks protocol <n>`. `Run now` still works.
 - **Fires on schedule**: at its time the daemon starts one run in a fresh workspace named `<name>-<YYMMDD>-<HHMM>`, and `Last fired` fills in.
 
 ## How to get to it (user POV)
@@ -60,3 +61,4 @@ Preconditions:
 - `project removed` and the lone `Remove` need the project removed from Settings → Projects, which would break other areas' preconditions; not driven here.
 - `Choose a machine` lists other machines only; a second machine, offline entries and the `Could not read the machines` alert are unreachable with one machine.
 - `Pause`, `Resume` and `Remove` apply at once, not through the save bar.
+- A schedule whose task starts `/foundry:<name>` is changed once, after the acting coordinator starts and before anything fires, to `/<folder>` when a machine's skills hub holds that skill (by folder name or alias), so its row's first line can change without an edit. A task that matches no hub skill stays.

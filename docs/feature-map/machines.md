@@ -7,7 +7,7 @@ Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, 
 ## Sub-features
 
 - **Machine card**: article `<machine>` with its name, marks `This machine`, `Coordinator` and `Paused` (session limit 0), `online · heard …`, link `Settings`, id, `Version <n>` (or `Version unknown`, with `· <release> waiting` when a release is waiting), limits or `No limits`, `Coordinator order N of M` (two or more machines), meter `Load per core`, `Memory free`, `Disk free`, `Sessions` (or `No sample yet` before the first sample) and list `Terminals by state`.
-- **Room**: a chip reading `Has room`, `Foundry's pick` (several machines, and this one takes the next task) or `Full` with the limits it is over. An offline or unknown machine shows no chip. When the page cannot read which machine this is, or which machines have room, an alert says `Could not read which machine this is: <reason>.` or `Could not read which machines have room: <reason>.`
+- **Room**: a chip reading `Has room`, `Foundry's pick` (several machines, and this one takes the next task), `Full` with the limits it is over, or `Paused` with `takes no new work` when the machine is in the fleet's paused set (a session limit of 0 shows `Full` instead). An offline or unknown machine shows no chip. When the page cannot read which machine this is, or which machines have room, an alert says `Could not read which machine this is: <reason>.` or `Could not read which machines have room: <reason>.`
 - **New task here**: button `New task here on <machine>` opens dialog `New task` aimed at that machine.
 - **Workspaces line**: text such as `1 workspace · 1 session` counts the machine's workspaces and sessions, and link `Open the Flow board` under it opens `/`. The board is not filtered to the machine.
 - **Settings link**: link `Settings` on the card opens `/settings/machines/<id>`.
@@ -43,7 +43,7 @@ Preconditions:
 - The lone machine is also the coordinator, so its card carries `Coordinator` as well as `This machine`.
 - `Next task`, `Foundry's pick`, the coordinator order and the offline card need a second machine, so none show here.
 - The top bar also has a `Settings` link while a fleet alert shows, so scope the card's link to article `fm-machine`.
-- `Paused` and `Full` need limits set in Settings → Machines. `launch.sh` sets none, so the card reads `No limits`.
+- The card's `Paused` mark and the `Full` chip need limits set in Settings → Machines, and the `Paused` chip needs the machine paused with `POST /api/machines/<id>/pause` `{"paused":true}`, which no page offers. `launch.sh` sets neither, so the card reads `No limits`.
 - The Vims pool card needs a project on Vims or a manual Vims workspace. The disconnected notice needs the browser to lose the daemon. Neither was driven here.
 - Utilisation reads the host's own CPU and memory history, so its numbers vary run to run. Check the shape, not the values.
 - The card's `New task here` button is named `New task here on <machine>`.

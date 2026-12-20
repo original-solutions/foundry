@@ -9,8 +9,8 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAppearance.tsx, web/s
 - **Notification switches**: switches `Cards in the page`, `Desktop alerts` and `Catch-up when you come back`, each with a line saying what it does.
 - **Browser permission**: the line `Browser permission: …` reads `not asked yet`, `allowed`, `blocked` or `not supported`. `Desktop alerts` is disabled while it reads `blocked` or `not supported`.
 - **Nav summary**: under link `Notifications` in navigation `Settings`, a line lists what is on (`cards · desktop · catch-up`, in that order, only the ones on, or `all off`).
-- **Theme**: radiogroup `Theme` with radios `Dark` and `Light`, each a card holding a small picture of Foundry drawn in that theme's colours. Each picture's top bar is drawn in its own theme too.
-- **Appearance summary**: under link `Appearance`, a line reads the current theme (`dark` or `light`).
+- **Theme**: radiogroup `Theme` with radios `Dark`, `Light` and `System`, each a card holding a small picture of Foundry drawn in that theme's colours; `System` shows the device's theme and follows it. Each picture's top bar is drawn in its own theme too. A browser that never chose starts on `System`.
+- **Appearance summary**: under link `Appearance`, a line reads the current choice (`dark`, `light` or `system`).
 - **Keyboard list**: every key Foundry answers, grouped by where it works. Read-only.
 
 ## How to get to it (user POV)
@@ -18,7 +18,7 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAppearance.tsx, web/s
 - Link `Notifications`, `Appearance` or `Keyboard` under `This browser` in navigation `Settings`, once Settings is open.
 - Settings opens from the sliders link `Settings` in the top bar, `Cmd+,` (`Ctrl+,` on a non-Mac keyboard) with focus outside a field, or the jump palette (`Settings`, `Settings: Notifications` and so on).
 - URLs `/settings/notifications`, `/settings/appearance`, `/settings/keyboard`.
-- In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark` or `Light`) opens `/settings/appearance`.
+- In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark`, `Light` or `System`) opens `/settings/appearance`.
 - Theme also switches from the jump palette command `Switch to light theme` or `Switch to dark theme`.
 - Keyboard list also opens as dialog `Keyboard` by pressing `?` with focus outside a field, or from the jump palette command `Keyboard shortcuts`.
 
@@ -51,6 +51,6 @@ Preconditions:
 - Cards, desktop alerts and the catch-up card are not driven here. What they show is outside this file (see [flow](flow.md) § Toasts and While you were away, which were not driven either).
 - The keyboard page cannot rebind keys. `?` types into a focused field or terminal instead of opening the list, so click a plain link (such as `Foundry` in banner) first. `⌘` shortcuts such as `⌘K` still work with the terminal focused (see [terminal](terminal.md)).
 - `/settings` itself lands on the `Factory` page, not on a browser setting.
-- The three switches' stored value is `foundry.notify` (`{"cards":true,"desktop":false,"away":true}` after any click) and `foundry.theme` is `dark` or `light`; both are absent until a first change, so Cleanup leaves them at the defaults rather than absent.
+- The three switches' stored value is `foundry.notify` (`{"cards":true,"desktop":false,"away":true}` after any click) and `foundry.theme` is `dark`, `light` or `system`; both are absent until a first change, so Cleanup leaves them at the defaults rather than absent.
 - The theme help line reads `Switch to light theme in the jump palette (<key>)` and flips with the theme, so match it by pattern.
 - `Settings` appears twice on the page only while a fleet alert shows, and the fresh app shows none (`GET /api/attention` answers `{"items":[]}`). Scope the top-bar link to role `banner`.
