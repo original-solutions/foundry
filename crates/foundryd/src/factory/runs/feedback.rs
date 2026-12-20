@@ -4095,16 +4095,19 @@ mod tests {
                 world.try_pass(&mut none_free, &mut reserved).unwrap(),
                 waiting
             );
+            world.forget_reads();
             world.wait(Duration::from_secs(60));
             assert_eq!(
                 world.try_pass(&mut none_free, &mut reserved).unwrap(),
                 waiting
             );
+            assert_eq!(world.reads(), Vec::<String>::new());
             assert!(world.decisions().is_empty());
             assert_eq!(world.labels(), ["factory:pr-open"]);
             assert_eq!(ask(&world), ConflictsAsk::Already);
             world.wait(Duration::from_secs(60));
             assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.reads(), Vec::<String>::new());
             assert_eq!(world.decisions()[0]["items"], json!(["resolve-conflicts"]));
         }
 
