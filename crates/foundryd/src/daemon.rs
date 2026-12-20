@@ -368,6 +368,32 @@ pub(crate) struct Node {
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
 }
 
+fn node_config(
+    home: PathBuf,
+    port: u16,
+    secrets: Arc<dyn Secrets>,
+    exe: PathBuf,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<NodeConfig, DaemonError> {
+    let holder = exe.with_file_name("foundry-holder");
+    let gateway_url = var("FOUNDRY_GATEWAY_URL").and_then(|url| url.into_string().ok());
+    let gateway_keys = keys_from(&var)?;
+    let claude_json = sessions::claude::claude_json(var(claude_auth::CONFIG_DIR_VAR), var("HOME"))
+        .ok_or(DaemonError::NoClaudeState)?;
+    Ok(NodeConfig {
+        home,
+        port,
+        secrets,
+        exe,
+        holder,
+        claude_json,
+        gateway_url,
+        gateway_keys,
+        clock: daemon_clock(),
+        seams: Seams::default(),
+    })
+}
+
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
@@ -381,14 +407,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         shared_store(secrets)
     };
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
-    let holder = exe.with_file_name("foundry-holder");
-    let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
-    let gateway_keys = keys_from(|name| std::env::var_os(name))?;
-    let claude_json = sessions::claude::claude_json(
-        std::env::var_os(claude_auth::CONFIG_DIR_VAR),
-        std::env::var_os("HOME"),
-    )
-    .ok_or(DaemonError::NoClaudeState)?;
+    let config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     let Node {
         me,
         store,
@@ -401,19 +420,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         gateway: _gateway,
         app,
         services: built,
-    } = build(NodeConfig {
-        home,
-        port,
-        secrets,
-        exe,
-        holder,
-        claude_json,
-        gateway_url,
-        gateway_keys,
-        clock: daemon_clock(),
-        seams: Seams::default(),
-    })
-    .await?;
+    } = build(config).await?;
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);
@@ -1917,6 +1924,38 @@ mod tests {
             let typo =
                 |asked: &str| (asked == "FOUNDRY_GATEWAY_KEYS").then(|| OsString::from("isued"));
             assert!(keys_from(typo).is_err());
+        }
+
+        #[test]
+        fn the_config_the_start_hands_to_build_carries_the_mode_it_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let config_for = |value: &'static str| {
+                let home = dir.path().as_os_str().to_owned();
+                node_config(
+                    dir.path().join("data"),
+                    PORT,
+                    shared_store(secrets::MemorySecrets::default()),
+                    dir.path().join("foundryd"),
+                    move |asked: &str| match asked {
+                        "FOUNDRY_GATEWAY_KEYS" => Some(OsString::from(value)),
+                        "FOUNDRY_GATEWAY_URL" => Some(OsString::from(URL)),
+                        "HOME" => Some(home.clone()),
+                        _ => None,
+                    },
+                )
+            };
+            for (value, keys) in [
+                ("issued", KeysMode::Issued),
+                ("issued-or-static", KeysMode::IssuedOrStatic),
+                ("static", KeysMode::Static),
+            ] {
+                let config = config_for(value).unwrap();
+                assert_eq!(config.gateway_keys, keys, "{value}");
+                assert_eq!(config.gateway_url.as_deref(), Some(URL));
+                assert_eq!(config.holder, dir.path().join("foundry-holder"));
+                assert_eq!(config.claude_json, dir.path().join(".claude.json"));
+            }
+            assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
         }
 
         #[tokio::test]
