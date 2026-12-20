@@ -1,6 +1,6 @@
 # Settings → Projects
 
-A user lists, adds and removes projects at `/settings/projects`, and sets each project's factory switch, GitHub logins, priority and Director login. There is no Arbiter field: rulings post under the Director login.
+A user lists, adds and removes projects at `/settings/projects`, and sets each project's factory switch, GitHub logins, priority and Director login. Rulings have no field of their own: the Director's rulings post under the Director login.
 
 Source: web/src/SettingsProjects.tsx, web/src/Projects.tsx, web/src/projectApi.ts
 
