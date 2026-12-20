@@ -41,9 +41,15 @@ export async function retryItem(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-export async function sendItem(id: string): Promise<void> {
-  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/send`);
+export async function sendItem(id: string, text?: string): Promise<void> {
+  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/send`, text === undefined ? undefined : { text });
   if (status !== 204) throw refused(status, json);
+}
+
+export async function addCorrection(project: string, text: string, id: string): Promise<number | undefined> {
+  const { status, json } = await post("/api/director/learnings", { project, text, id });
+  if (status !== 200) throw refused(status, json);
+  return typeof json.number === "number" ? json.number : undefined;
 }
 
 export async function leaveItem(id: string): Promise<void> {

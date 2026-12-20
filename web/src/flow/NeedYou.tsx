@@ -1,6 +1,6 @@
 import { type Mutation, type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, leaveItem, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
@@ -178,7 +178,7 @@ function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, do
 
 type Act =
   | { key: string; does: "open"; terminal: string }
-  | { key: string; does: "retry" | "close" | "dismiss" | "send" | "leave"; item: AttentionItem }
+  | { key: string; does: "retry" | "close" | "dismiss" | "send" | "edit" | "leave"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
@@ -211,9 +211,10 @@ function changesAct(card: Placed, item: AttentionItem | undefined, primary?: boo
 
 function draftActs(card: Placed, item: AttentionItem, kind: DraftKind): Offered[] {
   const send: Offered = { act: { key: `send ${item.id}`, does: "send", item }, primary: true };
+  const edit: Offered = { act: { key: `edit ${item.id}`, does: "edit", item }, primary: false };
   const leave: Offered = { act: { key: `leave ${item.id}`, does: "leave", item }, primary: false };
   const changes = kind.changes ? changesAct(card, item, false) : undefined;
-  return changes ? [send, changes, leave] : [send, leave];
+  return [send, ...(kind.edits ? [edit] : []), ...(changes ? [changes] : []), leave];
 }
 
 function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined): Offered[] {
@@ -274,6 +275,7 @@ type Answer = "send" | "leave";
 interface Answering {
   item: AttentionItem;
   answers: string;
+  text?: string;
 }
 
 const isAnswer = (does: unknown): does is Answer => does === "send" || does === "leave";
@@ -298,7 +300,7 @@ export function useShownDraft(card: Placed): HeldDraft | undefined {
 
 function useDraftAnswer(card: Placed) {
   const { mutationKey, draftNow, kind, answers, rows, done, left, shown } = useAnswered(card);
-  const sending = useSettle(mutationKey, ({ item }: Answering) => sendItem(item.id), "send");
+  const sending = useSettle(mutationKey, ({ item, text }: Answering) => sendItem(item.id, text), "send");
   const leaving = useSettle(mutationKey, ({ item }: Answering) => leaveItem(item.id), "leave");
   const client = useQueryClient();
   const drafted = draftNow?.state === "drafted";
@@ -329,10 +331,57 @@ function useDraftAnswer(card: Placed) {
       pressed.current = button;
       (does === "send" ? sending : leaving).mutate({ item, answers });
     },
+    sendEdited: (button: HTMLButtonElement, item: AttentionItem, text: string, sent: () => void) => {
+      pressed.current = button;
+      sending.mutate({ item, answers, text }, { onSuccess: sent });
+    },
   };
 }
 
+const editAsks = new Map<string, number>();
+const editsTaken = new Set<number>();
+const editListeners = new Set<() => void>();
+let editsAsked = 0;
+
+export function askEdit(key: string) {
+  editsAsked += 1;
+  editAsks.set(key, editsAsked);
+  for (const listener of editListeners) listener();
+}
+
+const onEditAsk = (listener: () => void) => {
+  editListeners.add(listener);
+  return () => {
+    editListeners.delete(listener);
+  };
+};
+
+export function useEditAsk(key: string, open: () => void): void {
+  const ask = useSyncExternalStore(onEditAsk, () => editAsks.get(key));
+  const [seen, setSeen] = useState<number | undefined>(undefined);
+  if (ask !== undefined && ask !== seen && !editsTaken.has(ask)) {
+    setSeen(ask);
+    open();
+  }
+  useEffect(() => {
+    if (seen !== undefined) editsTaken.add(seen);
+  }, [seen]);
+}
+
 type DraftAnswer = ReturnType<typeof useDraftAnswer>;
+
+function EditButton({ card, draft, before, fit = "", opens }: { card: Placed; draft: DraftAnswer; before?: () => void; fit?: string; opens: boolean }) {
+  const navigate = useNavigate();
+  return (
+    <button type="button" disabled={draft.disabled} onClick={() => {
+        before?.();
+        askEdit(card.key);
+        if (opens) void navigate({ to: "/", search: (s) => ({ ...s, card: card.key }) });
+      }} className={`${look(false)} ${fit}`.trim()}>
+      Edit
+    </button>
+  );
+}
 
 function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: Answer; item: AttentionItem; primary: boolean; draft: DraftAnswer; before?: () => void; fit?: string }) {
   return (
@@ -345,12 +394,23 @@ function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: A
   );
 }
 
+export function useEditedSend(card: Placed) {
+  const draft = useDraftAnswer(card);
+  return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited };
+}
+
 export function DraftFoot({ card }: { card: Placed }) {
   const draft = useDraftAnswer(card);
   if (!draft.item || !draft.kind) return null;
   return (
     <>
-      {draftActs(card, draft.item, draft.kind).map(({ act, primary }) => (isAnswer(act.does) && "item" in act ? <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" /> : null))}
+      {draftActs(card, draft.item, draft.kind).map(({ act, primary }) =>
+        act.does === "edit" ? (
+          <EditButton key={act.key} card={card} draft={draft} fit="shrink-0 whitespace-nowrap" opens={false} />
+        ) : isAnswer(act.does) && "item" in act ? (
+          <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" />
+        ) : null,
+      )}
     </>
   );
 }
@@ -366,7 +426,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "leave"));
+  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {
@@ -415,6 +475,8 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
             case "send":
             case "leave":
               return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
+            case "edit":
+              return <EditButton key={act.key} card={card} draft={draft} before={forgetSent} opens />;
             case "goes":
               return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
             case "close":
@@ -479,6 +541,7 @@ interface DraftKind {
   leftHides: boolean;
   notSent: boolean;
   changes: boolean;
+  edits: boolean;
 }
 
 const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
@@ -496,6 +559,7 @@ const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
     leftHides: false,
     notSent: true,
     changes: false,
+    edits: true,
   },
   stuck_retry: {
     item: "run_stuck",
@@ -513,6 +577,7 @@ const DRAFT_KINDS: Partial<Record<string, DraftKind>> = {
     leftHides: true,
     notSent: false,
     changes: true,
+    edits: false,
   },
 };
 
