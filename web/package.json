@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "e2e": "sh -c 'p=; [ $# -eq 0 ] || p=--pass-with-no-tests; playwright test $p \"$@\" && playwright test -c playwright.fresh.config.ts $p \"$@\"' e2e",
+    "e2e": "sh -c '[ $# -eq 0 ] && { playwright test && playwright test -c playwright.fresh.config.ts; exit; }; ran=; for c in playwright.config.ts playwright.fresh.config.ts; do playwright test -c $c --list \"$@\" 2>/dev/null | grep -q \"^Total: [1-9]\" || continue; ran=1; playwright test -c $c \"$@\" || exit; done; [ -n \"$ran\" ] || playwright test \"$@\"' e2e",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && eslint . && vitest run"
   },
   "dependencies": {
