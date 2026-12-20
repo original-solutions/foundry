@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft, version 2, 2026-12-20. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Not yet reviewed.
+Status: draft, version 2, 2026-12-20. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Not yet reviewed.
 
 ## Why
 
