@@ -150,6 +150,12 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::RulingRead, WorkerError> {
         self.inner.arbiter_state(w, c)
     }
+    fn stop_arbiter(
+        &self,
+        w: WorkspaceId,
+    ) -> Result<crate::factory::worker::RulingStop, WorkerError> {
+        self.inner.stop_arbiter(w)
+    }
     fn start_director(
         &self,
         w: WorkspaceId,

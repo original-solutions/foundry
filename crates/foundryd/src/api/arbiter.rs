@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -14,7 +15,8 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::messages::Message;
-use crate::factory::worker::RulingStart;
+use crate::factory::worker::{RulingStart, RulingStop};
+use crate::lock::lock;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -210,6 +212,7 @@ pub(crate) fn disputed_ids(findings: &[String]) -> Option<Vec<String>> {
 pub(crate) struct Rulings {
     host: Arc<dyn ArbiterHost>,
     jobs: Running,
+    phases: Arc<Mutex<HashMap<WorkspaceId, Arc<Mutex<Phase>>>>>,
     gh: PathBuf,
     look_every: Duration,
     limit: Duration,
@@ -220,6 +223,7 @@ impl Rulings {
         Self {
             host,
             jobs: Running::default(),
+            phases: Arc::default(),
             gh: PathBuf::from("gh"),
             look_every: LOOK_EVERY,
             limit: ruling::TIME_LIMIT,
@@ -248,10 +252,26 @@ impl Rulings {
         self.jobs.stop(workspace)
     }
 
+    pub(crate) fn stop_ruling(&self, workspace: WorkspaceId) -> RulingStop {
+        let phase = lock(&self.phases).get(&workspace).cloned();
+        if let Some(phase) = phase {
+            let mut phase = lock(&phase);
+            match *phase {
+                Phase::Posting => return RulingStop::Posting,
+                Phase::Finished => return RulingStop::Finished,
+                Phase::Ruling | Phase::Stopped => *phase = Phase::Stopped,
+            }
+        }
+        self.jobs.stop(workspace);
+        RulingStop::BeforePost
+    }
+
     pub(crate) fn begin(&self, workspace: WorkspaceId, start: RulingStart) {
         let key = (start.run.clone(), start.head.clone());
         session_job::begin(&self.jobs, workspace, key, |stopped| {
-            Job {
+            let phase = Arc::new(Mutex::new(Phase::Ruling));
+            lock(&self.phases).insert(workspace, phase.clone());
+            let job = Job {
                 workspace,
                 start,
                 host: self.host.clone(),
@@ -259,10 +279,26 @@ impl Rulings {
                 look_every: self.look_every,
                 limit: self.limit,
                 stopped,
+                phase: phase.clone(),
+            };
+            async move {
+                let recorded = job.run().await;
+                let mut phase = lock(&phase);
+                if *phase != Phase::Stopped {
+                    *phase = Phase::Finished;
+                }
+                recorded
             }
-            .run()
         });
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Ruling,
+    Posting,
+    Finished,
+    Stopped,
 }
 
 struct Job {
@@ -273,6 +309,7 @@ struct Job {
     look_every: Duration,
     limit: Duration,
     stopped: Arc<AtomicBool>,
+    phase: Arc<Mutex<Phase>>,
 }
 
 enum Posted {
@@ -292,6 +329,15 @@ impl Job {
 
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn begin_post(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        if *phase == Phase::Stopped || self.stopped() {
+            return false;
+        }
+        *phase = Phase::Posting;
+        true
     }
 
     async fn run(self) -> bool {
@@ -417,7 +463,7 @@ impl Job {
         };
         let rulings = ruling::rulings(&self.hide(&message), ids);
         write_rulings(result, &rulings);
-        if self.stopped() || rulings.iter().any(|r| r.verdict == Verdict::Unsure) {
+        if rulings.iter().any(|r| r.verdict == Verdict::Unsure) || !self.begin_post() {
             return None;
         }
         match self.post(worktree, run, k, &rulings, ids).await {

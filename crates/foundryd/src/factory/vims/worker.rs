@@ -3415,6 +3415,15 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn stop_arbiter(
+        &self,
+        _: WorkspaceId,
+    ) -> Result<crate::factory::worker::RulingStop, WorkerError> {
+        Err(WorkerError::Failed(
+            "a Vims host runs no arbiter session".into(),
+        ))
+    }
+
     fn start_director(
         &self,
         _: WorkspaceId,

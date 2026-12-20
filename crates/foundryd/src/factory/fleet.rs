@@ -24,8 +24,8 @@ use serde_json::Value;
 use super::messages::Message;
 use super::worker::{
     CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
-    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, Target, Worker,
-    WorkerError, fleet_machine,
+    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop,
+    RulingStopRead, Target, Worker, WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -334,6 +334,22 @@ fn arbiter_state_request(workspace: WorkspaceId, commit: &str) -> Request {
     }
 }
 
+fn arbiter_stop_request(workspace: WorkspaceId) -> Request {
+    Request {
+        path: format!("/api/workspaces/{workspace}/factory/arbiter/stop"),
+        body: None,
+    }
+}
+
+fn arbiter_stop_read(answer: &Answer) -> Result<RulingStop, WorkerError> {
+    if !success(answer) {
+        return Err(WorkerError::Failed(reason(answer)));
+    }
+    serde_json::from_slice::<RulingStopRead>(&answer.body)
+        .map(|read| read.stop)
+        .map_err(|e| WorkerError::Failed(format!("the machine's answer is not a ruling stop: {e}")))
+}
+
 fn arbiter_started(answer: &Answer) -> Result<(), WorkerError> {
     if success(answer) {
         Ok(())
@@ -553,6 +569,11 @@ impl Worker for FleetWorker {
     ) -> Result<RulingRead, WorkerError> {
         let answer = self.answered(arbiter_state_request(workspace, commit))?;
         arbiter_state_read(&answer)
+    }
+
+    fn stop_arbiter(&self, workspace: WorkspaceId) -> Result<RulingStop, WorkerError> {
+        let answer = self.answered(arbiter_stop_request(workspace))?;
+        arbiter_stop_read(&answer)
     }
 
     fn start_director(

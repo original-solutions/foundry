@@ -173,7 +173,7 @@ use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
     DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard, ReviewRead,
-    ReviewStart, RulingRead, RulingStart, RulingState,
+    ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -224,6 +224,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ReviewState(id) => review_state(api, id, &body).await,
         Worker::Arbiter(id) => arbiter(api, id, &body).await,
         Worker::ArbiterState(id) => arbiter_state(api, id, &body).await,
+        Worker::ArbiterStop(id) => arbiter_stop(api, id).await,
         Worker::Director(id) => director(api, id, &body).await,
         Worker::DirectorState(id) => director_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
@@ -761,6 +762,21 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
         }
     }
     hidden_state(api, read, "the ruling").await
+}
+
+async fn arbiter_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    let stop = api.arbiters.stop_ruling(id);
+    if stop == RulingStop::BeforePost {
+        api.sessions.end_factory(id).await?;
+    }
+    Ok(Json(RulingStopRead { stop }).into_response())
 }
 
 const DIRECTOR_FIELDS: &str = "run, project, effort, head and request";
