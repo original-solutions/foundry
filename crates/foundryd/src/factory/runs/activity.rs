@@ -778,6 +778,24 @@ mod arbiter_ruling {
         }
     }
 
+    mod director_token_missing {
+        use super::*;
+        use crate::factory::runs::activity::activity_now;
+
+        #[test]
+        fn the_comment_on_a_long_wait_keeps_the_wait_and_its_start() {
+            let events = [
+                step(10, &Step::RulingSecretWaiting { k: 1 }),
+                step(1_800_010, &Step::RulingSecretCommenting { above: 4012 }),
+                step(1_800_020, &Step::RulingSecretPosted { k: 1 }),
+            ];
+            assert_eq!(
+                activity_now(&events),
+                (Some(RunActivity::WaitingForDirectorToken), Some(10))
+            );
+        }
+    }
+
     #[test]
     fn a_requested_ruling_gives_its_number_ids_machine_and_workspace() {
         let events = [step(10, &requested(1, &["f1", "f2"]))];

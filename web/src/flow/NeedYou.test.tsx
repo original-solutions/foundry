@@ -187,6 +187,26 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open"]);
   });
 
+  it("director_token_missing: the machine with no token in warn, with Open Settings to Settings · Machines and no Dismiss", async () => {
+    fakeDaemon({});
+    const one = item("director_token_missing", { project: "p0", title: "Director's token is missing", detail: "Waiting: the Director's token is not set on studio", what: "Director's token is missing: Waiting: the Director's token is not set on studio" });
+    const card = await showCard(alertCard(one));
+    expect(within(card).getByRole("heading", { name: "Director's token is missing" })).toBeDefined();
+    expectReason(card, "Waiting: the Director's token is not set on studio", "warn");
+    expect(actionsOf(card)).toEqual(["Open Settings"]);
+    expect(primary(within(card).getByRole("link", { name: "Open Settings" }))).toBe(true);
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
+    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("director_token_missing on its run's card says the wait and offers Open Settings to Settings · Machines", async () => {
+    fakeDaemon({});
+    const one = item("director_token_missing", { project: "p0", title: "Director's token is missing", detail: "Waiting: the Director's token is not set on studio", what: "Director's token is missing: Waiting: the Director's token is not set on studio" });
+    const card = await showCard(placed({ key: "o__r__42__1", kind: "run", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix login", items: [one] }));
+    expectReason(card, "Waiting: the Director's token is not set on studio", "warn");
+    expect(hrefOf(card, "Open Settings")).toBe("/settings/machines");
+  });
+
   it.each(["factory_idle", "foreign_claim"])("%s: a project alert in err, with Open Settings to Settings · Factory and no Dismiss", async (kind) => {
     fakeDaemon({});
     const card = await showCard(alertCard(item(kind, { project: "p0", what: "foundry factory is idle: tc-review-gate issue #42 returns 404 on every pass" })));

@@ -21497,6 +21497,155 @@ mod a_ruling_waits_for_the_directors_secret {
     }
 }
 
+mod a_ruling_waiting_30_minutes_for_the_directors_token {
+    use super::a_dispute_the_arbiter_rules_on::{ARB, arbiter_starts, disputing};
+    use super::*;
+    use crate::factory::github::{NoPoster, Poster};
+    use crate::wall::system_ms;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    const MINUTE_MS: u64 = 60 * 1000;
+    const SAID: &str = "Waiting: the Director's token is not set on coordinator";
+
+    struct Waiting {
+        rig: Rig,
+        run: RunId,
+        wall: Arc<AtomicU64>,
+        held: Arc<AtomicBool>,
+        t0: u64,
+    }
+
+    fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "step_changed")
+            .filter_map(|e| e.data["step"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn count(rig: &Rig, run: &RunId, prefix: &str) -> usize {
+        steps_of(rig, run)
+            .iter()
+            .filter(|step| step.starts_with(prefix))
+            .count()
+    }
+
+    fn said(rig: &Rig) -> Vec<(String, String)> {
+        rig.hub
+            .lock()
+            .comments
+            .iter()
+            .filter(|(_, issue, _, body)| *issue == 5 && body.contains(SAID))
+            .map(|(_, _, author, body)| (author.clone(), body.clone()))
+            .collect()
+    }
+
+    fn waiting() -> Waiting {
+        let t0 = system_ms() - 40 * MINUTE_MS;
+        let wall = Arc::new(AtomicU64::new(t0));
+        let read = wall.clone();
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:building"]);
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(move || read.load(Ordering::SeqCst)));
+        let run = disputing(&mut rig);
+        let held = Arc::new(AtomicBool::new(false));
+        let holds = held.clone();
+        rig.tracker = Hiding::new(rig.hub.clone(), Arc::new(|text: &str| text.to_string()))
+            .with_arbiter_poster(Arc::new(move || {
+                if holds.load(Ordering::SeqCst) {
+                    Ok(Poster {
+                        login: ARB.into(),
+                        token: "ghs_arbiter0123456789abcdefghij".into(),
+                    })
+                } else {
+                    Err(NoPoster::Missing(format!(
+                        "the fleet holds no secret github:{ARB} for the Director"
+                    )))
+                }
+            }));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(count(&rig, &run, "ruling-secret-waiting 1"), 1, "{report:?}");
+        Waiting {
+            rig,
+            run,
+            wall,
+            held,
+            t0,
+        }
+    }
+
+    fn pass_at(w: &mut Waiting, minutes: u64) -> PassReport {
+        w.wall.store(w.t0 + minutes * MINUTE_MS, Ordering::SeqCst);
+        let report = w.rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        report
+    }
+
+    #[test]
+    fn a_wait_of_29_minutes_is_not_listed_and_says_nothing() {
+        let mut w = waiting();
+        let report = pass_at(&mut w, 29);
+        assert!(w.rig.status().director_token_missing.is_empty(), "{report:?}");
+        assert!(said(&w.rig).is_empty(), "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-commenting"), 0);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 0);
+    }
+
+    #[test]
+    fn a_wait_of_30_minutes_is_listed_and_said_once_on_the_issue_as_the_factory() {
+        let mut w = waiting();
+        let report = pass_at(&mut w, 30);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+        let said = said(&w.rig);
+        assert_eq!(said.len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(said[0].0, LOGIN);
+        assert!(!said[0].1.to_lowercase().contains("ghs_"), "{said:?}");
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
+        assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
+        assert_eq!(count(&w.rig, &w.run, "stuck"), 0, "{report:?}");
+        assert_eq!(count(&w.rig, &w.run, "ruling-requested"), 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_later_pass_and_a_pass_with_a_fresh_memo_say_it_no_second_time() {
+        let mut w = waiting();
+        pass_at(&mut w, 30);
+        pass_at(&mut w, 31);
+        w.rig.memo = Memo::default();
+        let report = pass_at(&mut w, 32);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted"), 1);
+        assert_eq!(
+            w.rig.status().director_token_missing,
+            vec![w.run.clone()],
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn the_item_goes_once_the_ruling_is_asked() {
+        let mut w = waiting();
+        pass_at(&mut w, 30);
+        w.held.store(true, Ordering::SeqCst);
+        let report = pass_at(&mut w, 33);
+        assert_eq!(count(&w.rig, &w.run, "ruling-requested 1"), 1, "{report:?}");
+        assert_eq!(arbiter_starts(&w.rig), 1, "{report:?}");
+        assert!(w.rig.status().director_token_missing.is_empty(), "{report:?}");
+        assert_eq!(said(&w.rig).len(), 1);
+        assert_eq!(w.rig.hub.labels(5), ["factory:building"], "{report:?}");
+    }
+}
+
 mod pass_routing_recovery {
     use super::following_a_building_run::building_with_report;
     use super::*;

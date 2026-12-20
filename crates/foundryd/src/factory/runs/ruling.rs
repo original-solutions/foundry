@@ -1110,3 +1110,93 @@ fn wrote(read: &RulingRead, head: &str) -> bool {
         .collect();
     receipt::gate_session_wrote(committed, &status)
 }
+
+#[cfg(test)]
+mod director_token_missing {
+    use foundry_proto::factory::{RunEvent, RunId};
+
+    use super::{TOKEN_WAIT_LISTED_AFTER_MS, token_wait_since};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn requested(k: u32) -> Step {
+        Step::RulingRequested {
+            k,
+            head: HEAD.into(),
+            machine: "2adbf5e7-c151-48fb-a4c4-476578179f16".into(),
+            ids: vec!["f1".into()],
+        }
+    }
+
+    #[test]
+    fn the_list_waits_thirty_minutes() {
+        assert_eq!(TOKEN_WAIT_LISTED_AFTER_MS, 30 * 60 * 1000);
+    }
+
+    #[test]
+    fn a_first_ask_waiting_for_the_token_gives_the_waits_own_time() {
+        let events = [step(10, &Step::RulingSecretWaiting { k: 1 })];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn the_comment_does_not_move_the_waits_time() {
+        let events = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(1_800_010, &Step::RulingSecretCommenting { above: 4012 }),
+            step(1_800_020, &Step::RulingSecretPosted { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(10));
+    }
+
+    #[test]
+    fn a_wait_that_ended_gives_nothing() {
+        let held = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&held), None);
+        let asked = [
+            step(10, &Step::RulingSecretWaiting { k: 1 }),
+            step(20, &Step::RulingSecretHeld { k: 1 }),
+            step(30, &requested(1)),
+        ];
+        assert_eq!(token_wait_since(&asked), None);
+    }
+
+    #[test]
+    fn a_waiting_resend_is_not_listed() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 1 }),
+        ];
+        assert_eq!(token_wait_since(&events), None);
+    }
+
+    #[test]
+    fn a_wait_for_the_next_ask_after_a_ruling_gives_its_own_time() {
+        let events = [
+            step(10, &requested(1)),
+            step(20, &Step::RulingSecretWaiting { k: 2 }),
+        ];
+        assert_eq!(token_wait_since(&events), Some(20));
+    }
+}

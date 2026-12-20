@@ -5687,6 +5687,49 @@ pub(crate) mod tests {
         }
     }
 
+    mod director_token_missing {
+        use super::*;
+
+        const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
+
+        fn bare() -> FactoryStatus {
+            serde_json::from_str(BEFORE).unwrap()
+        }
+
+        #[test]
+        fn a_status_written_before_the_list_reads_it_as_empty() {
+            assert!(bare().director_token_missing.is_empty());
+        }
+
+        #[test]
+        fn an_empty_list_writes_no_key() {
+            let json = serde_json::to_value(bare()).unwrap();
+            assert!(json.get("director_token_missing").is_none(), "{json}");
+            assert_eq!(serde_json::to_string(&bare()).unwrap(), BEFORE);
+        }
+
+        #[test]
+        fn a_listed_run_round_trips_and_reads_in_a_build_from_before_it() {
+            let status = FactoryStatus {
+                director_token_missing: vec![new_run("original-solutions/foundry", 129, 1)],
+                ..bare()
+            };
+            assert_round_trip(&status);
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(
+                json["director_token_missing"][0], "original-solutions__foundry__129__1",
+                "{json}"
+            );
+            let read: Before = serde_json::from_str(&json.to_string()).unwrap();
+            assert_eq!(read.pass, 41);
+        }
+
+        #[derive(Debug, serde::Deserialize)]
+        struct Before {
+            pass: u64,
+        }
+    }
+
     pub(crate) mod accounts {
         use super::*;
         use crate::ids::AccountId;
