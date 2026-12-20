@@ -4536,6 +4536,79 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(ruling::ruled_wrong(&events(&whole), 1));
                     }
 
+                    fn saved_label(events: &[RunEvent], k: u32) -> Option<String> {
+                        let prefix = format!("ruling-saved {k} ");
+                        events
+                            .iter()
+                            .find(|event| {
+                                crate::factory::runs::progress::step_text(event)
+                                    .is_some_and(|step| step.starts_with(&prefix))
+                            })
+                            .unwrap_or_else(|| panic!("no {prefix}step"))
+                            .cause
+                            .as_ref()
+                            .and_then(|cause| cause.get("label"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    }
+
+                    fn cut_before_the_fresh_ask(verdict: Verdict) -> Vec<RunEvent> {
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", verdict)]);
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        assert_eq!(asked_on(&mut flow, BOTH, 2), GateStep::Running);
+                        interrupted(&flow);
+                        let mut events = events(&flow);
+                        let fresh = events
+                            .iter()
+                            .position(|event| {
+                                crate::factory::runs::progress::step_text(event)
+                                    .is_some_and(|step| step.starts_with("ruling-requested 2 "))
+                            })
+                            .unwrap_or_else(|| panic!("{:?}", flow.rig.steps(&flow.run)));
+                        let crash = events.pop().unwrap();
+                        events.truncate(fresh);
+                        events.push(crash);
+                        events
+                    }
+
+                    #[test]
+                    fn the_ask_marks_a_found_ruling_that_covers_part_of_the_turn_as_part() {
+                        let events = cut_before_the_fresh_ask(Verdict::Stands);
+                        assert_eq!(saved_label(&events, 1).as_deref(), Some(ruling::PART_LABEL));
+                    }
+
+                    #[test]
+                    fn a_crash_between_the_asks_found_pair_and_its_fresh_ask_leaves_the_ask_owned_and_not_owed()
+                     {
+                        let events = cut_before_the_fresh_ask(Verdict::Stands);
+                        assert_eq!(crate::factory::runs::gating::owed_attempt(&events), None);
+                        assert!(ruling::owns(&events));
+                    }
+
+                    #[test]
+                    fn a_crash_between_the_asks_found_pair_of_wrong_and_its_fresh_ask_is_not_read_as_ruling_all_wrong()
+                     {
+                        let events = cut_before_the_fresh_ask(Verdict::Wrong);
+                        assert!(!ruling::ruled_wrong(&events, 1));
+                    }
+
+                    #[test]
+                    fn the_ask_leaves_a_found_ruling_that_covers_the_whole_turn_unmarked_and_ruled()
+                    {
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", Verdict::Wrong)]);
+                        sent_back(&mut flow);
+                        assert_eq!(asked_on(&mut flow, STOP, 1), GateStep::NotReady);
+                        let events = events(&flow);
+                        assert_eq!(saved_label(&events, 1), None);
+                        assert!(ruling::ruled_wrong(&events, 1));
+                    }
+
                     fn sticks_before_the_rest_is_asked(mut flow: Flow, why: &str) {
                         let step = stops(&mut flow, BOTH);
                         if let BuildStep::Ruling(ruled) = step {
