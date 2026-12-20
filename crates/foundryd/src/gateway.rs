@@ -18,6 +18,7 @@
 //! item until it ends, and no other read starts meanwhile. Neither the key nor a password in the
 //! URL reaches an item or a log line.
 
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::clock::Clock;
 use crate::raise::{Fleet, Item, Kind, Source};
-use crate::secrets::{GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
+use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
 
 /// How often the gateway is read.
 pub const READ_EVERY: Duration = Duration::from_secs(10);
@@ -592,6 +593,87 @@ pub(crate) fn url_from(
 
 pub(crate) fn gateway_url(url: Option<String>) -> Option<String> {
     url.filter(|url| !url.is_empty())
+}
+
+#[derive(Clone)]
+pub struct Gateway {
+    pub base_url: String,
+    pub key: String,
+}
+
+impl Gateway {
+    pub(crate) fn env(&self) -> [(String, String); 2] {
+        [
+            ("ANTHROPIC_BASE_URL".to_string(), self.base_url.clone()),
+            ("ANTHROPIC_AUTH_TOKEN".to_string(), self.key.clone()),
+        ]
+    }
+}
+
+impl fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Gateway")
+            .field("base_url", &self.base_url)
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Missing {
+    pub(crate) said: String,
+    pub(crate) log: String,
+}
+
+pub(crate) fn gateway(
+    url: Option<String>,
+    key: Result<Option<String>, SecretsError>,
+) -> Result<Option<Gateway>, Missing> {
+    let Some(base_url) = gateway_url(url) else {
+        return Ok(None);
+    };
+    let (said, log) = match key.map(gateway_key) {
+        Ok(Some(key)) => return Ok(Some(Gateway { base_url, key })),
+        Ok(None) => {
+            let text =
+                format!("the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)");
+            (text.clone(), text)
+        }
+        Err(error) => (
+            format!("the secret {GATEWAY} could not be read; see the daemon log"),
+            format!("the secret {GATEWAY} cannot be read: {error}"),
+        ),
+    };
+    Err(Missing {
+        said: format!("sessions cannot start: {said}"),
+        log: format!("sessions cannot start: {log}"),
+    })
+}
+
+pub(crate) fn stored_gateway(
+    url: Option<String>,
+    secrets: Option<&dyn Secrets>,
+) -> Result<Option<Gateway>, Missing> {
+    let url = match url_now(url, secrets) {
+        Ok(Some((url, _))) => url,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Missing {
+                said: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} could not be read; see the daemon log"
+                ),
+                log: format!(
+                    "sessions cannot start: the secret {GATEWAY_URL} cannot be read: {error}"
+                ),
+            });
+        }
+    };
+    let key = secrets.map_or(Ok(None), |secrets| secrets.get(GATEWAY));
+    gateway(Some(url), key)
+}
+
+pub(crate) fn gateway_key(key: Option<String>) -> Option<String> {
+    key.filter(|key| !key.is_empty())
 }
 
 #[cfg(test)]
@@ -1659,7 +1741,7 @@ mod tests {
         }
 
         fn agrees_with_sessions(secrets: &Arc<dyn Secrets>, reader: &Reader, clock: &FakeClock) {
-            let sessions = crate::sessions::stored_gateway(None, Some(&**secrets));
+            let sessions = stored_gateway(None, Some(&**secrets));
             match (reader.pool(clock.now()), sessions) {
                 (Pool::NoGateway, Ok(None))
                 | (Pool::Unknown { .. }, Err(_))

@@ -273,9 +273,9 @@ fn start_said(
             ));
         }
     };
-    let key = key.map(sessions::gateway_key);
+    let key = key.map(crate::gateway::gateway_key);
     let key_set = matches!(key, Ok(Some(_)));
-    match sessions::gateway(url, key) {
+    match crate::gateway::gateway(url, key) {
         Ok(Some(_)) => None,
         Ok(None) if key_set => Some((
             tracing::Level::WARN,

@@ -20,6 +20,7 @@ use futures::future::BoxFuture;
 use tempfile::TempDir;
 
 use super::*;
+use crate::gateway::gateway;
 use crate::secrets::{GATEWAY, Kept, MemorySecrets, SecretsError};
 use crate::store::{Op, Store};
 use crate::sync::{Conn, Dialer, Peers};

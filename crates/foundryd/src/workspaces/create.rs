@@ -329,7 +329,7 @@ impl Inner {
         env.push((super::REVIEW_TOKEN_VAR.into(), token.to_owned()));
         let (install, secrets) = (self.gateway_url.clone(), self.secrets.clone());
         match tokio::task::spawn_blocking(move || {
-            crate::sessions::stored_gateway(install, secrets.as_deref())
+            crate::gateway::stored_gateway(install, secrets.as_deref())
         })
         .await?
         {
