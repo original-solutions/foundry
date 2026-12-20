@@ -89,12 +89,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/8
-        env:
-          FOUNDRY_TIMING_DIR: ${{ runner.temp }}/timing-suite
-        run: mkdir -p "$FOUNDRY_TIMING_DIR" && cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/8
-      - name: timing of the review tests in this shard
-        if: always()
-        run: python3 .github/timing/aggregate.py "${{ runner.temp }}/timing-suite"
+        run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/8
 
   release-cfg:
     runs-on: ubuntu-latest
@@ -169,28 +164,15 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
+      - name: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The tests start the holder and the fake agent built beside them.
       - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
-      - name: process start benchmark
-        run: python3 .github/timing/bench.py crates/foundryd/src/workspaces/review.rs 100
-      - name: review tests alone
-        env:
-          FOUNDRY_TIMING_DIR: ${{ runner.temp }}/timing-alone
-        run: >-
-          mkdir -p "$FOUNDRY_TIMING_DIR" && cargo nextest run -p foundryd --bin foundryd --locked
-          -E 'test(/^review::tests::/)' --no-fail-fast || true
-      - name: timing of the review tests alone
-        run: python3 .github/timing/aggregate.py "${{ runner.temp }}/timing-alone"
       - name: cargo nextest run on the macOS-sensitive tests
         env:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
-          FOUNDRY_TIMING_DIR: ${{ runner.temp }}/timing-suite
         run: >-
-          mkdir -p "$FOUNDRY_TIMING_DIR" &&
           cargo nextest run --workspace --locked --lib --bins
           --test daemon --test cli --test service --test update --test holder
           -E "not binary_id(foundryd) or test(/^($MACOS_MODULES)::/)"
-      - name: timing of the review tests in the suite
-        if: always()
-        run: python3 .github/timing/aggregate.py "${{ runner.temp }}/timing-suite"
