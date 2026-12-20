@@ -1387,6 +1387,7 @@ pub enum RunActivity {
     Archiving,
     WaitingOnMachine,
     WaitingForTurn,
+    WaitingForDirectorToken,
     #[serde(other)]
     Unknown,
 }
@@ -4558,6 +4559,10 @@ pub(crate) mod tests {
                 (RunActivity::Archiving, "archiving"),
                 (RunActivity::WaitingOnMachine, "waiting_on_machine"),
                 (RunActivity::WaitingForTurn, "waiting_for_turn"),
+                (
+                    RunActivity::WaitingForDirectorToken,
+                    "waiting_for_director_token",
+                ),
                 (RunActivity::Unknown, "unknown"),
             ] {
                 assert_eq!(serde_json::to_value(activity).unwrap(), text);

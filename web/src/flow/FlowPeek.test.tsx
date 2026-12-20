@@ -1871,3 +1871,33 @@ describe("flow peek arbiter ruling", () => {
     expect(within(drawer).queryByText("ARBITER")).toBeNull();
   });
 });
+
+describe("flow peek waiting for the Director's token", () => {
+  const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
+  const forge: MachineView = { ...studio, id: "m-forge", name: "forge", acting: true };
+
+  async function peekWith(card: Placed, machines: MachineView[]) {
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+        </Shell.Provider>,
+        { connected: true, machines },
+      ),
+      "/",
+    );
+    return screen.getByRole("complementary");
+  }
+
+  it("shows the waiting line above its glance rows", async () => {
+    const drawer = await peekWith(runCard({ activity: "waiting_for_director_token" }, "building"), [studio, forge]);
+    const line = within(drawer).getByText("Waiting: the Director's token is not set on forge");
+    const issue = within(drawer).getByText("Issue");
+    expect(line.compareDocumentPosition(issue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows no waiting line for another activity", async () => {
+    const drawer = await peekWith(runCard({ activity: "ruling" }, "building"), [studio, forge]);
+    expect(within(drawer).queryByText(/token is not set/)).toBeNull();
+  });
+});

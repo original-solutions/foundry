@@ -624,7 +624,7 @@ impl Gate<'_, '_> {
         let poster = match tracker.review_poster() {
             Ok(poster) => poster,
             Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
-            Err(NoPoster::Never(why)) => {
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
                 return Ok(Err(format!("no login can post the review: {why}")));
             }
         };
@@ -657,7 +657,7 @@ impl Gate<'_, '_> {
         let tracker = self.ctx.tracker()?;
         let login = match tracker.review_poster() {
             Ok(poster) => poster.login,
-            Err(NoPoster::Never(why)) => {
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
                 return self
                     .could_not_run_as(
                         ReqKind::Review,
