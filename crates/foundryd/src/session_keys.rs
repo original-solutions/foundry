@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -72,9 +72,7 @@ impl fmt::Debug for Signed {
 }
 
 pub fn sign(keys: &Keys, method: &str, path: &str, body: &[u8]) -> Signed {
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+    let time = crate::wall::system_ms() / 1000;
     let mut nonce = [0_u8; 16];
     SystemRandom::new()
         .fill(&mut nonce)
