@@ -123,6 +123,7 @@ pub(crate) fn token_wait_listed(events: &[RunEvent], now_ms: u64) -> bool {
 
 const QUEUED_LABEL: &str = "ruling";
 const ABSENT_LABEL: &str = "out of view";
+const REFUSED_LABEL: &str = "refused as stopped";
 const PAUSED: &str = "the Director was paused";
 const TURNED_OFF: &str = "Disputed finding was turned off";
 
@@ -193,6 +194,9 @@ impl Log {
                 }
                 Step::RulingUnseen { k } if cause_label(event) == Some(ABSENT_LABEL) => {
                     *log.absent.entry(k).or_default() += 1;
+                }
+                Step::RulingUnseen { k } if cause_label(event) == Some(REFUSED_LABEL) => {
+                    log.absent.remove(&k);
                 }
                 Step::RulingUnseen { k } => *log.unseen.entry(k).or_default() += 1,
                 Step::RulingStarted { k } => {
@@ -798,6 +802,11 @@ impl Arbiter<'_, '_> {
             }
             Err(WorkerError::Unreachable(_)) => self.unanswered(target),
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
+                self.ctx.write_step(
+                    self.run,
+                    &Step::RulingUnseen { k },
+                    &self.cause("ruling-unseen").label(REFUSED_LABEL),
+                )?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
