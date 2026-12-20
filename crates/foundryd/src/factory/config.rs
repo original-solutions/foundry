@@ -376,11 +376,11 @@ impl Checker {
         (self.errors.len() == before).then_some(out)
     }
 
-    fn autonomy(&mut self, value: Option<&Value>, path: &str) -> Option<bool> {
+    fn autonomy(&mut self, value: Option<&Value>, path: &str) -> Option<Autonomy> {
         let value = value?;
         match value.as_str() {
-            Some("pr") => Some(false),
-            Some("merge") => Some(true),
+            Some("pr") => Some(Autonomy::Pr),
+            Some("merge") => Some(Autonomy::Merge),
             Some(other) => {
                 self.err(
                     path,
@@ -536,16 +536,19 @@ impl Checker {
         };
 
         review_gate?;
-        let wants_merge = autonomy?;
+        let requested = autonomy?;
         let review = review?;
         let mut merge_notes = Vec::new();
-        if wants_merge && review != Review::Council {
+        if requested == Autonomy::Merge && review != Review::Council {
             merge_notes.push(merge_note(
                 "factory.autonomy",
                 "merge needs factory.review: council",
             ));
         }
-        let autonomy = if wants_merge && review == Review::Council && block_notes.is_empty() {
+        let autonomy = if requested == Autonomy::Merge
+            && review == Review::Council
+            && block_notes.is_empty()
+        {
             Autonomy::Merge
         } else {
             Autonomy::Pr
