@@ -478,6 +478,22 @@ describe("need you actions", () => {
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
   });
 
+  it("Retry reads Retrying… and dims while the call runs, then Retried and stays off until the item leaves", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
+    const card = await showCard(heldCard(heldUp({ run: "o__r__42__1" }), [item("run_stuck", { id: "r1", retryable: true })]));
+    const retry = within(card).getByRole("button", { name: "Retry" });
+    expect(retry.className).toContain("disabled:opacity-60");
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    answer(ok());
+    await waitFor(() => expect(retry.textContent).toBe("Retried"));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBeNull();
+  });
+
   describe("retry sent", () => {
     const SENT = "Retry sent. The factory takes the issue up on its next pass.";
     const REASON = "Gate failed twice: 2 blockers in the review";
@@ -560,7 +576,7 @@ describe("need you actions", () => {
       fakeDaemon({ "POST /api/attention/:id/retry": () => new Promise<Response>((done) => (answer = done)) });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
       fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+      await waitFor(() => expect((within(card()).getByRole("button", { name: "Retrying…" }) as HTMLButtonElement).disabled).toBe(true));
       expect(sentLine(card())).toBeNull();
       act(() => answer(ok()));
       await waitFor(() => expect(sentLine(card())).not.toBeNull());
@@ -612,6 +628,18 @@ describe("need you actions", () => {
       await waitFor(() => expect(sentLine(card())).toBeNull());
     });
 
+    it("keeps Retried off for the retried item after Changes drops the sent line, and offers Retry for a new item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(sentLine(card())).not.toBeNull());
+      fireEvent.click(within(card()).getByRole("button", { name: "Changes" }));
+      await waitFor(() => expect(sentLine(card())).toBeNull());
+      expect((within(card()).getByRole("button", { name: "Retried" }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => swap(stuckWithFailedLead([item("run_stuck", { id: "r2", retryable: true })])));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it("drops the sent line once Open is pressed on the card", async () => {
       fakeDaemon({ "POST /api/attention/:id/retry": ok });
       const card = await showSwappable(stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]));
@@ -631,6 +659,17 @@ describe("need you actions", () => {
       expect(sentLine(card())).toBeNull();
       act(() => swap(stuckWithFailedLead([])));
       expect(sentLine(card())).toBeNull();
+    });
+
+    it("offers Retry again when the card leaves Need you and comes back with the same item", async () => {
+      fakeDaemon({ "POST /api/attention/:id/retry": ok });
+      const stuck = () => stuckWithFailedLead([item("run_stuck", { id: "r1", retryable: true })]);
+      const card = await showSwappable(stuck());
+      fireEvent.click(within(card()).getByRole("button", { name: "Retry" }));
+      await within(card()).findByRole("button", { name: "Retried" });
+      act(() => swap({ ...stuckWithFailedLead([]), column: "building" }));
+      act(() => swap(stuck()));
+      expect((within(card()).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false);
     });
   });
 
