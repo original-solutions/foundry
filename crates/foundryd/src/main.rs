@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 use foundryd::factory::config;
-use foundryd::{daemon, dashboard, factory, join, secrets, service, status};
+use foundryd::{daemon, dashboard, factory, join, secrets, service, session_keys, status};
 use serde_yaml_ng::{Mapping, Value};
 
 #[path = "workspaces/review.rs"]
@@ -54,6 +54,11 @@ enum Command {
         #[command(subcommand)]
         command: FactoryCommand,
     },
+    #[command(about = "This machine's identity, for enrolling it at the gateway's issuer")]
+    Keys {
+        #[command(subcommand)]
+        command: KeysCommand,
+    },
     #[command(hide = true)]
     ReviewRound {
         #[arg(required = true, num_args = 1..=3, value_name = "MODE_AND_REQUEST")]
@@ -81,6 +86,12 @@ enum SecretCommand {
         #[arg(help = "The secret's name: only `gateway-url` can be cleared")]
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+enum KeysCommand {
+    #[command(about = "Print `<machine id> <public key>`, the line the gateway's operator enrolls")]
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -238,6 +249,9 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Init { login, gate, base },
         } => factory_init(&login, &gate, &base),
+        Command::Keys {
+            command: KeysCommand::Show,
+        } => session_keys::show_command(),
         Command::ReviewRound { args } => review::command(&args),
     }
 }

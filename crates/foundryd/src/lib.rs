@@ -28,6 +28,7 @@ pub mod redraw;
 pub mod schedule;
 pub mod secrets;
 pub mod service;
+pub mod session_keys;
 pub mod sessions;
 pub mod skills;
 pub mod status;
