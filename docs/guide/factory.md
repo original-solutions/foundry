@@ -149,6 +149,7 @@ The Director answers for you when a run stopped with questions. A read-only sess
 - A **draft** is that answer, shown on the run's card in **Need you**. Nothing is posted on the issue until a person sends it.
 - **Left for you** means the Director chose not to answer, or may not take this stop, such as when it already answered the issue as many times as **Answers per issue** allows. The card gives the reason, and you answer on the issue as before.
 - A person sends every answer. Sending posts it on the issue as the project's director login and sets `factory:ready`, so the next run reads it.
+- A retry for a run stuck on a fault that is not its own is drafted the same way when **Stuck on a fault that is not the run's** is **Draft**. With **Send**, the Director posts the retry itself, with the line "No person sent this.", and sets `factory:ready` with no person. It sends only a retry first drafted under **Send**. A retry for a check that is failing on the default branch too is held, and its card reads `DIRECTOR · RETRY HELD`, until every check it names passes on the default branch's head. **Pause Director** stops it: nothing is posted and no label is moved while Pause is on.
 
 To set it up, once every fleet machine runs a Foundry that has the Director: create the director login, make it a dedicated account that is no person's, give it write access to the repo, set its token with `foundryd secret set github:<login>`, name it in Settings → Projects, and set the modes in Settings → Director.
 
