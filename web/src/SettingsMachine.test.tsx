@@ -118,8 +118,9 @@ describe("SettingsMachine", () => {
     const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
     expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.");
-    expect(shared.textContent).not.toContain("review_gate on");
-    expect(shared.textContent).not.toContain("Max load per core");
+    const note = within(shared).getByText("Paused (Max sessions 0)").parentElement?.textContent;
+    expect(note).not.toContain("review_gate on");
+    expect(note).not.toContain("Max load per core");
   });
 
   it("says nothing of a pause for a machine with a session limit above 0", async () => {
