@@ -757,11 +757,28 @@ mod factory_check {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    fn check_file(text: &str) -> Output {
+    fn check_file_at(text: &str) -> (Output, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yml");
         std::fs::write(&path, text).unwrap();
-        foundryd(&["factory", "check", path.to_str().unwrap()])
+        let path = path.to_str().unwrap().to_owned();
+        (foundryd(&["factory", "check", &path]), path)
+    }
+
+    fn check_file(text: &str) -> Output {
+        check_file_at(text).0
+    }
+
+    fn rendered_at(text: &str, path: &str) -> Vec<String> {
+        foundryd::factory::config::parse(text)
+            .unwrap_err()
+            .errors
+            .into_iter()
+            .map(|mut error| {
+                error.file = path.to_owned();
+                error.to_string()
+            })
+            .collect()
     }
 
     #[test]
@@ -803,21 +820,18 @@ mod factory_check {
     fn a_negative_stuck_rounds_exits_1_and_prints_the_loaders_error() {
         let text =
             format!("{BLOCK}  limits: {{ minutes: 90, gate_retries: 2, stuck_rounds: -1 }}\n");
-        let expected = foundryd::factory::config::parse(&text)
-            .unwrap_err()
-            .errors
-            .iter()
-            .map(|error| format!("{error}\n"))
-            .collect::<String>();
-
-        let out = check_file(&text);
+        let (out, path) = check_file_at(&text);
 
         assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains(".dw/config.yml: factory.limits.stuck_rounds: "),
+            stderr.contains(&format!("{path}: factory.limits.stuck_rounds: ")),
             "stderr: {stderr}"
         );
+        let expected: String = rendered_at(&text, &path)
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
         assert_eq!(stderr, expected);
         assert_eq!(words(&out.stdout), "");
     }
@@ -831,27 +845,23 @@ mod factory_check {
   gate: []
   limits: { stuck_rounds: -1 }
 ";
-        let errors = foundryd::factory::config::parse(text).unwrap_err().errors;
-        assert!(errors.len() >= 2, "{errors:?}");
-
-        let out = check_file(text);
+        let (out, path) = check_file_at(text);
 
         assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+        let expected = rendered_at(text, &path);
+        assert!(expected.len() >= 2, "{expected:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         let lines: Vec<&str> = stderr.lines().collect();
-        assert_eq!(
-            lines,
-            errors.iter().map(ToString::to_string).collect::<Vec<_>>()
-        );
+        assert_eq!(lines, expected);
     }
 
     #[test]
     fn a_file_that_is_not_yaml_exits_1() {
-        let out = check_file("factory: [unclosed\n");
+        let (out, path) = check_file_at("factory: [unclosed\n");
 
         assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
         assert!(
-            words(&out.stderr).starts_with(".dw/config.yml: not valid YAML"),
+            words(&out.stderr).starts_with(&format!("{path}: not valid YAML")),
             "stderr: {}",
             words(&out.stderr)
         );
@@ -949,6 +959,10 @@ mod factory_check {
         assert!(out.status.success(), "exit: {:?}", out.status);
         let help = words(&out.stdout);
         assert!(help.contains("[PATH]"), "help: {help}");
+        assert!(
+            help.contains("`<file>: <field>: <message>`, or `<file>: <message>`"),
+            "help: {help}"
+        );
         assert!(help.contains(".dw/config.yml"), "help: {help}");
         assert!(
             help.contains("cannot check rules that compare the file with the fleet's settings"),
