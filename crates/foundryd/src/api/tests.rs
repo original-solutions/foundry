@@ -7737,6 +7737,23 @@ mod clearing_gateway_keys {
             Some("vims-unique-0123456789")
         );
     }
+
+    #[tokio::test]
+    async fn a_body_it_cannot_read_is_told_the_three_names() {
+        let daemon = Daemon::new(TURN).await;
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets/clear"),
+                r#"{"name":"gateway","extra":1}"#,
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(
+            reply.json()["error"],
+            r#"the body must be exactly {"name": "<gateway, gateway-management or gateway-url>"}"#
+        );
+    }
 }
 
 mod login_underscore {
