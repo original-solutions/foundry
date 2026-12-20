@@ -1776,6 +1776,12 @@ describe("a Ready for merge card whose pull request conflicts", () => {
     expect(within(card).queryByText(/conflicts/)).toBeNull();
   });
 
+  it("shows no conflicts on a card outside Ready for merge whose run has conflict", () => {
+    const card = show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 0, conflict: true }), "gate"));
+    expect(left(card).textContent).toBe("foundry-studio · attempt 1");
+    expect(within(card).queryByText(/conflicts/)).toBeNull();
+  });
+
   it("shows Resolve conflicts in accent with the pull request arrow icon in place of Merge, and keeps Open PR", () => {
     const card = show(ready({ conflict: true }));
     const resolve = resolveButton(card);
