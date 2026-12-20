@@ -271,7 +271,7 @@ Check that a repo's factory block will load, with the loader the factory itself 
 foundryd factory check
 ```
 
-It checks `.dw/config.yml`, or the file named after `check`. Each problem prints as `<file>: <field>: <message>`, such as `.dw/config.yml: factory.limits.stuck_rounds: must be an integer of at least 0`, and the check exits 1. A file it cannot read prints `<path>: cannot be read` and exits 1. A key the factory reads and ignores, `factory.owner` or `factory.arbiter`, prints a note and leaves the exit code alone. The check exits 0 when the file loads.
+It checks `.dw/config.yml`, or the file named after `check`. Each problem prints as `<file>: <field>: <message>`, such as `.dw/config.yml: factory.limits.stuck_rounds: must be an integer of at least 0`, or as `<file>: <message>` for a problem with the whole file, such as `.dw/config.yml: not valid YAML: …`. `<file>` is the file checked, and the check exits 1. A file it cannot read prints `<path>: cannot be read` and exits 1. A key the factory reads and ignores, `factory.owner` or `factory.arbiter`, prints a note and leaves the exit code alone. The check exits 0 when the file loads.
 
 It cannot check rules that compare the file with the fleet's settings, such as a project's logins against its `instructors`. It reads no network and no secret.
 
