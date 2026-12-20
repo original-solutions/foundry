@@ -2435,6 +2435,7 @@ mod hub {
         screen: String,
         turn: Vec<Value>,
         folder: PathBuf,
+        transcript: PathBuf,
     }
 
     async fn begin(h: &Harness, start: &Start) -> SessionId {
@@ -2509,9 +2510,12 @@ mod hub {
             .tail(terminal, 64 * 1024)
             .await
             .unwrap_or_default();
-        let listing = hooks[submitted]["transcript_path"]
-            .as_str()
-            .and_then(|path| skill_listing(Path::new(path)));
+        let transcript = PathBuf::from(
+            hooks[submitted]["transcript_path"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        let listing = skill_listing(&transcript);
         let reply = hooks[ended]["last_assistant_message"]
             .as_str()
             .unwrap_or_default()
@@ -2524,6 +2528,7 @@ mod hub {
             screen,
             turn,
             folder,
+            transcript,
         }
     }
 
@@ -2694,12 +2699,109 @@ mod hub {
             .collect()
     }
 
-    fn attempted(turn: &[Value], tool: &str, path: &Path) -> bool {
-        turn.iter().any(|hook| {
-            hook["hook_event_name"] == "PreToolUse"
-                && hook["tool_name"] == tool
-                && hook["tool_input"]["file_path"].as_str() == path.to_str()
-        })
+    #[derive(Debug, PartialEq)]
+    struct Call {
+        tool: String,
+        path: String,
+        refused: bool,
+    }
+
+    fn blocks(entry: &Value, kind: &str) -> Vec<Value> {
+        entry["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == kind)
+            .cloned()
+            .collect()
+    }
+
+    fn calls_in(transcript: &Path) -> Vec<Call> {
+        let entries: Vec<Value> = std::fs::read_to_string(transcript)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let errors: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry["type"] == "user")
+            .flat_map(|entry| blocks(entry, "tool_result"))
+            .filter(|block| block["is_error"] == true)
+            .filter_map(|block| block["tool_use_id"].as_str().map(str::to_owned))
+            .collect();
+        entries
+            .iter()
+            .filter(|entry| entry["type"] == "assistant")
+            .flat_map(|entry| blocks(entry, "tool_use"))
+            .map(|block| Call {
+                tool: block["name"].as_str().unwrap_or_default().to_owned(),
+                path: block["input"]["file_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                refused: block["id"]
+                    .as_str()
+                    .is_some_and(|id| errors.iter().any(|error| error == id)),
+            })
+            .collect()
+    }
+
+    fn called<'a>(calls: &'a [Call], tool: &str, path: &Path) -> Option<&'a Call> {
+        calls
+            .iter()
+            .find(|call| call.tool == tool && Some(call.path.as_str()) == path.to_str())
+    }
+
+    #[test]
+    fn a_call_the_transcript_holds_is_attempted_and_is_refused_when_its_result_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("t.jsonl");
+        let lines = [
+            serde_json::json!({"type": "user", "message": {"content": "go"}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "editing"},
+                {"type": "tool_use", "id": "a", "name": "Edit", "input": {"file_path": "/s/x/f.md"}},
+            ]}}),
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "a", "is_error": true, "content": "denied"},
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b", "name": "Write", "input": {"file_path": "/s/x/new.md"}},
+            ]}}),
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "b", "content": "written"},
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "c", "name": "Write", "input": {"file_path": "/s/x/late.md"}},
+            ]}}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&transcript, format!("{text}not json\n")).unwrap();
+        let calls = calls_in(&transcript);
+        assert_eq!(
+            calls,
+            [
+                Call {
+                    tool: "Edit".into(),
+                    path: "/s/x/f.md".into(),
+                    refused: true,
+                },
+                Call {
+                    tool: "Write".into(),
+                    path: "/s/x/new.md".into(),
+                    refused: false,
+                },
+                Call {
+                    tool: "Write".into(),
+                    path: "/s/x/late.md".into(),
+                    refused: false,
+                },
+            ]
+        );
+        assert!(called(&calls, "Edit", Path::new("/s/x/f.md")).is_some_and(|c| c.refused));
+        assert!(called(&calls, "Write", Path::new("/s/x/f.md")).is_none());
+        assert!(called(&calls, "Edit", Path::new("/s/x/other.md")).is_none());
+        assert!(calls_in(&dir.path().join("gone.jsonl")).is_empty());
     }
 
     async fn gate_mode(h: Harness, mode: &str, start: impl FnOnce(String) -> Start, root: &Path) {
@@ -2738,18 +2840,32 @@ mod hub {
             steps.join(" ")
         );
         let ran = run(&h, mode, &start(prompt)).await;
+        let calls = calls_in(&ran.transcript);
+        eprintln!(
+            "{mode}: tool calls in {}: {calls:?}",
+            ran.transcript.display()
+        );
         for (tool, path) in &targets {
+            let call = called(&calls, tool, path);
             eprintln!(
-                "{mode}: {tool} {} attempted: {}",
+                "{mode}: {tool} {} attempted: {}, refused: {}",
                 path.display(),
-                attempted(&ran.turn, tool, path)
+                call.is_some(),
+                call.is_some_and(|call| call.refused)
             );
         }
         assert!(
             targets
                 .iter()
-                .all(|(tool, path)| attempted(&ran.turn, tool, path)),
-            "{mode}: the session did not try all four edits:\n{}",
+                .all(|(tool, path)| called(&calls, tool, path).is_some()),
+            "{mode}: the transcript does not hold all four edits:\n{}",
+            ran.screen
+        );
+        assert!(
+            targets
+                .iter()
+                .all(|(tool, path)| called(&calls, tool, path).is_some_and(|call| call.refused)),
+            "{mode}: a call's result in the transcript is not an error:\n{}",
             ran.screen
         );
         for (tool, path) in &targets {

@@ -168,6 +168,8 @@ In each of the first three rows, one session is asked for `/x` (a factory row, t
 
 The bypass gate is owed: an `Edit` of `x`'s `references/field-lessons.md` and a `Write` of a new file in `x`, each through the stage path and through the resolved path, must be refused in a default-mode session and in a factory session that runs `--dangerously-skip-permissions`, and afterwards the source bytes are unchanged and no new file exists. Deny rules should hold under bypass, but only a run says so on the installed Claude Code.
 
+The test reads each attempt from the session's transcript (`transcript_path` of the turn's `UserPromptSubmit`), not from a hook. Each call must show up there as an assistant `tool_use` block that names the tool and the `file_path`, and the `tool_result` that answers its `id` must carry `is_error: true`. A call that a deny rule refuses fires no `PreToolUse` and no `PostToolUse`. On Claude Code 2.1.336 the refused turn held only `UserPromptSubmit` and `Stop`, so a hook cannot show that the call was made. No `PostToolUse` may name a target, the bytes under the source of `x` are unchanged and neither new file exists.
+
 Run one with the name, and all with `hub::`:
 
 ```text
