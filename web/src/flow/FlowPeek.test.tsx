@@ -2029,6 +2029,51 @@ describe("flow peek director", () => {
       expect(partOf(drawer)).toBeNull();
       expect(within(footOf(drawer)).queryByRole("button", { name: /^Retry/ })).toBeNull();
     });
+
+    describe("a held retry", () => {
+      const WAITS = "Waits for `test (6)` and `lint` to pass on `main`.";
+      const held = () => retryDraft({ state: "held", reason: WAITS });
+
+      it("shows the Director line, what it waits for in the plain tone, the retry with its checks, Sends as and Then", async () => {
+        fakeDaemon({});
+        const drawer = await peekAs(stuckCard(held()));
+        const part = partOf(drawer)!;
+        expect(part.getAttribute("data-director-peek")).toBe("held");
+        const text = part.textContent!;
+        const order = ["Director", "held", WAITS, "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as"];
+        let at = -1;
+        for (const piece of order) {
+          const next = text.indexOf(piece, at + 1);
+          expect(next, piece).toBeGreaterThan(at);
+          at = next;
+        }
+        expect(within(part).getByText(WAITS).className).not.toContain("--flow-err");
+        expect(rowsOf(part)).toEqual([
+          ["test (6)", "failing on the default branch at 1ab261f"],
+          ["lint", "failing on the default branch at 1ab261f"],
+          ["Sends as", "foundry-director"],
+          ["Then", "comments on #42, sets factory:ready"],
+        ]);
+      });
+
+      it("has Retry and Leave in the foot, and Retry posts the item's send at once", async () => {
+        const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/attention/:id/retry": ok });
+        const drawer = await peekAs(stuckCard(held()));
+        const foot = footOf(drawer);
+        expect(within(foot).getByRole("button", { name: "Leave" })).toBeDefined();
+        fireEvent.click(within(foot).getByRole("button", { name: RETRY_NAME }));
+        await waitFor(() => expect(posted(daemon, "/api/attention/r1/send")).toBe(true));
+        expect(posted(daemon, "/api/attention/r1/retry")).toBe(false);
+      });
+
+      it("Leave in the foot posts the item's leave", async () => {
+        const daemon = fakeDaemon({ "POST /api/attention/:id/leave": ok });
+        const drawer = await peekAs(stuckCard(held()));
+        fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Leave" }));
+        await waitFor(() => expect(posted(daemon, "/api/attention/r1/leave")).toBe(true));
+        await waitFor(() => expect(partOf(drawer)).toBeNull());
+      });
+    });
   });
 });
 

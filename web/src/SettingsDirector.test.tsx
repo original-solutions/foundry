@@ -37,7 +37,7 @@ describe("director", () => {
       expect(screen.getByText("Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.")).toBeDefined();
 
       const answer = screen.getByRole("region", { name: "What it may answer" });
-      expect(within(answer).getByText("Each kind of stop earns its own trust. Draft shows you the answer first.")).toBeDefined();
+      expect(within(answer).getByText("Each kind of stop earns its own trust. Draft shows you the answer first. Send retries without you.")).toBeDefined();
       expect(within(answer).getByText("Run needs info")).toBeDefined();
       expect(within(answer).getByText("The run asked questions before building.")).toBeDefined();
       expect(within(answer).getByText("Stuck on a fault that is not the run's")).toBeDefined();
@@ -127,11 +127,11 @@ describe("director", () => {
     const stuckLabel = "Stuck on a fault that is not the run's";
     const stuckRow = () => row(screen.getByText(stuckLabel));
 
-    it("offers Off and Draft for a stuck run, with Off chosen, and no not offered yet text", async () => {
+    it("offers Off, Draft and Send for a stuck run, with Off chosen, and no not offered yet text", async () => {
       await show(undefined);
       const stuck = within(kind(stuckLabel)).getAllByRole("radio");
-      expect(stuck.map((o) => o.textContent)).toEqual(["Off", "Draft"]);
-      expect(stuck.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+      expect(stuck.map((o) => o.textContent)).toEqual(["Off", "Draft", "Send"]);
+      expect(stuck.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
       expect(within(stuckRow()).queryByText("Off · not offered yet")).toBeNull();
     });
 
@@ -153,6 +153,15 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0].body).toEqual({ ...defaults, loaded: { ...defaults, stuck_retry: "draft" } });
+    });
+
+    it("saves Send for a stuck run through the save bar", async () => {
+      const calls = await show({ ...defaults, stuck_retry: "draft" }, json(200, { settings: { ...defaults, stuck_retry: "send" } }));
+      fireEvent.click(within(kind(stuckLabel)).getByRole("radio", { name: "Send" }));
+      expect(bar()?.textContent).toContain("Stuck on a fault that is not the run's Draft → Send");
+      await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ ...defaults, stuck_retry: "send", loaded: { ...defaults, stuck_retry: "draft" } });
     });
 
     it("shows a stored Send beside Off and Draft, so it can be set back", async () => {
@@ -821,5 +830,16 @@ describe("director counts", () => {
     await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
     await waitFor(() => expect(posted(calls)).toHaveLength(1));
     expect(posted(calls)[0].body).toEqual({ ...defaults, needs_info: "draft", loaded: defaults });
+  });
+
+  it("leaves Send enabled for a stuck run when nothing of 20 was sent unchanged, and it saves", async () => {
+    const calls = (await open({ p1: { needs_info: of(20, 0), stuck_retry: of(20, 0) } }, [demo], {}, defaults, json(200, { settings: { ...defaults, stuck_retry: "send" } }))).calls;
+    await within(kindRow(stuckLabel)).findByText("0 of last 20 sent unchanged");
+    const send = within(kind(stuckLabel)).getByRole("radio", { name: "Send" }) as HTMLButtonElement;
+    expect(send.disabled || send.closest("fieldset")?.disabled).toBe(false);
+    fireEvent.click(send);
+    await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    expect(posted(calls)[0].body).toEqual({ ...defaults, stuck_retry: "send", loaded: defaults });
   });
 });
