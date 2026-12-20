@@ -106,7 +106,8 @@ enum FactoryCommand {
             Each problem prints as `<file>: <field>: <message>`, or `<file>: <message>` for a \
             problem with the whole file, where `<file>` is the file checked, and the check exits 1 \
             when any prints. Each key the factory reads and ignores prints a note, which leaves the exit \
-            code alone. The check exits 0 when the file loads.\n\n\
+            code alone. A merge setting the factory will not act on prints a note too. \
+            The check exits 0 when the file loads.\n\n\
             It cannot check rules that compare the file with the fleet's settings, such as a \
             project's logins against its `instructors`. It reads no network and no secret."
     )]
@@ -195,6 +196,9 @@ fn factory_check(path: &Path) -> ExitCode {
                 println!(
                     "note: factory.arbiter: is ignored; turn rulings on in Settings → Director"
                 );
+            }
+            for note in &loaded.merge_notes {
+                println!("note: {note}");
             }
             ExitCode::SUCCESS
         }

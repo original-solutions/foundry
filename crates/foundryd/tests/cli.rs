@@ -1145,6 +1145,44 @@ mod factory_check {
     }
 
     #[test]
+    fn a_file_asking_for_merge_without_council_exits_0_and_prints_the_autonomy_note() {
+        let out = check_file(&LOADS.replace("autonomy: pr", "autonomy: merge"));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "note: factory.autonomy: merge needs factory.review: council; the factory will not merge.\n"
+        );
+        assert_eq!(words(&out.stderr), "");
+    }
+
+    #[test]
+    fn a_file_asking_for_merge_with_council_prints_no_note() {
+        let out = check_file(&format!(
+            "{}  review: council\n",
+            LOADS.replace("autonomy: pr", "autonomy: merge")
+        ));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    }
+
+    #[test]
+    fn a_merge_note_prints_after_the_arbiter_note() {
+        let out = check_file(&format!(
+            "{}  arbiter: true\n  merge:\n    max_lines: 0\n",
+            LOADS
+        ));
+
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "note: factory.arbiter: is ignored; turn rulings on in Settings → Director\n\
+             note: factory.merge.max_lines: must be an integer of at least 1; the factory will not merge.\n"
+        );
+    }
+
+    #[test]
     fn a_file_setting_both_prints_both_notes() {
         let out = check_file(&format!("{LOADS}  owner: foundry-w1\n  arbiter: false\n"));
 

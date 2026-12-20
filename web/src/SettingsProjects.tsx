@@ -724,6 +724,7 @@ async function readFactoryConfig(project: string): Promise<FactoryConfig> {
     errors: Array.isArray(json.errors) ? json.errors.filter(isProblem) : [],
     ...(json.arbiter_set === true ? { arbiter_set: true } : {}),
     ...(Array.isArray(json.limits) ? { limits: json.limits.filter(isLimit) } : {}),
+    ...(Array.isArray(json.merge_notes) ? { merge_notes: json.merge_notes.filter((note: unknown): note is string => typeof note === "string") } : {}),
   };
 }
 
@@ -841,6 +842,11 @@ function InEffect({ project, fleet, loaded }: { project: Project; fleet: Factory
           <code>factory.arbiter</code> is ignored. Turn rulings on in Settings → Director.
         </p>
       )}
+      {loaded?.merge_notes?.map((note, i) => (
+        <p key={i} className="mt-2 text-xs text-neutral-400">
+          {note}
+        </p>
+      ))}
     </section>
   );
 }
