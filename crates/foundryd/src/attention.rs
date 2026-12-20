@@ -3101,8 +3101,8 @@ mod tests {
                 assert!(items[0].what.contains("default login"), "{}", items[0].what);
             }
             for out in [
-                crate::sessions::claude::LoggedOut::NotLoggedIn,
-                crate::sessions::claude::LoggedOut::Unchecked,
+                crate::claude_auth::LoggedOut::NotLoggedIn,
+                crate::claude_auth::LoggedOut::Unchecked,
             ] {
                 assert!(
                     out.said().starts_with("sessions cannot start: "),

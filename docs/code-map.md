@@ -15,10 +15,11 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 
 | Module | Job |
 |--------|-----|
-| `crates/foundryd/src/accounts.rs` | A Claude sign-in on this machine: its private folder under `$FOUNDRY_HOME/accounts/`, the held `claude auth login` terminal, the record it ends in, and the sweep of unnamed folders at daemon start. `crates/foundryd/src/api/accounts.rs` serves its two routes. |
+| `crates/foundryd/src/accounts.rs` | Which Claude sign-ins are removed or live on this machine, and a Claude sign-in on this machine: its private folder under `$FOUNDRY_HOME/accounts/`, the held `claude auth login` terminal, the record it ends in, and the sweep of unnamed folders at daemon start. `crates/foundryd/src/api/accounts.rs` serves its two routes. |
 | `crates/foundryd/src/api/mod.rs` | The HTTP and WebSocket API the web UI calls, with its same-site and carry layers. |
 | `crates/foundryd/src/attention.rs` | Raises and clears attention items: what needs a person and what to do. |
 | `crates/foundryd/src/base64.rs` | Base64 as GitHub writes it, and base64url for JSON Web Tokens. |
+| `crates/foundryd/src/claude_auth.rs` | Claude Code's login check: `claude auth status --json` in a configuration directory, with its 10-second limit and the five ways it reads, and `CLAUDE_CONFIG_DIR`, the variable that names that directory. Sessions, sign-ins and the service read it here. |
 | `crates/foundryd/src/clock.rs` | The clock that counts through sleep, for every age and wait. |
 | `crates/foundryd/src/coordinator.rs` | The machine priority order, which machine acts as coordinator, and the shared settings sequence. `crates/foundryd/src/coordinator/merge.rs` merges each shared setting. `crates/foundryd/src/coordinator/edit_rules.rs` judges whether an edit breaks a settings rule. |
 | `crates/foundryd/src/daemon.rs` | `foundryd run`: takes the data directory lock, then `build` opens the store and wires every part into one node, which a test can call, and `serve` binds it and starts every long-running module. `crates/foundryd/src/daemon/listen.rs` binds the Tailscale addresses and lists this machine in the fleet's machine names, and `crates/foundryd/src/daemon/stop_signal.rs` names who sent the stop. |
