@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "e2e": "sh -c '[ $# -eq 0 ] && { playwright test && playwright test -c playwright.fresh.config.ts; exit; }; ran=; for c in playwright.config.ts playwright.fresh.config.ts; do playwright test -c $c --list \"$@\" 2>/dev/null | grep -q \"^Total: [1-9]\" || continue; ran=1; playwright test -c $c \"$@\" || exit; done; [ -n \"$ran\" ] || playwright test \"$@\"' e2e",
+    "e2e": "sh -c '[ $# -eq 0 ] && { playwright test && playwright test -c playwright.fresh.config.ts; exit; }; ran=; for c in playwright.config.ts playwright.fresh.config.ts; do if out=$(playwright test -c $c --list \"$@\" --reporter=list 2>&1); then case $out in *\"Total: \"[1-9]*) ;; *) continue ;; esac; else case $out in *\"not found. Available projects\"*) continue ;; esac; printf \"%s\\n\" \"$out\" | grep -qvE \"^(Error: No tests found\\.?|Make sure that arguments are regular expressions matching test files\\.|You may need to escape symbols like .* and quote the arguments\\.|Listing tests:|Total: 0 tests in 0 files)?$\" || continue; printf \"%s\\n\" \"$out\" >&2; exit 1; fi; ran=1; playwright test -c $c \"$@\" || exit; done; [ -n \"$ran\" ] || playwright test \"$@\"' e2e",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && eslint . && vitest run"
   },
   "dependencies": {
