@@ -268,6 +268,17 @@ describe("when the warm-start copy is written", () => {
     expect(writes()).toBe(1);
   });
 
+  it("writes when only the settings change, with the new settings", () => {
+    const { rerender } = mount(synced(base, shared));
+    pass(KEEP_AFTER);
+    expect(writes()).toBe(1);
+    const renamed = settings({ priority: [ME] });
+    rerender({ state: synced(base, renamed), live: true });
+    pass(KEEP_EVERY);
+    expect(writes()).toBe(2);
+    expect(recall()!.settings).toEqual(renamed);
+  });
+
   it("writes once for ten changes inside 10 seconds, then the newest fleet with the newest samples", () => {
     const { rerender, telemetry } = mount(changed(0));
     for (let n = 1; n < 10; n++) {
