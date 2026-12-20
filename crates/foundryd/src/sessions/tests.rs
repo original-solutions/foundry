@@ -7120,3 +7120,111 @@ mod gateway_url_source {
         );
     }
 }
+
+mod skills_hub {
+    use foundry_proto::factory::AccountStatus;
+
+    use super::start_on_an_account::{SCRIPT, account, chosen, held_login, seen, signed_in};
+    use super::*;
+
+    fn hub_in(home: &Path) -> PathBuf {
+        let skill = home.join(".claude/skills/one");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# one").unwrap();
+        home.join(".claude/skills")
+    }
+
+    fn args(seen: &str) -> Vec<String> {
+        seen.lines()
+            .filter_map(|l| l.trim_end().strip_prefix("ARG=").map(str::to_owned))
+            .collect()
+    }
+
+    fn rules(f: &Fixture, id: SessionId, key: &str) -> Vec<String> {
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
+        settings["permissions"][key]
+            .as_array()
+            .map(|all| all.iter().map(|r| r.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    fn trusted(json: &Path, path: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(json) else {
+            return false;
+        };
+        let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+        state["projects"][path.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
+    }
+
+    fn stage_of(f: &Fixture) -> PathBuf {
+        std::fs::canonicalize(f.data.path())
+            .unwrap()
+            .join("hub-stage")
+    }
+
+    #[tokio::test]
+    async fn a_plain_start_on_the_default_account_gets_no_stage_but_keeps_the_hub_rules() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        std::fs::write(held.default.join("status.json"), signed_in("d@example.com")).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let hub = hub_in(home.path());
+        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        let seen = seen(&f, id).await;
+        assert!(!args(&seen).iter().any(|a| a == "--add-dir"), "{seen}");
+        assert!(
+            rules(&f, id, "deny").contains(&format!("Edit(/{}/**)", hub.display())),
+            "{:?}",
+            rules(&f, id, "deny")
+        );
+        assert!(!trusted(&f.claude_json(), &stage_of(&f)));
+    }
+
+    #[tokio::test]
+    async fn a_plain_start_on_another_account_gets_the_stage_trusted_in_that_accounts_state() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let home = tempfile::tempdir().unwrap();
+        hub_in(home.path());
+        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        let seen = seen(&f, id).await;
+        let args = args(&seen);
+        let at = args.iter().position(|a| a == "--add-dir").unwrap();
+        let stage = stage_of(&f);
+        assert_eq!(args[at + 1], stage.to_string_lossy(), "{args:?}");
+        assert!(
+            trusted(&Path::new(&record.directory).join(".claude.json"), &stage),
+            "{:?}",
+            std::fs::read_to_string(Path::new(&record.directory).join(".claude.json"))
+        );
+        assert!(
+            rules(&f, id, "allow").contains(&format!("Read(/{}/**)", stage.display())),
+            "{:?}",
+            rules(&f, id, "allow")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_on_a_machine_with_no_hub_gets_no_stage_no_flag_and_no_hub_rules() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, None);
+        account(&f, "a@example.com", AccountStatus::Ready);
+        let home = tempfile::tempdir().unwrap();
+        f.sessions.inner.git_home.set(home.path().to_path_buf()).unwrap();
+
+        let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+        let seen = seen(&f, id).await;
+        assert!(!args(&seen).iter().any(|a| a == "--add-dir"), "{seen}");
+        assert!(!stage_of(&f).exists());
+        assert!(rules(&f, id, "deny").is_empty());
+    }
+}

@@ -1538,6 +1538,9 @@ exec "$agent" "$@""#;
             secrets.set(GATEWAY, &key).unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
+            let held = git_home.path().join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&held).unwrap();
+            std::fs::write(held.join("SKILL.md"), "# Factory build").unwrap();
             let sessions = Sessions::new(
                 me,
                 store.clone(),
@@ -1927,7 +1930,7 @@ exec "$agent" "$@""#;
             "project,local",
             "{args:?}"
         );
-        assert!(!args.contains(&"--add-dir".to_string()), "{args:?}");
+        assert!(args.contains(&"--add-dir".to_string()), "{args:?}");
         assert_eq!(args[at("--model") + 1], MODEL, "{args:?}");
         assert_eq!(
             args[at("--settings") + 1],
@@ -2017,7 +2020,7 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_factory_start_stages_and_trusts_factory_build_when_present() {
+    async fn a_factory_start_passes_the_hub_stage_and_trusts_it() {
         let f = Fx::new(ENV_SCRIPT).await;
         let skill = f.git_home.path().join(".claude/skills/factory-build");
         std::fs::create_dir_all(&skill).unwrap();
@@ -2037,11 +2040,15 @@ exec "$agent" "$@""#;
             "project,local",
             "{args:?}"
         );
-        let expected_stage = std::fs::canonicalize(f.data.path().join("factory-skill")).unwrap();
+        let expected_stage = std::fs::canonicalize(f.data.path().join("hub-stage")).unwrap();
         assert_eq!(
             args[at("--add-dir") + 1],
             expected_stage.to_string_lossy(),
             "{args:?}"
+        );
+        assert_eq!(
+            std::fs::read_link(expected_stage.join(".claude/skills")).unwrap(),
+            f.git_home.path().join(".claude/skills")
         );
         assert_eq!(
             std::fs::read_to_string(expected_stage.join(".claude/skills/factory-build/SKILL.md"))
@@ -2059,15 +2066,15 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_factory_start_whose_skill_link_cannot_be_placed_fails_and_leaves_nothing() {
+    async fn a_factory_start_whose_hub_link_cannot_be_placed_fails_and_leaves_nothing() {
         let f = Fx::new("- wait_input\n").await;
         let project = ProjectId::random();
         let skill = f.git_home.path().join(".claude/skills/factory-build");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
-        let skills = f.data.path().join("factory-skill/.claude/skills");
-        std::fs::create_dir_all(skills.join("factory-build")).unwrap();
-        std::fs::write(skills.join("factory-build/kept"), "").unwrap();
+        let skills = f.data.path().join("hub-stage/.claude/skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(skills.join("kept"), "").unwrap();
 
         let error = f
             .sessions
@@ -2082,9 +2089,7 @@ exec "$agent" "$@""#;
 
         assert!(matches!(error, SessionError::Io { .. }), "{error}");
         assert!(
-            error
-                .to_string()
-                .contains("replace the factory-build skill link"),
+            error.to_string().contains("replace the hub link"),
             "{error}"
         );
         f.assert_nothing_left(&f.sessions, project);
@@ -2105,7 +2110,7 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_factory_start_whose_skill_stage_cannot_be_trusted_fails_and_leaves_nothing() {
+    async fn a_factory_start_whose_hub_stage_cannot_be_trusted_fails_and_leaves_nothing() {
         let f = Fx::new("- wait_input\n").await;
         let project = ProjectId::random();
         let skill = f.git_home.path().join(".claude/skills/factory-build");
@@ -2113,7 +2118,7 @@ exec "$agent" "$@""#;
         std::fs::write(skill.join("SKILL.md"), "# Factory build").unwrap();
         let stage = std::fs::canonicalize(f.data.path())
             .unwrap()
-            .join("factory-skill");
+            .join("hub-stage");
         let stage = stage.to_string_lossy().into_owned();
         let mut projects = serde_json::Map::new();
         projects.insert(stage.clone(), "not an object".into());
@@ -6957,6 +6962,219 @@ exec "$agent" "$@""#;
                     (None, None, None)
                 );
             }
+        }
+    }
+
+    mod skills_hub {
+        use super::*;
+
+        const SCRIPT: &str = "- print_env: GH_TOKEN\n- wait_input\n";
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn arbiter(project: ProjectId) -> ArbiterStart {
+            ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn stage_of(f: &Fx) -> PathBuf {
+            std::fs::canonicalize(f.data.path())
+                .unwrap()
+                .join("hub-stage")
+        }
+
+        fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn trusted(f: &Fx, path: &Path) -> bool {
+            let Ok(bytes) = std::fs::read(&f.config.claude_json) else {
+                return false;
+            };
+            let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            state["projects"][path.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
+        }
+
+        fn rules(settings: &serde_json::Value, key: &str) -> Vec<String> {
+            settings["permissions"][key]
+                .as_array()
+                .map(|all| all.iter().map(|r| r.as_str().unwrap().to_owned()).collect())
+                .unwrap_or_default()
+        }
+
+        async fn seen(f: &Fx, id: SessionId) -> Vec<String> {
+            args(&f.shown(id, |t| value(t, "GH_TOKEN=").is_some()).await)
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_and_a_gate_session_get_the_stage_trusted_with_rules_and_a_review_and_an_arbiter_get_none()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            let stage = stage_of(&f);
+            let hub = f.git_home.path().join(".claude/skills");
+            let built = f
+                .start_factory(WorkspaceId::random(), project)
+                .await;
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            for id in [built, gated] {
+                let args = seen(&f, id).await;
+                let at = args.iter().position(|a| a == "--add-dir").unwrap();
+                assert_eq!(args[at + 1], stage.to_string_lossy(), "{args:?}");
+                let settings = settings_of(&f, id);
+                assert!(
+                    rules(&settings, "allow").contains(&format!("Read(/{}/**)", stage.display())),
+                    "{settings}"
+                );
+                assert!(
+                    rules(&settings, "deny").contains(&format!("Edit(/{}/**)", hub.display())),
+                    "{settings}"
+                );
+            }
+            assert!(trusted(&f, &stage), "{:?}", std::fs::read_to_string(&f.config.claude_json));
+
+            let g = Fx::new(SCRIPT).await;
+            let review = g
+                .sessions
+                .start_review_session(
+                    WorkspaceId::random(),
+                    g.worktree.path(),
+                    gate(project),
+                    g.line(),
+                )
+                .await
+                .unwrap();
+            let ruled = g
+                .sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    g.worktree.path(),
+                    arbiter(project),
+                    g.line(),
+                )
+                .await
+                .unwrap();
+            for id in [review, ruled] {
+                let args = seen(&g, id).await;
+                assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+                let settings = settings_of(&g, id);
+                assert!(rules(&settings, "deny").is_empty(), "{settings}");
+                assert!(
+                    !rules(&settings, "allow")
+                        .iter()
+                        .any(|rule| rule.contains("hub-stage") || rule.contains(".claude/skills")),
+                    "{settings}"
+                );
+            }
+            assert!(!trusted(&g, &stage_of(&g)));
+            assert!(!stage_of(&g).exists());
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_whose_hub_lost_factory_build_fails_with_the_text_and_starts_nothing()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::remove_dir_all(f.git_home.path().join(".claude/skills/factory-build"))
+                .unwrap();
+
+            let error = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "this machine's skills hub has no factory-build"
+            );
+            f.assert_nothing_left(&f.sessions, project);
+            let terminals: Vec<_> = std::fs::read_dir(f.data.path().join("terminals"))
+                .map(|entries| entries.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            assert!(terminals.is_empty(), "{terminals:?}");
+        }
+
+        #[tokio::test]
+        async fn a_factory_build_on_a_machine_with_no_hub_fails_the_same_way_and_a_gate_session_starts_without_the_flag()
+         {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            std::fs::remove_dir_all(f.git_home.path().join(".claude")).unwrap();
+
+            let error = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "this machine's skills hub has no factory-build"
+            );
+
+            let gated = f
+                .sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let args = seen(&f, gated).await;
+            assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+            assert!(!stage_of(&f).exists());
+            assert!(rules(&settings_of(&f, gated), "deny").is_empty());
+        }
+
+        #[tokio::test]
+        async fn ending_a_factory_session_leaves_the_stage_the_hub_and_its_source_folders() {
+            let f = Fx::new(SCRIPT).await;
+            let project = ProjectId::random();
+            let workspace = WorkspaceId::random();
+            let id = f.start_factory(workspace, project).await;
+            seen(&f, id).await;
+
+            f.sessions.end_factory(workspace).await.unwrap();
+
+            let stage = stage_of(&f);
+            assert_eq!(
+                std::fs::read_link(stage.join(".claude/skills")).unwrap(),
+                f.git_home.path().join(".claude/skills")
+            );
+            assert_eq!(
+                std::fs::read_to_string(stage.join(".claude/skills/factory-build/SKILL.md"))
+                    .unwrap(),
+                "# Factory build"
+            );
         }
     }
 }

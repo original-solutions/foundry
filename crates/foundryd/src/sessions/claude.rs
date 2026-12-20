@@ -1843,26 +1843,12 @@ mod tests {
     }
 
     #[test]
-    fn local_factory_args_add_project_settings_only_and_the_skill_stage_when_there_is_one() {
-        let base = factory_args("high");
+    fn local_factory_args_add_project_settings_only() {
         assert_eq!(
-            local_factory_args("high", None),
+            local_factory_args("high"),
             [
-                base.clone(),
+                factory_args("high"),
                 vec!["--setting-sources".into(), "project,local".into()]
-            ]
-            .concat()
-        );
-        assert_eq!(
-            local_factory_args("high", Some(Path::new("/data/factory-skill"))),
-            [
-                base,
-                vec![
-                    "--setting-sources".into(),
-                    "project,local".into(),
-                    "--add-dir".into(),
-                    "/data/factory-skill".into(),
-                ],
             ]
             .concat()
         );
@@ -1907,42 +1893,170 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stage_factory_skill_links_only_factory_build_and_skips_when_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let missing = dir
-            .path()
-            .join("home-a/.claude/skills/factory-build/SKILL.md");
-        assert_eq!(stage_factory_skill(&data, Some(&missing)).unwrap(), None);
+    mod skills_hub {
+        use std::os::unix::fs::symlink;
 
-        let skill_a = dir.path().join("home-a/.claude/skills/factory-build");
-        std::fs::create_dir_all(&skill_a).unwrap();
-        std::fs::write(skill_a.join("SKILL.md"), "skill a").unwrap();
-        let staged = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(staged.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
-            "skill a"
-        );
+        use crate::sessions::factory::FactoryArgs;
+        use super::*;
 
-        let staged_again = stage_factory_skill(&data, Some(&skill_a.join("SKILL.md")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(staged_again, staged);
+        fn folder_rule(verb: &str, path: &Path) -> String {
+            format!("{verb}(/{}/**)", path.display())
+        }
 
-        let skill_b = dir.path().join("home-b/.claude/skills/factory-build");
-        std::fs::create_dir_all(&skill_b).unwrap();
-        std::fs::write(skill_b.join("SKILL.md"), "skill b").unwrap();
-        let updated = stage_factory_skill(&data, Some(&skill_b.join("SKILL.md")))
-            .unwrap()
-            .unwrap();
-        assert_eq!(updated, staged);
-        assert_eq!(
-            std::fs::read_to_string(updated.join(".claude/skills/factory-build/SKILL.md")).unwrap(),
-            "skill b"
-        );
+        fn list(settings: &Value, key: &str) -> Vec<String> {
+            settings["permissions"][key]
+                .as_array()
+                .map(|rules| {
+                    rules
+                        .iter()
+                        .map(|rule| rule.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn skill(dir: &Path, name: &str) {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("SKILL.md"), "---\ndescription: d\n---\n").unwrap();
+        }
+
+        struct Hub {
+            _dir: tempfile::TempDir,
+            root: PathBuf,
+            home: PathBuf,
+            data: PathBuf,
+            elsewhere: PathBuf,
+        }
+
+        fn hub() -> Hub {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let home = root.join("home");
+            let data = root.join("data");
+            let elsewhere = root.join("elsewhere");
+            let real = root.join("real-hub");
+            skill(&real, "plain");
+            skill(&elsewhere, "linked");
+            symlink(elsewhere.join("linked"), real.join("linked")).unwrap();
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            symlink(&real, home.join(".claude/skills")).unwrap();
+            Hub {
+                _dir: dir,
+                root,
+                home,
+                data,
+                elsewhere,
+            }
+        }
+
+        #[test]
+        fn the_hub_flag_follows_ms1s_table_row_by_row() {
+            use FactoryArgs::{Arbiter, Local, Watching};
+            assert!(sees_hub(Some(Local)));
+            assert!(sees_hub(None));
+            assert!(!sees_hub(Some(Watching)));
+            assert!(!sees_hub(Some(Arbiter)));
+
+            assert!(hub_flag(Some(Local), false));
+            assert!(hub_flag(Some(Local), true));
+            assert!(!hub_flag(None, false));
+            assert!(hub_flag(None, true));
+            assert!(!hub_flag(Some(Watching), false));
+            assert!(!hub_flag(Some(Watching), true));
+            assert!(!hub_flag(Some(Arbiter), false));
+            assert!(!hub_flag(Some(Arbiter), true));
+        }
+
+        #[test]
+        fn the_folder_form_of_allow_read_and_deny_edit_write_double_slash_rules() {
+            let mut settings = json!({});
+            allow_read_folder(&mut settings, Path::new("/a/b[1]"));
+            deny_edit(&mut settings, Path::new("/a/b[1]"));
+            deny_edit(&mut settings, Path::new("/a/b[1]"));
+            assert_eq!(list(&settings, "allow"), ["Read(//a/b\\[1\\]/**)"]);
+            assert_eq!(list(&settings, "deny"), ["Edit(//a/b\\[1\\]/**)"]);
+        }
+
+        #[test]
+        fn no_hub_means_nothing_is_staged() {
+            let h = hub();
+            let none = hub_seen(&h.data, Some(h.root.join("nowhere").into())).unwrap();
+            assert!(none.is_none());
+            assert!(!h.data.join("hub-stage").exists());
+            std::fs::write(h.root.join("file"), "x").unwrap();
+            std::fs::create_dir_all(h.root.join("filehome/.claude")).unwrap();
+            std::fs::write(h.root.join("filehome/.claude/skills"), "x").unwrap();
+            let file = hub_seen(&h.data, Some(h.root.join("filehome").into())).unwrap();
+            assert!(file.is_none());
+        }
+
+        #[test]
+        fn the_hub_paths_are_the_stage_the_hub_both_ways_and_each_source_but_never_a_parent() {
+            let h = hub();
+            let seen = hub_seen(&h.data, Some(h.home.clone().into()))
+                .unwrap()
+                .unwrap();
+            let stage = std::fs::canonicalize(&h.data).unwrap().join("hub-stage");
+            assert_eq!(seen.stage, stage);
+            let hub = h.home.join(".claude/skills");
+            let resolved = h.root.join("real-hub");
+            for path in [&stage, &hub, &resolved] {
+                assert!(seen.folders.contains(path), "{path:?} {:?}", seen.folders);
+            }
+            assert_eq!(
+                std::fs::read_link(stage.join(".claude/skills")).unwrap(),
+                hub
+            );
+            let sources = [h.elsewhere.join("linked"), resolved.join("plain")];
+            for source in &sources {
+                assert!(seen.sources.contains(source), "{source:?} {:?}", seen.sources);
+            }
+            let mut settings = json!({});
+            hub_permissions(&mut settings, &seen, &h.root.join("elsewhere-worktree"));
+            let allow = list(&settings, "allow");
+            let deny = list(&settings, "deny");
+            for path in seen.folders.iter().chain(&seen.sources) {
+                assert!(allow.contains(&folder_rule("Read", path)), "{path:?} {allow:?}");
+                assert!(deny.contains(&folder_rule("Edit", path)), "{path:?} {deny:?}");
+            }
+            for parent in [&h.home, &h.home.join(".claude"), &h.root, &h.elsewhere] {
+                assert!(
+                    !allow.contains(&folder_rule("Read", parent)),
+                    "{parent:?} {allow:?}"
+                );
+                assert!(
+                    !deny.contains(&folder_rule("Edit", parent)),
+                    "{parent:?} {deny:?}"
+                );
+            }
+            assert!(settings["permissions"]["additionalDirectories"].is_null());
+        }
+
+        #[test]
+        fn a_worktree_inside_the_git_work_tree_holding_a_source_gets_no_deny_for_it() {
+            let h = hub();
+            let seen = hub_seen(&h.data, Some(h.home.clone().into()))
+                .unwrap()
+                .unwrap();
+            std::fs::write(h.elsewhere.join(".git"), "gitdir: x").unwrap();
+            let worktree = h.elsewhere.join("trees/one");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let mut settings = json!({});
+
+            hub_permissions(&mut settings, &seen, &worktree);
+
+            let (allow, deny) = (list(&settings, "allow"), list(&settings, "deny"));
+            let drained = h.elsewhere.join("linked");
+            let kept = h.root.join("real-hub/plain");
+            assert!(allow.contains(&folder_rule("Read", &drained)), "{allow:?}");
+            assert!(!deny.contains(&folder_rule("Edit", &drained)), "{deny:?}");
+            assert!(allow.contains(&folder_rule("Read", &kept)), "{allow:?}");
+            assert!(deny.contains(&folder_rule("Edit", &kept)), "{deny:?}");
+            assert!(
+                deny.contains(&folder_rule("Edit", &seen.stage)),
+                "{deny:?}"
+            );
+        }
     }
 
     const CURL: &str = "/data/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl";

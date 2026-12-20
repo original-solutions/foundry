@@ -185,6 +185,54 @@ mod tests {
         }
 
         #[test]
+        fn the_stage_links_its_skills_folder_to_the_hub_path_as_given() {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let real = dir.path().join("real");
+            skill(&real, "one", &described("one", "d"));
+            symlink(&real, dir.path().join("hub")).unwrap();
+            let hub = dir.path().join("hub");
+
+            let staged = stage(&data, &hub).unwrap();
+
+            assert_eq!(
+                staged,
+                std::fs::canonicalize(&data).unwrap().join(STAGE)
+            );
+            let link = staged.join(".claude/skills");
+            assert_eq!(std::fs::read_link(&link).unwrap(), hub);
+            assert!(link.join("one/SKILL.md").is_file());
+        }
+
+        #[test]
+        fn an_up_to_date_link_is_left_alone_and_another_target_replaces_it() {
+            use std::os::unix::fs::MetadataExt;
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+            skill(&first, "one", &described("one", "d"));
+            skill(&second, "two", &described("two", "d"));
+
+            let staged = stage(&data, &first).unwrap();
+            let link = staged.join(".claude/skills");
+            let before = std::fs::symlink_metadata(&link).unwrap().ino();
+            stage(&data, &first).unwrap();
+            assert_eq!(std::fs::symlink_metadata(&link).unwrap().ino(), before);
+
+            stage(&data, &second).unwrap();
+
+            assert_eq!(std::fs::read_link(&link).unwrap(), second);
+            assert!(link.join("two/SKILL.md").is_file());
+            assert!(first.join("one/SKILL.md").is_file());
+            let leftovers: Vec<_> = std::fs::read_dir(staged.join(".claude"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert_eq!(leftovers, ["skills"]);
+        }
+
+        #[test]
         fn a_hub_lists_its_skills_sorted_and_skips_only_bad_names_with_a_skill_file() {
             let dir = tempfile::tempdir().unwrap();
             let hub = dir.path().join("hub");
