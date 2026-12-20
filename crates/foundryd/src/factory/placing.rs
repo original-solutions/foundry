@@ -2910,6 +2910,54 @@ mod tests {
         }
 
         #[test]
+        fn a_paused_machine_beside_one_that_keeps_the_archived_workspace_is_not_refused_as_paused()
+        {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = fleet(&[sample(mac, 0, 0.1), sample(vps, 0, 0.1)]);
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[vps],
+            )
+            .unwrap_err();
+            assert!(!refused.paused, "{refused:?}");
+            assert!(!refused.busy, "{refused:?}");
+        }
+
+        #[test]
+        fn a_paused_machine_beside_one_kept_for_another_project_is_not_refused_as_paused() {
+            let (mac, vps, settings) = two();
+            let settings = stopped(settings, &[mac]);
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .held(mac, able())
+                .held(vps, holds(&[LOGIN, "other"], true))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let keep = [kept("other", "alpha")];
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &keep,
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(refused.reasons, ["mac: paused", "vps: kept for alpha"]);
+            assert!(!refused.paused, "{refused:?}");
+            assert!(!refused.busy, "{refused:?}");
+        }
+
+        #[test]
         fn a_paused_machine_beside_one_short_of_disk_is_not_refused_as_paused() {
             let (mac, vps, settings) = two();
             let settings = stopped(settings, &[mac]);
