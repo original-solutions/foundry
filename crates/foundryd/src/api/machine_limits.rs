@@ -903,4 +903,148 @@ mod tests {
         assert_eq!(worded, ["studio: sessions 2 at limit 2"]);
         assert_eq!(answer["reasons"], json!(worded));
     }
+
+    mod machine_pause {
+        use foundry_proto::messages::MACHINE_PAUSE_SINCE;
+
+        use super::*;
+
+        fn listing(peer: MachineId) -> impl FnOnce(MachineId, &mut SharedSettings) {
+            move |me, settings| {
+                settings.machines.push(Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: Hex::default(),
+                });
+                settings.priority = vec![peer, me];
+            }
+        }
+
+        impl Served {
+            async fn pause(&self, id: impl std::fmt::Display, body: &Value) -> (u16, String) {
+                self.post(
+                    &format!("/api/machines/{id}/pause"),
+                    Some(&body.to_string()),
+                )
+                .await
+            }
+
+            async fn acting_at(&self, peer: MachineId, protocol: u16) {
+                let (ours, theirs) = Conn::pair();
+                tokio::spawn({
+                    let peers = self.peers.clone();
+                    async move { peers.accept(ours).await }
+                });
+                let Conn { send, mut recv } = theirs;
+                let messages = [
+                    PeerMessage::Hello {
+                        protocol,
+                        machine: peer,
+                        versions: BTreeMap::new(),
+                        factory_versions: BTreeMap::new(),
+                    },
+                    PeerMessage::Records {
+                        protocol,
+                        records: Vec::new(),
+                    },
+                    PeerMessage::Settings {
+                        protocol,
+                        settings: Box::new(self.settings().for_protocol(protocol)),
+                    },
+                ];
+                for message in messages {
+                    send.send(serde_json::to_string(&message).unwrap())
+                        .await
+                        .unwrap();
+                }
+                tokio::spawn(async move {
+                    let _open = send;
+                    while recv.recv().await.is_some() {}
+                });
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    let spoke = self.store.lock().unwrap().factory_catch_up(peer).unwrap().spoke;
+                    if spoke == Some(protocol) && self.peers.online().contains(&peer) {
+                        return;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the peer's copy was not taken"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_pause_and_an_unpause_answer_204_and_leave_the_limits_as_they_were() {
+            let served = Served::new(|_, _| {}).await;
+            let (status, body) = served
+                .limit(served.me, &wanted(json!(4), json!(1.5), json!(20)))
+                .await;
+            assert_eq!(status, 204, "{body}");
+            let limits = served.settings().limits;
+
+            let (status, body) = served.pause(served.me, &json!({ "paused": true })).await;
+            assert_eq!(status, 204, "{body}");
+            assert!(body.is_empty(), "{body}");
+            assert_eq!(served.settings().paused, BTreeSet::from([served.me]));
+            assert_eq!(served.settings().limits, limits);
+
+            let (status, body) = served.pause(served.me, &json!({ "paused": false })).await;
+            assert_eq!(status, 204, "{body}");
+            assert!(served.settings().paused.is_empty());
+            assert_eq!(served.settings().limits, limits);
+        }
+
+        #[tokio::test]
+        async fn a_pause_of_a_machine_the_list_does_not_hold_is_404_and_changes_nothing() {
+            let served = Served::new(|_, _| {}).await;
+            let seq = served.settings().seq;
+            for id in [MachineId::random().to_string(), "not-an-id".to_owned()] {
+                for paused in [true, false] {
+                    let (status, body) = served.pause(&id, &json!({ "paused": paused })).await;
+                    assert_eq!(status, 404, "{id}: {body}");
+                    assert!(!error_of(&body).is_empty(), "{body}");
+                }
+            }
+            assert_eq!(served.settings().seq, seq);
+            assert!(served.settings().paused.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_pause_body_without_a_paused_bool_is_refused_and_changes_nothing() {
+            let served = Served::new(|_, _| {}).await;
+            let seq = served.settings().seq;
+            for body in [json!({}), json!({ "paused": "yes" }), json!({ "paused": null })] {
+                let (status, answer) = served.pause(served.me, &body).await;
+                assert!((400..500).contains(&status), "{body}: {status} {answer}");
+            }
+            assert_eq!(served.settings().seq, seq);
+            assert!(served.settings().paused.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_pause_while_the_acting_machine_speaks_below_machine_pause_since_is_503_and_changes_nothing()
+         {
+            let peer = MachineId::random();
+            let served = Served::new(listing(peer)).await;
+            served.acting_at(peer, MACHINE_PAUSE_SINCE - 1).await;
+            let seq = served.settings().seq;
+
+            let (status, body) = served.pause(served.me, &json!({ "paused": true })).await;
+            assert_eq!(status, 503, "{body}");
+            let error = error_of(&body);
+            assert!(error.contains(&peer.to_string()), "{error}");
+            assert!(error.contains("machine pause"), "{error}");
+            assert!(
+                error.contains(&format!("protocol {MACHINE_PAUSE_SINCE}")),
+                "{error}"
+            );
+
+            assert_eq!(served.settings().seq, seq);
+            assert!(served.settings().paused.is_empty());
+        }
+    }
 }

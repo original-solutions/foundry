@@ -753,7 +753,41 @@ mod tests {
         #[test]
         fn a_ruling_stop_needs_the_protocol_after_edited_send_and_this_build_speaks_it() {
             assert_eq!(RULING_STOP_SINCE, EDITED_SEND_SINCE + 1);
-            assert_eq!(PROTOCOL, RULING_STOP_SINCE);
+            const { assert!(PROTOCOL >= RULING_STOP_SINCE) };
+        }
+    }
+
+    mod machine_pause {
+        use super::super::*;
+
+        #[test]
+        fn a_machine_pause_needs_the_protocol_after_ruling_stop_and_this_build_speaks_it() {
+            assert_eq!(MACHINE_PAUSE_SINCE, RULING_STOP_SINCE + 1);
+            assert_eq!(PROTOCOL, MACHINE_PAUSE_SINCE);
+        }
+
+        #[test]
+        fn a_settings_message_holding_a_pause_reads_back_with_it() {
+            use crate::settings::SharedSettings;
+            let machine = crate::ids::MachineId::random();
+            let mut settings = SharedSettings::default();
+            settings.paused.insert(machine);
+            let message = PeerMessage::Settings {
+                protocol: PROTOCOL,
+                settings: Box::new(settings.clone()),
+            };
+            let json = serde_json::to_string(&message).unwrap();
+            let read = serde_json::from_str::<PeerMessage>(&json).unwrap();
+            let PeerMessage::Settings { settings: read, .. } = read else {
+                panic!("not a settings message: {read:?}");
+            };
+            assert_eq!(read.paused, settings.paused);
+            let written = serde_json::to_value(&message).unwrap();
+            assert_eq!(
+                written["settings"]["paused"],
+                serde_json::json!([machine.to_string()]),
+                "{written}"
+            );
         }
     }
 
