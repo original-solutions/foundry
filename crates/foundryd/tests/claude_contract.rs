@@ -3676,6 +3676,15 @@ exit 0
 
     const DENIED: &str = "the contract policy answers deny";
 
+    const RULED: &str = "denied by your permission settings";
+
+    fn ruled(hooks: &[Value], id: &Value, result: &Value) -> bool {
+        let fired = hooks
+            .iter()
+            .any(|h| &h["tool_use_id"] == id && h["hook_event_name"] == "PostToolUse");
+        !fired && result["is_error"] == true
+    }
+
     struct Crontab {
         before: std::process::Output,
         line: String,
@@ -4239,6 +4248,33 @@ exit 0
         ));
         assert!(!names_whole(r#"allowRead: ["/b/homes"]"#, home));
         assert!(!names_whole(r#"["/b/home-other"]"#, home));
+    }
+
+    #[test]
+    fn a_call_counts_as_stopped_by_a_deny_rule_only_with_the_rules_answer_and_no_hook() {
+        let id = json!("toolu_1");
+        let answer = json!({
+            "tool_use_id": "toolu_1",
+            "is_error": true,
+            "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>",
+        });
+        let hook = |event: &str, id: &str| json!({"hook_event_name": event, "tool_use_id": id});
+        let other = [hook("PreToolUse", "toolu_2"), hook("PostToolUse", "toolu_2")];
+        assert!(ruled(&other, &id, &answer));
+        for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+            assert!(
+                !ruled(&[hook(event, "toolu_1")], &id, &answer),
+                "a {event} for the call counted as a deny rule's stop"
+            );
+        }
+        let failed = json!({"tool_use_id": "toolu_1", "is_error": true, "content": "EACCES: permission denied"});
+        assert!(!ruled(&[], &id, &failed));
+        let mut quoted = answer.clone();
+        quoted["is_error"] = json!(false);
+        assert!(!ruled(&[], &id, &quoted));
+        let mut blocks = answer.clone();
+        blocks["content"] = json!([{"type": "text", "text": answer["content"]}]);
+        assert!(ruled(&[], &id, &blocks));
     }
 
     #[test]
