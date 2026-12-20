@@ -1,6 +1,6 @@
 import { type Mutation, type QueryClient, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, leaveItem, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
@@ -333,50 +333,18 @@ function useDraftAnswer(card: Placed) {
     },
     sendEdited: (button: HTMLButtonElement, item: AttentionItem, text: string, sent: () => void) => {
       pressed.current = button;
-      sending.mutate({ item, answers, text }, { onSuccess: sent });
+      sending.mutateAsync({ item, answers, text }).then(sent, () => {});
     },
   };
 }
 
-const editAsks = new Map<string, number>();
-const editsTaken = new Set<number>();
-const editListeners = new Set<() => void>();
-let editsAsked = 0;
-
-export function askEdit(key: string) {
-  editsAsked += 1;
-  editAsks.set(key, editsAsked);
-  for (const listener of editListeners) listener();
-}
-
-const onEditAsk = (listener: () => void) => {
-  editListeners.add(listener);
-  return () => {
-    editListeners.delete(listener);
-  };
-};
-
-export function useEditAsk(key: string, open: () => void): void {
-  const ask = useSyncExternalStore(onEditAsk, () => editAsks.get(key));
-  const [seen, setSeen] = useState<number | undefined>(undefined);
-  if (ask !== undefined && ask !== seen && !editsTaken.has(ask)) {
-    setSeen(ask);
-    open();
-  }
-  useEffect(() => {
-    if (seen !== undefined) editsTaken.add(seen);
-  }, [seen]);
-}
-
 type DraftAnswer = ReturnType<typeof useDraftAnswer>;
 
-function EditButton({ card, draft, before, fit = "", opens }: { card: Placed; draft: DraftAnswer; before?: () => void; fit?: string; opens: boolean }) {
-  const navigate = useNavigate();
+function EditButton({ draft, before, fit = "", edit }: { draft: DraftAnswer; before?: () => void; fit?: string; edit: () => void }) {
   return (
     <button type="button" disabled={draft.disabled} onClick={() => {
         before?.();
-        askEdit(card.key);
-        if (opens) void navigate({ to: "/", search: (s) => ({ ...s, card: card.key }) });
+        edit();
       }} className={`${look(false)} ${fit}`.trim()}>
       Edit
     </button>
@@ -399,14 +367,14 @@ export function useEditedSend(card: Placed) {
   return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited };
 }
 
-export function DraftFoot({ card }: { card: Placed }) {
+export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
   const draft = useDraftAnswer(card);
   if (!draft.item || !draft.kind) return null;
   return (
     <>
       {draftActs(card, draft.item, draft.kind).map(({ act, primary }) =>
         act.does === "edit" ? (
-          <EditButton key={act.key} card={card} draft={draft} fit="shrink-0 whitespace-nowrap" opens={false} />
+          <EditButton key={act.key} draft={draft} fit="shrink-0 whitespace-nowrap" edit={edit} />
         ) : isAnswer(act.does) && "item" in act ? (
           <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} fit="shrink-0 whitespace-nowrap" />
         ) : null,
@@ -422,6 +390,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const settling = useSettle(mutationKey, settle);
   const retrying = useSettle(mutationKey, (item: AttentionItem) => retryItem(item.id), RETRY);
   const draft = useDraftAnswer(card);
+  const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
@@ -476,7 +445,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
             case "leave":
               return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
             case "edit":
-              return <EditButton key={act.key} card={card} draft={draft} before={forgetSent} opens />;
+              return <EditButton key={act.key} draft={draft} before={forgetSent} edit={() => void navigate({ to: "/", search: (s) => ({ ...s, card: card.key, edit: card.key }) })} />;
             case "goes":
               return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
             case "close":

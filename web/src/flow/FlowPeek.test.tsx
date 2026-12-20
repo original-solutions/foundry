@@ -1812,7 +1812,7 @@ describe("flow peek director", () => {
 
     it("offers no learning when the card names no project to add it to", async () => {
       const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok });
-      const drawer = await peekAs({ ...card(drafted()), project: null });
+      const drawer = await peekAs({ ...card(drafted()), project: undefined });
       fireEvent.click(within(footOf(drawer)).getByRole("button", { name: "Edit" }));
       fireEvent.change(field(drawer), { target: { value: EDITED } });
       fireEvent.click(sendEdited(drawer));

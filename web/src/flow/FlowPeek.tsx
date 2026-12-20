@@ -1,8 +1,7 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
-import { addCorrection } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -11,6 +10,7 @@ import { stepStage, useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { linksIn } from "../links";
+import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
@@ -40,7 +40,7 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditAsk, useEditedSend, useShownDraft } from "./NeedYou";
+import { DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import type { MachineView } from "../fleet";
 
@@ -379,18 +379,18 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
   );
 }
 
-function LearningBlock({ card, onSkip }: { card: Placed; onSkip: () => void }) {
+function LearningBlock({ project, onSkip }: { project: string; onSkip: () => void }) {
   const client = useQueryClient();
   const [text, setText] = useState("");
   const attempt = useRef<{ text: string; id: string } | undefined>(undefined);
   const adding = useMutation({
     mutationFn: (typed: string) => {
       if (attempt.current?.text !== typed) attempt.current = { text: typed, id: newId() };
-      return addCorrection(card.project ?? "", typed, attempt.current.id);
+      return addLearning(project, typed, attempt.current.id);
     },
     onSettled: async () => {
-      await client.invalidateQueries({ queryKey: ["director-learnings"] });
-      await client.invalidateQueries({ queryKey: ["director-counts"] });
+      await client.invalidateQueries({ queryKey: directorLearningsKey });
+      await client.invalidateQueries({ queryKey: directorCountsKey });
     },
   });
   const added = adding.isSuccess;
@@ -512,11 +512,17 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const editable = editedBody(shown);
   const [edited, setEdited] = useState<string | null>(null);
   const [learning, setLearning] = useState(false);
-  useEditAsk(card.key, () => {
+  const asked = useSearch({ from: "__root__", select: (s) => s.edit });
+  const [seen, setSeen] = useState<string | undefined>(undefined);
+  const openEdit = () => {
     if (editable === undefined) return;
     setEdited(editable);
     setLearning(false);
-  });
+  };
+  if (asked !== seen) {
+    setSeen(asked);
+    if (asked === card.key) openEdit();
+  }
   const editing = edited !== null && editable !== undefined && card.column === "need";
   const edit: Editing | null = editing
     ? {
@@ -550,7 +556,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
-        {learning && <LearningBlock card={card} onSkip={() => setLearning(false)} />}
+        {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
         <MergeActions card={card} />
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
@@ -583,7 +589,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && !editing && <DraftFoot card={card} />}
+        {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />
