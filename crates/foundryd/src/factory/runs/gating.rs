@@ -1242,6 +1242,9 @@ impl Log {
                 *text = tail.unwrap_or_default();
             }
         }
+        if let Some((k, true)) = log.last_ruling {
+            log.last_ruling = Some((k, ruling::ruled_wrong(events, k)));
+        }
         log
     }
 
@@ -1991,9 +1994,9 @@ enum Anchor {
 }
 
 fn interrupted_since(events: &[RunEvent], attempt: u32, anchor: Anchor) -> bool {
-    let at = events.iter().rposition(|event| match anchor {
-        Anchor::Failing => failing_of(event).is_some_and(|(n, _)| n == attempt),
-        Anchor::Ruled => ruling::saved_of(event).is_some(),
+    let at = (0..events.len()).rposition(|at| match anchor {
+        Anchor::Failing => failing_of(&events[at]).is_some_and(|(n, _)| n == attempt),
+        Anchor::Ruled => ruling::saved_of(events, at).is_some(),
     });
     matches!((at, resume_interruption(events)), (Some(at), Some(interrupted)) if interrupted > at)
 }
@@ -2057,7 +2060,7 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
                 Owed::Failure(kind),
             ));
         }
-        let (k, true) = ruling::saved_of(event)? else {
+        let (k, true) = ruling::saved_of(events, at)? else {
             return None;
         };
         let attempt = events[..at].iter().rev().find_map(sending_of)?;
