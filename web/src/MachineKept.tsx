@@ -6,7 +6,7 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, field, fieldLook, primaryButton } from "./Modal";
+import { button, dangerButton, field, fieldLook, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
@@ -257,10 +257,15 @@ function Older({ machine }: { machine: MachineView }) {
   );
 }
 
+const clearWarning = (lower: string, machine: string, name: string) =>
+  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
+
 function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean }) {
   const [value, setValue] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
+  if (confirming && !(editable && clearable && flag)) setConfirming(false);
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
   const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
@@ -301,26 +306,47 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
           <button type="submit" className={button} aria-label={`${verb} ${lower}`} disabled={!value || send.pending}>
             {verb}
           </button>
-          {clearable && flag && (
+          {clearable && flag && !confirming && (
             <button
               type="button"
               className={button}
               aria-label={`Clear ${lower}`}
               disabled={send.pending}
               onClick={() => {
-                void send.run(
-                  () => setValue(""),
-                  async () => {
-                    await clearSecret(machine.id, name);
-                    return `${title} cleared.`;
-                  },
-                  "clear",
-                );
+                send.forget();
+                setConfirming(true);
               }}
             >
               Clear
             </button>
           )}
+        </div>
+      )}
+      {editable && clearable && flag && confirming && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <span className="text-amber-200">{clearWarning(lower, machine.name, name)}</span>
+          <button type="button" className={button} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={dangerButton}
+            aria-label={`Confirm clear ${lower}`}
+            disabled={send.pending}
+            onClick={() => {
+              setConfirming(false);
+              void send.run(
+                () => setValue(""),
+                async () => {
+                  await clearSecret(machine.id, name);
+                  return `${title} cleared.`;
+                },
+                "clear",
+              );
+            }}
+          >
+            Clear
+          </button>
         </div>
       )}
       {lock}
