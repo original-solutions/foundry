@@ -1238,11 +1238,10 @@ fn read_and_decide(
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
-    let pr_reached_ms = pr_reached_ms(events, reached_ms);
     let since = second_before(since_ms);
-    let pr_since = second_before(pr_reached_ms);
+    let pr_since = second_before(reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(pr_reached_ms.max(clean_floor));
+    let floor = second_before(reached_ms.max(clean_floor));
     let read = due || log.found;
     let items = if read {
         match new_feedback(
@@ -1456,50 +1455,6 @@ struct ReadWindow<'a> {
     floor: &'a str,
 }
 
-fn pr_reached_ms(events: &[RunEvent], reached_ms: u64) -> u64 {
-    let cycle_start = events
-        .iter()
-        .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING)
-        .map_or(0, |at| at + 1);
-    let cycle = &events[cycle_start..];
-    let Some(entered) = cycle.iter().position(|event| {
-        event.event == names::STATE_CHANGED
-            && matches!(
-                Event::from_parts(&event.event, &event.data),
-                Some(Event::StateChanged {
-                    to: State::PrOpen,
-                    ..
-                })
-            )
-    }) else {
-        return reached_ms;
-    };
-    let after_pass = cycle[..entered]
-        .iter()
-        .rposition(|event| {
-            step_text(event)
-                .as_deref()
-                .is_some_and(|text| matches!(Step::parse(text), Step::GatePassed { .. }))
-        })
-        .map_or(0, |at| at + 1);
-    let review_ms = cycle[after_pass..entered]
-        .iter()
-        .filter(|event| {
-            step_text(event).as_deref().is_some_and(|text| {
-                matches!(
-                    Step::parse(text),
-                    Step::ReviewSaved { .. } | Step::ReviewPassed { .. }
-                )
-            })
-        })
-        .map(|event| event.ms)
-        .max();
-    match review_ms {
-        Some(review_ms) => reached_ms.max(review_ms).max(cycle[entered].ms),
-        None => reached_ms,
-    }
-}
-
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
     events
         .iter()
@@ -1518,18 +1473,17 @@ fn issuecomment_feedback_id(url: &str) -> Option<String> {
 
 fn is_review_gate_item(item: &Item) -> bool {
     match &item.kind {
-        ItemKind::PrComment => item.body.contains(crate::factory::review::POSTED_MARKER),
-        ItemKind::Review { .. } => {
-            item.body.contains(crate::factory::review::POSTED_MARKER)
-                || (item.body.trim().is_empty()
-                    && !item.inline.is_empty()
-                    && item.inline_unread == 0
-                    && item
-                        .inline
-                        .iter()
-                        .all(|inline| inline.body.contains(REVIEW_GATE_FINDING_MARKER)))
+        ItemKind::PrComment => item.body.starts_with(crate::factory::review::POSTED_MARKER),
+        ItemKind::Review { state } if state == "COMMENTED" => {
+            item.body.trim().is_empty()
+                && !item.inline.is_empty()
+                && item.inline_unread == 0
+                && item
+                    .inline
+                    .iter()
+                    .all(|inline| inline.body.starts_with(REVIEW_GATE_FINDING_MARKER))
         }
-        ItemKind::IssueComment => false,
+        ItemKind::Review { .. } | ItemKind::IssueComment => false,
     }
 }
 
@@ -8958,6 +8912,10 @@ mod tests {
             )
         }
 
+        fn review_gate_finding_body(finding: &str) -> String {
+            format!("<!-- review-gate-v2:finding {HEAD} {finding} -->\n\n**Title** · action")
+        }
+
         fn review_gate_inline(id: u64, at: &str, body: &str) -> Item {
             Item {
                 inline: vec![ItemInline {
@@ -8978,17 +8936,16 @@ mod tests {
 
         #[test]
         fn review_gate_comment_and_inline_review_posted_after_gate_pass_do_not_start_a_round() {
-            let (world, t1, t2, t3) = reviewed_pr_open_world(501);
+            let (world, t1, t2, _) = reviewed_pr_open_world(501);
             world.set_feedback(vec![
                 review_gate_summary(501, &at_ms(t2)),
-                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+                review_gate_inline(502, &at_ms(t2), &review_gate_finding_body("f1")),
             ]);
             assert_eq!(world.go(), FeedbackStep::None);
             assert!(world.decisions().is_empty());
             assert!(world.rig.worker.calls().is_empty());
             let since = second_before(world.seen().pr_open_since.unwrap());
-            let pr_cursor = second_before(t3);
-            assert_ne!(pr_cursor, second_before(t1));
+            let pr_cursor = second_before(t1);
             assert_eq!(
                 world.reads(),
                 vec![
@@ -9026,7 +8983,7 @@ mod tests {
             world.set_feedback(vec![review_gate_inline(
                 504,
                 &at_ms(t3 + 30_000),
-                &format!("<!-- review-gate-v2:finding {HEAD} f1 -->\n\n**Title** · action"),
+                &review_gate_finding_body("f1"),
             )]);
             assert_eq!(world.go(), FeedbackStep::None);
             assert!(world.decisions().is_empty());
@@ -9038,7 +8995,7 @@ mod tests {
             let (world, _, t2, t3) = reviewed_pr_open_world(501);
             world.set_feedback(vec![
                 review_gate_summary(501, &at_ms(t2)),
-                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+                review_gate_inline(502, &at_ms(t2), &review_gate_finding_body("f1")),
                 pr_comment(601, &at_ms(t3 + 10_000), "Please also handle empty input."),
                 review(602, &at_ms(t3 + 20_000)),
             ]);
@@ -9050,11 +9007,86 @@ mod tests {
         }
 
         #[test]
-        fn second_read_after_clean_read_does_not_pull_in_pre_pr_open_review_gate_reviews() {
-            let (world, _, t2, t3) = reviewed_pr_open_world(501);
+        fn human_instructor_comment_and_review_between_gate_pass_and_pr_open_still_start_a_round() {
+            let (world, t1, t2, t3) = reviewed_pr_open_world(501);
+            let t_review_passed = ms_of_step(&world, "review-passed ");
+            let human_comment_ms = t1 + 30_000;
+            let human_review_ms = t_review_passed + 1_000;
+            assert!(t1 < human_comment_ms && human_comment_ms < t2);
+            assert!(t_review_passed < human_review_ms && human_review_ms < t3);
             world.set_feedback(vec![
                 review_gate_summary(501, &at_ms(t2)),
-                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+                review_gate_inline(502, &at_ms(t2), &review_gate_finding_body("f1")),
+                pr_comment(
+                    601,
+                    &at_ms(human_comment_ms),
+                    "Please also handle empty input.",
+                ),
+                review(602, &at_ms(human_review_ms)),
+            ]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+            assert_eq!(
+                world.decisions()[0]["items"],
+                json!(["pr-comment:601", "review:602"])
+            );
+        }
+
+        #[test]
+        fn human_pr_comment_quoting_review_gate_marker_mid_body_still_starts_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![pr_comment(
+                603,
+                &at_ms(t3 + 10_000),
+                &format!(
+                    "Please check why {} appeared here.",
+                    crate::factory::review::POSTED_MARKER
+                ),
+            )]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["pr-comment:603"]));
+        }
+
+        #[test]
+        fn human_inline_comment_quoting_review_gate_finding_marker_mid_body_still_starts_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![review_gate_inline(
+                604,
+                &at_ms(t3 + 10_000),
+                &format!("Do not ignore {} comments.", REVIEW_GATE_FINDING_MARKER),
+            )]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["review:604"]));
+        }
+
+        #[test]
+        fn changes_requested_review_with_blank_body_and_marker_inline_comment_still_starts_a_round()
+        {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![Item {
+                inline: vec![ItemInline {
+                    path: "src/a.rs".into(),
+                    line: Some(7),
+                    body: review_gate_finding_body("f1"),
+                }],
+                ..item(
+                    "review:605",
+                    ItemKind::Review {
+                        state: "CHANGES_REQUESTED".into(),
+                    },
+                    &at_ms(t3 + 10_000),
+                    "",
+                )
+            }]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
+            assert_eq!(world.decisions()[0]["items"], json!(["review:605"]));
+        }
+
+        #[test]
+        fn second_read_after_clean_read_does_not_pull_in_pre_pr_open_review_gate_reviews() {
+            let (world, t1, t2, _) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![
+                review_gate_summary(501, &at_ms(t2)),
+                review_gate_inline(502, &at_ms(t2), &review_gate_finding_body("f1")),
             ]);
             assert_eq!(world.go(), FeedbackStep::None);
             let clean = time_of(&world, "feedback-read", " clean");
@@ -9064,11 +9096,12 @@ mod tests {
             assert_eq!(world.go(), FeedbackStep::None);
             assert!(world.decisions().is_empty());
             let since = second_before(world.seen().pr_open_since.unwrap());
-            let pr_cursor = second_before(t3);
+            let pr_since = second_before(t1);
+            let floor = second_before(t1.max(clean.saturating_sub(CLEAN_READ_MARGIN_MS)));
             assert_eq!(
                 world.reads(),
                 vec![
-                    format!("feedback 12 {pr_cursor} {pr_cursor} tom"),
+                    format!("feedback 12 {pr_since} {floor} tom"),
                     format!("activity {ISSUE} {since} tom"),
                 ]
             );
@@ -9111,11 +9144,7 @@ mod tests {
             world.forget_reads();
             world.set_feedback(vec![
                 review_gate_summary(701, &at_ms(t2_second)),
-                review_gate_inline(
-                    702,
-                    &at_ms(t2_second),
-                    "inline note from second review-gate",
-                ),
+                review_gate_inline(702, &at_ms(t2_second), &review_gate_finding_body("f2")),
             ]);
             world.wait(TEN_MINUTES);
             let decisions_before = world.decisions().len();
