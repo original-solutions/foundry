@@ -2565,10 +2565,7 @@ fn the_lesson_routes_refuse_a_request_from_another_site() {
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
     let remove = "/api/lessons/00000000-0000-0000-0000-000000000001/remove";
-    let asks = [
-        ("GET", "/api/lessons", ""),
-        ("POST", remove, ""),
-    ];
+    let asks = [("GET", "/api/lessons", ""), ("POST", remove, "")];
     for (method, path, _) in asks {
         assert_eq!(ask(method, path, &here, foreign, ""), 403, "{path}");
         assert_eq!(ask(method, path, "evil.example", None, ""), 403, "{path}");
