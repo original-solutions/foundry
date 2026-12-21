@@ -7412,6 +7412,16 @@ exec "$agent" "$@""#;
 - print: after-restart
 - wait_input
 "#;
+        const ACROSS_A_RESTART: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/passwd}}
+- print: before-restart
+- wait_input
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/hostname}}
+- print: after-restart
+- wait_input
+"#;
         const ALLOW: &str = r#""permissionDecision":"allow""#;
         const DENY: &str = r#""permissionDecision":"deny""#;
 
@@ -7517,7 +7527,10 @@ exec "$agent" "$@""#;
             let curl = f.sessions_dir().join(format!("{id}.curl"));
             assert_eq!(
                 settings["hooks"]["PreToolUse"],
-                claude::council_settings_json(&curl)["hooks"]["PreToolUse"],
+                claude::council_settings_json(
+                    &curl,
+                    &seat_refusals(&folder(&f.sessions_dir(), id))
+                )["hooks"]["PreToolUse"],
                 "{settings}"
             );
             assert!(
@@ -7563,6 +7576,34 @@ exec "$agent" "$@""#;
             assert!(!globbed.contains(DENY), "{seen}");
             assert_eq!(f.sessions.seat_reads_refused(id), 1);
             assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[tokio::test]
+        async fn a_read_refused_before_a_restart_is_still_counted_after_it() {
+            let mut f = Fx::new(ACROSS_A_RESTART).await;
+            let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+            f.shown(id, |t| t.contains("before-restart")).await;
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+
+            f.restart().await;
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            let seen = f.shown(id, |t| t.contains("after-restart")).await;
+            assert!(seen.contains("/etc/hostname is outside"), "{seen}");
+            assert_eq!(f.sessions.seat_reads_refused(id), 2);
+        }
+
+        #[tokio::test]
+        async fn a_refusal_count_that_cannot_be_read_is_the_most_there_is() {
+            let f = Fx::new("- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n").await;
+            let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+
+            std::fs::create_dir(seat_refusals(&folder(&f.sessions_dir(), id))).unwrap();
+
+            assert_eq!(f.sessions.seat_reads_refused(id), u32::MAX);
         }
 
         #[tokio::test]

@@ -1825,7 +1825,7 @@ mod tests {
         #[test]
         fn the_seat_check_replaces_the_plain_pre_tool_use_post_and_nothing_else_changes() {
             let curl = Path::new(CURL);
-            let seat = council_settings_json(curl);
+            let seat = council_settings_json(curl, Path::new(REFUSALS));
             let factory = factory_settings_json(curl);
             let entries = seat["hooks"]["PreToolUse"].as_array().unwrap();
             assert_eq!(entries.len(), 1, "{seat}");
@@ -1836,6 +1836,7 @@ mod tests {
             let check = command(&seat, "PreToolUse");
             assert_ne!(check, command(&factory, "PreToolUse"));
             assert!(check.contains(&shell_quote(CURL)), "{check}");
+            assert!(check.contains(&shell_quote(REFUSALS)), "{check}");
             assert_eq!(check.matches("curl ").count(), 1, "{check}");
 
             let mut rest = seat.clone();
@@ -1875,7 +1876,24 @@ mod tests {
             serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
         }
 
+        const REFUSALS: &str =
+            "/data/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8/council-refused";
+
+        fn lines_in(path: &Path) -> usize {
+            std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+        }
+
         fn checked_against(status: &str, body: &str) -> (usize, Value) {
+            let dir = tempfile::tempdir().unwrap();
+            let refusals = dir.path().join("refused");
+            let (posts, decision) = checked_noting(status, body, &refusals);
+            let noted = lines_in(&refusals);
+            let expected = usize::from(decision == unchecked());
+            assert_eq!(noted, expected, "{status} {body}: {decision}");
+            (posts, decision)
+        }
+
+        fn checked_noting(status: &str, body: &str, refusals: &Path) -> (usize, Value) {
             let dir = tempfile::tempdir().unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -1919,9 +1937,13 @@ mod tests {
             });
             let mut child = std::process::Command::new("sh")
                 .arg("-c")
-                .arg(command(&council_settings_json(&curl), "PreToolUse"))
+                .arg(command(
+                    &council_settings_json(&curl, refusals),
+                    "PreToolUse",
+                ))
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
             let mut stdin = child.stdin.take().unwrap();
@@ -1930,8 +1952,34 @@ mod tests {
             let output = child.wait_with_output().unwrap();
             done.store(true, Ordering::SeqCst);
             assert!(output.status.success(), "the check fails");
+            assert!(
+                output.stderr.is_empty(),
+                "{:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             let text = String::from_utf8(output.stdout).unwrap();
             (server.join().unwrap(), printed(&text))
+        }
+
+        #[test]
+        fn each_unchecked_deny_adds_a_line_to_the_refusals_and_a_daemons_answer_adds_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let refusals = dir.path().join("refused");
+            checked_noting("500 Internal Server Error", "", &refusals);
+            checked_noting("200 OK", "allow", &refusals);
+            assert_eq!(lines_in(&refusals), 2);
+            checked_noting("200 OK", &seat_allow().to_string(), &refusals);
+            checked_noting("200 OK", &seat_deny("outside").to_string(), &refusals);
+            assert_eq!(lines_in(&refusals), 2);
+        }
+
+        #[test]
+        fn a_refusals_file_that_cannot_be_written_still_leaves_the_deny_printed() {
+            let dir = tempfile::tempdir().unwrap();
+            let refusals = dir.path().join("missing").join("refused");
+            let (_, decision) = checked_noting("500 Internal Server Error", "", &refusals);
+            assert_eq!(decision, unchecked());
+            assert!(!refusals.exists());
         }
 
         #[test]
@@ -2009,10 +2057,14 @@ mod tests {
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
 
+            let refusals = dir.path().join("refused");
             let started = std::time::Instant::now();
             let mut child = std::process::Command::new("sh")
                 .arg("-c")
-                .arg(command(&council_settings_json(&curl), "PreToolUse"))
+                .arg(command(
+                    &council_settings_json(&curl, &refusals),
+                    "PreToolUse",
+                ))
                 .env("PATH", path)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -2035,6 +2087,7 @@ mod tests {
                 "1\n".repeat(HOOK_RETRIES as usize),
                 "the post was not tried again"
             );
+            assert_eq!(lines_in(&refusals), 1);
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(5),
                 "{:?}",
