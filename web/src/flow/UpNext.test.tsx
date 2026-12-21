@@ -391,6 +391,7 @@ describe("Up next queue", () => {
 
   describe("label changes", () => {
     const labels = vi.mocked(setIssueLabels);
+    const sent = () => labels.mock.calls.map((call) => call.slice(0, 3));
 
     function statusOf(ready: FactoryWaiting[]): FactoryStatus {
       return { project: "p1", pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready, feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null };
@@ -465,7 +466,7 @@ describe("Up next queue", () => {
       const view = live([issue(1), issue(2), issue(3)]);
       expect(thenKeys()).toEqual(["p1#2", "p1#3"]);
       await choose("p1#3", "High priority");
-      expect(labels).toHaveBeenCalledWith("p1", 3, { priority: "high" });
+      expect(labels).toHaveBeenCalledWith("p1", 3, { priority: "high" }, expect.anything());
       expect(nextKey()).toBe("p1#3");
       expect(thenKeys()).toEqual(["p1#1", "p1#2"]);
       await act(async () => done().ok());
@@ -494,7 +495,7 @@ describe("Up next queue", () => {
       live([issue(5, { high_priority: true }), issue(2), issue(3)]);
       expect(nextKey()).toBe("p1#5");
       await choose("p1#5", "Normal priority");
-      expect(labels).toHaveBeenCalledWith("p1", 5, { priority: "normal" });
+      expect(labels).toHaveBeenCalledWith("p1", 5, { priority: "normal" }, expect.anything());
       expect(nextKey()).toBe("p1#2");
       expect(thenKeys()).toEqual(["p1#3", "p1#5"]);
     });
@@ -510,12 +511,12 @@ describe("Up next queue", () => {
       showGroup("postponed", true);
       live([issue(1), issue(2), issue(3)]);
       await choose("p1#2", "Postpone");
-      expect(labels).toHaveBeenCalledWith("p1", 2, { postponed: true });
+      expect(labels).toHaveBeenCalledWith("p1", 2, { postponed: true }, expect.anything());
       expect(thenKeys()).toEqual(["p1#3"]);
       const postponed = screen.getByRole("group", { name: "Postponed entries" });
       expect(within(postponed).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#2"]);
       await choose("p1#2", "Release");
-      expect(labels).toHaveBeenLastCalledWith("p1", 2, { postponed: false });
+      expect(labels).toHaveBeenLastCalledWith("p1", 2, { postponed: false }, expect.anything());
       expect(thenKeys()).toEqual(["p1#2", "p1#3"]);
       expect(screen.queryByRole("group", { name: "Postponed" })).toBeNull();
     });
@@ -549,7 +550,7 @@ describe("Up next queue", () => {
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       await choose("p1#3", "Postpone");
-      expect(labels).toHaveBeenCalledWith("p1", 3, { postponed: true });
+      expect(labels).toHaveBeenCalledWith("p1", 3, { postponed: true }, expect.anything());
       const postponed = screen.getByRole("group", { name: "Postponed entries" });
       expect(within(postponed).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#3"]);
       expect(screen.queryByRole("group", { name: "After #1" })).toBeNull();
@@ -565,7 +566,7 @@ describe("Up next queue", () => {
         fireEvent.keyDown(meta, { key: "Enter" });
         await waitFor(() => expect(items()).toEqual(["High priority", "Normal priority ✓", "Postpone", "Select…"]));
         fireEvent.click(screen.getByRole("menuitemradio", { name: "High priority" }));
-        expect(labels).toHaveBeenCalledWith("p1", 1, { priority: "high" });
+        expect(labels).toHaveBeenCalledWith("p1", 1, { priority: "high" }, expect.anything());
         await waitFor(() => expect(within(article("p1#1")).getByRole("button", { name: "high priority" })).toBeDefined());
       });
     });
@@ -594,7 +595,7 @@ describe("Up next queue", () => {
         fireEvent.click(box("p1#2"));
         fireEvent.click(box("p1#3"));
         fireEvent.click(screen.getByRole("button", { name: "High" }));
-        expect(labels.mock.calls).toEqual([
+        expect(sent()).toEqual([
           ["p1", 2, { priority: "high" }],
           ["p1", 3, { priority: "high" }],
         ]);
@@ -614,7 +615,7 @@ describe("Up next queue", () => {
         await choose("p1#2", "Select…");
         fireEvent.click(box("p1#1"));
         fireEvent.click(screen.getByRole("button", { name: "Release" }));
-        expect(labels.mock.calls).toEqual([["p1", 2, { postponed: false }]]);
+        expect(sent()).toEqual([["p1", 2, { postponed: false }]]);
         await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
       });
 
@@ -640,7 +641,7 @@ describe("Up next queue", () => {
         fireEvent.click(box("p1#3"));
         expect(screen.getByText("2 selected")).toBeDefined();
         fireEvent.click(screen.getByRole("button", { name: "High" }));
-        expect(labels.mock.calls).toEqual([
+        expect(sent()).toEqual([
           ["p1", 2, { priority: "high" }],
           ["p1", 3, { priority: "high" }],
         ]);

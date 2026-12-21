@@ -81,9 +81,9 @@ describe("held asks", () => {
     const { result } = renderHook(() => useLabels());
     await act(() =>
       changeLabels([
-        { project: "p1", issue: 3, change: { priority: "high" } },
         { project: "p1", issue: 4, change: { priority: "high" } },
         { project: "p2", issue: 3, change: { priority: "high" } },
+        { project: "p1", issue: 3, change: { priority: "high" } },
       ]),
     );
     act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true }), issue(4)]), p2: statusOf("p2", [issue(3)]) }));
@@ -95,7 +95,13 @@ describe("held asks", () => {
 
   function answers() {
     const pending: { ok: () => void; no: (reason: string) => void }[] = [];
-    vi.mocked(setIssueLabels).mockImplementation(() => new Promise<void>((resolve, reject) => pending.push({ ok: resolve, no: (reason) => reject(new Error(reason)) })));
+    vi.mocked(setIssueLabels).mockImplementation(
+      (_project, _issue, _change, { signal } = {}) =>
+        new Promise<void>((resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          pending.push({ ok: resolve, no: (reason) => reject(new Error(reason)) });
+        }),
+    );
     return pending;
   }
 
@@ -105,12 +111,12 @@ describe("held asks", () => {
     const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
     const other = changeLabels([{ project: "p1", issue: 4, change: { postponed: true } }]);
     await act(async () => {});
-    expect(vi.mocked(setIssueLabels).mock.calls).toEqual([
+    expect(vi.mocked(setIssueLabels).mock.calls.map((call) => call.slice(0, 3))).toEqual([
       ["p1", 3, { priority: "high" }],
       ["p1", 4, { postponed: true }],
     ]);
     await act(async () => pending[0].ok());
-    expect(vi.mocked(setIssueLabels).mock.calls[2]).toEqual(["p1", 3, { priority: "normal" }]);
+    expect(vi.mocked(setIssueLabels).mock.calls[2].slice(0, 3)).toEqual(["p1", 3, { priority: "normal" }]);
     await act(async () => {
       pending[1].ok();
       pending[2].ok();
@@ -170,7 +176,7 @@ describe("held asks", () => {
       vi.useRealTimers();
     });
 
-    it("is refused after 20 s with a reason in the alert, and the next change for that issue waits for the stalled write's real answer", async () => {
+    it("ends a write with no answer after 20 s, says so in the alert, and sends the next change for that issue at once", async () => {
       vi.useFakeTimers();
       const pending = answers();
       const { result } = renderHook(() => useLabels());
@@ -179,49 +185,38 @@ describe("held asks", () => {
       await act(async () => vi.advanceTimersByTime(19_999));
       expect(ended).toBe(false);
       expect(result.current.asks).toHaveLength(1);
+      expect(vi.mocked(setIssueLabels).mock.calls[0][3]?.signal?.aborted).toBe(false);
       await act(async () => vi.advanceTimersByTime(1));
       expect(ended).toBe(true);
+      expect(vi.mocked(setIssueLabels).mock.calls[0][3]?.signal?.aborted).toBe(true);
       expect(result.current.asks).toEqual([]);
       expect(result.current.alert).toBe("No answer in 20 s; the label may still change");
       const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
-      const other = changeLabels([{ project: "p1", issue: 4, change: { priority: "high" } }]);
       await act(async () => {});
-      expect(vi.mocked(setIssueLabels).mock.calls).toEqual([
-        ["p1", 3, { priority: "high" }],
-        ["p1", 4, { priority: "high" }],
-      ]);
-      await act(async () => pending[0].ok());
-      expect(vi.mocked(setIssueLabels).mock.calls[2]).toEqual(["p1", 3, { priority: "normal" }]);
+      expect(vi.mocked(setIssueLabels).mock.calls[1].slice(0, 3)).toEqual(["p1", 3, { priority: "normal" }]);
       await act(async () => {
         pending[1].ok();
-        pending[2].ok();
-        await Promise.all([second, other]);
+        await second;
       });
       expect(result.current.alert).toBeUndefined();
     });
 
-    it("refuses a change queued behind a stalled write 20 s after it was made, and still sends it once that write answers", async () => {
+    it("never sends a change whose 20 s ran out while it waited behind an earlier write", async () => {
       vi.useFakeTimers();
-      const pending = answers();
+      let stalled = () => {};
+      vi.mocked(setIssueLabels).mockImplementationOnce(() => new Promise<void>((resolve) => (stalled = resolve)));
       const { result } = renderHook(() => useLabels());
       const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
       await act(async () => vi.advanceTimersByTime(10_000));
       const second = changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]);
-      await act(async () => vi.advanceTimersByTime(10_000));
+      await act(async () => vi.advanceTimersByTime(20_000));
       await act(async () => {
-        await first;
-      });
-      expect(result.current.asks).toEqual([{ project: "p1", issue: 3, change: { postponed: true } }]);
-      await act(async () => vi.advanceTimersByTime(10_000));
-      await act(async () => {
-        await second;
+        await Promise.all([first, second]);
       });
       expect(result.current.asks).toEqual([]);
       expect(result.current.alert).toBe("No answer in 20 s; the label may still change");
+      await act(async () => stalled());
       expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
-      await act(async () => pending[0].ok());
-      expect(vi.mocked(setIssueLabels).mock.calls[1]).toEqual(["p1", 3, { postponed: true }]);
-      await act(async () => pending[1].ok());
     });
   });
 });
