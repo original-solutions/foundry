@@ -11,8 +11,8 @@ use foundry_proto::messages::{
     SKILLS_SINCE,
 };
 use foundry_proto::settings::{
-    Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Schedule, SettingKey, SharedSettings, Skill,
-    StampKey, learning_text, skill_name_ok,
+    Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, Schedule, SettingKey,
+    SharedSettings, Skill, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -774,9 +774,15 @@ fn host_refusal(
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {
+        Edit::SetProject { project } if project_removed(held, project.id) => {
+            Some("holds that project removed".to_owned())
+        }
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
             .project_named(&project.name)
             .map(|_| "holds another project with that name".to_owned()),
+        Edit::SetProject { project } if renamed_onto_another(held, project) => {
+            Some("holds another project with that name".to_owned())
+        }
         Edit::SetProject { project } => {
             let prev = held.projects.iter().find(|p| p.id == project.id);
             match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
@@ -812,6 +818,19 @@ fn host_refusal(
         _ => None,
     };
     Ok(why.map(|why| Refusal::of(why, None)))
+}
+
+fn renamed_onto_another(held: &SharedSettings, project: &Project) -> bool {
+    let renamed = held.projects.iter().any(|p| {
+        p.id == project.id && p.name.trim().to_lowercase() != project.name.trim().to_lowercase()
+    });
+    renamed && held.project_named(&project.name).is_some()
+}
+
+fn project_removed(held: &SharedSettings, id: ProjectId) -> bool {
+    held.stamps
+        .contains_key(&StampKey::Setting(SettingKey::Project(id)))
+        && !held.projects.iter().any(|p| p.id == id)
 }
 
 fn factory_refusal(

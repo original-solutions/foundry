@@ -2136,6 +2136,259 @@ mod claude_logged_out {
     }
 }
 
+mod personas {
+    use foundry_proto::factory::{AccountStatus, Plan, Provider};
+
+    use super::*;
+
+    struct Persona {
+        email: &'static str,
+        org: &'static str,
+        status: serde_json::Value,
+        plan: Plan,
+    }
+
+    fn pa() -> Persona {
+        let org = "5b0c1e7a-2f4d-4c8e-9a61-0d3b7e2f9c14";
+        Persona {
+            email: "pa@example.com",
+            org,
+            status: serde_json::json!({
+                "loggedIn": true,
+                "authMethod": "claude.ai",
+                "email": "pa@example.com",
+                "orgId": org,
+                "subscriptionType": "max",
+            }),
+            plan: Plan {
+                subscription: Some("max".to_owned()),
+                tier: None,
+            },
+        }
+    }
+
+    fn pb() -> Persona {
+        let org = "c3a9f2d8-71e4-4b5a-8f06-e19d4a7b3c52";
+        Persona {
+            email: "pb@example.com",
+            org,
+            status: serde_json::json!({
+                "loggedIn": true,
+                "authMethod": "console",
+                "email": "pb@example.com",
+                "orgId": org,
+            }),
+            plan: Plan::default(),
+        }
+    }
+
+    impl Persona {
+        fn identity(&self) -> String {
+            format!("{}/{}", self.org, self.email)
+        }
+
+        fn fixture(&self) -> Fixture {
+            let mut fixture = Fixture::new();
+            let tools = fixture.user.path().join("bin");
+            fs::create_dir_all(&tools).unwrap();
+            let script = fixture.user.path().join("persona.yaml");
+            fs::write(
+                &script,
+                format!(
+                    "login: {}\nsteps:\n- hook: {{event: SessionStart}}\n- wait_prompt\n- sleep_ms: 1500\n- stop: {{last_assistant_message: \"done\"}}\n- wait_input\n",
+                    self.status
+                ),
+            )
+            .unwrap();
+            let agent =
+                Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-fake-agent");
+            assert!(
+                agent.exists(),
+                "run `cargo test --workspace` to build the fake agent"
+            );
+            let claude = tools.join("claude");
+            fs::write(
+                &claude,
+                format!(
+                    "#!/bin/sh\nexec {} --script {} \"$@\"\n",
+                    agent.display(),
+                    script.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            fixture.path_first = Some(tools);
+            assert!(fixture.gateway_url.is_none());
+            assert!(!fixture.home.path().join("secrets.json").exists());
+            assert!(!fixture.user.path().join(".claude").exists());
+            fixture
+        }
+
+        fn walk(&self) {
+            let mut fixture = self.fixture();
+            let project = fixture.project();
+            fixture.seed(|settings| settings.projects.push(project.clone()));
+            fixture.start();
+            let me = wait_for("a machine sample", || {
+                fixture
+                    .state()?
+                    .into_iter()
+                    .find_map(|record| match record {
+                        AnyRecord::MachineSample(sample) => Some(sample.owner),
+                        _ => None,
+                    })
+            });
+
+            let logged_out = wait_for("a claude_logged_out item", || {
+                items_naming_their_next_step(&fixture)
+                    .into_iter()
+                    .find(|item| item["kind"] == "claude_logged_out")
+            });
+            assert!(
+                logged_out["todo"]
+                    .as_str()
+                    .unwrap()
+                    .contains("claude auth login"),
+                "{logged_out}"
+            );
+            let items = items_naming_their_next_step(&fixture);
+            assert!(
+                items.iter().all(|item| item["kind"] != "gateway_unhealthy"),
+                "{items:?}"
+            );
+
+            let (status, body) = fixture.call(
+                "POST",
+                &format!("/api/machines/{me}/accounts/sign-in"),
+                Some(serde_json::json!({"provider": "claude"})),
+            );
+            assert_eq!(status, 200, "{body}; {}", fixture.log());
+            let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let sign_in = started["sign_in"].as_str().unwrap().to_owned();
+            let outcome = wait_for("the sign-in to end", || {
+                let (status, body) = fixture.call(
+                    "POST",
+                    &format!("/api/machines/{me}/accounts/sign-in/{sign_in}"),
+                    None,
+                );
+                assert_eq!(status, 200, "{body}");
+                let outcome: serde_json::Value = serde_json::from_str(&body).unwrap();
+                (outcome["state"] != "pending").then_some(outcome)
+            });
+            if outcome["state"] == "failed" {
+                assert!(
+                    !outcome["reason"].as_str().unwrap_or_default().is_empty(),
+                    "{outcome}"
+                );
+            }
+            assert_eq!(
+                outcome,
+                serde_json::json!({
+                    "state": "signed_in",
+                    "email": self.email,
+                    "plan": self.plan,
+                }),
+                "{}",
+                fixture.log()
+            );
+            let account = wait_for("the account record", || {
+                Store::open(fixture.home.path().join("store.sqlite"))
+                    .ok()?
+                    .accounts()
+                    .ok()?
+                    .into_iter()
+                    .find(|account| account.identity.as_str() == self.identity())
+            });
+            assert_eq!(account.owner, me);
+            assert_eq!(account.provider, Provider::Claude);
+            assert_eq!(account.email, self.email);
+            assert_eq!(account.status, AccountStatus::Ready);
+            assert_eq!(account.plan, self.plan);
+            assert!(Path::new(&account.directory).starts_with(fixture.home.path()));
+            items_naming_their_next_step(&fixture);
+
+            let (status, body) = fixture.call(
+                "POST",
+                "/api/projects",
+                Some(serde_json::json!({"name": "r", "repo": "https://github.com/o/r"})),
+            );
+            assert_eq!(status, 201, "{body}");
+            items_naming_their_next_step(&fixture);
+
+            let workspace = fixture.workspace(&project);
+            let (status, body) = fixture.call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({
+                    "model": "opus",
+                    "prompt": "say hello",
+                    "account": self.identity(),
+                })),
+            );
+            assert_eq!(status, 201, "{body}; {}", fixture.log());
+            let session = id_of(&body);
+            let working = wait_for_session(&fixture, &session, &[SessionState::Working]);
+            let idle = wait_for_session(&fixture, &session, &[SessionState::Idle]);
+            assert!(idle.version > working.version);
+            assert_eq!(
+                idle.body
+                    .account
+                    .map(|account| account.identity.to_string()),
+                Some(self.identity())
+            );
+            items_naming_their_next_step(&fixture);
+
+            let held = || {
+                Store::open(fixture.home.path().join("store.sqlite"))
+                    .ok()?
+                    .held(me)
+                    .ok()?
+            };
+            assert!(!wait_for("this machine's held record", held).skill);
+            let hub = fixture.user.path().join(".claude/skills/factory-build");
+            fs::create_dir_all(&hub).unwrap();
+            fs::write(
+                hub.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: A stub of the factory's build skill\n---\nstub\n",
+            )
+            .unwrap();
+            let end = Instant::now() + Duration::from_secs(15);
+            while !held().is_some_and(|held| held.skill) {
+                assert!(
+                    Instant::now() < end,
+                    "the held record still reads skill: false; {}",
+                    fixture.log()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            items_naming_their_next_step(&fixture);
+        }
+    }
+
+    fn items_naming_their_next_step(fixture: &Fixture) -> Vec<serde_json::Value> {
+        let items = attention(fixture);
+        for item in &items {
+            assert!(
+                item["todo"]
+                    .as_str()
+                    .is_some_and(|todo| !todo.trim().is_empty()),
+                "an item names no next step: {item}"
+            );
+        }
+        items
+    }
+
+    #[test]
+    fn a_pa_persona_on_a_claude_subscription_walks_from_sign_in_to_a_skills_hub() {
+        pa().walk();
+    }
+
+    #[test]
+    fn a_pb_persona_on_a_claude_console_login_walks_from_sign_in_to_a_skills_hub() {
+        pb().walk();
+    }
+}
+
 #[test]
 fn the_attention_routes_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};

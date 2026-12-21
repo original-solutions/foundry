@@ -13,6 +13,11 @@ export async function removeProject(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+export async function renameProject(id: string, name: string): Promise<void> {
+  const { status, json } = await post(`/api/projects/${id}/rename`, { name });
+  if (status !== 204) throw refused(status, json);
+}
+
 export interface FactoryEdit {
   on: boolean;
   paused: boolean;
@@ -141,3 +146,11 @@ export function useRemoval() {
 }
 
 export type Removal = ReturnType<typeof useRemoval>;
+
+export function useRenaming() {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const rename = useMutation({ mutationFn: ({ id, name }: { id: string; name: string }) => renameProject(id, name), onSuccess: () => setRenaming(null) });
+  return { renaming, setRenaming, rename };
+}
+
+export type Renaming = ReturnType<typeof useRenaming>;
