@@ -728,6 +728,46 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+async fn local_launch(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    start: FactoryStart,
+    generation: u64,
+    first_body: Option<String>,
+) -> Result<FactoryLaunch, SessionError> {
+    let secrets = inner.secrets.get().cloned();
+    let (login, data) = (start.login.clone(), inner.data.clone());
+    let (home, checked) = (inner.git_home(), worktree.to_path_buf());
+    let hub_home = inner.hub_home();
+    let (env, hub) = blocking(move || {
+        // First, before the token is read or anything is written.
+        owner_setup_refusal(home.as_deref(), &checked)?;
+        let hub = crate::skills::hub::find(hub_home)
+            .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
+        let Some(hub) = hub else {
+            return Err(SessionError::Refused(format!(
+                "this machine's skills hub has no {}",
+                crate::skills::hub::FACTORY_BUILD
+            )));
+        };
+        match secrets {
+            Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
+            None => Err(crate::git_auth::NoToken::Unset { login }.into()),
+        }
+    })
+    .await??;
+    Ok(FactoryLaunch {
+        project: start.project,
+        effort: start.effort,
+        env,
+        generation,
+        first_body,
+        args: FactoryArgs::Local,
+        hub: Some(hub),
+        run: start.run,
+    })
+}
+
 impl Sessions {
     /// Starts Claude Code for a factory session in a new terminal in `worktree`, the worktree
     /// of `workspace`, as [`Sessions::start`] does, with the flags, settings key, environment
@@ -762,44 +802,49 @@ impl Sessions {
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            let secrets = inner.secrets.get().cloned();
-            let (login, data) = (start.login.clone(), inner.data.clone());
-            let (home, checked) = (inner.git_home(), worktree.clone());
-            let hub_home = inner.hub_home();
-            let (env, hub) = blocking(move || {
-                // First, before the token is read or anything is written.
-                owner_setup_refusal(home.as_deref(), &checked)?;
-                let hub = crate::skills::hub::find(hub_home)
-                    .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
-                let Some(hub) = hub else {
-                    return Err(SessionError::Refused(format!(
-                        "this machine's skills hub has no {}",
-                        crate::skills::hub::FACTORY_BUILD
-                    )));
-                };
-                match secrets {
-                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
-                    None => Err(crate::git_auth::NoToken::Unset { login }.into()),
-                }
-            })
-            .await??;
-            let launch = FactoryLaunch {
-                project: start.project,
-                effort: start.effort,
-                env,
-                generation,
-                first_body,
-                args: FactoryArgs::Local,
-                hub: Some(hub),
-                run: start.run,
-            };
+            let model = start.model.clone();
+            let launch = local_launch(&inner, &worktree, start, generation, first_body).await?;
             inner
                 .start(
                     workspace,
                     &worktree,
-                    &start.model,
+                    &model,
                     prompt.as_deref(),
                     Some(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn start_factory_resumed(
+        &self,
+        worktree: &Path,
+        resume: &super::Resume,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<(SessionId, TerminalId), SessionError> {
+        check_body(&first)?;
+        let workspace = resume.workspace;
+        let generation = lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0);
+        let inner = self.inner.clone();
+        let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
+        let prompt = super::first_prompt(&first.line);
+        let first_body = first.body;
+        tokio::spawn(async move {
+            let launch = local_launch(&inner, &worktree, start, generation, first_body).await?;
+            let model = resume.model.clone();
+            inner
+                .start_kind_with_terminal(
+                    workspace,
+                    &worktree,
+                    &model,
+                    prompt.as_deref(),
+                    super::Kind::FactoryResume(&launch, &resume),
                 )
                 .await
         })
