@@ -283,6 +283,10 @@ pub enum HubRefusal {
     TooLarge { bytes: u64, files: u32 },
 }
 
+fn size_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
 fn size(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
 }
@@ -644,7 +648,7 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         left_out.push(format!(
             "the skill {} ({}) is left out: the tar passed 25 MB",
             gone.name,
-            size(gone.bytes)
+            size_mb(gone.bytes)
         ));
     }
 }
