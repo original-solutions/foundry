@@ -814,8 +814,7 @@ mod hub_in_launch {
 
     fn says_not_reached(why: &str) {
         let why = why.trim_end();
-        assert!(why.starts_with(REASON), "{why}");
-        assert!(why.ends_with(INSTALL), "{why}");
+        assert!(why.starts_with(&format!("{REASON}{INSTALL}")), "{why}");
     }
 
     fn launch_args(relayed: &Relayed) -> Vec<String> {

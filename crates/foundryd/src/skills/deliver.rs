@@ -289,7 +289,7 @@ pub(crate) use install_there;
 pub const INSTALL_THERE: &str = install_there!();
 
 pub fn hub_not_reached_because(why: &str) -> String {
-    format!("{HUB_NOT_REACHED}: {why}{INSTALL_THERE}")
+    format!("{HUB_NOT_REACHED}{INSTALL_THERE} ({why})")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
