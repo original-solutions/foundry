@@ -1075,6 +1075,66 @@ mod tests {
             body
         }
 
+        async fn behind(acting: &str, local: &str) -> (Served, Served, ScheduleId) {
+            let p = project("foundry");
+            let mut theirs = held(p.id, "nightly", false);
+            theirs.effort = Some(acting.to_owned());
+            let id = theirs.id;
+            let mut ours = theirs.clone();
+            ours.effort = Some(local.to_owned());
+            let acting = Served::new({
+                let p = p.clone();
+                move |_, s| {
+                    s.projects = vec![p];
+                    s.schedules.insert(theirs.id, theirs);
+                }
+            })
+            .await;
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut copy = store.settings().unwrap();
+            copy.seq += 1;
+            copy.projects = vec![p];
+            copy.schedules.insert(ours.id, ours);
+            store.apply_settings(copy).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = router(acting.coordinator.clone(), Arc::new(Mutex::new(store)));
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let local = Served {
+                _data: data,
+                store: acting.store.clone(),
+                peers: acting.peers.clone(),
+                coordinator: acting.coordinator.clone(),
+                addr,
+                _server: server,
+            };
+            (acting, local, id)
+        }
+
+        #[tokio::test]
+        async fn a_change_with_no_effort_on_a_machine_whose_copy_is_behind_keeps_the_acting_coordinators_effort()
+         {
+            let (acting, behind, id) = behind("max", "high").await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = behind.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = acting.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "bump the lockfile");
+            assert_eq!(stored.effort.as_deref(), Some("max"));
+        }
+
+        #[tokio::test]
+        async fn a_change_with_a_blank_effort_on_a_machine_whose_copy_is_behind_clears_it() {
+            let (acting, behind, id) = behind("max", "high").await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = behind.post(&path, Some(change_to(Some("")))).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(acting.settings().schedules[&id].effort, None);
+        }
+
         #[tokio::test]
         async fn a_create_with_an_effort_stores_it_and_one_without_stores_none() {
             let p = project("foundry");
