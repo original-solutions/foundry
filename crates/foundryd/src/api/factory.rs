@@ -160,10 +160,11 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::file_read::{Git, ReadError, file_read};
-use crate::factory::github::Tracker;
+use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
+use crate::factory::pass::{POSTPONED, PRIORITY_HIGH};
 use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
@@ -1668,23 +1669,38 @@ async fn stop_run(
         &view,
         &headers,
         run.repo(),
-        &format!("/api/factory/runs/{run}/stop"),
-        None,
-        &[],
-        ("the stop was not written", "writes it"),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/stop"),
+            content_type: None,
+            body: &[],
+            not_done: "the stop was not written",
+            holder_does: "writes it",
+        },
     )
     .await
+}
+
+struct Carry<'a> {
+    path: &'a str,
+    content_type: Option<&'a str>,
+    body: &'a [u8],
+    not_done: &'a str,
+    holder_does: &'a str,
 }
 
 async fn to_lease_holder(
     view: &View,
     headers: &HeaderMap,
     repo: &str,
-    path: &str,
-    content_type: Option<&str>,
-    body: &[u8],
-    (not_done, holder_does): (&str, &str),
+    carry: Carry<'_>,
 ) -> Result<Response, ApiError> {
+    let Carry {
+        path,
+        content_type,
+        body,
+        not_done,
+        holder_does,
+    } = carry;
     let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
@@ -1741,10 +1757,13 @@ async fn merge_run(
         &view,
         &headers,
         run.repo(),
-        &format!("/api/factory/runs/{run}/merge"),
-        None,
-        &[],
-        ("the merge was not made", "makes it"),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/merge"),
+            content_type: None,
+            body: &[],
+            not_done: "the merge was not made",
+            holder_does: "makes it",
+        },
     )
     .await
 }
@@ -1810,71 +1829,141 @@ async fn issue_labels(
                 leased_project == project && leased.holding().is_some()
             });
     if !held {
-        let path = format!("/api/projects/{project}/issues/{issue}/labels");
         return to_lease_holder(
             &view,
             &headers,
             &repo,
-            &path,
-            Some("application/json"),
-            &body,
-            ("the labels were not set", "sets them"),
+            Carry {
+                path: &format!("/api/projects/{project}/issues/{issue}/labels"),
+                content_type: Some("application/json"),
+                body: &body,
+                not_done: "the labels were not set",
+                holder_does: "sets them",
+            },
         )
         .await;
     }
     view.readable().await?;
-    let logins = crate::factory::watched(&settings)
+    issue_labels_here(&view, &settings, project, &repo, issue, change).await
+}
+
+const BOARD_LABELS: [(&str, &str, &str); 2] = [
+    (
+        PRIORITY_HIGH,
+        "e99695",
+        "The factory claims it before the project's other ready issues",
+    ),
+    (
+        POSTPONED,
+        "bfd4f2",
+        "The factory leaves it unclaimed until this label is removed",
+    ),
+];
+
+async fn issue_labels_here(
+    view: &View,
+    settings: &SharedSettings,
+    project: ProjectId,
+    repo: &str,
+    issue: u64,
+    change: LabelChange,
+) -> Result<Response, ApiError> {
+    let LabelChange {
+        priority,
+        postponed,
+    } = change;
+    on_tracker(
+        view,
+        settings,
+        project,
+        repo,
+        "the labels were not set",
+        move |tracker, repo| {
+            let adds = |label: &str| match label {
+                PRIORITY_HIGH => matches!(priority, Some(LabelPriority::High)),
+                _ => postponed == Some(true),
+            };
+            if BOARD_LABELS.iter().any(|(label, ..)| adds(label)) {
+                let known = tracker.label_names(repo)?;
+                for (label, color, description) in BOARD_LABELS {
+                    if adds(label) && !known.iter().any(|name| name.eq_ignore_ascii_case(label)) {
+                        tracker.create_label(repo, label, color, description)?;
+                    }
+                }
+            }
+            let mut made = String::new();
+            if let Some(priority) = priority {
+                let on = matches!(priority, LabelPriority::High);
+                tracker.set_issue_label(repo, issue, PRIORITY_HIGH, on)?;
+                made = format!(
+                    ", so postponed was not set; the priority change was made first and stands: \
+                     the issue {} {PRIORITY_HIGH}",
+                    if on { "has" } else { "does not have" }
+                );
+            }
+            if let Some(postponed) = postponed {
+                tracker
+                    .set_issue_label(repo, issue, POSTPONED, postponed)
+                    .map_err(|error| Refused { error, after: made })?;
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let mut done = Map::new();
+    if let Some(priority) = priority {
+        done.insert("priority".to_owned(), Value::from(priority.name()));
+    }
+    if let Some(postponed) = postponed {
+        done.insert("postponed".to_owned(), Value::from(postponed));
+    }
+    view.answer_made(Value::Object(done)).await
+}
+
+struct Refused {
+    error: TrackerError,
+    after: String,
+}
+
+impl From<TrackerError> for Refused {
+    fn from(error: TrackerError) -> Self {
+        Refused {
+            error,
+            after: String::new(),
+        }
+    }
+}
+
+async fn on_tracker<T: Send + 'static>(
+    view: &View,
+    settings: &SharedSettings,
+    project: ProjectId,
+    repo: &str,
+    not_done: &str,
+    work: impl FnOnce(&dyn Tracker, &str) -> Result<T, Refused> + Send + 'static,
+) -> Result<T, ApiError> {
+    let logins = crate::factory::watched(settings)
         .into_iter()
         .find(|watched| watched.project == project)
         .map(|watched| watched.logins)
         .unwrap_or_default();
     let github = view.github.clone();
-    let looked = repo.clone();
-    let wanted = (change.priority, change.postponed);
-    let set = blocking(move || {
+    let looked = repo.to_owned();
+    let worked = blocking(move || {
         github
             .as_ref()
             .and_then(|github| github(&looked, &logins))
-            .map(
-                |tracker| -> Result<(), crate::factory::github::TrackerError> {
-                    if let Some(priority) = wanted.0 {
-                        tracker.set_issue_label(
-                            &looked,
-                            issue,
-                            crate::factory::pass::PRIORITY_HIGH,
-                            matches!(priority, LabelPriority::High),
-                        )?;
-                    }
-                    if let Some(postponed) = wanted.1 {
-                        tracker.set_issue_label(
-                            &looked,
-                            issue,
-                            crate::factory::pass::POSTPONED,
-                            postponed,
-                        )?;
-                    }
-                    Ok(())
-                },
-            )
+            .map(|tracker| work(&*tracker, &looked))
     })
     .await?;
-    match set {
+    match worked {
         None => Err(conflict(format!(
-            "this machine holds no GitHub credential for {repo}, so the labels were not set"
+            "this machine holds no GitHub credential for {repo}, so {not_done}"
         ))),
-        Some(Ok(())) => {
-            let mut done = Map::new();
-            if let Some(priority) = change.priority {
-                done.insert("priority".to_owned(), Value::from(priority.name()));
-            }
-            if let Some(postponed) = change.postponed {
-                done.insert("postponed".to_owned(), Value::from(postponed));
-            }
-            view.answer_made(Value::Object(done)).await
-        }
-        Some(Err(e)) => Err(ApiError::Rejected(
-            super::projects::status_of(&e),
-            view.hide(e.to_string()).await,
+        Some(Ok(value)) => Ok(value),
+        Some(Err(Refused { error, after })) => Err(ApiError::Rejected(
+            super::projects::status_of(&error),
+            view.hide(format!("{error}{after}")).await,
         )),
     }
 }
@@ -1898,34 +1987,17 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             "the gate has not passed on this pull request's head".to_owned(),
         ));
     };
-    let repo = run.repo().to_owned();
-    let logins = crate::factory::watched(&settings)
-        .into_iter()
-        .find(|watched| watched.project == project)
-        .map(|watched| watched.logins)
-        .unwrap_or_default();
-    let github = view.github.clone();
-    let looked = repo.clone();
-    let merged = blocking(move || {
-        github
-            .as_ref()
-            .and_then(|github| github(&looked, &logins))
-            .map(|tracker| tracker.merge_pull_request(&looked, pr, &pass.sha))
-    })
+    on_tracker(
+        view,
+        &settings,
+        project,
+        run.repo(),
+        "the merge was not made",
+        move |tracker, repo| Ok(tracker.merge_pull_request(repo, pr, &pass.sha)?),
+    )
     .await?;
-    match merged {
-        None => Err(conflict(format!(
-            "this machine holds no GitHub credential for {repo}, so the merge was not made"
-        ))),
-        Some(Ok(())) => {
-            view.answer_made(serde_json::json!({ "merged": true }))
-                .await
-        }
-        Some(Err(e)) => Err(ApiError::Rejected(
-            super::projects::status_of(&e),
-            view.hide(e.to_string()).await,
-        )),
-    }
+    view.answer_made(serde_json::json!({ "merged": true }))
+        .await
 }
 
 async fn resolve_conflicts_run(
@@ -1946,13 +2018,13 @@ async fn resolve_conflicts_run(
         &view,
         &headers,
         run.repo(),
-        &format!("/api/factory/runs/{run}/resolve-conflicts"),
-        None,
-        &[],
-        (
-            "the request to resolve the conflicts was not written",
-            "writes it",
-        ),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/resolve-conflicts"),
+            content_type: None,
+            body: &[],
+            not_done: "the request to resolve the conflicts was not written",
+            holder_does: "writes it",
+        },
     )
     .await
 }
