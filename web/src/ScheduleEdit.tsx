@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Schedule, When } from "./api";
 import type { ScheduleChange } from "./generated/rest";
+import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
 import { button, inlineField } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
@@ -31,17 +32,18 @@ export function ScheduleEdit({
   const [day, setDay] = useState<Day>(s.when.every === "week" ? s.when.day : "mon");
   const [time, setTime] = useState(clockOf(s.when.hour, s.when.minute));
   const [model, setModel] = useState(s.model);
-  const [effort, setEffort] = useState(s.effort ?? defaultEffort);
+  const startedAt = s.effort ?? defaultEffort;
+  const [effort, setEffort] = useState(startedAt);
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
-  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== (s.effort ?? defaultEffort) || !sameWhen(when, s.when));
+  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== startedAt || !sameWhen(when, s.when));
   const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && !pending && !locked && changed;
   return (
     <form
       className="space-y-2"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) onSave({ model: trimmed, prompt, when, effort });
+        if (ready) onSave({ model: trimmed, prompt, when, ...(effort === startedAt ? {} : { effort }) });
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || pending || !event.currentTarget.contains(event.target as Node)) return;
@@ -88,9 +90,10 @@ export function ScheduleEdit({
             model={model}
             onModel={setModel}
             disabled={pending}
-            trigger={() => (
+            trigger={(open) => (
               <button type="button" aria-label={`Model ${model}`} disabled={pending} className={`${inlineField} flex items-center gap-1`}>
                 {model}
+                {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
               </button>
             )}
           />

@@ -1,6 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import { EFFORTS } from "./accounts";
+import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type Capabilities, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
+import { takesStartChoices } from "./machineAccess";
 import { placementsKey } from "./placement/placementsRead";
 
 export class SessionNotStarted extends ApiError {}
@@ -18,13 +20,24 @@ export interface CreateInput {
   then?: string[];
   pr?: number;
   effort?: string;
-  takesEffort?: (machine: string) => boolean;
+  capabilities?: Record<string, Capabilities>;
+  here?: string;
+}
+
+export function effortTaken(machine: string | undefined, { capabilities = {}, here }: { capabilities?: Record<string, Capabilities>; here?: string }): boolean {
+  if (machine === undefined || machine === "choose") return true;
+  return machine !== "vims" && takesStartChoices({ id: machine }, capabilities, here);
+}
+
+function knownEffort(effort: string | undefined): string | undefined {
+  return effort !== undefined && EFFORTS.includes(effort) ? effort : undefined;
 }
 
 function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
-  if (input.effort === undefined || input.where.on === "here") return input.effort;
-  const machine = input.where.on === "machine" ? input.where.machine : chosen;
-  return machine !== undefined && input.takesEffort?.(machine) ? input.effort : undefined;
+  const effort = knownEffort(input.effort);
+  if (input.where.on === "choose") return chosen !== undefined && effortTaken(chosen, input) ? effort : undefined;
+  const machine = input.where.on === "here" ? undefined : input.where.on === "vims" ? "vims" : input.where.machine;
+  return effortTaken(machine, input) ? effort : undefined;
 }
 
 export function whereOf(machine: string | undefined): Placing {
@@ -121,7 +134,7 @@ export async function makeWorkspace(
 ): Promise<{ session: string | null; warning: string | null }> {
   const where: Where =
     input.where.on === "choose"
-      ? { on: "choose", model: input.model, prompt: input.prompt, effort: input.effort }
+      ? { on: "choose", model: input.model, prompt: input.prompt, effort: knownEffort(input.effort) }
       : input.where.on === "vims"
         ? { on: "vims", model: input.model, prompt: input.prompt }
         : input.where;

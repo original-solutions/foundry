@@ -6,7 +6,6 @@ import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
 import type { Capabilities } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
-import { takesStartChoices } from "./machineAccess";
 import { button, dangerButton, inlineField } from "./Modal";
 import type { ScheduleChange } from "./generated/rest";
 import { changeSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
@@ -106,7 +105,7 @@ function Row({
   const others = machines.data ? machines.data.machines.filter((m) => m.id !== machines.data.me) : [];
   const run = useMutation({
     mutationFn: (where: Placing) =>
-      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, effort: s.effort, takesEffort: (machine) => takesStartChoices({ id: machine }, capabilities, here), prompt: s.prompt }, client),
+      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, effort: s.effort, capabilities, here, prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
   const [editing, setEditing] = useState(false);

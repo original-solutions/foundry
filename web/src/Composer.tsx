@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { sessionDefaults, startEffort } from "./accounts";
+import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
@@ -9,8 +10,7 @@ import { EffortPicker } from "./EffortPicker";
 import { sendKey } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
-import { takesStartChoices } from "./machineAccess";
+import { effortTaken, makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
 import { ModelPicker } from "./ModelPicker";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
@@ -123,10 +123,10 @@ export function Composer({
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const capabilities = view?.state.capabilities ?? {};
-  const takesEffort = (on: string) => takesStartChoices({ id: on }, capabilities, view?.here);
-  const effortTaken = repeating || machine === undefined || machine === "choose" || (machine !== "vims" && takesEffort(machine));
+  const here = view?.here;
+  const takesEffort = repeating || effortTaken(machine, { capabilities, here });
   const effort = draft.effort ?? startEffort(sessionDefaults(settings?.accounts).effort);
-  const sentEffort = effortTaken ? effort : undefined;
+  const sentEffort = takesEffort ? effort : undefined;
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
@@ -211,7 +211,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), effort: sentEffort, takesEffort, prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), effort: sentEffort, capabilities, here, prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -225,7 +225,8 @@ export function Composer({
         where: whereOf(machine),
         model: model.trim(),
         effort: sentEffort,
-        takesEffort,
+        capabilities,
+        here,
         prompt,
         files: attaching ? files : undefined,
         then: name.trim() || onPr ? undefined : suggestions.slice(1),
@@ -363,14 +364,15 @@ export function Composer({
               <ModelPicker
                 model={model}
                 onModel={(picked) => change({ model: picked })}
-                trigger={() => (
+                trigger={(open) => (
                   <button type="button" aria-label={`Model ${model}`} className={`${inlineField} flex items-center gap-1`}>
                     {model}
+                    {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}
               />
             </span>
-            <EffortPicker aria-label="Effort" value={sentEffort} disabled={!effortTaken} onChange={(picked) => change({ effort: picked })} className={`${inlineField} font-sans`} />
+            <EffortPicker aria-label="Effort" value={sentEffort} disabled={!takesEffort} onChange={(picked) => change({ effort: picked })} className={`${inlineField} font-sans`} />
             {schedules && (
               <ScheduleFields
                 ref={scheduler}
