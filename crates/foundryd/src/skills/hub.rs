@@ -16,7 +16,11 @@ pub const FACTORY_BUILD: &str = "factory-build";
 
 macro_rules! factory_build_install {
     () => {
-        "git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+        concat!(
+            "git clone ",
+            crate::git_auth::github_web!(),
+            "rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+        )
     };
 }
 

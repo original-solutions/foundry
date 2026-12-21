@@ -241,7 +241,15 @@ impl GitAuth {
     }
 }
 
-pub const GITHUB_WEB: &str = "https://github.com/";
+macro_rules! github_web {
+    () => {
+        "https://github.com/"
+    };
+}
+
+pub(crate) use github_web;
+
+pub const GITHUB_WEB: &str = github_web!();
 
 pub fn github_page(url: &str) -> bool {
     url.starts_with(GITHUB_WEB)
