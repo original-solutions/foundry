@@ -2783,6 +2783,29 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_windows_file_keeps_its_bom_and_crlf_lines_when_a_lesson_is_appended() {
+            let source = Source::new(true);
+            source.skill(
+                "triage",
+                Some("\u{feff}# triage field lessons\r\n- old\r\n"),
+            );
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(
+                    &held(&[], &[("triage", "- new\n  more", 1, false)]),
+                    &no_held(),
+                )
+                .await;
+
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "\u{feff}# triage field lessons\r\n- old\r\n\r\n- new\r\n  more\r\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
         async fn lessons_are_appended_in_the_order_they_were_added() {
             let source = Source::new(true);
             source.skill("triage", Some("# triage field lessons\n"));
