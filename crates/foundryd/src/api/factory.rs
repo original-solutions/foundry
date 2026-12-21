@@ -8628,4 +8628,74 @@ mod refusal_log {
         assert!(line.contains("500"), "{line}");
         assert!(line.contains("the store is gone"), "{line}");
     }
+
+    fn a_live_session_of_mine(api: &Api) -> SessionId {
+        let me = api.peers.me();
+        let id = SessionId::random();
+        let mut store = crate::lock::lock(&api.store);
+        let version = store.own_next_version().unwrap();
+        let record = foundry_proto::record::AnyRecord::Session(foundry_proto::record::Record {
+            owner: me,
+            version,
+            deleted: false,
+            body: foundry_proto::record::Session {
+                id,
+                workspace: WorkspaceId::random(),
+                terminal: TerminalId::random(),
+                model: "claude-opus-5-5".into(),
+                state: foundry_proto::state::SessionState::Working,
+                name: None,
+                since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
+                account: None,
+            },
+        });
+        store.apply(&record, me).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn a_turn_read_answered_not_written_yet_logs_no_warn_line_from_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let session = a_live_session_of_mine(&api);
+        let logged = Logged::default();
+        let _capture = logged.capture();
+
+        let (status, said) = answer(
+            &api,
+            Worker::Turn(session),
+            Bytes::from(serde_json::json!({ "turn": 1 }).to_string()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        assert!(said.contains("not written yet"), "{said}");
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+    }
+
+    #[tokio::test]
+    async fn a_turn_read_answered_gone_still_logs_one_line_from_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let session = SessionId::random();
+        let logged = Logged::default();
+        let _capture = logged.capture();
+
+        let (status, said) = answer(
+            &api,
+            Worker::Turn(session),
+            Bytes::from(serde_json::json!({ "turn": 1 }).to_string()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::GONE, "{said}");
+        let lines = from_here(&logged);
+        assert_eq!(lines.len(), 1, "{}", logged.text());
+        assert!(lines[0].contains("Turn("), "{}", lines[0]);
+        assert!(lines[0].contains("410"), "{}", lines[0]);
+    }
 }
