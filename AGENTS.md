@@ -35,10 +35,12 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 ## Rules for a build
 
 - Tests first. No production change without a failing test before it.
-- The gate: from the repo root, run every command under `factory.provision` in `.dw/config.yml`, then every command under `factory.gate`, in order. It passes before you report.
-- While iterating, run only the tests you are changing; the gate still runs in full before you report:
+- The gate:
+  - When your launch prompt says "Do not run `factory.gate`" (`docs/specs/gate-session.md`, G2 and G3): do not run `factory.gate` locally; the suite runs once outside the build session, in CI or in the factory's setup terminal. Run the targeted tests covering the criteria and files you implemented or changed. They pass before you push.
+  - Otherwise, from the repo root, run every command under `factory.provision` in `.dw/config.yml`, then every command under `factory.gate`, in order. It passes before you report.
+- While iterating, run only the tests you are changing; when your launch prompt does not say "Do not run `factory.gate`", the gate still runs in full before you report:
   - one Rust test or group, `cargo nextest run -p <crate> -E 'test(<name>)'`;
-  - every Rust test except the fleet tests, which start three daemons each, `cargo nextest run --workspace --locked -E 'not binary(fleet)'`;
+  - every Rust test except the fleet tests, which start three daemons each, `cargo nextest run --workspace --locked -E 'not binary(fleet)'` (only when your launch prompt does not say "Do not run `factory.gate`");
   - one web test file, `(cd web && npx vitest run src/<File>.test.tsx)`.
 - Regenerate a generated file in the change that makes it stale:
   - `web/src/generated/wire.ts`, after changing a `foundry-proto` type the web reads, with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`;

@@ -1612,6 +1612,38 @@ describe("App", () => {
         await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
       });
     });
+
+    describe("council", () => {
+      it("opens the Council page at /settings/council from its nav entry, directly after Director, which reads each seat's model", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/settings", { ...live, settings: settings({ council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }) });
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
+        expect(links.findIndex((t) => t.startsWith("Council"))).toBe(links.findIndex((t) => t.startsWith("Director")) + 1);
+        const council = within(nav).getByRole("link", { name: /^Council/ });
+        expect(council.textContent).toContain("opus · Factory's · sonnet");
+        fireEvent.click(council);
+        await waitFor(() => expect(pathname(r)).toBe("/settings/council"));
+        expect(await screen.findByRole("heading", { name: "Council" })).toBeDefined();
+        expect(screen.getByRole("region", { name: "Shipping risk" })).toBeDefined();
+      });
+
+      it("finds a seat's model from the jump palette with the value the fleet holds, and opens the Council page at its row", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const router = await open("/", { ...live, settings: settings({ council: { intent: { model: "haiku" } } }) });
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+        const palette = await screen.findByRole("dialog", { name: "Jump to" });
+        const input = within(palette).getByRole("combobox");
+        fireEvent.change(input, { target: { value: "intent model" } });
+        const found = within(within(palette).getByRole("listbox")).getAllByRole("option")[0];
+        expect(found.textContent).toContain("Intent model");
+        expect(found.textContent).toContain("Council");
+        expect(found.textContent).toContain("haiku");
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(router.state.location.hash).toBe("intent_model"));
+        expect(router.state.location.pathname).toBe("/settings/council");
+      });
+    });
   });
 
   it("does the app's actions from the palette: a new task, the next that needs you and the list of keys", async () => {
