@@ -960,6 +960,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
 mod ci_checks;
 mod gate_local;
 mod gate_sessions;
+mod parallel_review_with_ci;
 mod placement;
 mod recovery;
 mod review_sessions;

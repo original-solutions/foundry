@@ -1097,21 +1097,21 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     let attempt = from_cause.or_else(|| command_run.last().map(|c| c.attempt));
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
-                        let mut gated = attempt;
+                        let mut ancestors = Vec::new();
+                        let mut cur = attempt;
                         let mut seen_attempts = BTreeSet::from([attempt]);
-                        while let Some(from) = opened_by.get(&gated)
-                            && seen_attempts.insert(*from)
+                        while let Some(&from) = opened_by.get(&cur)
+                            && seen_attempts.insert(from)
                         {
-                            gated = *from;
+                            ancestors.push(from);
+                            cur = from;
                         }
-                        let reopened = gated != attempt;
-                        let (base_sha, lines) = if reopened {
-                            passes
-                                .get(&gated)
-                                .map(|pass| (pass.base_sha.clone(), pass.lines.clone()))
-                                .unwrap_or_default()
-                        } else {
-                            (
+                        let (base_sha, lines) = match ancestors
+                            .iter()
+                            .find_map(|from| passes.get(from))
+                        {
+                            Some(pass) => (pass.base_sha.clone(), pass.lines.clone()),
+                            None => (
                                 match &last_checkout {
                                     Some((checked, base)) if *checked == attempt => base.clone(),
                                     _ => String::new(),
@@ -1121,12 +1121,15 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                                     .filter(|line| line.attempt == attempt)
                                     .cloned()
                                     .collect(),
-                            )
+                            ),
                         };
-                        if reopened
-                            && ci_attempts.contains(&gated)
-                            && let Some((Some(green), read)) = reads.get(&gated)
-                        {
+                        if let Some((green, read)) = ancestors.iter().find_map(|from| {
+                            ci_attempts
+                                .contains(from)
+                                .then(|| reads.get(from))
+                                .flatten()
+                                .and_then(|(green, read)| green.as_ref().map(|green| (green, read)))
+                        }) {
                             seen.checks_passed = Some(green.clone());
                             seen.checks_passed_read = read.clone();
                         }
@@ -7391,6 +7394,42 @@ mod tests {
             assert_eq!(pass.attempt, 3);
             assert!(pass.lines.is_empty());
             assert_eq!(pass.base_sha, "");
+            assert_eq!(seen.checks_passed.as_deref(), Some(HEAD));
+            assert_eq!(
+                seen.checks_passed_read,
+                [CheckStatus {
+                    name: "gate".into(),
+                    state: CheckState::Passed,
+                    conclusion: "success".into(),
+                    url: Some(CHECK_URL.into()),
+                }]
+            );
+        }
+
+        #[test]
+        fn a_chained_ruling_takes_the_green_read_from_the_intermediate_ci_attempt() {
+            let seen = seen_of(&plus(
+                &building(),
+                [
+                    vec![
+                        step(MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                        sent_back(2 * MINUTE, 1),
+                        requested(3 * MINUTE, 1),
+                        saved(3 * MINUTE + 1, 1),
+                        step(
+                            3 * MINUTE + 2,
+                            &format!("ruling-gate-requested 2 2 {HEAD} {VPS} 1"),
+                        ),
+                        step(3 * MINUTE + 3, &format!("ci-waiting 2 {HEAD} 1 0 main")),
+                        passed(4 * MINUTE, 2),
+                        green(4 * MINUTE + 1, 2),
+                    ],
+                    reopened_again(6 * MINUTE),
+                ]
+                .concat(),
+            ));
+            let pass = seen.pass.expect("a pass");
+            assert_eq!(pass.attempt, 3);
             assert_eq!(seen.checks_passed.as_deref(), Some(HEAD));
             assert_eq!(
                 seen.checks_passed_read,

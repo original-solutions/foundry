@@ -1855,7 +1855,7 @@ mod gate_session_review {
         placed(&mut flow.rig, &flow.run, 1);
         idle(&mut flow.rig, &flow.run, 1);
         flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
-        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(flow.go(), GateStep::NotReady);
         flow.rig.clock.advance(10 * MINUTE);
         green(&flow.hub);
         review_starts(&mut flow);
@@ -1895,7 +1895,7 @@ mod gate_session_review {
             placed(&mut flow.rig, &flow.run, 1);
             idle(&mut flow.rig, &flow.run, 1);
             flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
-            assert_eq!(flow.go(), GateStep::ChecksPending, "{minutes}");
+            assert_eq!(flow.go(), GateStep::NotReady, "{minutes}");
             flow.rig.clock.advance((minutes + 1) * MINUTE);
             green(&flow.hub);
             review_starts(&mut flow);
@@ -1956,7 +1956,7 @@ mod gate_session_review {
         placed(&mut flow.rig, &flow.run, 1);
         idle(&mut flow.rig, &flow.run, 1);
         flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
-        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(flow.go(), GateStep::NotReady);
         flow.rig.clock.advance(10 * MINUTE);
         flow.rig.guard = Box::new(AlwaysHeld(2));
         green(&flow.hub);
@@ -2094,7 +2094,7 @@ mod gate_session_review {
         placed(&mut flow.rig, &flow.run, 1);
         idle(&mut flow.rig, &flow.run, 1);
         flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
-        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(flow.go(), GateStep::NotReady);
         flow.rig.clock.advance(10 * MINUTE);
         green(&flow.hub);
         review_starts(&mut flow);
@@ -2172,7 +2172,7 @@ mod gate_session_review {
         placed(&mut flow.rig, &flow.run, 1);
         idle(&mut flow.rig, &flow.run, 1);
         flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
-        assert_eq!(flow.go(), GateStep::ChecksPending);
+        assert_eq!(flow.go(), GateStep::NotReady);
         flow.rig.clock.advance(10 * MINUTE);
         green(&flow.hub);
         flow.rig
@@ -2434,7 +2434,7 @@ mod ci_rerun {
         received(&mut rig, &run);
         red_on_its_first_attempt(&hub);
         run_on(&hub, "in_progress", 2);
-        assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(!has_step(&rig, &run, "gate-failing"));
         assert!(!has_step(&rig, &run, "gate-passed"));
         green(&hub);

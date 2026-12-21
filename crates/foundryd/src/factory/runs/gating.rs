@@ -1486,6 +1486,7 @@ impl Log {
             Step::GateFailing { attempt, kind } => {
                 self.note(attempt, 0);
                 self.failing.insert(attempt, kind);
+                self.last_ruling = None;
             }
             Step::GateReadyMarked { attempt } => {
                 self.ready_marked.insert(attempt);
@@ -1830,9 +1831,10 @@ impl Log {
     /// Whether `attempt` was gated in CI.
     fn is_ci(&self, attempt: u32) -> bool {
         self.ci_of(attempt).is_some()
-            || self.ruled_from.get(&attempt).is_some_and(|from| {
-                self.ci_of(*from).is_some() || self.kept_checks.contains_key(from)
-            })
+            || (self.setup_req(attempt).is_none()
+                && self.ruled_from.get(&attempt).is_some_and(|from| {
+                    self.ci_of(*from).is_some() || self.kept_checks.contains_key(from)
+                }))
     }
 
     fn kept_checks(&self) -> BTreeMap<u32, Vec<String>> {
@@ -1851,21 +1853,41 @@ impl Log {
         kept
     }
 
+    fn passed_root(&self, attempt: u32) -> Option<(String, u32)> {
+        let mut root = attempt;
+        let mut visited = BTreeSet::from([attempt]);
+        loop {
+            if let Some(passed) = self.passed.get(&root) {
+                return Some(passed.clone());
+            }
+            let &from = self.ruled_from.get(&root)?;
+            if !visited.insert(from) {
+                return None;
+            }
+            root = from;
+        }
+    }
+
     /// The checks attempt `attempt`, gated in CI, recorded as passed: the names its
     /// `required check <name>` lines with exit code 0 give.
     fn ci_passed_checks(&self, attempt: u32) -> Vec<String> {
+        let own: Vec<String> = self
+            .lines
+            .iter()
+            .filter(|(line_attempt, _, code)| *line_attempt == attempt && *code == 0)
+            .filter_map(|(_, command, _)| command.strip_prefix(CHECK_COMMAND))
+            .map(str::to_owned)
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
         if let Some(from) = self.ruled_from.get(&attempt) {
             return match self.kept_checks.get(from) {
                 Some(checks) => checks.clone(),
                 None => self.ci_passed_checks(*from),
             };
         }
-        self.lines
-            .iter()
-            .filter(|(line_attempt, _, code)| *line_attempt == attempt && *code == 0)
-            .filter_map(|(_, command, _)| command.strip_prefix(CHECK_COMMAND))
-            .map(str::to_owned)
-            .collect()
+        own
     }
 }
 
@@ -2599,7 +2621,11 @@ impl Gate<'_, '_> {
             if let Some(step) = self.resume_session_stuck(log, wait.attempt)? {
                 return Ok(step);
             }
-            if let Some(step) = self.drop_session(wait.attempt, log)? {
+            if let Some(step) = self.drop_reviews_for(wait.attempt, log)? {
+                return Ok(step);
+            }
+            let (_, log) = self.fresh()?;
+            if let Some(step) = self.drop_session(wait.attempt, &log)? {
                 return Ok(step);
             }
         }
@@ -2740,21 +2766,44 @@ impl Gate<'_, '_> {
         slots: &mut Slots,
     ) -> Result<Option<GateStep>, RunError> {
         if let Some(ruled) = &log.ruled_gate {
-            let passed = log.passed.contains_key(&ruled.attempt)
+            let closed = log.passed.contains_key(&ruled.attempt)
                 || seen.passed_attempts.contains(&ruled.attempt)
-                || seen.sent_back_attempts.contains(&ruled.attempt);
-            let Some((_, n)) = log.passed.get(&ruled.from).filter(|_| !passed) else {
+                || seen.sent_back_attempts.contains(&ruled.attempt)
+                || log.moved.contains(&ruled.attempt);
+            if closed {
                 return Ok(None);
-            };
-            self.write(
-                &Step::GatePassed {
-                    sha: ruled.head.clone(),
-                    n: *n,
-                },
-                "gate-passed",
-                Some(ruled.attempt),
-            )?;
-            return Ok(Some(GateStep::Running));
+            }
+            if let Some((_, n)) = log.passed_root(ruled.from) {
+                self.write(
+                    &Step::GatePassed {
+                        sha: ruled.head.clone(),
+                        n,
+                    },
+                    "gate-passed",
+                    Some(ruled.attempt),
+                )?;
+                return Ok(Some(GateStep::Running));
+            }
+            if self.gates_in_ci()
+                && !log.ci.iter().any(|(wait, _)| wait.attempt == ruled.attempt)
+                && log.setup_req(ruled.attempt).is_none()
+                && let Some(prev) = log.ci_of(ruled.from)
+            {
+                let (generation, now) = self.reading()?;
+                self.write(
+                    &Step::CiWaiting {
+                        attempt: ruled.attempt,
+                        head: ruled.head.clone(),
+                        generation,
+                        ms: now,
+                        base: prev.base.clone(),
+                    },
+                    "ci-waiting",
+                    Some(ruled.attempt),
+                )?;
+                return Ok(Some(GateStep::Running));
+            }
+            return Ok(None);
         }
         let Some(ruling) = log.ruled_wrong else {
             return Ok(None);
@@ -2762,10 +2811,25 @@ impl Gate<'_, '_> {
         let Some(&from) = seen.sent_back_attempts.last() else {
             return Ok(None);
         };
-        let Some((head, n)) = log.passed.get(&from) else {
-            return Ok(None);
+        let (head, passed_n, ci_base) = match log.passed_root(from) {
+            Some((head, n)) => (head, Some(n), None),
+            None if self.gates_in_ci()
+                && log.failing.get(&from).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) =>
+            {
+                let Some(wait) = log.ci_of(from) else {
+                    return Ok(None);
+                };
+                let Some(req) = log
+                    .session_req(from)
+                    .filter(|req| req.receipt == Some(true))
+                else {
+                    return Ok(None);
+                };
+                (req.sha.to_lowercase(), None, Some(wait.base.clone()))
+            }
+            None => return Ok(None),
         };
-        if log.ruling_heads.get(&ruling) != Some(head) {
+        if log.ruling_heads.get(&ruling) != Some(&head) {
             return Ok(None);
         }
         let (latest, attempt) = Self::next_attempt(seen, log);
@@ -2778,7 +2842,11 @@ impl Gate<'_, '_> {
             return Ok(None);
         }
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), self.pr)?;
-        if pull.is_none_or(|pull| !pull.open || pull.head_sha.to_lowercase() != *head) {
+        if pull.is_none_or(|pull| {
+            !pull.open
+                || pull.head_sha.to_lowercase() != head
+                || ci_base.as_ref().is_some_and(|base| pull.base_ref != *base)
+        }) {
             return Ok(None);
         }
         if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
@@ -2818,14 +2886,30 @@ impl Gate<'_, '_> {
             "ruling-gate-requested",
             Some(attempt),
         )?;
-        self.write(
-            &Step::GatePassed {
-                sha: head.clone(),
-                n: *n,
-            },
-            "gate-passed",
-            Some(attempt),
-        )?;
+        match (passed_n, ci_base) {
+            (Some(n), _) => {
+                self.write(
+                    &Step::GatePassed { sha: head, n },
+                    "gate-passed",
+                    Some(attempt),
+                )?;
+            }
+            (None, Some(base)) => {
+                let (generation, now) = self.reading()?;
+                self.write(
+                    &Step::CiWaiting {
+                        attempt,
+                        head,
+                        generation,
+                        ms: now,
+                        base,
+                    },
+                    "ci-waiting",
+                    Some(attempt),
+                )?;
+            }
+            (None, None) => {}
+        }
         Ok(Some(GateStep::Running))
     }
 
@@ -3814,7 +3898,10 @@ impl Gate<'_, '_> {
     fn rereads(&self, log: &Log, pass: &PassRecord) -> bool {
         self.ctx.config.review_gate
             && log.is_ci(pass.attempt)
-            && !log.ruled_from.contains_key(&pass.attempt)
+            && !log
+                .ruled_from
+                .get(&pass.attempt)
+                .is_some_and(|&from| log.passed_root(from).is_some())
             && log.session_req(pass.attempt).is_some()
             && log.passed_review(pass.attempt, &pass.sha).is_some()
             && !log.reread.contains(&pass.attempt)
@@ -3838,19 +3925,24 @@ impl Gate<'_, '_> {
             return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
         };
         let (seen, held) = self.fresh()?;
-        if !state.is_ended()
+        let waiting_for_builder = !state.is_ended()
             && !self.builder_out_of_reach(&seen, state)?
-            && (!can_take_a_message(state) || turn.is_none())
-        {
+            && (!can_take_a_message(state) || turn.is_none());
+        if waiting_for_builder && !self.ctx.config.review_gate {
             return Ok(GateStep::NotReady);
-        }
-        if self.ctx.config.review_gate
-            && let Some(step) = self.drop_session(attempt, &held)?
-        {
-            return Ok(step);
         }
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;
+        }
+        if waiting_for_builder {
+            return Ok(GateStep::NotReady);
+        }
+        if let Some(step) = self.drop_reviews_for(attempt, &held)? {
+            return Ok(step);
+        }
+        let (_, held) = self.fresh()?;
+        if let Some(step) = self.drop_session(attempt, &held)? {
+            return Ok(step);
         }
         if !ci_failed.is_empty() {
             let lines: Vec<(String, i32)> =

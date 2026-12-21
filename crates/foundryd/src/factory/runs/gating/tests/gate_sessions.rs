@@ -1255,7 +1255,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
         assert!(!has_step(&rig, &run, "gate-failing"));
-        assert_eq!(event_count(&rig, &run, names::CHECKS_READ), 0);
+        assert_eq!(event_count(&rig, &run, names::CHECKS_READ), 1);
         assert!(sent_lines(&rig).is_empty());
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
         assert_eq!(step_count(&rig, &run, "gate-failing 1 checks"), 1);
