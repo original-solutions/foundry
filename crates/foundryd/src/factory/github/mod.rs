@@ -268,7 +268,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -391,6 +391,11 @@ macro_rules! forward_tracker {
     (@ $to:ident set_state) => {
         fn set_state(&self, repo: &str, issue: u64, state: $crate::factory::lifecycle::State) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::set_state(self.$to(), repo, issue, state)
+        }
+    };
+    (@ $to:ident set_issue_label) => {
+        fn set_issue_label(&self, repo: &str, issue: u64, label: &str, on: bool) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::set_issue_label(self.$to(), repo, issue, label, on)
         }
     };
     (@ $to:ident retry_stuck) => {
@@ -677,6 +682,14 @@ pub trait Tracker: Send + Sync {
     /// touches nothing else. Makes no edit when the labels are already so.
     fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError>;
 
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError>;
+
     /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
     /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
     /// that swaps it for `factory:ready`. Writes nothing otherwise.
@@ -921,6 +934,16 @@ impl<T: Gh> Tracker for T {
 
     fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
         write::set_state(self, repo, issue, state)
+    }
+
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError> {
+        write::set_issue_label(self, repo, issue, label, on)
     }
 
     fn retry_stuck(
