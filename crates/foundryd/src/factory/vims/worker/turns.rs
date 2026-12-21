@@ -944,7 +944,7 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let entry = match self.carry_skills(vims, run, entry, &dir, &ready)? {
+        let entry = match self.carry_skills(vims, run, entry, &dir, &ready, true)? {
             Skills::Carried(carried) => carried.entry,
             Skills::Waiting => return Ok(()),
             Skills::Failed(why) => {
@@ -998,6 +998,7 @@ impl VimsWorker<'_> {
         entry: &VimsWorkspace,
         dir: &str,
         ready: &Cell<Option<Ready>>,
+        first: bool,
     ) -> Result<Skills, WorkerError> {
         let step = Step::Skills;
         let Some(&attempt) = entry.attempts.get(&step.to_string()) else {
@@ -1018,13 +1019,18 @@ impl VimsWorker<'_> {
             }
             Ok(Looked::Never) => {}
             Err(error) => {
-                let why = format!("its call could not be looked up: {}", said(&error));
-                return self.skills_spent(run, entry, attempt, &why);
+                tracing::warn!(
+                    "factory: the skills call of session {} could not be looked up: {}",
+                    session_id(run, entry.role),
+                    said(&error)
+                );
+                return Ok(Skills::Waiting);
             }
         }
-        if self
-            .placed_by(run)
-            .is_some_and(|placed| placed != self.scope.me)
+        if first
+            && self
+                .placed_by(run)
+                .is_some_and(|placed| placed != self.scope.me)
         {
             return Ok(self.hub_not_reached(
                 run,
@@ -1034,6 +1040,15 @@ impl VimsWorker<'_> {
         }
         let Some(hub) = &self.skills else {
             return Ok(self.hub_not_reached(run, entry, "this machine has no skills hub"));
+        };
+        let Some(listing) =
+            skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
+        else {
+            return Ok(self.hub_not_reached(
+                run,
+                entry,
+                "this machine's skills hub has no factory-build",
+            ));
         };
         match self.ready(vims, entry, ready) {
             Ready::Run => {}
@@ -1045,15 +1060,6 @@ impl VimsWorker<'_> {
         }
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return Ok(Skills::Waiting);
-        };
-        let Some(listing) =
-            skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
-        else {
-            return Ok(self.hub_not_reached(
-                run,
-                entry,
-                "this machine's skills hub has no factory-build",
-            ));
         };
         self.lease_held()?;
         let session = session_id(run, entry.role);
@@ -1120,8 +1126,12 @@ impl VimsWorker<'_> {
         let shown = match vims.operation(operation) {
             Ok(shown) => shown,
             Err(error) => {
-                let why = format!("its operation could not be read: {}", said(&error));
-                return Ok(self.hub_not_reached(run, entry, &why));
+                tracing::warn!(
+                    "factory: the skills operation of session {} could not be read: {}",
+                    session_id(run, entry.role),
+                    said(&error)
+                );
+                return Ok(Skills::Waiting);
             }
         };
         match shown.state {

@@ -589,8 +589,11 @@ impl VimsWorker<'_> {
             })?
         };
         let ready: Cell<Option<Ready>> = Cell::new(None);
-        match self.carry_skills(vims, run, &entry, &folder, &ready)? {
-            Skills::Carried(carried) if !carried.delivered => Ok(Vec::new()),
+        let first = !self
+            .relay_of()?
+            .launched(run, session)
+            .map_err(|error| WorkerError::Unreachable(error.to_string()))?;
+        match self.carry_skills(vims, run, &entry, &folder, &ready, first)? {
             Skills::Carried(_) => Ok(vec![
                 "--add-dir".to_owned(),
                 format!("{folder}/skills"),
