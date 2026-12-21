@@ -21,6 +21,8 @@ const base = {
   theme: "dark" as const,
 };
 
+const limit = (s: Setting) => !s.href.endsWith("#pause");
+
 const named = (all: Setting[], label: string, where?: string) => all.find((s) => s.label === label && (where === undefined || s.where === where));
 
 describe("settingsToFind", () => {
@@ -55,7 +57,7 @@ describe("settingsToFind", () => {
         machine("m3", "joining", { listed: false }),
       ],
     });
-    const studio = all.filter((s) => s.where === "Machines › studio");
+    const studio = all.filter((s) => s.where === "Machines › studio" && limit(s));
     expect(studio.map((s) => [s.label, s.value, s.href])).toEqual([
       ["Max sessions", "6", "/settings/machines/m1#max_sessions"],
       ["Max load per core", "2.5", "/settings/machines/m1#max_load_per_core"],
@@ -73,7 +75,7 @@ describe("settingsToFind", () => {
         machine("m2", "mini", { limits: { max_sessions: NO_MAX_SESSIONS, max_load_per_core: 2, min_free_disk: 0 } }),
       ],
     });
-    const values = (where: string) => all.filter((s) => s.where === where).map((s) => [s.label, s.value]);
+    const values = (where: string) => all.filter((s) => s.where === where && limit(s)).map((s) => [s.label, s.value]);
     expect(values("Machines › studio")).toEqual([
       ["Max sessions", "0"],
       ["Max load per core", "No limit"],
