@@ -881,6 +881,19 @@ mod tests {
         }
     }
 
+    mod resume_route {
+        use super::*;
+
+        #[test]
+        fn the_route_is_carried_to_the_lease_holder() {
+            let path = "/api/factory/runs/rawphp__softfac__8__1/resume";
+            assert!(carries(path), "{path} is taken from a peer");
+            assert!(matches!(target(path), Some(Target::View)));
+            assert!(worker(path).is_none());
+            assert!(!carries("/api/factory/runs/not-a-run/resume"));
+        }
+    }
+
     #[test]
     fn the_factory_views_carried_routes_are_taken_from_a_peer_and_carried_by_their_handlers() {
         let project = uuid::Uuid::new_v4();

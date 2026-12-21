@@ -841,6 +841,42 @@ mod tests {
         assert!(lock(&dialed).is_empty(), "a resume call was sent");
     }
 
+    mod resume_route {
+        use super::*;
+
+        #[test]
+        fn a_factory_run_resume_needs_factory_resume_since() {
+            use foundry_proto::messages::FACTORY_RESUME_SINCE;
+            assert_eq!(
+                needs("/api/factory/runs/rawphp__softfac__8__1/resume", b"{}"),
+                FACTORY_RESUME_SINCE
+            );
+            assert_eq!(
+                needs("/api/factory/runs/rawphp__softfac__8__1/stop", b"{}"),
+                MIN_PROTOCOL
+            );
+        }
+
+        #[tokio::test]
+        async fn an_older_peer_is_not_sent_the_resume() {
+            use foundry_proto::messages::FACTORY_RESUME_SINCE;
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, FACTORY_RESUME_SINCE - 1, link);
+            let path = "/api/factory/runs/rawphp__softfac__8__1/resume";
+            match peers
+                .call(old, path, Some("application/json"), b"{}")
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a resume call was sent");
+        }
+    }
+
     #[test]
     fn a_skill_bundles_chunk_needs_skills_since() {
         use foundry_proto::messages::SKILLS_SINCE;
