@@ -615,7 +615,7 @@ impl Host for FleetHost {
     fn worker(&self) -> Arc<dyn Worker> {
         Arc::new(Recording {
             inner: foundryd::factory::fleet::FleetWorker::new(
-                self.api.clone(),
+                foundryd::api::factory::reach(&self.api),
                 self.runtime.clone(),
             ),
             sent: self.sent.clone(),
@@ -627,7 +627,7 @@ impl Host for FleetHost {
     }
 
     fn asker(&self) -> Option<Asker> {
-        Some(foundryd::factory::room_asker(
+        Some(foundryd::api::factory::room_asker(
             self.api.peers.clone(),
             self.coordinator.clone(),
             self.runtime.clone(),
@@ -1370,7 +1370,7 @@ pub fn live(session: &Record<Session>) -> bool {
 impl Harness {
     pub fn worker(&self, i: usize) -> foundryd::factory::fleet::FleetWorker {
         foundryd::factory::fleet::FleetWorker::new(
-            self.machines[i].api.clone(),
+            foundryd::api::factory::reach(&self.machines[i].api),
             tokio::runtime::Handle::current(),
         )
     }

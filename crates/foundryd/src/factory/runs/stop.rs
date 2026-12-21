@@ -3102,7 +3102,8 @@ mod tests {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .build()
                     .unwrap();
-                let worker = FleetWorker::new(api, runtime.handle().clone());
+                let worker =
+                    FleetWorker::new(crate::api::factory::reach(&api), runtime.handle().clone());
                 let ctx = RunContext {
                     calls: Calls::new(&rig.tracker, &worker, rig.guard.as_ref()),
                     ..rig.ctx()
