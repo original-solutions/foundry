@@ -573,25 +573,6 @@ impl VimsWorker<'_> {
         Ok(session)
     }
 
-    fn latest_delivery(
-        &self,
-        vims: &dyn Vims,
-        run: &RunId,
-        entry: &VimsWorkspace,
-    ) -> Result<u32, WorkerError> {
-        let workspace = workspace_id(run, entry.role);
-        let mut latest = 1;
-        for attempt in 1..=PRECONDITION_ATTEMPTS {
-            let key = key(run, entry.role, &Step::Skills, attempt);
-            match look_by_key(vims, &self.state, workspace, &key) {
-                Ok(Looked::Taken { .. }) => latest = attempt,
-                Ok(Looked::Never | Looked::Refused(_)) => {}
-                Err(error) => return Err(WorkerError::Unreachable(said(&error))),
-            }
-        }
-        Ok(latest)
-    }
-
     fn relay_skills(
         &self,
         vims: &dyn Vims,
@@ -603,7 +584,9 @@ impl VimsWorker<'_> {
         let entry = if entry.attempts.contains_key(&Step::Skills.to_string()) {
             entry.clone()
         } else {
-            let attempt = self.latest_delivery(vims, run, entry)?;
+            let attempt = self
+                .latest_delivery(vims, run, entry)?
+                .map_or(1, |(attempt, _)| attempt);
             self.write_entry(run, entry.role, |e| {
                 e.attempts.insert(Step::Skills.to_string(), attempt);
             })?

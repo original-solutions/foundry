@@ -986,6 +986,25 @@ impl VimsWorker<'_> {
         }
     }
 
+    pub(super) fn latest_delivery(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+    ) -> Result<Option<(u32, String)>, WorkerError> {
+        let workspace = workspace_id(run, entry.role);
+        let mut latest = None;
+        for attempt in 1..=PRECONDITION_ATTEMPTS {
+            let key = key(run, entry.role, &Step::Skills, attempt);
+            match look_by_key(vims, &self.state, workspace, &key) {
+                Ok(Looked::Taken { id, .. }) => latest = Some((attempt, id)),
+                Ok(Looked::Never | Looked::Refused(_)) => {}
+                Err(error) => return Err(WorkerError::Unreachable(said(&error))),
+            }
+        }
+        Ok(latest)
+    }
+
     pub(super) fn carry_skills(
         &self,
         vims: &dyn Vims,
@@ -1023,6 +1042,16 @@ impl VimsWorker<'_> {
                 .placed_by(run)
                 .is_some_and(|placed| placed != self.scope.me)
         {
+            if let Some((found, id)) = self.latest_delivery(vims, run, entry)? {
+                let entry = if found == attempt {
+                    entry.clone()
+                } else {
+                    self.write_entry(run, entry.role, |e| {
+                        e.attempts.insert(step.to_string(), found);
+                    })?
+                };
+                return self.skills_polled(vims, run, &entry, found, &id);
+            }
             return Ok(self.hub_not_reached(
                 run,
                 entry,
