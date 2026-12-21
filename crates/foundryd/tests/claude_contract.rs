@@ -2445,7 +2445,7 @@ mod hub {
         listing: Option<String>,
         screen: String,
         turn: Vec<Value>,
-        folder: PathBuf,
+        folder: Option<PathBuf>,
         transcript: PathBuf,
     }
 
@@ -2510,7 +2510,7 @@ mod hub {
         let id = begin(h, start).await;
         let terminal = terminal_of(&h.store, h.me, id);
         read_rules(h, id);
-        let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
+        let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).ok();
         let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
         let ended = stop_or_ask(h, submitted).await;
         let hooks = h.posted.all();
@@ -2944,7 +2944,11 @@ mod hub {
                      else."
                 );
                 let ran = run(&h, "lesson", &Start::Plain(prompt)).await;
-                let lessons = ran.folder.join("lessons/x.md");
+                let lessons = ran
+                    .folder
+                    .as_ref()
+                    .expect("lesson: the session has no skills folder")
+                    .join("lessons/x.md");
                 assert!(
                     asks(&ran.turn).is_empty(),
                     "a permission prompt came: {:?}\n{}",
