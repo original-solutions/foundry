@@ -9,7 +9,7 @@ import { ME } from "../test-fixtures";
 import { withFleet } from "../test-utils";
 import { TerminalActions } from "../TerminalMenu";
 import type { FlowBoard, FlowCard } from "./place";
-import { UpNext } from "./UpNext";
+import { UpNext, upNextOrder } from "./UpNext";
 
 const projects: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }];
 
@@ -176,6 +176,13 @@ describe("Up next queue", () => {
       show([entry(1), entry(2, { postponed: true })], { phone: true });
       expect(screen.getByRole("group", { name: "Postponed" })).toBeDefined();
     });
+
+    it("leaves waiting entries out of the J and K order even when the Waiting group is shown", () => {
+      const cards = [entry(1), entry(2, { postponed: true }), entry(3, after(1))];
+      const keys = (phone: boolean) => upNextOrder(cards, boardOf(cards), { phone, open: false, shown: { postponed: true, waiting: true } }).map((c) => c.key);
+      expect(keys(true)).toEqual(["p1#1", "p1#2"]);
+      expect(keys(false)).toEqual(["p1#1", "p1#2", "p1#3"]);
+    });
   });
 
   describe("the unlocks badge", () => {
@@ -230,7 +237,7 @@ describe("Up next queue", () => {
     it("keeps the choice across a remount", () => {
       show(cards());
       fireEvent.click(screen.getByRole("button", { name: "Show" }));
-      expect(localStorage.getItem("flow.upnext.postponed")).not.toBeNull();
+      expect(localStorage.getItem("flow.upnext.postponed")).toBe("shown");
       cleanup();
       show(cards());
       expect(article("p1#5")).not.toBeNull();
@@ -304,6 +311,7 @@ describe("Up next queue", () => {
       const both = () => [...cards(), entry(20, { postponed: true })];
       show(both());
       fireEvent.click(within(screen.getByRole("group", { name: "Waiting on another issue" })).getByRole("button", { name: "Show" }));
+      expect(localStorage.getItem("flow.upnext.waiting")).toBe("shown");
       cleanup();
       show(both());
       expect(article("p1#3")).not.toBeNull();
