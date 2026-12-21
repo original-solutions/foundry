@@ -694,7 +694,7 @@ describe("flow cards", () => {
     expect(cards("Building").map((c) => c.getAttribute("aria-label"))).toEqual(["one", "two"]);
     expect(within(column("Building")).getByText("2")).toBeDefined();
     expect(within(column("Building")).getByText("avg 15 min")).toBeDefined();
-    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(["issue 10", "issue 11"]);
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(["issue 10"]);
     expect(within(column("Up next")).getByText("+1 blocked")).toBeDefined();
     expect(cards("Gate").map((c) => c.getAttribute("aria-label"))).toEqual(["three"]);
     expect(cards("Need you")).toHaveLength(0);
@@ -711,23 +711,15 @@ describe("flow cards", () => {
     expect(await within(column("Gate")).findByText("gates 1 of 3")).toBeDefined();
   });
 
-  it("shows five Up next cards and a dashed More row that expands the column", async () => {
-    const factory = { p1: status("p1", { runs: [holding(1)], ready: [...many(10, 8), ...many(30, 3, [2])] }) };
+  it("shows the Next card, Then places 2 to 15 and a dashed More row of the rest that are ready, which expands the column", async () => {
+    const factory = { p1: status("p1", { runs: [holding(1)], ready: [...many(10, 18), ...many(40, 3, [2])] }) };
     await showFlow(fleet({ factory }));
-    expect(cards("Up next")).toHaveLength(5);
-    const more = within(column("Up next")).getByRole("button", { name: "3 more ready · 3 blocked" });
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(many(10, 15).map((r) => r.title));
+    const more = within(column("Up next")).getByRole("button", { name: "3 more ready" });
     expect(more.className).toContain("outline-dashed");
     fireEvent.click(more);
-    expect(cards("Up next")).toHaveLength(11);
+    expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(many(10, 18).map((r) => r.title));
     expect(within(column("Up next")).queryByRole("button", { name: /more/ })).toBeNull();
-  });
-
-  it.each([
-    ["no blocked part", [...many(10, 7)], "2 more ready"],
-    ["no ready part", [...many(10, 5), ...many(30, 2, [2])], "2 blocked"],
-  ])("leaves a zero part out of the More row: %s", async (_, waiting, said) => {
-    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: waiting }) } }));
-    expect(within(column("Up next")).getByRole("button", { name: said })).toBeDefined();
   });
 
   it("shows six Building cards and a More row for the rest", async () => {
@@ -738,10 +730,10 @@ describe("flow cards", () => {
     expect(cards("Building")).toHaveLength(8);
   });
 
-  it("shows exactly five Up next and six Building cards with no More row", async () => {
+  it("shows exactly fifteen Up next and six Building cards with no More row", async () => {
     const runs = Array.from({ length: 6 }, (_, i) => holding(i + 1, ME, { title: `run ${i + 1}` }));
-    await showFlow(fleet({ factory: { p1: status("p1", { runs, ready: many(10, 5) }) } }));
-    expect(cards("Up next")).toHaveLength(5);
+    await showFlow(fleet({ factory: { p1: status("p1", { runs, ready: many(10, 15) }) } }));
+    expect(cards("Up next")).toHaveLength(15);
     expect(cards("Building")).toHaveLength(6);
     expect(within(column("Up next")).queryByRole("button", { name: /more|blocked/ })).toBeNull();
     expect(within(column("Building")).queryByRole("button", { name: /more/ })).toBeNull();
@@ -1234,22 +1226,55 @@ describe("selecting a card and the peek", () => {
   });
 
   it("counts only the cards shown when J moves past a cut column", async () => {
-    const many = Array.from({ length: 7 }, (_, i) => ready(10 + i));
+    const many = Array.from({ length: 17 }, (_, i) => ready(10 + i));
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: many }) } }));
-    for (let i = 0; i < 6; i++) press("j");
+    for (let i = 0; i < 15; i++) press("j");
+    expect(selected()).toEqual(["issue 24"]);
+    press("j");
     expect(selected()).toEqual(["one"]);
   });
 
   it("counts the cards a column shows once opened when J moves through it", async () => {
-    const many = Array.from({ length: 7 }, (_, i) => ready(10 + i));
+    const many = Array.from({ length: 17 }, (_, i) => ready(10 + i));
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: many }) } }));
     fireEvent.click(screen.getByRole("button", { name: "2 more ready" }));
-    for (let i = 0; i < 6; i++) press("j");
-    expect(selected()).toEqual(["issue 15"]);
+    for (let i = 0; i < 16; i++) press("j");
+    expect(selected()).toEqual(["issue 25"]);
     press("j");
-    expect(selected()).toEqual(["issue 16"]);
+    expect(selected()).toEqual(["issue 26"]);
     press("j");
     expect(selected()).toEqual(["one"]);
+  });
+
+  describe("Up next queue", () => {
+    const queued = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11), { ...ready(12), postponed: true }, ready(13, [10])] }) };
+    const walk = (steps: number) => {
+      const seen: (string | null)[] = [];
+      for (let i = 0; i < steps; i++) {
+        press("j");
+        seen.push(selected()[0] ?? null);
+      }
+      return seen;
+    };
+    const toggle = (group: string) => fireEvent.click(within(screen.getByRole("group", { name: group })).getByRole("button"));
+
+    it("moves J through the Next card and the Then rows and skips the hidden groups", async () => {
+      await showFlow(fleet({ factory: queued }));
+      expect(walk(3)).toEqual(["issue 10", "issue 11", "one"]);
+      press("k");
+      expect(selected()).toEqual(["issue 11"]);
+    });
+
+    it("moves J and K through the rows of a group once it is shown", async () => {
+      await showFlow(fleet({ factory: queued }));
+      toggle("Postponed");
+      expect(walk(4)).toEqual(["issue 10", "issue 11", "issue 12", "one"]);
+      toggle("Waiting on another issue");
+      press("k");
+      expect(selected()).toEqual(["issue 13"]);
+      press("k");
+      expect(selected()).toEqual(["issue 12"]);
+    });
   });
 
   it("ignores the keys in a dialog", async () => {
@@ -1746,6 +1771,14 @@ describe("flow board on a phone", () => {
     await showFlow(fleet({}));
     expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
     expect(screen.queryByRole("navigation", { name: "Stages" })).toBeNull();
+  });
+
+  it("draws the Postponed group and no Waiting group, and counts only the waiting entries in the blocked row", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10), { ...ready(11, [2]), postponed: true }, ...many(30, 2, [2])] }) } }));
+    expect(within(column("Up next")).getByRole("group", { name: "Postponed" })).toBeDefined();
+    expect(within(column("Up next")).queryByRole("group", { name: "Waiting on another issue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "2 blocked, waiting on other issues" })).toBeDefined();
   });
 
   it("renders no blocked row when nothing in Up next is blocked", async () => {

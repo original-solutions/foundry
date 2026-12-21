@@ -307,7 +307,7 @@ describe("Up next queue", () => {
     it("opens the card menu on right-click", async () => {
       const wrap = (inner: ReactNode) =>
         withFleet(
-          <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+          <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={() => {}}>
             {inner}
           </TerminalActions>,
           { machines: [studio] },
