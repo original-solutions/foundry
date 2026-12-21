@@ -483,6 +483,18 @@ pub enum Skip {
     SessionGone,
 }
 
+fn comment_floor(events: &[RunEvent]) -> Option<String> {
+    let at = events
+        .iter()
+        .rev()
+        .find(|event| event.event == names::COMMENT_FLOOR)?
+        .data
+        .get("at")?
+        .as_str()?;
+    let second = at.get(..19)?;
+    Some(format!("{second}Z"))
+}
+
 /// The line of a forwarded instructor comment: the text is in the file it names.
 pub const FORWARD_COMMENT_LINE: &str = "The factory forwards an instructor's comment. Read {body}";
 /// The line of a forwarded edit of the issue body: the text is in the file it names.
@@ -577,7 +589,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     {
         return Ok(done(0, false, false));
     }
-    let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
+    let since = comment_floor(&events)
+        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
