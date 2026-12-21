@@ -468,16 +468,6 @@ describe("setIssueLabels", () => {
     expect(fetched).toHaveBeenCalledWith("/api/projects/p%201/issues/12/labels", expect.objectContaining({ method: "POST", body: JSON.stringify(change) }));
   });
 
-  it("passes the signal it is given to the request, so the caller can end a stalled write", async () => {
-    const fetched = vi.fn<typeof fetch>(async () => json(200, {}));
-    vi.stubGlobal("fetch", fetched);
-    const stop = new AbortController();
-
-    await setIssueLabels("p1", 12, { priority: "high" }, { signal: stop.signal });
-
-    expect(fetched.mock.calls[0][1]?.signal).toBe(stop.signal);
-  });
-
   it("refuses with the daemon's reason and its status", async () => {
     answer(json(502, { error: "gh got no answer" }));
     const error = await setIssueLabels("p1", 12, { postponed: false }).catch((e: unknown) => e);
