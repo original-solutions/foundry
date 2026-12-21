@@ -874,6 +874,49 @@ mod skills {
         }
 
         #[test]
+        fn a_feedback_session_a_non_placing_machine_starts_after_turn_1_is_delivered_from_its_own_hub()
+         {
+            let rig = hubbed();
+            say(&rig, "exec", MARKER, OP_SKILLS);
+            say(&rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(&rig);
+            begin(&rig);
+            rig.worker().tidy();
+            assert_eq!(turns(&rig), 1);
+            assert!(!has_step(&rig));
+            let placer = placed_elsewhere(&rig);
+            let feedback = workspace_id(&run(), Role::Feedback(1));
+            rig.worker()
+                .write(&run(), |v| {
+                    let mut entry = v.workspaces[0].clone();
+                    entry.role = Role::Feedback(1);
+                    entry.attempts.clear();
+                    entry.session = None;
+                    entry.launch = None;
+                    v.workspaces.push(entry);
+                })
+                .unwrap();
+            let state: Arc<VimsState> = Arc::default();
+            for _ in 0..3 {
+                rig.on("templates show", &template());
+            }
+            let taker = rig.worker_with(state.clone());
+            let _ = taker.start_session(feedback, start(), first());
+            for _ in 0..4 {
+                taker.tidy();
+            }
+            let delivered = execs(&rig, MARKER);
+            assert_eq!(delivered.len(), 2, "the feedback session was delivered");
+            assert!(delivered[1].key().unwrap().contains(":f1:skills:"));
+            assert_eq!(turns(&rig), 2, "the feedback turn 1 launched");
+            assert!(!matches!(
+                state.turn_seen(feedback, 1),
+                Some(TurnSeen::Refused(_))
+            ));
+            assert_eq!(placed_by(&rig), Some(placer));
+        }
+
+        #[test]
         fn a_workspace_that_does_not_run_is_sent_nothing_and_the_step_waits() {
             let rig = running_body();
             begin(&rig);

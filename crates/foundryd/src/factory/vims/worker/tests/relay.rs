@@ -1069,6 +1069,32 @@ mod hub_in_launch {
     }
 
     #[test]
+    fn a_feedback_session_a_non_placing_machine_starts_after_turn_1_is_delivered_from_its_own_hub()
+    {
+        let relayed = Relayed::new();
+        relayed.started();
+        mark_launched(&relayed);
+        placed_elsewhere(&relayed);
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                let mut entry = v.workspaces[0].clone();
+                entry.role = Role::Feedback(1);
+                entry.attempts.clear();
+                v.workspaces.push(entry);
+            })
+            .unwrap();
+        let feedback = workspace_id(&run(), Role::Feedback(1));
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let started = taker.start_session(feedback, start(), first());
+        relayed.ticks(4);
+        assert!(started.is_ok(), "{started:?}");
+        assert_eq!(skills_execs(&relayed), sent_before + 1);
+        assert_eq!(relayed.relay_execs("launch"), 2);
+    }
+
+    #[test]
     fn a_session_of_a_run_not_yet_launched_that_another_machine_starts_fails_and_sends_nothing() {
         let relayed = Relayed::new();
         let before = relayed.rig.calls_of("exec").len();
