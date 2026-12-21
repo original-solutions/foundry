@@ -84,6 +84,22 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
     Ok(())
 }
 
+pub type HubSkillText<'a> = (&'a str, Option<&'a str>, Option<&'a [u8]>);
+
+pub fn hub_lessons(settings: &SharedSettings, skills: &[HubSkillText]) -> Vec<(String, String)> {
+    let grouped = held_by_skill(settings);
+    skills
+        .iter()
+        .map(|(name, alias, uploaded)| {
+            let mut lessons: Vec<&str> = grouped.get(name).cloned().unwrap_or_default();
+            if let Some(alias) = alias.filter(|alias| alias != name) {
+                lessons.extend(grouped.get(alias).into_iter().flatten().copied());
+            }
+            ((*name).to_owned(), delivered(name, *uploaded, &lessons))
+        })
+        .collect()
+}
+
 fn prepare_hub_one(folder: &Path, found: &Found, lessons: &[&str]) -> io::Result<()> {
     let name = found.skill.name.as_str();
     let path = found.source.join(LESSONS_FILE);

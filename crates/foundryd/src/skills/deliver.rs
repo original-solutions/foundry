@@ -7,13 +7,17 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::ids::SessionId;
-use foundry_proto::settings::{SharedSettings, Skill, skill_name_ok};
+use foundry_proto::settings::{
+    SKILL_MAX_BYTES, SKILL_MAX_FILES, SharedSettings, Skill, skill_name_ok,
+};
 use tokio::time::Instant;
 
 use crate::factory::vims::{Exec, LIMIT};
 use crate::file_stamp::FileStamp;
+use crate::lessons;
 use crate::skills::bundle;
 use crate::skills::fetch::Fetcher;
+use crate::skills::hub::{self, Listing};
 
 pub const WAIT: Duration = Duration::from_secs(30);
 pub const PLUGIN: &str = "foundry";
@@ -23,6 +27,7 @@ pub const SCRIPT: &str = concat!(
     crate::factory::vims::stdin_take!(),
     r#"dir=$1; tag=$(printf %s "$2" | tr / -); len=$3
 umask 077
+[ -d "$dir/.claude" ] && exit 0
 [ -d "$dir/foundry" ] && exit 0
 digits "$len" "the length of standard input"
 p="$dir.part.$tag"
@@ -31,7 +36,7 @@ mkdir -p "$p" || exit 1
 take "$len" "$p.tar" || { rm -rf "$p" "$p.tar"; exit 1; }
 tar -x -f "$p.tar" -C "$p" && mv "$p" "$dir"
 rm -rf "$p" "$p.tar" "$dir/${p##*/}"
-[ -d "$dir/foundry" ]
+[ -d "$dir/.claude" ]
 "#
 );
 
@@ -249,6 +254,337 @@ fn append_children(builder: &mut tar::Builder<Vec<u8>>, dir: &Path, at: &Path) -
         }
     }
     Ok(())
+}
+
+pub const IGNORED: [&str; 5] = [".git", "node_modules", ".venv", "__pycache__", ".DS_Store"];
+pub const TAR_MAX_BYTES: usize = 25_000_000;
+
+#[derive(Debug)]
+pub struct HubTar {
+    pub tar: Vec<u8>,
+    pub skills: Vec<String>,
+    pub left_out: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HubRefusal {
+    NoFactoryBuild,
+    TooLarge { bytes: u64, files: u32 },
+}
+
+fn size(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
+}
+
+impl HubRefusal {
+    pub fn says(&self) -> String {
+        match self {
+            Self::NoFactoryBuild => "the skills hub did not reach the Vims workspace".to_owned(),
+            Self::TooLarge { bytes, files } => format!(
+                "{} is {} and {files} files, over the Vims limit",
+                hub::FACTORY_BUILD,
+                size(*bytes)
+            ),
+        }
+    }
+}
+
+enum Item {
+    Dir(String),
+    File {
+        rel: String,
+        path: PathBuf,
+        executable: bool,
+    },
+}
+
+struct Gathered {
+    name: String,
+    alias: Option<String>,
+    items: Vec<Item>,
+    bytes: u64,
+    files: u32,
+    lessons: Option<Vec<u8>>,
+}
+
+struct Walk<'a> {
+    name: &'a str,
+    sources: &'a [PathBuf],
+    stack: Vec<PathBuf>,
+    gathered: Gathered,
+    left_out: Vec<String>,
+}
+
+impl Walk<'_> {
+    fn leave(&mut self, rel: &str, why: &str) {
+        self.left_out
+            .push(format!("{}/{rel} is left out: {why}", self.name));
+    }
+
+    fn walk(&mut self, dir: &Path, prefix: &str) {
+        let mut children =
+            match fs::read_dir(dir).and_then(|read| read.collect::<io::Result<Vec<_>>>()) {
+                Ok(children) => children,
+                Err(e) => {
+                    self.leave(
+                        prefix.trim_end_matches('/'),
+                        &format!("it cannot be read ({e})"),
+                    );
+                    return;
+                }
+            };
+        children.sort_by_key(fs::DirEntry::file_name);
+        for child in children {
+            let os_name = child.file_name();
+            let Some(name) = os_name.to_str() else {
+                let lossy = format!("{prefix}{}", os_name.to_string_lossy());
+                self.leave(&lossy, "its name is not UTF-8");
+                continue;
+            };
+            if IGNORED.contains(&name) {
+                continue;
+            }
+            let rel = format!("{prefix}{name}");
+            self.entry(&child.path(), &rel);
+        }
+    }
+
+    fn entry(&mut self, path: &Path, rel: &str) {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return self.leave(rel, &format!("it cannot be read ({e})")),
+        };
+        let mut real = path.to_path_buf();
+        let mut meta = meta;
+        if meta.file_type().is_symlink() {
+            let Ok(target) = fs::canonicalize(path) else {
+                return self.leave(rel, "the link points at nothing");
+            };
+            if !self.sources.iter().any(|source| target.starts_with(source)) {
+                return self.leave(rel, "the link points outside the hub skills");
+            }
+            if self.stack.iter().any(|folder| folder.starts_with(&target)) {
+                return self.leave(rel, "the link loops back into a folder being copied");
+            }
+            meta = match fs::metadata(&target) {
+                Ok(meta) => meta,
+                Err(e) => return self.leave(rel, &format!("it cannot be read ({e})")),
+            };
+            real = target;
+        }
+        let tar_path = format!(".claude/skills/{}/{rel}", self.name);
+        if let Some(why) = bundle::path_refusal(&tar_path) {
+            return self.leave(rel, &why);
+        }
+        if meta.is_dir() {
+            self.gathered.items.push(Item::Dir(rel.to_owned()));
+            self.stack.push(real.clone());
+            self.walk(&real, &format!("{rel}/"));
+            self.stack.pop();
+        } else if meta.is_file() {
+            if rel == lessons::LESSONS_FILE {
+                self.gathered.lessons = fs::read(&real).ok();
+                return;
+            }
+            self.gathered.bytes += meta.len();
+            self.gathered.files += 1;
+            self.gathered.items.push(Item::File {
+                rel: rel.to_owned(),
+                path: real,
+                executable: meta.permissions().mode() & 0o111 != 0,
+            });
+        } else {
+            self.leave(rel, "it is neither a file nor a folder");
+        }
+    }
+}
+
+fn gather(found: &hub::Found, sources: &[PathBuf]) -> (Gathered, Vec<String>) {
+    let name = found.skill.name.as_str();
+    let mut walk = Walk {
+        name,
+        sources,
+        stack: vec![found.source.clone()],
+        gathered: Gathered {
+            name: name.to_owned(),
+            alias: found.skill.alias.clone(),
+            items: Vec::new(),
+            bytes: 0,
+            files: 0,
+            lessons: None,
+        },
+        left_out: Vec::new(),
+    };
+    walk.walk(&found.source, "");
+    (walk.gathered, walk.left_out)
+}
+
+fn append_file(
+    builder: &mut tar::Builder<Vec<u8>>,
+    path: &str,
+    mode: u32,
+    data: &[u8],
+) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_mtime(0);
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_mode(mode);
+    header.set_size(data.len() as u64);
+    builder.append_data(&mut header, path, data)
+}
+
+fn append_dir(builder: &mut tar::Builder<Vec<u8>>, path: &str) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_mtime(0);
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_mode(0o755);
+    header.set_size(0);
+    builder.append_data(&mut header, path, io::empty())
+}
+
+fn build(
+    kept: &[Gathered],
+    lessons: &[(String, String)],
+    prompt: &str,
+    issues: &mut Vec<String>,
+) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut put = |result: io::Result<()>, what: &str| {
+        if let Err(e) = result {
+            issues.push(format!("{what} is left out: {e}"));
+        }
+    };
+    put(append_dir(&mut builder, ".claude"), ".claude");
+    put(append_dir(&mut builder, ".claude/skills"), ".claude/skills");
+    for skill in kept {
+        let root = format!(".claude/skills/{}", skill.name);
+        put(append_dir(&mut builder, &root), &root);
+        for item in &skill.items {
+            match item {
+                Item::Dir(rel) => {
+                    let path = format!("{root}/{rel}");
+                    put(append_dir(&mut builder, &path), &path);
+                }
+                Item::File {
+                    rel,
+                    path,
+                    executable,
+                } => {
+                    let tar_path = format!("{root}/{rel}");
+                    let result = fs::read(path).and_then(|data| {
+                        append_file(
+                            &mut builder,
+                            &tar_path,
+                            if *executable { 0o755 } else { 0o644 },
+                            &data,
+                        )
+                    });
+                    put(result, &format!("{}/{rel}", skill.name));
+                }
+            }
+        }
+    }
+    for folder in [lessons::LESSONS, lessons::DELIVERED] {
+        put(append_dir(&mut builder, folder), folder);
+        for skill in kept {
+            if let Some((_, text)) = lessons.iter().find(|(name, _)| *name == skill.name) {
+                let path = format!("{folder}/{}.md", skill.name);
+                put(
+                    append_file(&mut builder, &path, 0o644, text.as_bytes()),
+                    &path,
+                );
+            }
+        }
+    }
+    put(
+        append_file(&mut builder, lessons::PROMPT_FILE, 0o644, prompt.as_bytes()),
+        lessons::PROMPT_FILE,
+    );
+    builder.into_inner().unwrap_or_default()
+}
+
+pub fn hub_tar(
+    listing: &Listing,
+    settings: &SharedSettings,
+    shown_as: &str,
+) -> Result<HubTar, HubRefusal> {
+    if !listing.has(hub::FACTORY_BUILD) {
+        return Err(HubRefusal::NoFactoryBuild);
+    }
+    let sources: Vec<PathBuf> = listing
+        .skills
+        .iter()
+        .map(|found| found.source.clone())
+        .collect();
+    let mut left_out = Vec::new();
+    let mut kept = Vec::new();
+    for found in &listing.skills {
+        let (gathered, lines) = gather(found, &sources);
+        left_out.extend(lines);
+        if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
+            if gathered.name == hub::FACTORY_BUILD {
+                return Err(HubRefusal::TooLarge {
+                    bytes: gathered.bytes,
+                    files: gathered.files,
+                });
+            }
+            left_out.push(format!(
+                "the skill {} is {} and {} files, over the Vims limit",
+                gathered.name,
+                size(gathered.bytes),
+                gathered.files
+            ));
+            continue;
+        }
+        kept.push(gathered);
+    }
+    kept.sort_by(|a, b| a.name.cmp(&b.name));
+    let inputs: Vec<lessons::HubSkillText> = kept
+        .iter()
+        .map(|skill| {
+            (
+                skill.name.as_str(),
+                skill.alias.as_deref(),
+                skill.lessons.as_deref(),
+            )
+        })
+        .collect();
+    let texts = lessons::hub_lessons(settings, &inputs);
+    let prompt = lessons::lessons_prompt(Path::new(shown_as));
+    loop {
+        let total: u64 = kept.iter().map(|skill| skill.bytes).sum();
+        let mut issues = Vec::new();
+        if total <= TAR_MAX_BYTES as u64 {
+            let tar = build(&kept, &texts, &prompt, &mut issues);
+            if tar.len() <= TAR_MAX_BYTES {
+                left_out.extend(issues);
+                return Ok(HubTar {
+                    tar,
+                    skills: kept.iter().map(|skill| skill.name.clone()).collect(),
+                    left_out,
+                });
+            }
+        }
+        let biggest = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, skill)| skill.name != hub::FACTORY_BUILD)
+            .max_by(|(_, a), (_, b)| a.bytes.cmp(&b.bytes).then_with(|| b.name.cmp(&a.name)))
+            .map(|(at, _)| at);
+        let Some(at) = biggest else {
+            let factory = kept.iter().find(|skill| skill.name == hub::FACTORY_BUILD);
+            return Err(HubRefusal::TooLarge {
+                bytes: factory.map_or(0, |skill| skill.bytes),
+                files: factory.map_or(0, |skill| skill.files),
+            });
+        };
+        let gone = kept.remove(at);
+        left_out.push(format!(
+            "the skill {} ({}) is left out: the tar passed 25 MB",
+            gone.name,
+            size(gone.bytes)
+        ));
+    }
 }
 
 pub fn live(settings: &SharedSettings) -> Vec<Skill> {
@@ -1051,6 +1387,7 @@ exec "$REAL_TAR" "$@"
             )
             .unwrap()
             .expect("a delivery");
+            fs::create_dir(into.join(".claude")).unwrap();
             tar_folder(&into).unwrap()
         }
 
@@ -1154,7 +1491,10 @@ exec "$REAL_TAR" "$@"
         let paths = entries(&tar);
         assert!(!paths.is_empty());
         for path in &paths {
-            assert!(path.starts_with("foundry/") || path == "foundry", "{path}");
+            assert!(
+                path.starts_with("foundry/") || path == "foundry" || path == ".claude",
+                "{path}"
+            );
         }
         for wanted in [
             "foundry/.claude-plugin/plugin.json",
@@ -1252,7 +1592,10 @@ exec "$REAL_TAR" "$@"
             rig.log()
         );
         assert!(!Path::new(&staging).exists());
-        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+        assert_eq!(
+            listed(&rig.dir()),
+            BTreeSet::from([".claude".to_owned(), "foundry".to_owned()])
+        );
         assert_eq!(
             listed(&rig.session()),
             BTreeSet::from(["skills".to_owned()])
@@ -1308,7 +1651,10 @@ exec "$REAL_TAR" "$@"
         assert!(one.status.success(), "{one:?}");
         assert!(two.status.success(), "{two:?}");
         assert_eq!(rig.log().lines().count(), 2, "both unpacked: {}", rig.log());
-        assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+        assert_eq!(
+            listed(&rig.dir()),
+            BTreeSet::from([".claude".to_owned(), "foundry".to_owned()])
+        );
         assert_eq!(
             listed(&rig.session()),
             BTreeSet::from(["skills".to_owned()])
@@ -1391,7 +1737,10 @@ exec "$REAL_TAR" "$@"
                 fs::read_to_string(rig.dir().join("foundry/.claude-plugin/plugin.json")).unwrap(),
                 r#"{"name":"foundry"}"#
             );
-            assert_eq!(listed(&rig.dir()), BTreeSet::from(["foundry".to_owned()]));
+            assert_eq!(
+                listed(&rig.dir()),
+                BTreeSet::from([".claude".to_owned(), "foundry".to_owned()])
+            );
             assert_eq!(
                 listed(&rig.session()),
                 BTreeSet::from(["skills".to_owned()])
