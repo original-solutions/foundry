@@ -60,7 +60,7 @@ mod tests;
 pub mod turns;
 mod unsettle;
 
-pub use unsettle::{Resume, Unsettled};
+pub use unsettle::{Forgot, Resume, Unsettled};
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
