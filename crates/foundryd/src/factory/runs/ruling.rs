@@ -1013,6 +1013,7 @@ impl Arbiter<'_, '_> {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
+        let base = self.base_tip(seen)?;
         let request = CreateWorkspace {
             project: self.ctx.project.id,
             name: gate::arbiter_name(self.run, k),
@@ -1038,17 +1039,26 @@ impl Arbiter<'_, '_> {
             Err(RunError::Worker(_)) => return self.could_not_rule(&Failure::NoMachine, None),
             Err(error) => return Err(error),
         };
-        self.start(seen, k, target, workspace, head, findings, poster)
+        self.start(k, target, workspace, head, base, findings, poster)
+    }
+
+    fn base_tip(&self, seen: &Seen) -> Result<String, RunError> {
+        let branch = seen.base.as_deref().unwrap_or(&self.ctx.config.base);
+        Ok(self
+            .ctx
+            .tracker()?
+            .branch_tip(self.ctx.repo(), branch)?
+            .to_lowercase())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
-        seen: &Seen,
         k: u32,
         target: Target,
         workspace: foundry_proto::ids::WorkspaceId,
         head: &str,
+        base: String,
         findings: Vec<String>,
         poster: Poster,
     ) -> Result<GateStep, RunError> {
@@ -1067,10 +1077,7 @@ impl Arbiter<'_, '_> {
             pull_request_body,
             findings,
             message: self.message()?,
-            base: seen
-                .base
-                .clone()
-                .unwrap_or_else(|| self.ctx.config.base.clone()),
+            base,
             head: head.to_owned(),
             run: format!("{}-{}-a{k}", self.run.issue(), self.run.attempt()),
         };
@@ -1300,7 +1307,8 @@ impl Arbiter<'_, '_> {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };
-            return self.start(seen, ask.k, target, workspace, &ask.head, findings, poster);
+            let base = self.base_tip(seen)?;
+            return self.start(ask.k, target, workspace, &ask.head, base, findings, poster);
         }
         self.read(log, ask, target, workspace, None)
     }
