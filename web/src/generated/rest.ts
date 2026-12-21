@@ -74,7 +74,7 @@ export type Placement = { id: string, project: ProjectId, name: string, state: P
 
 export type PlacementPreview = { pick: MachineId | null, room: { [key in MachineId]: Room }, reasons: Array<string>, };
 
-export type PlacementWaiting = { request: string, reasons: Array<string>, };
+export type PlacementWaiting = { request: string, reasons: Array<string>, warning?: string, };
 
 export type PrState = "open" | "merged" | "closed";
 
