@@ -1008,7 +1008,9 @@ impl VimsWorker<'_> {
         let workspace = workspace_id(run, entry.role);
         let key = key(run, entry.role, &step, attempt);
         match look_by_key(vims, &self.state, workspace, &key) {
-            Ok(Looked::Taken { id, .. }) => return self.skills_polled(vims, run, entry, &id),
+            Ok(Looked::Taken { id, .. }) => {
+                return self.skills_polled(vims, run, entry, attempt, &id);
+            }
             Ok(Looked::Refused(refusal)) => {
                 return self.skills_refused(run, entry, attempt, &refusal);
             }
@@ -1017,12 +1019,8 @@ impl VimsWorker<'_> {
             }
             Ok(Looked::Never) => {}
             Err(error) => {
-                tracing::warn!(
-                    "factory: the skills call of session {} could not be looked up: {}",
-                    session_id(run, entry.role),
-                    said(&error)
-                );
-                return Ok(Skills::Waiting);
+                let why = format!("its call could not be looked up: {}", said(&error));
+                return self.skills_spent(run, entry, attempt, &why);
             }
         }
         if first
@@ -1089,7 +1087,7 @@ impl VimsWorker<'_> {
         match vims.exec(vims_id, &exec, &key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, &key, &operation.id);
-                self.skills_polled(vims, run, entry, &operation.id)
+                self.skills_polled(vims, run, entry, attempt, &operation.id)
             }
             Err(VimsError::Refused { refusal, .. }) => {
                 self.skills_refused(run, entry, attempt, &refusal)
@@ -1121,17 +1119,14 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
+        attempt: u32,
         operation: &str,
     ) -> Result<Skills, WorkerError> {
         let shown = match vims.operation(operation) {
             Ok(shown) => shown,
             Err(error) => {
-                tracing::warn!(
-                    "factory: the skills operation of session {} could not be read: {}",
-                    session_id(run, entry.role),
-                    said(&error)
-                );
-                return Ok(Skills::Waiting);
+                let why = format!("its operation could not be read: {}", said(&error));
+                return self.skills_spent(run, entry, attempt, &why);
             }
         };
         match shown.state {

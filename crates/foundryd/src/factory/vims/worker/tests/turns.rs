@@ -857,46 +857,53 @@ mod skills {
         }
 
         #[test]
-        fn an_operation_that_cannot_be_read_waits_and_the_next_read_finds_it_done() {
+        fn an_unreadable_lookup_counts_as_an_attempt_and_the_run_is_stuck_once_they_are_used_up() {
             let rig = hubbed();
-            say(&rig, "exec", MARKER, OP_SKILLS);
-            rig.fake
-                .when("operation show", "op_skills", Reply::timeout());
-            say(&rig, "operation show", "op_skills", SKILLS_DONE);
+            for _ in 0..6 {
+                rig.fake
+                    .when("operation list", ":skills:", Reply::timeout());
+            }
             turn_1(&rig);
             begin(&rig);
+            assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+            assert_eq!(refusal(&rig), None);
+            rig.worker().tidy();
+            assert_eq!(rig.entry().attempts.get("skills"), Some(&3));
+            assert_eq!(refusal(&rig), None);
+            rig.worker().tidy();
             assert_eq!(turns(&rig), 0);
-            assert_eq!(refusal(&rig), None);
-            assert!(has_step(&rig));
-            rig.worker().tidy();
-            rig.worker().tidy();
-            assert_eq!(turns(&rig), 1);
-            assert_eq!(refusal(&rig), None);
-            assert!(!has_step(&rig));
-            assert_eq!(sent(&rig), [key(1)]);
+            assert!(sent(&rig).is_empty());
+            assert!(execs(&rig, MARKER).is_empty());
+            let said = refusal(&rig).expect("the run is stuck");
+            assert!(said.contains(REASON), "{said}");
+            assert!(said.contains("could not be looked up"), "{said}");
+            assert!(said.contains("attempts are used up"), "{said}");
         }
 
         #[test]
-        fn a_takeover_whose_lookup_fails_once_waits_on_the_same_key_and_then_reuses_the_placers_delivery()
+        fn an_operation_that_cannot_be_read_counts_as_an_attempt_and_the_run_is_stuck_once_they_are_used_up()
          {
             let rig = hubbed();
-            start_with(&without_hub(&rig));
-            rig.fake.when("operation list", &key(1), Reply::timeout());
-            taken_by_the_placer(&rig);
-            say(&rig, "operation show", "op_skills", SKILLS_DONE);
-            turn_1(&rig);
-            let state: Arc<VimsState> = Arc::default();
-            let placer = placed_elsewhere(&rig);
-            let taker = rig.worker_with(state.clone());
-            let _ = taker.start_session(build_id(), start(), first());
-            assert_eq!(rig.entry().attempts.get("skills"), Some(&1));
-            assert_eq!(refusal_in(&state), None);
             for _ in 0..3 {
-                taker.tidy();
+                say(&rig, "exec", MARKER, OP_SKILLS);
             }
-            assert!(sent(&rig).is_empty());
-            assert_eq!(placed_by(&rig), Some(placer));
-            launched_for(&rig, &state);
+            for _ in 0..6 {
+                rig.fake
+                    .when("operation show", "op_skills", Reply::timeout());
+            }
+            turn_1(&rig);
+            begin(&rig);
+            assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+            assert_eq!(refusal(&rig), None);
+            rig.worker().tidy();
+            assert_eq!(rig.entry().attempts.get("skills"), Some(&3));
+            assert_eq!(refusal(&rig), None);
+            rig.worker().tidy();
+            assert_eq!(turns(&rig), 0);
+            let said = refusal(&rig).expect("the run is stuck");
+            assert!(said.contains(REASON), "{said}");
+            assert!(said.contains("could not be read"), "{said}");
+            assert!(said.contains("attempts are used up"), "{said}");
         }
 
         fn refusal_in(state: &Arc<VimsState>) -> Option<String> {
