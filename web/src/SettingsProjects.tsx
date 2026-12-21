@@ -15,7 +15,7 @@ import type { FactorySettings } from "./generated/wire";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { localTimes } from "./localTimes";
-import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type HostField, type Removal } from "./projectApi";
+import { addProject, factoryReads, factoryRefusalField, factorySwitch, hostRefusalField, overflowReads, overflowSwitch, newId, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins, useRemoval, useRenaming, type HostField, type Removal, type Renaming } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess } from "./settingAccess";
@@ -252,6 +252,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
+  const renaming = useRenaming();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const nameOf = machineName(machines, state.settings);
   const vimsIds = new Set(projects.filter((p) => onGithub(p.repo)).map((p) => p.id));
@@ -503,6 +504,7 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                         </p>
                         {saved && <LockedReason reason={factoryReason} />}
                         <RemoveRefusal project={p} removal={removal} />
+                        <RenameRefusal project={p} renaming={renaming} />
                         {note && note.key === undefined && !note.vimsLogin && (
                           <p role="alert" className="mt-1 text-xs text-red-400">
                             {note.message}
@@ -568,13 +570,41 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                         </td>
                       )}
                       <td className="px-2 py-2.5 text-right align-top">
-                        <Popover.Root modal={false} onOpenChange={(opened) => opened && removal.setConfirming(null)}>
+                        <Popover.Root
+                          modal={false}
+                          onOpenChange={(opened) => {
+                            if (!opened) return;
+                            removal.setConfirming(null);
+                            renaming.setRenaming(null);
+                          }}
+                        >
                           <Popover.Trigger aria-label={`More for ${p.name}`} className={button}>
                             …
                           </Popover.Trigger>
                           <Popover.Portal>
-                            <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
-                              <RemoveButtons project={p} removal={removal} />
+                            <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-neutral-700 bg-neutral-900 p-1.5 whitespace-nowrap shadow-lg">
+                              {renaming.renaming === p.id ? (
+                                <RenameForm project={p} renaming={renaming} />
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      renaming.rename.reset();
+                                      removal.setConfirming(null);
+                                      renaming.setRenaming(p.id);
+                                    }}
+                                    disabled={renaming.rename.isPending}
+                                    aria-label={`Rename ${p.name}`}
+                                    className={button}
+                                  >
+                                    Rename
+                                  </button>
+                                  <div className="flex gap-1.5">
+                                    <RemoveButtons project={p} removal={removal} />
+                                  </div>
+                                </>
+                              )}
                             </Popover.Content>
                           </Popover.Portal>
                         </Popover.Root>
@@ -1037,6 +1067,36 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
   return (
     <p role="alert" className="mt-1 text-xs text-red-400">
       {remove.error.message}
+    </p>
+  );
+}
+
+function RenameForm({ project, renaming }: { project: Project; renaming: Renaming }) {
+  const [name, setName] = useState(project.name);
+  const { rename, setRenaming } = renaming;
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    rename.mutate({ id: project.id, name });
+  };
+  return (
+    <form onSubmit={save} className="flex gap-1.5">
+      <input aria-label={`Name for ${project.name}`} value={name} onChange={(event) => setName(event.target.value)} autoFocus className={`${inlineField} w-48 font-sans text-xs`} />
+      <button type="button" onClick={() => setRenaming(null)} disabled={rename.isPending} className={button}>
+        Cancel
+      </button>
+      <button type="submit" disabled={rename.isPending} className={primaryButton}>
+        Save
+      </button>
+    </form>
+  );
+}
+
+function RenameRefusal({ project, renaming }: { project: Project; renaming: Renaming }) {
+  const { rename } = renaming;
+  if (!rename.isError || rename.variables.id !== project.id) return null;
+  return (
+    <p role="alert" className="mt-1 text-xs text-red-400">
+      {rename.error.message}
     </p>
   );
 }

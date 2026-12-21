@@ -1,30 +1,30 @@
-//! Adds and removes projects, through the acting coordinator as every shared-settings change
-//! goes, so a project added on one machine shows on every machine, and reads and proposes a
-//! project's factory config.
+//! Adds, renames and removes projects through the acting coordinator, as every shared-settings
+//! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
 //! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
-//!   `201 {id}`, under the id the caller sent, else a new one, so a retry after an answer that
-//!   came too late sends the same edit and cannot make a second project. A retry that finds its
-//!   project already held, same name and repo, answers `201` again and sends nothing. A name
-//!   blank or over [`NAME_AT_MOST`] characters, or a repo blank or holding whitespace or a NUL,
-//!   is `422`. A name another project has, trimmed and in any case, or an id a project with
-//!   another name or repo has, is `409`.
-//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A
-//!   project a live workspace this machine knows of, from any machine, was made from is `409`,
-//!   naming each such workspace.
+//!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
+//!   and cannot make a second project; one that finds it held, same name and repo, answers `201`
+//!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
+//!   holding whitespace or a NUL, is `422`. A name another project has in any case, or an id held
+//!   under another name or repo, is `409`.
+//! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
+//!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
+//!   another project's name is `409` naming it. An unknown id is `404` as remove answers it.
+//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A project
+//!   a live workspace this machine knows of, from any machine, was made from is `409`, naming each
+//!   such workspace.
 //! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
-//!   default branch's tip; `POST` with `{text, head}` proposes it as a pull request from a new
-//!   `foundry/config-<unix seconds>` branch, never writing the default branch. Both run on the
-//!   acting coordinator as the project's first factory login (`POST .../read` carries a read).
+//!   default branch's tip; `POST` `{text, head}` proposes it as a pull request from a new
+//!   `foundry/config-<unix seconds>` branch, never writing the default branch, both on the acting
+//!   coordinator as the project's first factory login (`POST .../read` carries a read).
 //!
-//! Add and remove check this machine's store first and send nothing when one refuses; the
-//! acting coordinator checks the name and live workspaces again as it numbers the edit
-//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds.
-//! A remove still lands when neither machine holds the record of a workspace being made, and a
-//! split fleet holds neither rule. Any other edit the coordinator could not make answers
-//! through the shared [`edit_status`]. No add or remove answer names a repo: any message that
-//! could is passed through [`redact`](crate::secrets::redact). A factory config answer can name
-//! one: in the opened pull request's url, and in GitHub's failure text, every stored secret hidden.
+//! Each checks this machine's store first and sends nothing when it refuses; the acting coordinator
+//! checks the name, live workspaces and a removed project again as it numbers the edit
+//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
+//! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
+//! neither rule; the rest answer through [`edit_status`]. No project answer names a repo
+//! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
+//! url and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
 
@@ -63,12 +63,13 @@ struct Projects {
     store: Arc<Mutex<Store>>,
 }
 
-/// `POST /api/projects` and `POST /api/projects/{id}/remove`. The caller guards them as it
-/// guards the rest of the API.
+/// `POST /api/projects`, `POST /api/projects/{id}/remove` and `.../rename`. The caller guards
+/// them as it guards the rest of the API.
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/projects", post(add))
         .route("/api/projects/{id}/remove", post(remove))
+        .route("/api/projects/{id}/rename", post(rename))
         .with_state(Arc::new(Projects { coordinator, store }))
 }
 
@@ -83,15 +84,7 @@ async fn add(
     State(projects): State<Arc<Projects>>,
     Body(add): Body<Add>,
 ) -> Result<Response, ApiError> {
-    let (name, repo) = (add.name.trim(), add.repo.trim());
-    if name.is_empty() {
-        return Err(unprocessable("a project needs a name".to_owned()));
-    }
-    if name.chars().count() > NAME_AT_MOST {
-        return Err(unprocessable(format!(
-            "a project's name is at most {NAME_AT_MOST} characters"
-        )));
-    }
+    let (name, repo) = (project_name(&add.name)?, add.repo.trim());
     if repo.is_empty() {
         return Err(unprocessable("a project needs a repo URL".to_owned()));
     }
@@ -154,6 +147,52 @@ async fn remove(
     }
     edit(&projects, Edit::RemoveProject { id }).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+async fn rename(
+    State(projects): State<Arc<Projects>>,
+    Path(id): Path<String>,
+    Body(rename): Body<Rename>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id, "project", ProjectId)?;
+    let settings = on_store(&projects.store, |store| store.settings()).await?;
+    let Some(held) = settings.projects.iter().find(|p| p.id == id) else {
+        return Err(ApiError::NotFound(format!("no project {id} here")));
+    };
+    let name = project_name(&rename.name)?;
+    if let Some(other) = settings.project_named(name).filter(|p| p.id != id) {
+        return Err(conflict(format!(
+            "a project named {:?} already exists",
+            other.name
+        )));
+    }
+    if held.name != name {
+        let project = Project {
+            id,
+            name: name.to_owned(),
+            repo: held.repo.clone(),
+        };
+        edit(&projects, Edit::SetProject { project }).await?;
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn project_name(name: &str) -> Result<&str, ApiError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(unprocessable("a project needs a name".to_owned()));
+    }
+    if name.chars().count() > NAME_AT_MOST {
+        return Err(unprocessable(format!(
+            "a project's name is at most {NAME_AT_MOST} characters"
+        )));
+    }
+    Ok(name)
 }
 
 /// Sends `edit` through the coordinator, answering a failure as a dismissal's is answered.
@@ -1193,6 +1232,233 @@ mod tests {
                 ),
                 "{error}"
             );
+        }
+    }
+
+    mod rename {
+        use foundry_proto::factory::{HostOptions, ProjectFactory, ProjectHost, VimsOptions};
+        use foundry_proto::ids::{LessonId, SessionId};
+        use foundry_proto::settings::Lesson;
+
+        use super::*;
+
+        async fn rename(served: &Served, id: impl std::fmt::Display, name: &str) -> (u16, String) {
+            served
+                .post(
+                    &format!("/api/projects/{id}/rename"),
+                    Some(json!({ "name": name })),
+                )
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_rename_keeps_the_id_and_repo_and_takes_the_name_trimmed() {
+            let held = project("TC Supplier Portal v2", "/srv/portal.git");
+            let id = held.id;
+            let served = Served::new(move |_, settings| settings.projects.push(held)).await;
+            let (status, body) = rename(&served, id, "  supplier-portal \n").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(
+                served.settings().projects,
+                [Project {
+                    id,
+                    name: "supplier-portal".into(),
+                    repo: "/srv/portal.git".into(),
+                }]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_blank_or_long_name_is_422_with_the_add_routes_message_and_sends_nothing() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let served = Served::new({
+                let held = held.clone();
+                move |_, settings| settings.projects.push(held)
+            })
+            .await;
+            let seq = served.settings().seq;
+            let long = "n".repeat(NAME_AT_MOST + 1);
+            let at_most = format!("a project's name is at most {NAME_AT_MOST} characters");
+            for (name, message) in [
+                ("", "a project needs a name"),
+                (" \t ", "a project needs a name"),
+                (long.as_str(), at_most.as_str()),
+            ] {
+                let (status, body) = rename(&served, id, name).await;
+                assert_eq!(status, 422, "{name:?}: {body}");
+                assert_eq!(error_of(&body), message);
+                let (status, body) = served.add(name, "/srv/other.git").await;
+                assert_eq!(status, 422, "{name:?}: {body}");
+                assert_eq!(error_of(&body), message);
+            }
+            assert_eq!(served.settings().seq, seq);
+            assert_eq!(served.settings().projects, [held]);
+        }
+
+        #[tokio::test]
+        async fn a_name_of_100_characters_is_taken() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let served = Served::new(move |_, settings| settings.projects.push(held)).await;
+            let (status, body) = rename(&served, id, &"é".repeat(NAME_AT_MOST)).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(served.settings().projects[0].name, "é".repeat(NAME_AT_MOST));
+        }
+
+        #[tokio::test]
+        async fn a_name_another_project_has_in_any_case_or_spacing_is_409_naming_it_and_sends_nothing()
+         {
+            let mine = project("foundry", "/srv/foundry.git");
+            let theirs = project("Supplier-Portal", "/srv/portal.git");
+            let id = mine.id;
+            let served = Served::new({
+                let both = vec![mine.clone(), theirs.clone()];
+                move |_, settings| settings.projects = both
+            })
+            .await;
+            let seq = served.settings().seq;
+            let (status, body) = rename(&served, id, "  supplier-PORTAL ").await;
+            assert_eq!(status, 409, "{body}");
+            assert!(error_of(&body).contains("\"Supplier-Portal\""), "{body}");
+            assert_eq!(served.settings().seq, seq);
+            assert_eq!(served.settings().projects, [mine, theirs]);
+        }
+
+        #[tokio::test]
+        async fn a_rename_to_its_own_name_in_any_case_is_204() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let served = Served::new({
+                let held = held.clone();
+                move |_, settings| settings.projects.push(held)
+            })
+            .await;
+            let (status, body) = rename(&served, id, " foundry ").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(served.settings().projects, std::slice::from_ref(&held));
+            let (status, body) = rename(&served, id, "Foundry").await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(
+                served.settings().projects,
+                [Project {
+                    name: "Foundry".into(),
+                    ..held
+                }]
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unknown_or_malformed_id_is_answered_as_a_remove_answers_it_and_sends_nothing() {
+            let served = Served::new(|_, settings| {
+                settings
+                    .projects
+                    .push(project("foundry", "/srv/foundry.git"));
+            })
+            .await;
+            let seq = served.settings().seq;
+            for id in [ProjectId::random().to_string(), "nonsense".to_owned()] {
+                let renamed = rename(&served, &id, "forge").await;
+                let removed = served
+                    .post(&format!("/api/projects/{id}/remove"), None)
+                    .await;
+                assert_eq!(renamed.0, 404, "{id}: {}", renamed.1);
+                assert_eq!(renamed, removed, "{id}");
+            }
+            assert_eq!(served.settings().seq, seq);
+            assert_eq!(served.settings().projects[0].name, "foundry");
+        }
+
+        #[tokio::test]
+        async fn a_rename_leaves_the_projects_factory_host_and_lessons_under_its_id() {
+            let held = project("TC Supplier Portal v2", "/srv/portal.git");
+            let id = held.id;
+            let factory = ProjectFactory {
+                on: true,
+                logins: vec!["os-factory".into()],
+                ..ProjectFactory::default()
+            };
+            let host = ProjectHost {
+                on: false,
+                paused: false,
+                login: "tomkaczocha".into(),
+                options: HostOptions::Vims(VimsOptions {
+                    template: "tpl".into(),
+                    gate_template: String::new(),
+                }),
+            };
+            let lesson = Lesson {
+                id: LessonId([7; 16]),
+                skill: "factory-build".into(),
+                text: "run the gate once at Isolate".into(),
+                session: SessionId::random(),
+                project: Some(id),
+                at: 1,
+                exported: false,
+            };
+            let served = Served::new({
+                let (factory, host, lesson) = (factory.clone(), host.clone(), lesson.clone());
+                move |_, settings| {
+                    settings.projects.push(held);
+                    settings.project_factory.insert(id, factory);
+                    settings.project_host.insert(id, host);
+                    settings.lessons.insert(lesson.id, lesson);
+                }
+            })
+            .await;
+            let (status, body) = rename(&served, id, "supplier-portal").await;
+            assert_eq!(status, 204, "{body}");
+            let after = served.settings();
+            assert_eq!(
+                after.projects,
+                [Project {
+                    id,
+                    name: "supplier-portal".into(),
+                    repo: "/srv/portal.git".into(),
+                }]
+            );
+            assert_eq!(after.project_factory.get(&id), Some(&factory));
+            assert_eq!(after.project_host.get(&id), Some(&host));
+            assert_eq!(after.lessons.get(&lesson.id), Some(&lesson));
+        }
+
+        #[tokio::test]
+        async fn a_rename_is_sent_to_the_acting_machine_and_its_refusal_is_409() {
+            let held = project("foundry", "https://tom:hunter2@github.com/o/foundry.git");
+            let id = held.id;
+            let peer = MachineId::random();
+            let served = behind(peer, vec![held.clone()]).await;
+            let _peer = served.refused_by(peer, true).await;
+            let (status, body) = rename(&served, id, "forge").await;
+            assert_eq!(status, 409, "{body}");
+            assert!(error_of(&body).contains(&peer.to_string()), "{body}");
+            assert!(!body.contains("hunter2"), "{body}");
+            assert_eq!(served.settings().projects, [held]);
+        }
+
+        #[tokio::test]
+        async fn a_rename_the_coordinator_cannot_send_answers_503_and_keeps_the_name() {
+            let held = project("foundry", "/srv/foundry.git");
+            let id = held.id;
+            let peer = MachineId::random();
+            let served = Served::new({
+                let held = held.clone();
+                move |me, settings| {
+                    settings.machines = vec![Machine {
+                        id: peer,
+                        name: "trilogy-mac".into(),
+                        address: "100.64.0.2".into(),
+                        key: Hex::default(),
+                    }];
+                    settings.priority = vec![peer, me];
+                    settings.projects.push(held);
+                }
+            })
+            .await;
+            served.hear(peer).await;
+            let (status, body) = rename(&served, id, "forge").await;
+            assert_eq!(status, 503, "{body}");
+            assert_eq!(served.settings().projects, [held]);
         }
     }
 
