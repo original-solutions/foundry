@@ -26163,3 +26163,82 @@ mod feedback_relaunch_after_gate_send_back {
         );
     }
 }
+
+mod a_starting_ask {
+    use super::*;
+    use crate::factory::resume_asks::New;
+    use crate::factory::ledger::events::Outcome;
+    use foundry_proto::factory::{ResumeAsker, ResumeFailure, ResumeState};
+
+    fn stuck(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+        let run = rig.run_in(issue, attempt, State::Building);
+        rig.ledger
+            .finish(
+                &run,
+                Outcome::Stuck,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            )
+            .unwrap();
+        run
+    }
+
+    fn asked(rig: &Rig, run: &RunId) {
+        rig.ledger
+            .resume_asks()
+            .write(New {
+                run: run.clone(),
+                session: SessionId::random(),
+                asked_by: ResumeAsker::Card { machine: me() },
+                message: None,
+            })
+            .unwrap();
+    }
+
+    fn seeded(rig: &Rig) -> Book {
+        let book = Book::default();
+        seed(&book, &rig.ledger, project_id(), REPO, LOGIN).unwrap();
+        book
+    }
+
+    #[test]
+    fn a_starting_ask_keeps_its_slot_across_a_pass_and_a_restart_seed() {
+        let mut rig = Rig::new();
+        let run = stuck(&rig, 7, 1);
+        assert_eq!(seeded(&rig).runs_free(3), 3, "a stuck run holds no slot");
+        asked(&rig, &run);
+        assert_eq!(seeded(&rig).runs_free(3), 2, "the restart seed");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.book.runs_free(3), 2, "the pass");
+    }
+
+    #[test]
+    fn the_slot_is_counted_once_when_the_next_attempt_is_in_the_ledger() {
+        let rig = Rig::new();
+        let run = stuck(&rig, 7, 1);
+        asked(&rig, &run);
+        rig.run_in(7, 2, State::Building);
+        assert_eq!(seeded(&rig).runs_free(3), 2);
+    }
+
+    #[test]
+    fn a_failed_ask_holds_no_slot() {
+        let rig = Rig::new();
+        let run = stuck(&rig, 7, 1);
+        asked(&rig, &run);
+        let mut failed = rig.ledger.resume_asks().read(&run).unwrap().unwrap().record;
+        failed.state = ResumeState::Failed {
+            cause: ResumeFailure::Gone,
+            reason: None,
+        };
+        rig.store
+            .lock()
+            .unwrap()
+            .write_own_factory(me(), foundry_proto::factory::FactoryBody::ResumeAsk(failed))
+            .unwrap();
+        assert_eq!(seeded(&rig).runs_free(3), 3);
+    }
+}
