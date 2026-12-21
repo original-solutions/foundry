@@ -684,6 +684,7 @@ fn built_claimed_for(
                 login: LOGIN.into(),
                 model: "opus".into(),
                 effort: "high".into(),
+                run: None,
             },
             messages::reminder(),
         )
@@ -950,6 +951,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
                 login: LOGIN.into(),
                 model: "opus".into(),
                 effort: "high".into(),
+                run: None,
             },
             messages::reminder(),
         )

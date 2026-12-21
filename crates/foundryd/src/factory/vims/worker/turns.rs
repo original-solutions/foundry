@@ -441,6 +441,7 @@ pub(super) fn read_session(
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         },
     })

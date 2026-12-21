@@ -3794,6 +3794,7 @@ mod unsettle {
             transcript: Some(transcript(f)),
             resumed_from: None,
             account: None,
+            run: None,
         }
     }
 
@@ -5994,6 +5995,7 @@ mod resume_on_its_account {
             transcript: Some(transcript.to_string_lossy().into_owned()),
             resumed_from: None,
             account,
+            run: None,
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();

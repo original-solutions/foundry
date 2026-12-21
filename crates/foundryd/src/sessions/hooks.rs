@@ -228,6 +228,13 @@ async fn apply(
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
+    let captured = match &said.prompted {
+        Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
+            prompted.conversation.as_str(),
+            prompted.transcript.as_deref(),
+        )),
+        _ => None,
+    };
     loop {
         let kept = match at_rest {
             Some(at_rest) => inner.mark_at_rest(live, at_rest).await,
@@ -242,6 +249,7 @@ async fn apply(
                     hook,
                     &said.text,
                     said.api_error.as_deref(),
+                    captured,
                     &mut prepared,
                 )
                 .await

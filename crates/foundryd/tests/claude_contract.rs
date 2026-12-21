@@ -783,6 +783,7 @@ impl FactoryRun {
             login: LOGIN.into(),
             model: model(),
             effort: EFFORT.into(),
+            run: None,
         };
         let id = h
             .sessions
@@ -2466,6 +2467,7 @@ mod hub {
                             login: LOGIN.into(),
                             model: model(),
                             effort: EFFORT.into(),
+                            run: None,
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )

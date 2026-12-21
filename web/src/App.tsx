@@ -63,7 +63,7 @@ function Layout() {
     : located.session
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
-  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located, now });
+  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located, now, factory: state.factory });
   const landRef = useRef(land);
   useEffect(() => {
     landRef.current = land;

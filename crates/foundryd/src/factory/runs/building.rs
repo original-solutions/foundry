@@ -1397,6 +1397,7 @@ mod tests {
                     login: LOGIN.into(),
                     model: "opus".into(),
                     effort: "high".into(),
+                    run: None,
                 },
                 reminder(),
             )

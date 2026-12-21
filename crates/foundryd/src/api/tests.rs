@@ -2287,6 +2287,7 @@ impl Daemon {
             login: FACTORY_LOGIN.into(),
             model: MODEL.into(),
             effort: "high".into(),
+            run: None,
         };
         let first = crate::factory::messages::Message {
             line: "Build the issue.".into(),
@@ -3500,6 +3501,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             transcript: None,
             resumed_from: None,
             account: None,
+            run: None,
         },
     })
 }
@@ -7350,6 +7352,104 @@ mod forget {
             forget.json(),
             serde_json::json!({"error": "no session \"not-an-id\" here"})
         );
+    }
+}
+
+mod factory_build_session {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use foundry_proto::factory::RunId;
+
+    use super::*;
+
+    fn now_ms() -> u64 {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        u64::try_from(since.as_millis()).unwrap()
+    }
+
+    fn built(daemon: &Daemon, workspace: WorkspaceId, state: SessionState) -> SessionId {
+        let transcript = daemon.data.path().join("conv-a.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let mut store = daemon.store.lock().unwrap();
+        let version = store.own_next_version().unwrap();
+        let mut record = peer_session(daemon.me, version, state);
+        let AnyRecord::Session(session) = &mut record else {
+            unreachable!()
+        };
+        session.body.workspace = workspace;
+        session.body.since = Some(now_ms());
+        session.body.conversation = Some("conv-a".into());
+        session.body.transcript = Some(transcript.to_string_lossy().into_owned());
+        session.body.run = Some(RunId::new("acme/widgets", 2056, 1).unwrap());
+        let id = session.body.id;
+        store.apply(&record, daemon.me).unwrap();
+        id
+    }
+
+    async fn post(daemon: &Daemon, id: SessionId, action: &str) -> Reply {
+        daemon
+            .call("POST", &format!("/api/sessions/{id}/{action}"), None)
+            .await
+    }
+
+    async fn refused(daemon: &Daemon, id: SessionId) {
+        let before = session_record(daemon, id);
+        let reply = post(daemon, id, "unsettle").await;
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(
+            reply.json(),
+            serde_json::json!({"error": "This is a factory session. It resumes through its run."})
+        );
+        let reply = post(daemon, id, "forget").await;
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(
+            reply.json(),
+            serde_json::json!({"error": "This is a factory session."})
+        );
+        assert_eq!(session_record(daemon, id), before);
+    }
+
+    #[tokio::test]
+    async fn an_ended_build_session_is_neither_resumed_nor_forgotten_and_answers_409() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "built").await;
+        let id = built(&daemon, workspace, SessionState::Finished);
+
+        refused(&daemon, id).await;
+    }
+
+    #[tokio::test]
+    async fn a_build_session_in_any_state_answers_409() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "working").await;
+        for state in [
+            SessionState::Working,
+            SessionState::Idle,
+            SessionState::Failed,
+        ] {
+            let id = built(&daemon, workspace, state);
+            refused(&daemon, id).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ended_build_session_whose_workspace_was_archived_answers_409() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "archived").await;
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/archive"),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 204, "{}", reply.body);
+        let id = built(&daemon, workspace, SessionState::Finished);
+
+        refused(&daemon, id).await;
     }
 }
 

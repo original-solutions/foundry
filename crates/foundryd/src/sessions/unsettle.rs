@@ -35,6 +35,14 @@ pub enum Unsettled {
     Unknown,
     Gone,
     Unrestored(String),
+    Factory,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Forgot {
+    Done,
+    Unknown,
+    Factory,
 }
 
 struct Turn<'a> {
@@ -90,6 +98,9 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
+        if self.built(id).await? {
+            return Ok(Unsettled::Factory);
+        }
         if let Some(terminal) = self.finish_half_done(id).await? {
             return Ok(Unsettled::Started(terminal));
         }
@@ -127,18 +138,31 @@ impl Sessions {
         Ok(Unsettled::Started(terminal))
     }
 
-    pub async fn forget_settled(&self, id: SessionId) -> Result<bool, SessionError> {
+    pub async fn forget_settled(&self, id: SessionId) -> Result<Forgot, SessionError> {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
+        if self.built(id).await? {
+            return Ok(Forgot::Factory);
+        }
         let Some(found) = self.resumable(id).await? else {
-            return Ok(false);
+            return Ok(Forgot::Unknown);
         };
         if self.finish_half_done(id).await?.is_some() {
-            return Ok(true);
+            return Ok(Forgot::Done);
         }
         self.close_and_forget(found.record.body, found.terminal_there)
             .await?;
-        Ok(true)
+        Ok(Forgot::Done)
+    }
+
+    async fn built(&self, id: SessionId) -> Result<bool, SessionError> {
+        self.inner
+            .on_store(move |store| {
+                Ok(store
+                    .session(id)?
+                    .is_some_and(|record| record.body.run.is_some()))
+            })
+            .await
     }
 
     async fn finish_half_done(&self, id: SessionId) -> Result<Option<TerminalId>, SessionError> {
@@ -454,6 +478,7 @@ mod forget {
                 transcript: Some("/work/conv-a.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
                 account: None,
+                run: None,
             }
         }
 
@@ -503,7 +528,10 @@ mod forget {
         let body = held.settled_body();
         let id = held.put(held.me, false, body.clone());
 
-        assert!(held.sessions.forget_settled(id).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(id).await.unwrap(),
+            Forgot::Done
+        );
 
         let record = held.stored(id);
         assert!(record.deleted);
@@ -525,7 +553,10 @@ mod forget {
         assert!(!held.terminal_deleted(body.terminal));
         let id = held.put(held.me, false, body.clone());
 
-        assert!(held.sessions.forget_settled(id).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(id).await.unwrap(),
+            Forgot::Done
+        );
 
         assert!(held.terminal_deleted(body.terminal));
         let record = held.stored(id);
@@ -567,10 +598,17 @@ mod forget {
 
         for id in [other, deleted, running, silent, old] {
             let before = held.stored(id);
-            assert!(!held.sessions.forget_settled(id).await.unwrap(), "{id}");
+            assert_eq!(
+                held.sessions.forget_settled(id).await.unwrap(),
+                Forgot::Unknown,
+                "{id}"
+            );
             assert_eq!(held.stored(id), before, "{id}");
         }
-        assert!(!held.sessions.forget_settled(unknown).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(unknown).await.unwrap(),
+            Forgot::Unknown
+        );
         assert!(lock(&held.store).session(unknown).unwrap().is_none());
         assert!(lock(&held.sessions.inner.unsettle).is_empty());
     }
@@ -592,7 +630,10 @@ mod forget {
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, serde_json::to_vec(&replacement).unwrap()).unwrap();
 
-        assert!(held.sessions.forget_settled(id).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(id).await.unwrap(),
+            Forgot::Done
+        );
 
         let kept = held.stored(replacement.id);
         assert!(!kept.deleted);
@@ -626,7 +667,10 @@ mod forget {
         std::fs::write(&marker, serde_json::to_vec(&replacement).unwrap()).unwrap();
         let before = held.stored(id);
 
-        assert!(!held.sessions.forget_settled(id).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(id).await.unwrap(),
+            Forgot::Unknown
+        );
 
         assert_eq!(held.stored(id), before);
         assert!(marker.exists());
@@ -664,7 +708,10 @@ mod forget {
         std::fs::write(&marker, serde_json::to_vec(&replacement).unwrap()).unwrap();
         assert!(held.sessions.inner.live(replacement.id).is_none());
 
-        assert!(held.sessions.forget_settled(id).await.unwrap());
+        assert_eq!(
+            held.sessions.forget_settled(id).await.unwrap(),
+            Forgot::Done
+        );
 
         assert!(held.sessions.inner.live(replacement.id).is_some());
         assert!(!held.stored(replacement.id).deleted);
@@ -691,9 +738,117 @@ mod forget {
         assert!(!held.stored(id).deleted);
 
         drop(guard);
-        assert!(forgetting.await.unwrap());
+        assert_eq!(forgetting.await.unwrap(), Forgot::Done);
         assert!(held.stored(id).deleted);
         drop(turn);
         assert!(lock(&held.sessions.inner.unsettle).is_empty());
+    }
+
+    mod factory_build_session {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+
+        fn built(held: &Held) -> Session {
+            Session {
+                run: Some(RunId::new("acme/widgets", 2056, 1).unwrap()),
+                ..held.settled_body()
+            }
+        }
+
+        fn restarted(held: &Held) -> Sessions {
+            let config = Config {
+                claude: vec!["claude".into()],
+                claude_json: held.data.path().join(".claude.json"),
+                hook_port: 9,
+                gateway_url: None,
+            };
+            Sessions::new(
+                held.me,
+                held.store.clone(),
+                held.terminals.clone(),
+                held.data.path(),
+                config,
+            )
+            .with_wall(Arc::new(Fixed))
+        }
+
+        async fn unsettled(sessions: &Sessions, id: SessionId) -> Result<Unsettled, SessionError> {
+            sessions
+                .unsettle(
+                    id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |_| async { panic!("nothing is started") },
+                )
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_build_session_is_neither_resumed_nor_forgotten_by_hand_and_is_left_as_it_is() {
+            let held = Held::new();
+            let id = held.put(held.me, false, built(&held));
+            let before = held.stored(id);
+
+            assert_eq!(
+                unsettled(&held.sessions, id).await.unwrap(),
+                Unsettled::Factory
+            );
+            assert_eq!(
+                held.sessions.forget_settled(id).await.unwrap(),
+                Forgot::Factory
+            );
+
+            assert_eq!(held.stored(id), before);
+            assert!(lock(&held.sessions.inner.unsettle).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_build_session_is_refused_whatever_its_state_and_after_a_restart() {
+            let held = Held::new();
+            let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap();
+            let working = held.put(
+                held.me,
+                false,
+                Session {
+                    state: SessionState::Working,
+                    ..built(&held)
+                },
+            );
+            let old = held.put(
+                held.me,
+                false,
+                Session {
+                    since: Some(NOW - window),
+                    ..built(&held)
+                },
+            );
+            let expired = held.put(held.me, true, cleared(built(&held)));
+            let restarted = restarted(&held);
+
+            for id in [working, old, expired] {
+                let before = held.stored(id);
+                for sessions in [&held.sessions, &restarted] {
+                    assert_eq!(unsettled(sessions, id).await.unwrap(), Unsettled::Factory);
+                    assert_eq!(sessions.forget_settled(id).await.unwrap(), Forgot::Factory);
+                }
+                assert_eq!(held.stored(id), before, "{id}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_session_with_no_run_is_still_forgotten() {
+            let held = Held::new();
+            let id = held.put(held.me, false, held.settled_body());
+
+            assert_eq!(
+                held.sessions.forget_settled(id).await.unwrap(),
+                Forgot::Done
+            );
+            assert_eq!(
+                held.sessions.forget_settled(id).await.unwrap(),
+                Forgot::Unknown
+            );
+            assert!(held.stored(id).deleted);
+        }
     }
 }

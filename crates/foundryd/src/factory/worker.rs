@@ -693,6 +693,12 @@ impl StoreView {
 
     /// `record` put through the offline rule of [`as_seen`].
     fn seen_session(&self, record: &Record<Session>) -> Record<Session> {
+        if record.body.run.is_some() && !self.online.contains(&record.owner) {
+            let mut seen = record.clone();
+            seen.body.state = SessionState::Unreachable;
+            seen.body.since = None;
+            return seen;
+        }
         match as_seen(AnyRecord::Session(record.clone()), &self.online) {
             AnyRecord::Session(seen) => seen,
             _ => unreachable!("as_seen keeps the kind of a record"),
@@ -1400,6 +1406,7 @@ struct FakeState {
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
+    started_runs: Vec<Option<RunId>>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
@@ -1501,6 +1508,10 @@ impl FakeWorker {
 
     pub fn review_starts(&self) -> Vec<ReviewStart> {
         self.lock().review_starts.clone()
+    }
+
+    pub fn started_runs(&self) -> Vec<Option<RunId>> {
+        self.lock().started_runs.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -1692,6 +1703,7 @@ impl Worker for FakeWorker {
         first: Message,
     ) -> Result<SessionId, WorkerError> {
         let mut state = self.lock();
+        state.started_runs.push(start.run);
         state.calls.push(Call::StartSession {
             workspace,
             project: start.project,
@@ -2042,6 +2054,7 @@ mod tests {
             login: "bot".into(),
             model: "m".into(),
             effort: "high".into(),
+            run: None,
         }
     }
 
@@ -4837,6 +4850,77 @@ mod tests {
             Some(PROTOCOL - 1)
         );
         assert!(kept.0.is_some());
+    }
+
+    mod factory_build_session {
+        use super::*;
+        use crate::sync::as_seen;
+        use foundry_proto::factory::RunId;
+
+        fn ended_with_a_conversation(owner: MachineId, run: Option<RunId>) -> Record<Session> {
+            session_record(
+                owner,
+                SessionId(id(20)),
+                WorkspaceId(id(10)),
+                SessionState::Finished,
+            )
+            .with(|s| {
+                s.conversation = Some("conv-a".into());
+                s.run = run;
+            })
+        }
+
+        fn run() -> Option<RunId> {
+            Some(RunId::new("acme/widgets", 2056, 1).unwrap())
+        }
+
+        #[test]
+        fn an_offline_owners_ended_build_session_with_a_conversation_reads_unreachable() {
+            let m = machine(1);
+            let record = ended_with_a_conversation(m, run());
+            let view = StoreView::builder()
+                .session(record.clone())
+                .turn(turn_of(20, 10))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Unreachable)
+            );
+            let found = view.session_of(WorkspaceId(id(10))).unwrap();
+            assert_eq!(
+                (found.body.state, found.body.since),
+                (SessionState::Unreachable, None)
+            );
+            let AnyRecord::Session(seen) = as_seen(AnyRecord::Session(record), &BTreeSet::new())
+            else {
+                panic!("a session");
+            };
+            assert_eq!(seen.body.state, SessionState::Finished);
+        }
+
+        #[test]
+        fn an_online_owners_ended_build_session_reads_as_ended() {
+            let m = machine(1);
+            let view = StoreView::builder()
+                .online(m)
+                .session(ended_with_a_conversation(m, run()))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Finished)
+            );
+        }
+
+        #[test]
+        fn an_offline_owners_ended_person_session_with_a_conversation_still_reads_as_ended() {
+            let view = StoreView::builder()
+                .session(ended_with_a_conversation(machine(1), None))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Finished)
+            );
+        }
     }
 
     mod gone_and_not_routed {
