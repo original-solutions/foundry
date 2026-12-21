@@ -5,15 +5,18 @@ export type LabelChange = { priority?: "high" | "normal"; postponed?: boolean };
 
 export type LabelAsk = { project: string; issue: number; change: LabelChange };
 
-type Held = LabelAsk & { id: number; timer: ReturnType<typeof setTimeout> };
+type Held = LabelAsk & { id: number; answered: boolean; timer?: ReturnType<typeof setTimeout> };
 
 export type Labels = { asks: readonly LabelAsk[]; alert: string | undefined };
 
 const HOLD_MS = 60_000;
+const SEND_MS = 20_000;
+const LATE = "No answer in 20 s; the label may still change";
 
 let held: Held[] = [];
 let snapshot: Labels = { asks: [], alert: undefined };
 let made = 0;
+let queues = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
 
 function publish(alert: string | undefined) {
@@ -51,12 +54,38 @@ function without(ask: Held, change: LabelChange): Held | undefined {
 
 function hold(ask: LabelAsk): number {
   const id = ++made;
-  held = held.flatMap((other) => (other.project === ask.project && other.issue === ask.issue ? (without(other, ask.change) ?? []) : [other]));
-  const timer = setTimeout(() => {
+  held.push({ ...ask, id, answered: false });
+  return id;
+}
+
+function answered(id: number) {
+  const ask = held.find((one) => one.id === id);
+  if (ask === undefined) return;
+  ask.answered = true;
+  ask.timer = setTimeout(() => {
     if (drop(new Set([id]))) publish(snapshot.alert);
   }, HOLD_MS);
-  held.push({ ...ask, id, timer });
-  return id;
+}
+
+function inTime(request: Promise<void>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(LATE)), SEND_MS);
+    void request.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+function send(ask: LabelAsk): Promise<void> {
+  const key = `${ask.project}#${ask.issue}`;
+  const before = queues.get(key);
+  const go = () => inTime(setIssueLabels(ask.project, ask.issue, ask.change));
+  const mine = before === undefined ? go() : before.then(go);
+  const tail = mine.catch(() => undefined);
+  const line = queues;
+  line.set(key, tail);
+  void tail.then(() => {
+    if (line.get(key) === tail) line.delete(key);
+  });
+  return mine;
 }
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -64,7 +93,7 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : S
 export async function changeLabels(asks: LabelAsk[], summed = false): Promise<void> {
   const ids = asks.map(hold);
   publish(undefined);
-  const answers = await Promise.allSettled(asks.map((ask) => setIssueLabels(ask.project, ask.issue, ask.change)));
+  const answers = await Promise.allSettled(asks.map((ask, at) => send(ask).then(() => answered(ids[at]))));
   const refused = answers.flatMap((answer, at) => (answer.status === "rejected" ? [{ id: ids[at], reason: reasonOf(answer.reason) }] : []));
   if (refused.length === 0) return;
   drop(new Set(refused.map((one) => one.id)));
@@ -79,13 +108,15 @@ function shows(entry: FactoryWaiting, change: LabelChange): boolean {
 }
 
 export function settleLabels(statuses: Record<string, FactoryStatus> | undefined) {
-  const shown = new Set(
-    held.flatMap((ask) => {
-      const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
-      return entry !== undefined && shows(entry, ask.change) ? [ask.id] : [];
-    }),
-  );
-  if (drop(shown)) publish(snapshot.alert);
+  const shown = held.filter((ask) => {
+    const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
+    return ask.answered && entry !== undefined && shows(entry, ask.change);
+  });
+  if (shown.length === 0) return;
+  const later = (ask: Held) => shown.filter((one) => one.project === ask.project && one.issue === ask.issue && one.id > ask.id);
+  drop(new Set(shown.map((ask) => ask.id)));
+  held = held.flatMap((ask) => later(ask).reduce<Held[]>((now, one) => now.flatMap((kept) => without(kept, one.change) ?? []), [ask]));
+  publish(snapshot.alert);
 }
 
 function apply(entry: FactoryWaiting, change: LabelChange): FactoryWaiting {
@@ -112,5 +143,6 @@ export function labelled(statuses: Record<string, FactoryStatus> | undefined, as
 
 export function forgetLabels() {
   drop(new Set(held.map((ask) => ask.id)));
+  queues = new Map();
   publish(undefined);
 }
