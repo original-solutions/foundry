@@ -8483,6 +8483,20 @@ mod schedule_effort {
     }
 
     #[tokio::test]
+    async fn a_vims_start_with_an_unknown_effort_is_refused_on_the_effort_field() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let body = serde_json::json!({
+            "project": project, "base": "main", "name": "remote", "machine": "vims",
+            "model": MODEL, "prompt": "Fix the login page.", "effort": "ultra",
+        });
+        let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        let json: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(json["field"], "effort", "{}", reply.body);
+    }
+
+    #[tokio::test]
     async fn a_vims_start_ignores_its_effort() {
         let daemon = Daemon::new(TURN).await;
         let project = daemon.project();
