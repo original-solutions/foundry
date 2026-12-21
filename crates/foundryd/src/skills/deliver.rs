@@ -2492,12 +2492,21 @@ mod hub_tar {
 
     #[test]
     fn the_script_exits_clean_when_the_folder_already_holds_foundry_or_claude() {
+        let rig = Rig::new();
+        let built = rig.tar().unwrap();
         for held in ["foundry", ".claude"] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("s");
             fs::create_dir_all(dir.join(held)).unwrap();
-            let out = run_script(&dir, b"");
+            let out = run_script(&dir, &built.tar);
             assert!(out.status.success(), "{held}: {out:?}");
+            let mut children: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            children.sort();
+            assert_eq!(children, [held], "{held}");
+            assert_eq!(fs::read_dir(dir.join(held)).unwrap().count(), 0, "{held}");
         }
     }
 
