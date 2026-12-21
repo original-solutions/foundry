@@ -8355,6 +8355,475 @@ mod view_tests {
         }
     }
 
+    mod resume_route {
+        use super::*;
+        use crate::factory::github::fake::{FakeIssue, approval_history};
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::runs::{Stop, StuckCode, StuckStop};
+        use foundry_proto::factory::{
+            FactoryBody, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState,
+        };
+        use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
+        use foundry_proto::messages::FACTORY_RESUME_SINCE;
+        use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
+        use foundry_proto::settings::Limits;
+        use foundry_proto::state::SessionState;
+
+        const ISSUE: u64 = 8;
+        const APPROVED: &str = "2026-12-01T00:00:00Z";
+        const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+        const CONFIG: &str = "factory:\n  instructors: [softfac-owner]\n  base: main\n  provision: [cargo fetch]\n  gate:\n    - cargo test\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+        fn resume_path() -> String {
+            format!("/api/factory/runs/{}/resume", run_id())
+        }
+
+        fn session_id() -> SessionId {
+            SessionId(uuid::Uuid::from_u128(0x5e55))
+        }
+
+        fn workspace_id() -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0x3c))
+        }
+
+        fn error_of(answer: &Value) -> String {
+            answer["error"].as_str().unwrap_or_default().to_owned()
+        }
+
+        fn held(machine: &Served, generation: u64) {
+            machine.hold(
+                LeaseState::Held { generation },
+                Arc::new(AlwaysHeld(generation)),
+            );
+        }
+
+        fn write(machine: &Served, run: &RunId, generation: u64, event: Event) {
+            machine
+                .ledger(generation)
+                .write(run, &event, &Cause::new(CauseStep::Pass, "resume-route"))
+                .unwrap();
+        }
+
+        fn stuck_events(machine: &Served, run: &RunId, generation: u64, claimed: &str, code: &str) {
+            let events = [
+                Event::Claimed {
+                    machine: claimed.into(),
+                    github_user: "softfac-bot".into(),
+                },
+                Event::StepChanged {
+                    step: format!("approved {APPROVED}"),
+                },
+                Event::SessionLaunched {
+                    thread_id: session_id().0.to_string(),
+                    worktree: Some(workspace_id().0.to_string()),
+                    branch: Some("fac/8-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: None,
+                    title: None,
+                },
+                Event::StateChanged {
+                    from: State::Ready,
+                    to: State::Triage,
+                },
+                Event::StateChanged {
+                    from: State::Triage,
+                    to: State::Building,
+                },
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::Stuck,
+                },
+                Event::Stuck {
+                    reason: "the gate failed".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+                Event::StepChanged {
+                    step: format!(
+                        "stuck-stop {}",
+                        serde_json::to_string(&StuckStop {
+                            code: StuckCode::from(code),
+                            stop: Stop::new("the gate failed"),
+                        })
+                        .unwrap()
+                    ),
+                },
+                Event::Finished {
+                    outcome: Outcome::Stuck,
+                    total_ms: 0,
+                    gate_attempts: 0,
+                    review_cycles: None,
+                    pr_url: None,
+                    pr_end: None,
+                },
+            ];
+            for event in events {
+                write(machine, run, generation, event);
+            }
+        }
+
+        fn the_issue(machine: &Served, labels: &[&str], edits: &[(&str, &str)]) {
+            machine.hub.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Resume me".into(),
+                    labels: labels.iter().map(|label| (*label).to_owned()).collect(),
+                    history: approval_history(APPROVED, "softfac-owner", edits),
+                    ..FakeIssue::default()
+                },
+            );
+            machine.hub.put_file(REPO, ".dw/config.yml", TIP, CONFIG);
+            machine.hub.set_tip(REPO, "main", TIP);
+        }
+
+        fn the_session(machine: &Served, since: Option<u64>, conversation: Option<&str>) {
+            let mut store = machine.store.lock().unwrap();
+            let version = store.own_next_version().unwrap();
+            let record = AnyRecord::Session(Record {
+                owner: machine.me,
+                version,
+                deleted: false,
+                body: Session {
+                    id: session_id(),
+                    workspace: workspace_id(),
+                    terminal: TerminalId::random(),
+                    model: "claude-opus-5-5".into(),
+                    state: SessionState::Idle,
+                    name: None,
+                    since,
+                    folder: None,
+                    conversation: conversation.map(str::to_owned),
+                    transcript: None,
+                    resumed_from: None,
+                    account: None,
+                    run: Some(run_id()),
+                },
+            });
+            store.apply(&record, machine.me).unwrap();
+        }
+
+        fn ready(machine: &Served) {
+            held(machine, 3);
+            stuck_events(machine, &run_id(), 3, "machine-0", "gate-retries-used-up");
+            the_issue(machine, &["factory:stuck"], &[]);
+            the_session(machine, None, Some("conversation-1"));
+        }
+
+        fn configure(machine: &Served, edit: impl FnOnce(&mut SharedSettings)) {
+            let mut store = machine.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            edit(&mut settings);
+            assert!(store.apply_settings(settings).unwrap());
+        }
+
+        fn runs_allowed(machine: &Served, max: u32) {
+            configure(machine, |settings| {
+                settings.factory = Some(FactorySettings {
+                    max_runs: max,
+                    ..FactorySettings::default()
+                });
+            });
+        }
+
+        fn free_slots(machine: &Served, max: u32) -> u32 {
+            let book = machine.leases.book();
+            let ticket = book.ticket(project_id());
+            let mut taken = 0;
+            while book.take_run(ticket, max) {
+                taken += 1;
+            }
+            for _ in 0..taken {
+                book.give_run(ticket);
+            }
+            taken
+        }
+
+        fn ask_of(machine: &Served) -> Option<ResumeAsk> {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .resume_ask(&run_id())
+                .unwrap()
+                .map(|held| held.record)
+        }
+
+        fn events_held(machine: &Served) -> usize {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .run_events(&run_id())
+                .unwrap()
+                .len()
+        }
+
+        async fn refused(machine: &Served, says: &str) {
+            let before = events_held(machine);
+            let (status, answer) = machine.post(&resume_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains(says), "{answer}");
+            assert_eq!(ask_of(machine), None, "nothing is written on a refusal");
+            assert_eq!(events_held(machine), before);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stuck_run_is_asked_to_resume_with_its_message_and_holds_a_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let before = events_held(holder);
+
+            let (status, answer) = holder
+                .post(
+                    &resume_path(),
+                    Some(json!({ "message": "try the other way" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["asked"], json!(true), "{answer}");
+            let ask = ask_of(holder).expect("the ask is written");
+            assert_eq!(ask.run, run_id());
+            assert_eq!(ask.generation, 3);
+            assert_eq!(ask.session, session_id());
+            assert_eq!(ask.message.as_deref(), Some("try the other way"));
+            assert_eq!(ask.state, ResumeState::Starting);
+            assert_eq!(ask.asked_by, ResumeAsker::Card { machine: holder.me });
+            assert_eq!(
+                events_held(holder),
+                before,
+                "the route writes no ledger event"
+            );
+            assert_eq!(
+                free_slots(holder, 2),
+                1,
+                "the ask holds one of two run slots"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_that_is_not_the_newest_attempt_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            let newer = RunId::new(REPO, ISSUE, 2).unwrap();
+            stuck_events(holder, &newer, 3, "machine-0", "gate-retries-used-up");
+            refused(holder, "newest attempt").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_that_is_not_stuck_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            building_run(holder, 3);
+            the_issue(holder, &["factory:stuck"], &[]);
+            the_session(holder, None, Some("conversation-1"));
+            refused(holder, "not stuck").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_card_moved_off_stuck_or_closed_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            holder.hub.set_labels(REPO, ISSUE, &["factory:ready"]);
+            refused(holder, "factory:stuck").await;
+            holder.hub.set_labels(REPO, ISSUE, &["factory:stuck"]);
+            holder.hub.set_closed(REPO, ISSUE, true);
+            refused(holder, "closed").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_stopped_over_its_issue_text_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(
+                holder,
+                &run_id(),
+                3,
+                "machine-0",
+                "text-changed-during-build",
+            );
+            the_issue(holder, &["factory:stuck"], &[]);
+            the_session(holder, None, Some("conversation-1"));
+            refused(holder, "text").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_issue_text_changed_by_a_stranger_since_approval_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            the_issue(
+                holder,
+                &["factory:stuck"],
+                &[("2026-12-02T00:00:00Z", "stranger")],
+            );
+            refused(holder, "text").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_vims_run_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(holder, &run_id(), 3, "vims", "gate-retries-used-up");
+            the_issue(holder, &["factory:stuck"], &[]);
+            the_session(holder, None, Some("conversation-1"));
+            refused(holder, "Vims").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_session_settled_over_seven_days_or_without_a_conversation_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            the_session(holder, Some(1), Some("conversation-1"));
+            refused(holder, "seven days").await;
+            the_session(holder, None, None);
+            refused(holder, "conversation").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_with_no_session_stored_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(holder, &run_id(), 3, "machine-0", "gate-retries-used-up");
+            the_issue(holder, &["factory:stuck"], &[]);
+            refused(holder, "session").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_paused_or_at_its_session_limit_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let me = holder.me;
+            configure(holder, |settings| {
+                settings.paused.insert(me);
+            });
+            refused(holder, "paused").await;
+            configure(holder, |settings| {
+                settings.paused.remove(&me);
+                settings.limits.insert(
+                    me,
+                    Limits {
+                        max_sessions: 1,
+                        max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                        min_free_disk: Limits::NO_MIN_FREE_DISK,
+                    },
+                );
+            });
+            {
+                let mut store = holder.store.lock().unwrap();
+                let version = store.own_next_version().unwrap();
+                let record = AnyRecord::MachineSample(Record {
+                    owner: me,
+                    version,
+                    deleted: false,
+                    body: MachineSample {
+                        sessions: 1,
+                        ..MachineSample::fixture()
+                    },
+                });
+                store.apply(&record, me).unwrap();
+            }
+            refused(holder, "sessions").await;
+            assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fleet_with_a_machine_below_the_resume_protocol_is_refused() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            refused(holder, "not known").await;
+            let other = fleet[1].me;
+            holder
+                .store
+                .lock()
+                .unwrap()
+                .note_factory_link(other, FACTORY_RESUME_SINCE - 1)
+                .unwrap();
+            refused(holder, "below").await;
+            holder
+                .store
+                .lock()
+                .unwrap()
+                .note_factory_link(other, FACTORY_RESUME_SINCE)
+                .unwrap();
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_full_fleet_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 1);
+            let book = holder.leases.book();
+            assert!(book.take_run(book.ticket(project_id()), 1));
+            refused(holder, "run slot").await;
+            assert_eq!(free_slots(holder, 1), 0);
+            book.give_run(book.ticket(project_id()));
+            assert_eq!(free_slots(holder, 1), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_already_starting_is_refused_and_takes_no_second_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains("already"), "{answer}");
+            assert_eq!(free_slots(holder, 2), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_ask_that_cannot_be_written_gives_its_slot_back() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let newer = ResumeAsk {
+                run: run_id(),
+                generation: 9,
+                session: session_id(),
+                asked_by: ResumeAsker::Card { machine: holder.me },
+                message: None,
+                state: ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    reason: Some("the session is gone".into()),
+                },
+            };
+            holder
+                .store
+                .lock()
+                .unwrap()
+                .write_own_factory(holder.me, FactoryBody::ResumeAsk(newer))
+                .unwrap();
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains("lease"), "{answer}");
+            assert_eq!(free_slots(holder, 2), 2, "the slot is given back");
+        }
+    }
+
     mod merge_from_the_board {
         use super::*;
         use crate::factory::github::fake::Op;
