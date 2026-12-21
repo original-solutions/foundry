@@ -70,7 +70,8 @@ pub(super) async fn answered(
     started: std::time::Instant,
 ) -> Response {
     let session = live.id;
-    let decided = seat_decided(&inner, &live, hook, &payload).await;
+    let answer_by = started + SEAT_ANSWER_WITHIN;
+    let decided = seat_decided(&inner, &live, hook, &payload, answer_by).await;
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
     let ending = Ending::of(hook, &payload);
@@ -87,7 +88,7 @@ pub(super) async fn answered(
         prompted,
     };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
-    let status = tokio::spawn(async move {
+    let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
         let give_up_at = Instant::now() + KEEP_TRYING_FOR;
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
@@ -97,26 +98,29 @@ pub(super) async fn answered(
             }
             _ => status,
         }
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!(session = %session, %error, "hook not recorded");
-        StatusCode::INTERNAL_SERVER_ERROR
     });
     let Some(decided) = decided else {
-        return status.into_response();
+        return applied
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(session = %session, %error, "hook not recorded");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })
+            .into_response();
     };
-    if status != StatusCode::NO_CONTENT {
-        tracing::warn!(session = %session, "council seat read refused");
-        return status.into_response();
-    }
-    if decided.is_err() && counts_refusal(started.elapsed()) {
-        inner.seat_read_refused(live.id);
-        tracing::warn!(session = %session, "council seat read refused");
+    match tokio::time::timeout_at(Instant::from_std(answer_by), applied).await {
+        Ok(Ok(StatusCode::NO_CONTENT)) => {}
+        _ => tracing::warn!(session = %session, "council seat read answered, hook not recorded"),
     }
     let answer = match decided {
         Ok(()) => claude::seat_allow(),
-        Err(reason) => claude::seat_deny(&reason),
+        Err(refusal) => {
+            if refusal.counted && counts_refusal(started.elapsed()) {
+                inner.seat_read_refused(live.id);
+            }
+            tracing::warn!(session = %session, counted = refusal.counted, "council seat read refused");
+            claude::seat_deny(&refusal.reason)
+        }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
 }
@@ -126,7 +130,8 @@ async fn seat_decided(
     live: &Live,
     hook: Hook,
     payload: &serde_json::Value,
-) -> Option<Result<(), String>> {
+    answer_by: std::time::Instant,
+) -> Option<Result<(), Refusal>> {
     if hook != Hook::PreToolUse {
         return None;
     }
@@ -134,17 +139,33 @@ async fn seat_decided(
     let folder = super::factory::folder(&inner.dir, live.id);
     let payload = payload.clone();
     Some(
-        super::blocking(move || seat_decision(&payload, &worktree, &folder))
+        super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
             .await
-            .unwrap_or_else(|_| Err(claude::SEAT_UNCHECKED.to_owned())),
+            .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()))),
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Refusal {
+    pub(super) reason: String,
+    pub(super) counted: bool,
+}
+
+impl Refusal {
+    fn counted(reason: String) -> Self {
+        Self {
+            reason,
+            counted: true,
+        }
+    }
 }
 
 pub(super) fn seat_decision(
     payload: &serde_json::Value,
     worktree: &FsPath,
     folder: &FsPath,
-) -> Result<(), String> {
+    answer_by: std::time::Instant,
+) -> Result<(), Refusal> {
     let tool = payload
         .get("tool_name")
         .and_then(serde_json::Value::as_str)
@@ -153,36 +174,23 @@ pub(super) fn seat_decision(
         .get("tool_input")
         .unwrap_or(&serde_json::Value::Null);
     let within = Within::of(worktree, folder);
+    let search = |key: &str, needed: bool| {
+        let path = input.get("path");
+        within.search(path).map_err(Refusal::counted)?;
+        stays_inside(key, input.get(key), needed).map_err(Refusal::counted)?;
+        heads_inside(&within, key, path, input.get(key), BUDGET, answer_by)
+    };
     match tool {
         "Read" => match input.get("file_path").and_then(serde_json::Value::as_str) {
             Some(path) => within.check(path),
             None => Err("A Read that names no file_path was refused.".to_owned()),
-        },
-        "Grep" => {
-            within.search(input.get("path"))?;
-            stays_inside("glob", input.get("glob"), false)?;
-            heads_inside(
-                &within,
-                "glob",
-                input.get("path"),
-                input.get("glob"),
-                BUDGET,
-            )
         }
-        "Glob" => {
-            within.search(input.get("path"))?;
-            stays_inside("pattern", input.get("pattern"), true)?;
-            heads_inside(
-                &within,
-                "pattern",
-                input.get("path"),
-                input.get("pattern"),
-                BUDGET,
-            )
-        }
-        _ => Err(format!(
+        .map_err(Refusal::counted),
+        "Grep" => search("glob", false),
+        "Glob" => search("pattern", true),
+        _ => Err(Refusal::counted(format!(
             "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
-        )),
+        ))),
     }
 }
 
@@ -280,6 +288,8 @@ const MOST_ALTERNATIVES: usize = 64;
 const MOST_BRACES: usize = 16;
 const MOST_PATTERN_BYTES: usize = 1024;
 
+const SEAT_ANSWER_WITHIN: Duration = Duration::from_secs(claude::SEAT_CHECK_SECONDS - 1);
+
 fn counts_refusal(elapsed: Duration) -> bool {
     elapsed < Duration::from_secs(claude::SEAT_CHECK_SECONDS)
 }
@@ -288,13 +298,11 @@ fn counts_refusal(elapsed: Duration) -> bool {
 struct Budget {
     matched: usize,
     searched: usize,
-    time: Duration,
 }
 
 const BUDGET: Budget = Budget {
     matched: 50_000,
     searched: 1_000_000,
-    time: Duration::from_secs(3),
 };
 
 fn heads_inside(
@@ -303,36 +311,37 @@ fn heads_inside(
     path: Option<&serde_json::Value>,
     pattern: Option<&serde_json::Value>,
     budget: Budget,
-) -> Result<(), String> {
+    answer_by: std::time::Instant,
+) -> Result<(), Refusal> {
     let Some(pattern) = pattern.and_then(serde_json::Value::as_str) else {
         return Ok(());
     };
     let outside = || {
-        format!(
+        Refusal::counted(format!(
             "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
-        )
+        ))
     };
     if pattern.len() > MOST_PATTERN_BYTES {
-        return Err(format!(
+        return Err(Refusal::counted(format!(
             "The {key} is longer than {MOST_PATTERN_BYTES} bytes, so this read was refused."
-        ));
+        )));
     }
     if pattern.matches('{').count() > MOST_BRACES {
-        return Err(format!(
+        return Err(Refusal::counted(format!(
             "The {key} {pattern} has more than {MOST_BRACES} braces, so this read was refused."
-        ));
+        )));
     }
     let base = path.and_then(serde_json::Value::as_str).unwrap_or_default();
     let mut alternatives = Vec::new();
     if !expand(pattern, &mut alternatives) {
-        return Err(format!(
+        return Err(Refusal::counted(format!(
             "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
-        ));
+        )));
     }
     let mut walk = Walk {
         within,
         budget,
-        deadline: std::time::Instant::now() + budget.time,
+        deadline: answer_by,
     };
     for alternative in alternatives {
         let head = literal_head(&alternative);
@@ -353,27 +362,35 @@ fn heads_inside(
             .as_ref()
             .and_then(|worktree| resolve(&worktree.join(&joined)))
             .ok_or_else(outside)?;
-        walk.from(root, &parts).map_err(|stray| match stray {
-            Stray::Outside => outside(),
-            Stray::TooMany => format!(
-                "The {key} {pattern} can match more than {} folders to check, so this read was refused.",
-                budget.matched
-            ),
-            Stray::TooWide => format!(
-                "The {key} {pattern} searches more than {} folders, so this read was refused.",
-                budget.searched
-            ),
-            Stray::Unchecked => format!(
-                "The {key} {pattern} matches a folder or link that could not be checked, so this read was refused."
-            ),
-            Stray::TooSlow => format!(
-                "The {key} {pattern} took more than {} seconds to check, so this read was refused.",
-                budget.time.as_secs()
-            ),
+        walk.from(root, &parts).map_err(|stray| {
+            let gave_up = |reason: String| Refusal {
+                reason: format!("{reason} {NARROWER}"),
+                counted: false,
+            };
+            match stray {
+                Stray::Outside => outside(),
+                Stray::Unchecked => Refusal::counted(format!(
+                    "The {key} {pattern} matches a folder or link that could not be checked, so this read was refused."
+                )),
+                Stray::TooMany => gave_up(format!(
+                    "The {key} {pattern} can match more than {} folders to check, so this read was refused.",
+                    budget.matched
+                )),
+                Stray::TooWide => gave_up(format!(
+                    "The {key} {pattern} searches more than {} folders, so this read was refused.",
+                    budget.searched
+                )),
+                Stray::TooSlow => gave_up(format!(
+                    "The {key} {pattern} took too long to check, so this read was refused."
+                )),
+            }
         })?;
     }
     Ok(())
 }
+
+const NARROWER: &str = "Nothing in it was found outside this seat's workspace. Name a folder in \
+     path, or use fewer wildcard folders, and ask again.";
 
 fn parts_past<'a>(alternative: &'a str, head: &str) -> Vec<&'a str> {
     let parts: Vec<&str> = alternative.split('/').collect();
@@ -1187,7 +1204,16 @@ mod council_seat {
     }
 
     fn decided(seat: &Seat, payload: &Value) -> Result<(), String> {
-        seat_decision(payload, &seat.worktree, &seat.folder)
+        refused(seat, payload).map_err(|refusal| refusal.reason)
+    }
+
+    fn refused(seat: &Seat, payload: &Value) -> Result<(), Refusal> {
+        seat_decision(
+            payload,
+            &seat.worktree,
+            &seat.folder,
+            std::time::Instant::now() + Duration::from_secs(30),
+        )
     }
 
     fn path(p: &Path) -> String {
@@ -1580,28 +1606,54 @@ mod council_seat {
     const SMALL: Budget = Budget {
         matched: 20,
         searched: 100,
-        time: Duration::from_secs(30),
     };
 
     #[test]
-    fn a_walk_past_its_time_is_refused_before_the_check_gives_up() {
+    fn a_walk_past_the_time_to_answer_by_is_refused_without_being_counted() {
         let s = seat();
         std::fs::create_dir_all(s.worktree.join("crate/tests")).unwrap();
         assert_eq!(walked(&s, "**/tests/*.rs", SMALL), Ok(()));
-        let late = Budget {
-            time: Duration::ZERO,
-            ..SMALL
-        };
         for pattern in ["**/tests/*.rs", "*/*/*", "{zz,crate}/*/*"] {
-            let reason = walked(&s, pattern, late).unwrap_err();
+            let refusal = walked_by(&s, pattern, SMALL, std::time::Instant::now()).unwrap_err();
+            let reason = &refusal.reason;
             assert!(reason.contains(pattern), "{reason}");
-            assert!(
-                reason.contains("took more than 0 seconds to check"),
-                "{reason}"
-            );
+            assert!(reason.contains("took too long to check"), "{reason}");
+            assert!(reason.ends_with(NARROWER), "{reason}");
+            assert!(!refusal.counted, "{reason}");
         }
         let check = Duration::from_secs(claude::SEAT_CHECK_SECONDS);
-        assert!(BUDGET.time + Duration::from_secs(1) < check);
+        assert!(SEAT_ANSWER_WITHIN + Duration::from_secs(1) <= check);
+    }
+
+    #[test]
+    fn a_refusal_is_counted_unless_the_walk_gave_up_on_its_budget() {
+        let s = seat();
+        let soon = std::time::Instant::now() + Duration::from_secs(30);
+        let outside = refused(&s, &call("Read", json!({"file_path": "/etc/passwd"})));
+        assert!(outside.unwrap_err().counted);
+        let climbing = refused(&s, &call("Glob", json!({"pattern": "../*"})));
+        assert!(climbing.unwrap_err().counted);
+
+        folders_in(&s.worktree.join("many"), SMALL.matched + 1);
+        let too_many = walked_by(&s, "*/*/*", SMALL, soon).unwrap_err();
+        assert!(
+            too_many.reason.contains("can match more than"),
+            "{too_many:?}"
+        );
+        assert!(too_many.reason.ends_with(NARROWER), "{too_many:?}");
+        assert!(!too_many.counted);
+        folders_in(&s.worktree.join("more"), SMALL.searched);
+        let too_wide = walked_by(&s, "**/tests/*.rs", SMALL, soon).unwrap_err();
+        assert!(
+            too_wide.reason.contains("searches more than"),
+            "{too_wide:?}"
+        );
+        assert!(!too_wide.counted);
+
+        symlink(s.root.join("outside"), s.worktree.join("src/linkdir")).unwrap();
+        let through = walked_by(&s, "s*/*/*", SMALL, soon).unwrap_err();
+        assert!(through.reason.contains("reaches outside"), "{through:?}");
+        assert!(through.counted);
     }
 
     #[test]
@@ -1614,12 +1666,23 @@ mod council_seat {
     }
 
     fn walked(s: &Seat, pattern: &str, budget: Budget) -> Result<(), String> {
+        let answer_by = std::time::Instant::now() + Duration::from_secs(30);
+        walked_by(s, pattern, budget, answer_by).map_err(|refusal| refusal.reason)
+    }
+
+    fn walked_by(
+        s: &Seat,
+        pattern: &str,
+        budget: Budget,
+        answer_by: std::time::Instant,
+    ) -> Result<(), Refusal> {
         heads_inside(
             &Within::of(&s.worktree, &s.folder),
             "pattern",
             None,
             Some(&json!(pattern)),
             budget,
+            answer_by,
         )
     }
 
@@ -1844,7 +1907,8 @@ mod council_seat {
             seat_decision(
                 &call("Read", json!({"file_path": "src/main.rs"})),
                 &linked,
-                &s.folder
+                &s.folder,
+                std::time::Instant::now() + Duration::from_secs(30),
             ),
             Ok(())
         );
@@ -1855,7 +1919,8 @@ mod council_seat {
                     json!({"file_path": path(&s.worktree.join("src/main.rs"))})
                 ),
                 &linked,
-                &s.folder
+                &s.folder,
+                std::time::Instant::now() + Duration::from_secs(30),
             ),
             Ok(())
         );
