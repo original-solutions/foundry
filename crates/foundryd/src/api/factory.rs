@@ -1882,7 +1882,15 @@ async fn issue_labels_here(
                 let known = tracker.label_names(repo)?;
                 for (label, color, description) in BOARD_LABELS {
                     if adds(label) {
-                        create_label_if_missing(tracker, repo, &known, label, color, description)?;
+                        create_label_if_missing(
+                            tracker,
+                            repo,
+                            &known,
+                            label,
+                            color,
+                            description,
+                            str::eq_ignore_ascii_case,
+                        )?;
                     }
                 }
             }

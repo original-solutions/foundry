@@ -738,6 +738,7 @@ pub fn ensure_labels<G: Tracker + ?Sized>(
             state.label(),
             state.color(),
             state.description(),
+            |known, name| known == name,
         )? {
             created.push(state);
         }
@@ -752,8 +753,9 @@ pub fn create_label_if_missing<G: Tracker + ?Sized>(
     name: &str,
     color: &str,
     description: &str,
+    same: fn(&str, &str) -> bool,
 ) -> Result<bool, TrackerError> {
-    let has = |names: &[String]| names.iter().any(|known| known.eq_ignore_ascii_case(name));
+    let has = |names: &[String]| names.iter().any(|known| same(known, name));
     if has(known) {
         return Ok(false);
     }
