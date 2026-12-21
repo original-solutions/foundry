@@ -731,13 +731,39 @@ pub fn ensure_labels<G: Tracker + ?Sized>(
     let existing = tracker.label_names(repo)?;
     let mut created = Vec::new();
     for state in State::ALL {
-        if existing.iter().any(|name| name == state.label()) {
-            continue;
+        if create_label_if_missing(
+            tracker,
+            repo,
+            &existing,
+            state.label(),
+            state.color(),
+            state.description(),
+        )? {
+            created.push(state);
         }
-        tracker.create_label(repo, state.label(), state.color(), state.description())?;
-        created.push(state);
     }
     Ok(created)
+}
+
+pub fn create_label_if_missing<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    known: &[String],
+    name: &str,
+    color: &str,
+    description: &str,
+) -> Result<bool, TrackerError> {
+    let has = |names: &[String]| names.iter().any(|known| known.eq_ignore_ascii_case(name));
+    if has(known) {
+        return Ok(false);
+    }
+    match tracker.create_label(repo, name, color, description) {
+        Ok(()) => Ok(true),
+        Err(error) => match tracker.label_names(repo) {
+            Ok(names) if has(&names) => Ok(false),
+            _ => Err(error),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

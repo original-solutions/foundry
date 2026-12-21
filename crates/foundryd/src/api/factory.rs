@@ -160,11 +160,12 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::file_read::{Git, ReadError, file_read};
+use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
-use crate::factory::pass::{POSTPONED, PRIORITY_HIGH};
+use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
@@ -1853,19 +1854,6 @@ async fn issue_labels(
     issue_labels_here(&view, &settings, project, &repo, issue, change).await
 }
 
-const BOARD_LABELS: [(&str, &str, &str); 2] = [
-    (
-        PRIORITY_HIGH,
-        "e99695",
-        "The factory claims it before the project's other ready issues",
-    ),
-    (
-        POSTPONED,
-        "bfd4f2",
-        "The factory leaves it unclaimed until this label is removed",
-    ),
-];
-
 async fn issue_labels_here(
     view: &View,
     settings: &SharedSettings,
@@ -1890,18 +1878,11 @@ async fn issue_labels_here(
                 POSTPONED => postponed == Some(true),
                 _ => false,
             };
-            let has = |names: &[String], label: &str| {
-                names.iter().any(|name| name.eq_ignore_ascii_case(label))
-            };
             if BOARD_LABELS.iter().any(|(label, ..)| adds(label)) {
                 let known = tracker.label_names(repo)?;
                 for (label, color, description) in BOARD_LABELS {
-                    if adds(label)
-                        && !has(&known, label)
-                        && let Err(error) = tracker.create_label(repo, label, color, description)
-                        && !has(&tracker.label_names(repo)?, label)
-                    {
-                        return Err(error.into());
+                    if adds(label) {
+                        create_label_if_missing(tracker, repo, &known, label, color, description)?;
                     }
                 }
             }
