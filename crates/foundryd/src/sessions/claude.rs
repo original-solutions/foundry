@@ -1976,6 +1976,15 @@ mod tests {
         }
 
         #[test]
+        fn the_check_gives_the_daemon_the_seconds_the_walk_is_held_under() {
+            let command = seat_check_command(Path::new("curl"), Path::new("refused"));
+            assert!(
+                command.contains(&format!(" -m {SEAT_CHECK_SECONDS} ")),
+                "{command}"
+            );
+        }
+
+        #[test]
         fn an_unchecked_deny_appends_the_line_the_daemon_writes_for_a_refusal() {
             let dir = tempfile::tempdir().unwrap();
             let refusals = dir.path().join("refused");

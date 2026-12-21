@@ -1543,7 +1543,38 @@ mod council_seat {
     const SMALL: Budget = Budget {
         matched: 20,
         searched: 100,
+        time: Duration::from_secs(30),
     };
+
+    #[test]
+    fn a_walk_past_its_time_is_refused_before_the_check_gives_up() {
+        let s = seat();
+        std::fs::create_dir_all(s.worktree.join("crate/tests")).unwrap();
+        assert_eq!(walked(&s, "**/tests/*.rs", SMALL), Ok(()));
+        let late = Budget {
+            time: Duration::ZERO,
+            ..SMALL
+        };
+        for pattern in ["**/tests/*.rs", "*/*/*", "{zz,crate}/*/*"] {
+            let reason = walked(&s, pattern, late).unwrap_err();
+            assert!(reason.contains(pattern), "{reason}");
+            assert!(
+                reason.contains("took more than 0 seconds to check"),
+                "{reason}"
+            );
+        }
+        let check = Duration::from_secs(claude::SEAT_CHECK_SECONDS);
+        assert!(BUDGET.time + Duration::from_secs(1) < check);
+    }
+
+    #[test]
+    fn a_refusal_answered_after_the_check_gave_up_is_not_counted_again() {
+        let check = Duration::from_secs(claude::SEAT_CHECK_SECONDS);
+        assert!(counts_refusal(Duration::ZERO));
+        assert!(counts_refusal(check - Duration::from_millis(1)));
+        assert!(!counts_refusal(check));
+        assert!(!counts_refusal(check * 2));
+    }
 
     fn walked(s: &Seat, pattern: &str, budget: Budget) -> Result<(), String> {
         heads_inside(
