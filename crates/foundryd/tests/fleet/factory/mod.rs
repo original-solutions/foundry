@@ -20,6 +20,7 @@
 mod build;
 mod failover;
 mod github;
+mod ruling;
 mod vims_relay;
 mod workers;
 
@@ -664,6 +665,7 @@ pub struct Machine {
     data: TempDir,
     servers: Vec<JoinHandle<()>>,
     _home: TempDir,
+    api: Api,
 }
 
 impl Drop for Machine {
@@ -1365,6 +1367,15 @@ pub fn live(session: &Record<Session>) -> bool {
         )
 }
 
+impl Harness {
+    pub fn worker(&self, i: usize) -> foundryd::factory::fleet::FleetWorker {
+        foundryd::factory::fleet::FleetWorker::new(
+            self._machines[i].api.clone(),
+            tokio::runtime::Handle::current(),
+        )
+    }
+}
+
 /// Every record `daemon` holds, from every owner.
 fn all(daemon: &Daemon) -> Vec<AnyRecord> {
     let store = lock(&daemon.store);
@@ -1605,6 +1616,7 @@ impl Machine {
             data,
             servers,
             _home: home,
+            api,
         }
     }
 }

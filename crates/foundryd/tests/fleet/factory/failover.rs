@@ -795,6 +795,7 @@ async fn rig_machine(
         data,
         servers,
         _home: home,
+        api: api.clone(),
     };
     let part = Part {
         trap,
