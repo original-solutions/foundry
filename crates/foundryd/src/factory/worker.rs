@@ -4846,6 +4846,77 @@ mod tests {
         assert!(kept.0.is_some());
     }
 
+    mod factory_build_session {
+        use super::*;
+        use crate::sync::as_seen;
+        use foundry_proto::factory::RunId;
+
+        fn ended_with_a_conversation(owner: MachineId, run: Option<RunId>) -> Record<Session> {
+            session_record(
+                owner,
+                SessionId(id(20)),
+                WorkspaceId(id(10)),
+                SessionState::Finished,
+            )
+            .with(|s| {
+                s.conversation = Some("conv-a".into());
+                s.run = run;
+            })
+        }
+
+        fn run() -> Option<RunId> {
+            Some(RunId::new("acme/widgets", 2056, 1).unwrap())
+        }
+
+        #[test]
+        fn an_offline_owners_ended_build_session_with_a_conversation_reads_unreachable() {
+            let m = machine(1);
+            let record = ended_with_a_conversation(m, run());
+            let view = StoreView::builder()
+                .session(record.clone())
+                .turn(turn_of(20, 10))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Unreachable)
+            );
+            let found = view.session_of(WorkspaceId(id(10))).unwrap();
+            assert_eq!(
+                (found.body.state, found.body.since),
+                (SessionState::Unreachable, None)
+            );
+            let AnyRecord::Session(seen) = as_seen(AnyRecord::Session(record), &BTreeSet::new())
+            else {
+                panic!("a session");
+            };
+            assert_eq!(seen.body.state, SessionState::Finished);
+        }
+
+        #[test]
+        fn an_online_owners_ended_build_session_reads_as_ended() {
+            let m = machine(1);
+            let view = StoreView::builder()
+                .online(m)
+                .session(ended_with_a_conversation(m, run()))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Finished)
+            );
+        }
+
+        #[test]
+        fn an_offline_owners_ended_person_session_with_a_conversation_still_reads_as_ended() {
+            let view = StoreView::builder()
+                .session(ended_with_a_conversation(machine(1), None))
+                .build();
+            assert_eq!(
+                view.session_state(SessionId(id(20))),
+                Some(SessionState::Finished)
+            );
+        }
+    }
+
     mod gone_and_not_routed {
         use super::*;
 

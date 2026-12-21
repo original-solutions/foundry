@@ -7573,4 +7573,31 @@ mod factory_build_session {
         let (rig, _) = resumed_on(FACTORY_RUN_SINCE - 1);
         assert_eq!(rig.worker.started_runs(), [None]);
     }
+
+    fn ended_build_cut_off(run: &RunId, span: Duration) -> StoreView {
+        StoreView::builder()
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Finished).with(|s| {
+                    s.conversation = Some("conv-a".into());
+                    s.run = Some(run.clone());
+                }),
+            )
+            .unreachable(m1(), span)
+            .build()
+    }
+
+    #[test]
+    fn an_ended_build_session_whose_machine_goes_offline_is_interrupted_only_after_15_minutes() {
+        let (mut rig, run) = interrupted();
+        rig.view = ended_build_cut_off(&run, secs(14 * 60 + 59));
+        let before = event_count(&rig, &run);
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert_eq!(event_count(&rig, &run), before);
+        assert!(rig.worker.calls().is_empty());
+        rig.view = ended_build_cut_off(&run, secs(15 * 60));
+        pass_one(&rig, &run);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
 }
