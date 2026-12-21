@@ -989,6 +989,7 @@ fn append_to(
                 let _ = fs::remove_file(&beside);
                 return Err(error);
             }
+            fs::File::open(&references)?.sync_all()?;
             return Ok(Appended::Done);
         }
         let _ = fs::remove_file(&beside);
