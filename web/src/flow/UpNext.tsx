@@ -49,7 +49,7 @@ export function upNextOrder(cards: FlowCard[], board: FlowBoard, opts: { phone: 
 
 function Unlocks({ count }: { count: number | undefined }) {
   if (count === undefined) return null;
-  return <span className="shrink-0 rounded-[10px] px-[7px] py-px text-[11px] leading-[normal] font-medium text-(--flow-accent-text) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">unlocks {count}</span>;
+  return <span className="shrink-0 rounded-[10px] px-[7px] py-px text-[11px] leading-[normal] font-medium text-(--flow-accent-text) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">{`unlocks ${count}`}</span>;
 }
 
 function Entry({
