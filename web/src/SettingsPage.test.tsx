@@ -184,13 +184,13 @@ describe("SettingsPage skills", () => {
     expect(screen.queryByRole("button", { name: "Add skills" })).toBeNull();
   });
 
-  it("adds the new lessons to the Skills summary", async () => {
+  it("adds every held lesson, exported ones too, to the Skills summary", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
     const lesson = (id: string, exported: boolean) => ({ id, skill: "a", text: "- t", session: "s", project: null, at: 1, exported });
     const held = { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, hub: [{ name: "a", description: "d" }] } };
     const state = { ...emptyState, synced: true, held, settings: settings({ lessons: { l1: lesson("l1", false), l2: lesson("l2", false), l3: lesson("l3", true) } }) };
     await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/factory");
-    expect(within(nav()).getByRole("link", { name: /^Skills/ }).textContent).toContain("1 skill · 2 new lessons");
+    expect(within(nav()).getByRole("link", { name: /^Skills/ }).textContent).toContain("1 skill · 3 new lessons");
   });
 
   it("reads None for Skills when no machine has a hub", async () => {
