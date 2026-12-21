@@ -13,6 +13,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 - **Save**: `Save <n> change(s)` sends login, vCPU limit and relay together. Login is trimmed. A blank login saves as none.
 - **vCPU check**: a vCPU limit that is empty, not a whole number or below 1 is refused beside the row with `The vCPU limit must be a whole number, 1 or more`, and one over 4,294,967,295 with `The vCPU limit must be a whole number, 1 or more, and at most 4,294,967,295`; nothing is sent.
 - **Token**: row `Token` lists each machine in the fleet (list `Vims token on each machine`) as a link to its page at `#vims`, reading `Set`, `Not set` or `unknown`; the link lands on that page's `New Vims token` field under `Kept on this machine`, or on the lock's banner while that section is locked.
+- **Locked by an older coordinator**: when the acting coordinator speaks a protocol older than `HOSTS_SINCE`, `Login`, `vCPU limit` and `Relay` are disabled, each with `A host setting can be edited once the acting coordinator speaks protocol <n>` under it.
 - **Refusal**: a refusal from the daemon shows beside the row it names, or at the top of the form as an alert when it names none.
 - **Changed elsewhere**: an edited row whose saved value changes meanwhile reads `This changed elsewhere, to <value>, since you edited it.`, and the save button reads `Look again` once.
 - **Leave guard**: leaving with unsaved edits asks `You have unsaved changes. Leave and lose them?`

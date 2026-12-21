@@ -29,7 +29,7 @@ A machine takes no factory run, gate or gate session, and shows as held with the
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -169,7 +169,7 @@ What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-1
 
 ## The skills hub
 
-Every host session reads the machine's skills hub, `<service home>/.claude/skills`, live (`docs/specs/machine-skills.md`, MS1 and MS2). Foundry never writes into it. A session whose Claude Code does not already read that folder gets the hub through the hub stage, `<data dir>/hub-stage`, whose `.claude/skills` is a link to the hub, passed as `--add-dir <data dir>/hub-stage` and marked trusted in the account's `.claude.json`. A factory start on a machine (`local_factory_args`) always passes it. A plain start passes it only on another account's `CLAUDE_CONFIG_DIR`. A plain start on the default account passes none: Claude Code reads the service user's own `~/.claude/skills`. A review session that is watching (`watching_factory_args`) and the arbiter get no hub. Vims is unchanged until its own issue (see "The MCP server prompt").
+Every host session reads the machine's skills hub, `<service home>/.claude/skills`, live (`docs/specs/machine-skills.md`, MS1 and MS2). Foundry never writes into it. A session whose Claude Code does not already read that folder gets the hub through the hub stage, `<data dir>/hub-stage`, whose `.claude/skills` is a link to the hub, passed as `--add-dir <data dir>/hub-stage` and marked trusted in the account's `.claude.json`. A factory start on a machine (`local_factory_args`) always passes it. A plain start passes it only on another account's `CLAUDE_CONFIG_DIR`. A plain start on the default account passes none: Claude Code reads the service user's own `~/.claude/skills`. A review session that is watching (`watching_factory_args`) and the arbiter (`arbiter_factory_args`) get no hub, nor does the director, which starts as the arbiter does. Vims is unchanged until its own issue (see "The MCP server prompt").
 
 `mod hub` in `claude_contract.rs` builds a fixture home in a temporary folder: 160 links in its `.claude/skills` to skill folders elsewhere, each a small `SKILL.md` with its own description, among them `factory-build` and `x`, whose folder holds `references/field-lessons.md`. Each test then runs again as a child of itself with that folder as its `HOME`, because `Sessions` reads the hub from `HOME` outside its own unit tests. The rows:
 
@@ -344,6 +344,20 @@ FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUN
 ```
 
 The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.
+
+## No gateway
+
+`docs/specs/optional-gateway.md` lets a machine with no gateway run Claude Code on its own login. The three tests in `mod optional_gateway` of `crates/foundryd/tests/claude_contract.rs` remove `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` from their child:
+
+- `auth_status_with_an_empty_config_folder_says_logged_out_and_exits_1`: `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to an empty folder reports `loggedIn: false` and exits 1.
+- `auth_status_with_the_machines_logged_in_config_says_logged_in`: the same command with the runner's own config reports `loggedIn: true` and exits 0.
+- `claude_code_on_its_own_login_with_no_gateway_variables_sends_session_start`: a session started with the daemon's settings file and none of the three variables posts `SessionStart` within 60 seconds.
+
+```text
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract optional_gateway -- --ignored --nocapture
+```
+
+No run of them is recorded here.
 
 ## Sandbox (session-permissions)
 

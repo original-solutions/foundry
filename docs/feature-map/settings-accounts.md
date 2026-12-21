@@ -2,12 +2,13 @@
 
 A user sets the provider, model and effort new sessions start with, and signs Claude accounts in on a machine through Claude Code's own `claude auth login`, at `/settings/accounts`. A machine's page says whether that machine runs through a gateway instead.
 
-Source: web/src/SettingsAccounts.tsx, web/src/AddAccount.tsx, web/src/accounts.ts, web/src/accountIcons.tsx, web/src/MachineGateway.tsx, crates/foundryd/src/api/accounts.rs, crates/foundryd/src/accounts.rs
+Source: web/src/SettingsAccounts.tsx, web/src/AddAccount.tsx, web/src/ModelPicker.tsx, web/src/EffortPicker.tsx, web/src/accounts.ts, web/src/accountIcons.tsx, web/src/MachineGateway.tsx, crates/foundryd/src/api/accounts.rs, crates/foundryd/src/accounts.rs
 
 ## Sub-features
 
 - **Nav entry**: under `Fleet` in navigation `Settings`, link `AI accounts` sits between `Machines` and `Integrations`, followed by a summary (`None` with no account).
-- **Defaults for new sessions**: buttons `Provider Claude`, `Model <model>` and `Effort <effort>`, each with a line of help, then `The factory keeps its own model and effort.` Each button opens a menu of menuitemradios: Provider `Claude`; Model `opus`, `sonnet`, `haiku`; Effort `low`, `medium`, `high`, `xhigh`, `max`. A pick is stored at once with `POST /api/accounts/defaults`, which sends all three.
+- **Defaults for new sessions**: heading `Manual sessions and schedules start with`, then rows `Provider`, `Model` and `Effort`, each with a line of help, then `The factory keeps its own model and effort.` Button `Provider Claude` opens a menu with the one menuitemradio `Claude`. Button `Model <model>` opens the shared model picker: searchbox `Search models`, group `Models` of toggle buttons `opus`, `sonnet`, `haiku`, `fable`, and `Custom model…` for a typed name. `Effort` is a select of `low`, `medium`, `high`, `xhigh`, `max`; an unknown stored effort shows as `<effort> (not a known effort)` with the help `Not a known effort, so a new session starts at high.` A pick is stored at once with `POST /api/accounts/defaults`, which sends all three.
+- **Locked by an older coordinator**: when the acting coordinator speaks a protocol older than `ACCOUNTS_SINCE`, the rows and account actions are held and read `An account setting can be edited once the acting coordinator speaks protocol <n>`.
 - **Claude list**: heading `Claude`, `Preferred where signed in, top to bottom`, and a note that each account is its own Claude Code home that does not carry `~/.claude`. With no account, no list shows, only button `Add Claude account`.
 - **Add Claude account**: dialog `Add Claude account` says a terminal opens on the chosen machine running `claude auth login`, finished in Anthropic's own flow, and that Foundry never sees the token. It has radiogroup `Machine` and buttons `Cancel` and `Open sign-in terminal`.
 - **Sign-in result**: `Open sign-in terminal` calls `POST /api/machines/<id>/accounts/sign-in` `{"provider":"claude"}`, which answers `{"sign_in":"<id>","terminal":"<id>"}`, then polls `POST /api/machines/<id>/accounts/sign-in/<sign_in>`. A failed sign-in shows its reason in the dialog with button `Done`.
@@ -41,5 +42,5 @@ Preconditions:
 
 - The fake agent stands in for `claude`, so `claude auth login` and `claude auth status` fail and a sign-in never succeeds here. An account row, its sign-in lines (`Ready`, `Signed out`, `At limit`, `Failed`), reordering, `Disable`, `Enable` and `Remove`, the default login, and New session's refusals (`Try again`, `Sign in again`, `Pick another account`) cannot be driven in this app. Their behaviour is in `docs/specs/ai-accounts.md` and the unit tests.
 - The launch machine is a gateway machine, so New session's `Account` reads `Gateway` and the gateway radios are locked. A machine with no `FOUNDRY_GATEWAY_URL` takes the radios and the `Gateway URL` input; this app does not have one.
-- Menu items match by substring: `high` also finds `xhigh`, so pick it with an exact match.
+- Names match by substring: `high` also finds `xhigh`, so pick an effort with an exact match.
 - A model or effort pick is saved at once: there is no review bar and no `Save` button on this page.

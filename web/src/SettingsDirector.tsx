@@ -8,12 +8,14 @@ import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory
 import type { DirectorCount } from "./generated/rest";
 import type { DirectorLearning, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { plural } from "./labels";
+import { useLanding } from "./landing";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { rove } from "./roving";
 import { newId } from "./projectApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
+import { directorCopy, directorModeText as modeText, spotOn, type DirectorMode as Mode } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
@@ -24,10 +26,6 @@ interface DirectorTexts {
   answers_per_issue: string;
 }
 
-type Mode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
-
-const modeText: Record<Mode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
-
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
 const STUCK_RETRY_OFFERED: StuckRetryMode[] = ["off", "draft", "send"];
 const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
@@ -36,10 +34,10 @@ const ANSWERS_MIN = 1;
 const ANSWERS_MAX = 5;
 
 const fields: Field<DirectorTexts>[] = [
-  { key: "needs_info", label: "Run needs info", show: (v) => modeText[v as Mode] ?? String(v) },
-  { key: "stuck_retry", label: "Stuck on a fault that is not the run's", show: (v) => modeText[v as Mode] ?? String(v) },
-  { key: "disputed_finding", label: "Disputed finding", show: (v) => modeText[v as Mode] ?? String(v) },
-  { key: "answers_per_issue", label: "Answers per issue", numeric: true },
+  { key: "needs_info", label: directorCopy.needs_info.label, show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "stuck_retry", label: directorCopy.stuck_retry.label, show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "disputed_finding", label: directorCopy.disputed_finding.label, show: (v) => modeText[v as Mode] ?? String(v) },
+  { key: "answers_per_issue", label: directorCopy.answers_per_issue.label, numeric: true },
 ];
 
 const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, disputed_finding: s.disputed_finding ?? "off", answers_per_issue: String(s.answers_per_issue) });
@@ -84,21 +82,25 @@ export const SettingsDirector: FC<PageProps> = ({ state, machines, here }) => {
   const projects = [...named.map((p) => ({ id: p.id, name: p.name, removed: false })), ...removed];
   const [picked, setPicked] = useState<string>();
   const project = projects.find((p) => p.id === picked) ?? projects[0];
+  const root = useRef<HTMLDivElement>(null);
+  useLanding(root, "director", spotOn("director"));
   return (
     <Page title="Director" intro="Drafts answers and retries for runs that stopped for you, and rules on disputed review findings. You send, edit or leave each draft.">
-      <Pause saved={saved} send={send} access={access} />
-      {projects.length > 1 && (
-        <Row label="Project" help="The learnings below belong to this project." htmlFor="director-project">
-          <select id="director-project" aria-label="Project" value={project.id} onChange={(e) => setPicked(e.target.value)} className="rounded-md border border-(--set-border) bg-(--set-card) px-2 py-1 text-[13px] text-(--set-text) max-sm:min-h-10">
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </Row>
-      )}
-      <Form saved={saved} send={send} access={access} counted={project && !project.removed ? { project: project.id, seq } : undefined} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
+      <div ref={root}>
+        <Pause saved={saved} send={send} access={access} />
+        {projects.length > 1 && (
+          <Row label="Project" help="The learnings below belong to this project." htmlFor="director-project">
+            <select id="director-project" aria-label="Project" value={project.id} onChange={(e) => setPicked(e.target.value)} className="rounded-md border border-(--set-border) bg-(--set-card) px-2 py-1 text-[13px] text-(--set-text) max-sm:min-h-10">
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Row>
+        )}
+        <Form saved={saved} send={send} access={access} counted={project && !project.removed ? { project: project.id, seq } : undefined} between={project && <Learnings key={project.id} project={project.id} removed={project.removed} seq={seq} access={learningAccess} />} />
+      </div>
     </Page>
   );
 };
@@ -120,8 +122,9 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
   };
   return (
     <Row
-      label="Pause Director"
-      help="Drafts stay. Nothing is sent, and no ruling is asked."
+      label={directorCopy.paused.label}
+      help={directorCopy.paused.help}
+      land="paused"
       note={
         error && (
           <p role="alert" className="mt-1 text-xs text-red-400">
@@ -131,7 +134,7 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
       }
     >
       <Locked access={access}>
-        <Switch id={`${id}-pause`} label="Pause Director" checked={pressed ?? saved.paused} disabled={pressed !== undefined || !access.editable} tone="warn" onChange={(paused) => void press(paused)} />
+        <Switch id={`${id}-pause`} label={directorCopy.paused.label} checked={pressed ?? saved.paused} disabled={pressed !== undefined || !access.editable} tone="warn" onChange={(paused) => void press(paused)} />
       </Locked>
     </Row>
   );
@@ -243,10 +246,10 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
   const mode = <K extends "needs_info" | "stuck_retry" | "disputed_finding">(key: K, help: string, offered: Mode[]) =>
     asText(offered, values[key], now[key]) ? { help, reset: undefined } : withDefault(key, help);
 
-  const needsInfo = mode("needs_info", "The run asked questions before building.", NEEDS_INFO_OFFERED);
-  const stuckRetry = mode("stuck_retry", "A server error from the model, or a required check that is red on main too. The factory writes the retry itself.", STUCK_RETRY_OFFERED);
-  const disputed = mode("disputed_finding", "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure.", DISPUTED_FINDING_OFFERED);
-  const answersLimit = withDefault("answers_per_issue", "A run that stops again after the Director answered goes to you.");
+  const needsInfo = mode("needs_info", directorCopy.needs_info.help, NEEDS_INFO_OFFERED);
+  const stuckRetry = mode("stuck_retry", directorCopy.stuck_retry.help, STUCK_RETRY_OFFERED);
+  const disputed = mode("disputed_finding", directorCopy.disputed_finding.help, DISPUTED_FINDING_OFFERED);
+  const answersLimit = withDefault("answers_per_issue", directorCopy.answers_per_issue.help);
 
   const mark = (key: keyof DirectorTexts) => {
     const note = refusals.find((r) => r.key === key);
@@ -262,32 +265,32 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
   return (
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first. Send retries without you." className="mt-8">
-        <Row label="Run needs info" help={needsInfo.help} {...mark("needs_info")}>
+        <Row label={directorCopy.needs_info.label} help={needsInfo.help} land="needs_info" {...mark("needs_info")}>
           <Count count={shownCounts?.needs_info} />
           <Locked access={access}>
-            <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
+            <Modes name={directorCopy.needs_info.label} offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
             {needsInfo.reset}
           </Locked>
         </Row>
-        <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} {...mark("stuck_retry")}>
+        <Row label={directorCopy.stuck_retry.label} help={stuckRetry.help} land="stuck_retry" {...mark("stuck_retry")}>
           <Count count={shownCounts?.stuck_retry} />
           <Locked access={access}>
-            <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
+            <Modes name={directorCopy.stuck_retry.label} offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
             {stuckRetry.reset}
           </Locked>
         </Row>
-        <Row label="Disputed finding" help={disputed.help} {...mark("disputed_finding")}>
+        <Row label={directorCopy.disputed_finding.label} help={disputed.help} land="disputed_finding" {...mark("disputed_finding")}>
           <Locked access={access}>
-            <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
+            <Modes name={directorCopy.disputed_finding.label} offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
             {disputed.reset}
           </Locked>
         </Row>
       </Section>
       {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
-        <Row label="Answers per issue" help={answersLimit.help} htmlFor={`${id}-answers`} {...mark("answers_per_issue")}>
+        <Row label={directorCopy.answers_per_issue.label} help={answersLimit.help} htmlFor={`${id}-answers`} land="answers_per_issue" {...mark("answers_per_issue")}>
           <Locked access={access}>
-            <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+            <Stepper id={`${id}-answers`} name={directorCopy.answers_per_issue.label} value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
             {answersLimit.reset}
           </Locked>
         </Row>

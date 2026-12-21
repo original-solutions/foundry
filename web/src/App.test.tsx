@@ -608,6 +608,28 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Poll seconds" })));
   });
 
+  it("finds the Director's modes and AI accounts' defaults from the jump palette with the values the fleet holds", async () => {
+    daemonActions();
+    const director = { paused: false, needs_info: "draft" as const, stuck_retry: "off" as const, disputed_finding: "rule" as const, answers_per_issue: 2 };
+    const accounts = { defaults: { provider: "claude", model: "sonnet", effort: "medium" } };
+    await open("/settings/factory", { ...live, settings: settings({ director, accounts }) });
+    await screen.findByRole("spinbutton", { name: "Poll seconds" });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
+
+    fireEvent.change(input, { target: { value: "disputed finding" } });
+    const disputed = options().find((o) => o.textContent?.includes("Disputed finding"));
+    expect(disputed?.textContent).toContain("Director");
+    expect(disputed?.textContent).toContain("Rule");
+
+    fireEvent.change(input, { target: { value: "effort" } });
+    const effort = options().find((o) => o.textContent?.includes("AI accounts"));
+    expect(effort?.textContent).toContain("medium");
+  });
+
   describe("a new task from the jump palette", () => {
     const projects = [
       { id: "p1", name: "demo", repo: "/tmp/demo.git" },

@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 import { refusedField } from "./api";
 import type { MachineView } from "./fleet";
-import { useLanding } from "./landing";
+import { readSpot, useLanding } from "./landing";
 import { MachineGateway } from "./MachineGateway";
 import { MachineKept } from "./MachineKept";
 import { limitsText, pauseMachine, removeMachine, renameMachine, sendLimits, sessionsPaused } from "./machineApi";
@@ -14,13 +14,14 @@ import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { Locked } from "./SettingsFactory";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
+import { machinePauseCopy, spotOn } from "./settingSpots";
 import { Switch } from "./Switch";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
   const machine = machines.find((m) => m.id === machineId);
   const root = useRef<HTMLDivElement>(null);
-  const spot = useLanding(root, machineId);
+  const spot = useLanding(root, machineId, (hash) => readSpot(hash) ?? spotOn("machine")(hash));
   if (!machine)
     return (
       <Page title={machineId} intro={`No machine ${machineId} in this fleet`}>
@@ -63,10 +64,11 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
     }
   };
   return (
-    <Section id={id} title="Pause" land="pause" className="pb-[0.5px]">
+    <Section id={id} title="Pause" className="pb-[0.5px]">
       <Row
-        label="Pause this machine"
-        help={`A paused ${machine.name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`}
+        label={machinePauseCopy.label}
+        help={machinePauseCopy.help(machine.name)}
+        land="pause"
         note={
           error && (
             <p role="alert" className="mt-1 text-xs text-red-400">
@@ -77,7 +79,7 @@ function Pause({ machine, seq, access }: { machine: MachineView; seq: number; ac
       >
         <Locked access={access}>
           <span className="inline-flex items-center gap-3">
-            <Switch id={`${id}-pause`} label="Pause this machine" checked={shown} disabled={pressed !== undefined || !access.editable || !machine.listed} tone="warn" onChange={(paused) => void press(paused)} />
+            <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={shown} disabled={pressed !== undefined || !access.editable || !machine.listed} tone="warn" onChange={(paused) => void press(paused)} />
             <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${shown ? "text-(--set-warn)" : "text-(--set-text)"}`}>
               {!shown && <span aria-hidden className="size-1.5 rounded-full bg-(--set-ok)" />}
               {shown ? "Paused" : "Taking work"}

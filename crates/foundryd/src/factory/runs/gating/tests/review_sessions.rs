@@ -3810,6 +3810,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert_eq!(starts[0].token, ARB_TOKEN);
                     assert_eq!(starts[0].login, ARB);
                     assert_eq!(starts[0].head, HEAD);
+                    assert_eq!(starts[0].base, BASE_TIP);
                     assert_eq!(starts[0].findings, [FINDING]);
                     assert_eq!(
                         starts[0].run,
@@ -3826,6 +3827,33 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"));
                     assert_eq!(flow.rig.sim.labels(), ["factory:building"]);
                     never_leaks(&flow);
+                }
+
+                #[test]
+                fn a_base_tip_github_does_not_answer_makes_no_arbiter_workspace() {
+                    let mut flow = arbitrated();
+                    sent_back(&mut flow);
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP) else {
+                        panic!("the stop did not ask for a ruling");
+                    };
+                    flow.hub.fail("/git/ref/heads/main", 1);
+                    flow.rig.worker.on_create(Ok(arb_ws(1)));
+                    let ruled = ruling::advance(
+                        &flow.ruled().ctx(),
+                        &flow.run,
+                        &shared(),
+                        &mut open_slots(),
+                        &Alone,
+                        &Ruling::Ask(asked),
+                    );
+                    assert!(ruled.is_err(), "{ruled:?}");
+                    let name = gate::arbiter_name(&flow.run, 1);
+                    assert!(
+                        creates_of(&flow.rig)
+                            .iter()
+                            .all(|request| request.name != name)
+                    );
+                    assert_eq!(arbiter_calls(&flow), 0);
                 }
 
                 #[test]

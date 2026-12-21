@@ -40,9 +40,9 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 - [settings-projects](settings-projects.md): add, edit and remove projects, and expand a project to see its runs.
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
-- [settings-director](settings-director.md): pause the Director, the kinds it may answer and how many answers it gives an issue.
-- [settings-schedules](settings-schedules.md): list, pause, resume, run now and remove scheduled tasks.
-- [settings-skills](settings-skills.md): the fleet's skill library: copy a skill's command, remove it, and review lessons.
+- [settings-director](settings-director.md): pause the Director, the kinds it may answer, rulings on disputed findings, how many answers it gives an issue, and each project's learnings.
+- [settings-schedules](settings-schedules.md): list, pause, resume, run now, edit and remove scheduled tasks.
+- [settings-skills](settings-skills.md): the fleet's skill library: add skills, copy a skill's command, remove it, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
 - [settings-accounts](settings-accounts.md): the model and effort new sessions start with, signing Claude accounts in on a machine, and a machine's model gateway switch.
 - [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's login, vCPU limit and relay.
@@ -52,5 +52,5 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 
 - [cli-daemon](cli-daemon.md): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`.
 - [cli-join](cli-join.md): `foundryd join <address> <code>` adds this machine to a fleet.
-- [cli-secrets](cli-secrets.md): `foundryd secret set` and `foundryd github default` keep keys and GitHub logins on this machine.
-- [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder; the hidden `foundryd review-round` runs one review round.
+- [cli-secrets](cli-secrets.md): `foundryd secret set`, `foundryd secret clear` and `foundryd github default` keep keys and GitHub logins on this machine, and `foundryd keys show` prints its identity line for the gateway's issuer.
+- [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder, `foundryd factory init` prints a starter `.dw/config.yml` and `foundryd factory check` checks one loads; the hidden `foundryd review-round` runs one review round.

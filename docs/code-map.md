@@ -26,6 +26,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/dashboard.rs` | `foundryd dashboard`: opens the local web UI in a browser. |
 | `crates/foundryd/src/factory/mod.rs` | The factory: builds watched issues into pull requests, run by the acting coordinator. Its runs are in `crates/foundryd/src/factory/runs/`, its record of events in `crates/foundryd/src/factory/ledger/`, and its GitHub calls in `crates/foundryd/src/factory/github/`. |
 | `crates/foundryd/src/factory/arbiter.rs` | The Director's ruling text work for a disputed finding: which open ids a stuck message disputes, the ruling lines read from the Director's last message, which end they lead to, the ruling comment and its marker read back, the first message and the body file, and the `arbiter-*` stuck texts. |
+| `crates/foundryd/src/factory/council.rs` | The council's text and merge work: a seat's verdict parsed from its message, the findings each pull request keeps across runs and how they settle, and the merge rule that decides merge, fail, wait or gate gone from the pull request's facts and its protected paths. |
 | `crates/foundryd/src/factory/director.rs` | The Director's text work, with no I/O: the session's first message and the body file that fences what is unverified, the answer or person line read from its last message, its citations checked against the learnings and the worktree's files, and the answer and retry comments with their marker read back. |
 | `crates/foundryd/src/api/director.rs` | One director session on a fleet machine, in a registry of its own: the body file written into the worktree's `.factory`, the read-only `fable` session started with the Director's first message and looked at every 10s until its time limit, the answer checked against the learnings and the worktree, and the result file that the director state route reads back. |
 | `crates/foundryd/src/factory/director_records.rs` | The Director's record of each stopped run, one per run and generation beside the ledger: write, move from a named state, the one decision it keeps, and the reads by run, issue and project. Its texts pass through `secrets::hide_known`. |
@@ -79,6 +80,12 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx`, `web/src/HostRunCard.tsx` |
 | Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory runs | `web/src/FactoryRun.tsx`, `web/src/FactoryStop.tsx`, `web/src/factory.ts` |
+| Projects | `web/src/Projects.tsx`, `web/src/ProjectFace.tsx`, `web/src/projectApi.ts` |
+| Changes and review | `web/src/ChangesPanel.tsx`, `web/src/ReviewBar.tsx`, `web/src/changes.ts`, `web/src/review.ts` |
+| Archive | `web/src/Archive.tsx` |
+| Waiting placements | `web/src/placement/` |
+| Schedules | `web/src/SettingsSchedules.tsx`, `web/src/ScheduleEdit.tsx`, `web/src/ScheduleFields.tsx`, `web/src/ScheduleWeek.tsx`, `web/src/scheduleApi.ts` |
+| Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/skillApi.ts`, `web/src/lessonsApi.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
 | End-to-end | `web/e2e/`, Playwright against a real daemon |
