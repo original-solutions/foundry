@@ -1,13 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { sessionDefaults, startEffort } from "./accounts";
+import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
+import { EffortPicker } from "./EffortPicker";
 import { sendKey } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { inlineField, primaryButton } from "./Modal";
-import { makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
+import { effortTaken, makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
+import { ModelPicker } from "./ModelPicker";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
 import { ProjectFace } from "./ProjectFace";
@@ -97,7 +101,8 @@ export function Composer({
     if (end > 0) box.current?.setSelectionRange(end, end);
   }, []);
   const attachInput = useRef<HTMLInputElement>(null);
-  const hub = hubSkills(useContext(FleetViewContext)?.state.held ?? {});
+  const view = useContext(FleetViewContext);
+  const hub = hubSkills(view?.state.held ?? {});
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub, box });
   useEffect(() => {
     if (backRef) backRef.current = dismiss;
@@ -117,7 +122,11 @@ export function Composer({
   const machine = onPr && drafted === "choose" ? undefined : machineOf(drafted, vims);
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
-  const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
+  const capabilities = view?.state.capabilities ?? {};
+  const here = view?.here;
+  const takesEffort = repeating || effortTaken(machine, { capabilities, here });
+  const effort = draft.effort ?? startEffort(sessionDefaults(settings?.accounts).effort);
+  const sentEffort = takesEffort ? effort : undefined;
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
@@ -202,7 +211,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), effort: sentEffort, capabilities, here, prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -215,6 +224,9 @@ export function Composer({
         name: chosen,
         where: whereOf(machine),
         model: model.trim(),
+        effort: sentEffort,
+        capabilities,
+        here,
         prompt,
         files: attaching ? files : undefined,
         then: name.trim() || onPr ? undefined : suggestions.slice(1),
@@ -347,23 +359,20 @@ export function Composer({
                 <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
               </label>
             )}
-            <label className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5">
               with
-              <input
-                name="model"
-                aria-label="Model"
-                list={`${id}-models`}
-                value={model}
-                onChange={(e) => change({ model: e.target.value })}
-                style={{ width: `${Math.max(model.length, 4) + 4}ch` }}
-                className={`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`}
+              <ModelPicker
+                model={model}
+                onModel={(picked) => change({ model: picked })}
+                trigger={(open) => (
+                  <button type="button" aria-label={`Model ${model}`} className={`${inlineField} flex items-center gap-1`}>
+                    {model}
+                    {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
+                  </button>
+                )}
               />
-              <datalist id={`${id}-models`}>
-                {models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
+            </span>
+            <EffortPicker aria-label="Effort" value={sentEffort} disabled={!takesEffort} onChange={(picked) => change({ effort: picked })} className={`${inlineField} font-sans`} />
             {schedules && (
               <ScheduleFields
                 ref={scheduler}
@@ -372,6 +381,7 @@ export function Composer({
                 base={base}
                 name={chosen}
                 model={model}
+                effort={effort}
                 prompt={prompt}
                 busy={busy}
                 onRepeat={() => {

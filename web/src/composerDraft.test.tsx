@@ -242,6 +242,19 @@ describe("composerDraft", () => {
   });
 });
 
+describe("composerDraft effort", () => {
+  it("keeps an effort picked per draft and forgets it when the draft is cleared", () => {
+    const { store, box } = boxes();
+    const shown = box("task");
+    expect(shown.result.current[0].effort).toBeUndefined();
+    act(() => shown.result.current[1]({ effort: "max" }));
+    expect(shown.result.current[0].effort).toBe("max");
+    expect(box("other").result.current[0].effort).toBeUndefined();
+    act(() => store.clear("task"));
+    expect(shown.result.current[0].effort).toBeUndefined();
+  });
+});
+
 describe("composerDraft pull request from a card", () => {
   it("drops the pull request when the draft moves to another project, and keeps it on its own", () => {
     const store = createComposerDrafts();

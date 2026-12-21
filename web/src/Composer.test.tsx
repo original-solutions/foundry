@@ -132,7 +132,8 @@ describe("Composer palette", () => {
     );
     expect(screen.getByRole("button", { name: "Projects" }).className).toBe("rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200");
     expect(screen.getByRole("textbox", { name: "Base" }).className).toBe(inlineField);
-    expect(screen.getByRole("combobox", { name: "Model" }).className).toBe(`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`);
+    expect(screen.getByRole("button", { name: "Model opus" }).className).toBe(`${inlineField} flex items-center gap-1`);
+    expect(screen.getByRole("combobox", { name: "Effort" }).parentElement!.className).toBe(`flex items-center  ${inlineField} font-sans`);
     expect(row.querySelector("kbd")?.className).toBe("rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden");
     expect(screen.getByRole("button", { name: "Start" }).className).toBe(`${primaryButton} px-3 py-1 pointer-coarse:min-h-10 pointer-coarse:px-5`);
     expect(radio("api").closest("label")!.className).toBe(
@@ -358,21 +359,24 @@ describe("Composer draft", () => {
     expect(taskBox().value).toBe("");
   });
 
-  it("clears the whole draft when a task starts: project, base, model and machine go back with the task", async () => {
+  it("clears the whole draft when a task starts: project, base, model, effort and machine go back with the task", async () => {
     mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
     const created = vi.fn();
     await renderApp(<Harness initial={[demo, api]} onCreated={created} />);
     fireEvent.change(taskBox(), { target: { value: "Fix it" } });
     fireEvent.click(radio("api"));
     fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
-    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "sonnet" } });
+    fireEvent.click(screen.getByRole("button", { name: "Model opus" }));
+    fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: "sonnet" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Effort" }), { target: { value: "max" } });
     fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
 
     await waitFor(() => expect(created).toHaveBeenCalled());
     expect(radio("demo").checked).toBe(true);
     expect(radio("api").checked).toBe(false);
     expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
+    expect(screen.getByRole("button", { name: "Model opus" })).toBeDefined();
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("high");
     expect(taskBox().value).toBe("");
   });
 
@@ -513,7 +517,7 @@ describe("Composer on Vims", () => {
     }
   });
 
-  it("creates the workspace with machine vims, the model and the prompt, and starts no session", async () => {
+  it("creates the workspace with machine vims, the model and the prompt, no effort, and starts no session", async () => {
     const calls = mockFetch(json(201, { id: "w9" }));
     await renderApp(<OnVims shown={shared("tpl")} has={held(true)} />);
     fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "vims" } });
@@ -523,6 +527,8 @@ describe("Composer on Vims", () => {
     expect(calls[0].url).toBe("/api/workspaces");
     expect(calls[0].body).toMatchObject({ project: "p1", machine: "vims", prompt: "Fix it" });
     expect((calls[0].body as { model: string }).model).not.toBe("");
+    expect(calls[0].body).not.toHaveProperty("effort");
+    expect((screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).disabled).toBe(true);
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toHaveLength(1);
   });
@@ -682,7 +688,7 @@ describe("Composer skill suggestions", () => {
     fireEvent.keyDown(taskBox(), { key: "Enter", ctrlKey: true });
 
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/wee" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", effort: "high", prompt: "/wee" } });
   });
 
   it("completes a skill that is clicked", async () => {
@@ -721,7 +727,7 @@ describe("Composer skill suggestions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "/weekly-deps bump everything" } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", effort: "high", prompt: "/weekly-deps bump everything" } });
   });
 
   it("inserts the bare command, with no plugin prefix", async () => {
@@ -762,5 +768,165 @@ describe("Composer and the fleet's Vims login in the Projects dialog", () => {
     fireEvent.click(within(dialog).getByRole("switch", { name: "Factory for foundry" }));
     await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
     expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+  });
+});
+
+describe("Composer effort", () => {
+  const shown = (effort: string) => settings({ accounts: { defaults: { provider: "claude", model: "opus", effort } } });
+  const capabilities = { m2: { machine_settings: true, hosts: true, start_choices: true }, m3: { machine_settings: true, hosts: true } };
+  const fleet = [
+    { id: "m1", name: "studio", online: true },
+    { id: "m2", name: "laptop", online: true },
+    { id: "m3", name: "old", online: true },
+  ];
+  function Box({ effort = "medium", schedulable = false, onCreated = () => {} }: { effort?: string; schedulable?: boolean; onCreated?: (session: string) => void }) {
+    const launch = useCreateWorkspace();
+    const given = shown(effort);
+    return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={onCreated} doneLabel="Close" settings={given} schedulable={schedulable} />, {
+      state: { ...emptyState, synced: true, settings: given, capabilities },
+      here: "m1",
+    });
+  }
+  const effortBox = () => screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+  const pickModel = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /^Model / }));
+    fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: value }));
+  };
+  const daemon = (routes: Record<string, () => Response> = {}) =>
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }), "/api/workspaces": () => json(201, { id: "w9" }), "/api/workspaces/w9/sessions": () => json(201, { id: "s9" }), ...routes }).reads;
+  const sessionBody = (calls: { url: string; body?: unknown }[]) => calls.find((c) => c.url.endsWith("/sessions"))?.body;
+
+  it("chooses the model with the model picker and starts the effort at AI accounts' default effort", async () => {
+    daemon();
+    await renderApp(<Box effort="medium" />);
+    expect(screen.getByRole("button", { name: "Model opus" })).toBeDefined();
+    expect(effortBox().value).toBe("medium");
+    expect(effortBox().disabled).toBe(false);
+    pickModel("sonnet");
+    expect(screen.getByRole("button", { name: "Model sonnet" })).toBeDefined();
+  });
+
+  it("starts the effort at high when AI accounts' default effort is not a known effort", async () => {
+    daemon();
+    await renderApp(<Box effort="hihg" />);
+    expect(effortBox().value).toBe("high");
+  });
+
+  it("sends the picked model and effort with a task on this machine", async () => {
+    const calls = daemon();
+    await renderApp(<Box />);
+    pickModel("sonnet");
+    fireEvent.change(effortBox(), { target: { value: "max" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sessionBody(calls)).toBeDefined());
+    expect(sessionBody(calls)).toEqual({ model: "sonnet", effort: "max", prompt: "Fix it" });
+  });
+
+  it("sends the effort to a named machine that takes start choices", async () => {
+    const calls = daemon();
+    await renderApp(<Box />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "m2" } });
+    fireEvent.change(effortBox(), { target: { value: "low" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sessionBody(calls)).toBeDefined());
+    expect(calls[calls.findIndex((c) => c.url === "/api/workspaces")].body).toMatchObject({ machine: "m2" });
+    expect(sessionBody(calls)).toEqual({ model: "opus", effort: "low", prompt: "Fix it" });
+  });
+
+  it("shows auto, cannot change it, and sends no effort to a named machine that does not take start choices", async () => {
+    const calls = daemon();
+    await renderApp(<Box />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "m3" } });
+    expect(effortBox().disabled).toBe(true);
+    expect(effortBox().value).toBe("");
+    expect(effortBox().selectedOptions[0]?.textContent).toBe("auto");
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sessionBody(calls)).toBeDefined());
+    expect(sessionBody(calls)).toEqual({ model: "opus", prompt: "Fix it" });
+  });
+
+  it("sends the effort with a task Foundry places on any machine, and to the session on the machine it chose", async () => {
+    const calls = daemon({ "/api/workspaces": () => json(201, { id: "w9", machine: "m2" }) });
+    await renderApp(<Box />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "choose" } });
+    fireEvent.change(effortBox(), { target: { value: "xhigh" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sessionBody(calls)).toBeDefined());
+    expect(calls.find((c) => c.url === "/api/workspaces")?.body).toMatchObject({ machine: "choose", model: "opus", effort: "xhigh", prompt: "Fix it" });
+    expect(sessionBody(calls)).toEqual({ model: "opus", effort: "xhigh", prompt: "Fix it" });
+  });
+
+  it("sends the effort when Foundry will place the task later", async () => {
+    const calls = daemon({ "/api/workspaces": () => json(202, { request: "r1" }) });
+    const onCreated = vi.fn();
+    await renderApp(<Box onCreated={onCreated} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "choose" } });
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/workspaces")).toBe(true));
+    expect(calls.find((c) => c.url === "/api/workspaces")?.body).toMatchObject({ machine: "choose", effort: "medium" });
+  });
+
+  it("sends the effort with each item of a split task", async () => {
+    const calls = daemon();
+    await renderApp(<Box />);
+    fireEvent.change(effortBox(), { target: { value: "max" } });
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/sessions"))).toHaveLength(2));
+    for (const call of calls.filter((c) => c.url.endsWith("/sessions"))) expect(call.body).toMatchObject({ effort: "max" });
+  });
+
+  it("sends the effort with a repeating task's schedule", async () => {
+    const calls = daemon({ "/api/schedules": () => json(201, { id: "s1", next: null }) });
+    await renderApp(<Box schedulable />);
+    fireEvent.change(taskBox(), { target: { value: "Bump the deps" } });
+    fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "day" } });
+    expect(effortBox().disabled).toBe(false);
+    fireEvent.change(effortBox(), { target: { value: "low" } });
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/schedules")).toBe(true));
+    expect(calls.find((c) => c.url === "/api/schedules")?.body).toMatchObject({ model: "opus", effort: "low", prompt: "Bump the deps" });
+  });
+
+  it("lets a repeating task choose its effort even after a machine that takes no start choices was picked to run it now", async () => {
+    const calls = daemon({ "/api/schedules": () => json(201, { id: "s1", next: null }) });
+    await renderApp(<Box schedulable />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "m3" } });
+    expect(effortBox().disabled).toBe(true);
+    fireEvent.change(taskBox(), { target: { value: "Bump the deps" } });
+    fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "day" } });
+    expect(effortBox().disabled).toBe(false);
+    expect(effortBox().value).toBe("medium");
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/schedules")).toBe(true));
+    expect(calls.find((c) => c.url === "/api/schedules")?.body).toMatchObject({ effort: "medium" });
+  });
+
+  it("keeps the effort picked in the draft, and goes back to the default once the task starts", async () => {
+    daemon();
+    const created = vi.fn();
+    function Probe() {
+      return <output aria-label="Kept effort">{useComposerDraft("task")[0].effort ?? "none"}</output>;
+    }
+    await renderApp(
+      <>
+        <Probe />
+        <Box onCreated={created} />
+      </>,
+    );
+    expect(screen.getByRole("status", { name: "Kept effort" }).textContent).toBe("none");
+    fireEvent.change(effortBox(), { target: { value: "max" } });
+    expect(screen.getByRole("status", { name: "Kept effort" }).textContent).toBe("max");
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(created).toHaveBeenCalled());
+    expect(screen.getByRole("status", { name: "Kept effort" }).textContent).toBe("none");
+    expect(effortBox().value).toBe("medium");
   });
 });

@@ -1,6 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
+import { EFFORTS } from "./accounts";
+import { ApiError, createWorkspace, sendWorkspaceFile, startSession, startShell, type Capabilities, type MachineHeld, type SessionPick, type Placing, type SharedSettings, type Where } from "./api";
 import { onGithub } from "./integrations";
+import { takesStartChoices } from "./machineAccess";
 import { placementsKey } from "./placement/placementsRead";
 
 export class SessionNotStarted extends ApiError {}
@@ -17,6 +19,25 @@ export interface CreateInput {
   files?: File[];
   then?: string[];
   pr?: number;
+  effort?: string;
+  capabilities?: Record<string, Capabilities>;
+  here?: string;
+}
+
+export function effortTaken(machine: string | undefined, { capabilities = {}, here }: { capabilities?: Record<string, Capabilities>; here?: string }): boolean {
+  if (machine === undefined || machine === "choose") return true;
+  return machine !== "vims" && takesStartChoices({ id: machine }, capabilities, here);
+}
+
+function knownEffort(effort: string | undefined): string | undefined {
+  return effort !== undefined && EFFORTS.includes(effort) ? effort : undefined;
+}
+
+function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
+  const effort = knownEffort(input.effort);
+  if (input.where.on === "choose") return chosen !== undefined && effortTaken(chosen, input) ? effort : undefined;
+  const machine = input.where.on === "here" ? undefined : input.where.on === "vims" ? "vims" : input.where.machine;
+  return effortTaken(machine, input) ? effort : undefined;
 }
 
 export function whereOf(machine: string | undefined): Placing {
@@ -111,7 +132,12 @@ export async function makeWorkspace(
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
-  const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
+  const where: Where =
+    input.where.on === "choose"
+      ? { on: "choose", model: input.model, prompt: input.prompt, effort: knownEffort(input.effort) }
+      : input.where.on === "vims"
+        ? { on: "vims", model: input.model, prompt: input.prompt }
+        : input.where;
   const names = input.pr !== undefined ? [input.name] : [input.name, ...(input.then ?? [])];
   let made = input.name;
   const workspace = await firstFree(names, (name) => {
@@ -129,7 +155,8 @@ export async function makeWorkspace(
   const after = `${reachIt(made)}${alsoSaid(said)}`;
   let started: string;
   try {
-    started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
+    const effort = effortOn(input, "machine" in workspace ? workspace.machine : undefined);
+    started = await sendThenStart(workspace.id, { model: input.model, ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);

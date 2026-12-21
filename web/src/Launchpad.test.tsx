@@ -14,6 +14,11 @@ import { fakeDaemon, json, mockFetch, renderApp, type Call } from "./test-utils"
 
 afterEach(() => vi.unstubAllGlobals());
 
+function pickModel(model: string) {
+  fireEvent.click(screen.getByRole("button", { name: /^Model / }));
+  fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: model }));
+}
+
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 
 function Harness(props: Partial<ComponentProps<typeof Launchpad>>) {
@@ -101,7 +106,7 @@ describe("Launchpad", () => {
 
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "", name: "fix the login redirect" } });
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", prompt: "Fix the login redirect.\nKeep it small." } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", effort: "high", prompt: "Fix the login redirect.\nKeep it small." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s1", null));
   });
 
@@ -112,13 +117,13 @@ describe("Launchpad", () => {
     fireEvent.change(promptBox(), { target: { value: "Fix the login redirect." } });
     fireEvent.change(screen.getByLabelText("Workspace name"), { target: { value: "login" } });
     fireEvent.change(screen.getByLabelText("Base"), { target: { value: "dev" } });
-    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "sonnet" } });
+    pickModel("sonnet");
     expect(screen.getByLabelText("Branch").textContent).toBe("login");
     fireEvent.click(start());
 
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[0].body).toEqual({ project: "p1", base: "dev", name: "login" });
-    expect(calls[1].body).toEqual({ model: "sonnet", prompt: "Fix the login redirect." });
+    expect(calls[1].body).toEqual({ model: "sonnet", effort: "high", prompt: "Fix the login redirect." });
   });
 
   it("starts nothing until there is a task or a name, and Enter alone writes a new line", async () => {
@@ -192,7 +197,7 @@ describe("Launchpad", () => {
 
   it.each([
     ["a picked machine", "m2", {}],
-    ["letting Foundry choose", "choose", { model: "opus", prompt: "Fix it" }],
+    ["letting Foundry choose", "choose", { model: "opus", effort: "high", prompt: "Fix it" }],
   ])("numbers a refused suggested name on %s and keeps the rest of the request as it was", async (_, machine, session) => {
     const calls = fleetOf(json(409, { error: "a branch or worktree named fix-it already exists in this project" }), json(500, { error: "stop here" }));
     await renderApp(<Harness />);

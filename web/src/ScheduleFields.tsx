@@ -29,6 +29,7 @@ export function ScheduleFields({
   base,
   name,
   model,
+  effort,
   prompt,
   busy,
   onRepeat,
@@ -40,6 +41,7 @@ export function ScheduleFields({
   base: string;
   name: string;
   model: string;
+  effort?: string;
   prompt: string | undefined;
   busy: boolean;
   onRepeat: () => void;
@@ -50,7 +52,7 @@ export function ScheduleFields({
   const [day, setDay] = useState<Day>(initial?.every === "week" ? initial.day : "mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = repeat !== "";
-  const sending = scheduleOf({ project, base, name, model, prompt, when: repeating ? whenOf(repeat, time, day) : undefined, zone: browserZone() });
+  const sending = scheduleOf({ project, base, name, model, effort, prompt, when: repeating ? whenOf(repeat, time, day) : undefined, zone: browserZone() });
   const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
   const outcome =
     scheduled && schedule.data ? (schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`) : undefined;
