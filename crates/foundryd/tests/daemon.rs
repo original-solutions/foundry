@@ -3626,3 +3626,22 @@ mod settled_sessions {
         assert_eq!(ended.body.transcript.as_deref(), Some("/t/settle.jsonl"));
     }
 }
+
+mod skill_library_removal {
+    use super::*;
+
+    #[test]
+    fn at_start_the_bundle_store_and_the_skill_caches_are_removed() {
+        let mut fixture = Fixture::new();
+        let home = fixture.home.path().to_path_buf();
+        for name in ["skills", "skills-cache", "factory-skill"] {
+            fs::create_dir_all(home.join(name).join("inner")).unwrap();
+            fs::write(home.join(name).join("inner").join("file"), "bytes").unwrap();
+        }
+
+        fixture.start();
+        for name in ["skills", "skills-cache", "factory-skill"] {
+            assert!(!home.join(name).exists(), "{name} is still there");
+        }
+    }
+}
