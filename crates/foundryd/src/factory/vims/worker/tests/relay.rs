@@ -62,7 +62,10 @@ fn first() -> Message {
 
 impl Relayed {
     fn new() -> Self {
-        let rig = Rig::new();
+        Self::on(Rig::new())
+    }
+
+    fn on(rig: Rig) -> Self {
         rig.script_build(3);
         rig.worker()
             .create(
@@ -158,10 +161,15 @@ impl Relayed {
     }
 
     fn started(&self) -> SessionId {
-        let session = self
-            .worker()
-            .start_session(build_id(), start(), first())
-            .unwrap();
+        let mut session = None;
+        for _ in 0..8 {
+            if let Ok(id) = self.worker().start_session(build_id(), start(), first()) {
+                session = Some(id);
+                break;
+            }
+            self.ticks(1);
+        }
+        let session = session.expect("the session starts");
         self.ticks(4);
         self.append(START);
         self.ticks(7);
@@ -794,40 +802,13 @@ mod launch_ends {
     }
 }
 
-mod lessons_in_launch {
+mod hub_in_launch {
     use super::*;
-    use crate::skills::deliver::fixture::{bundle, hold, live};
 
+    const DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+    const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
     const OP: &str = r#"{"id":"op_skills","status":"running"}"#;
-
-    fn skilled(finished: &str) -> (Relayed, tempfile::TempDir) {
-        let relayed = Relayed::new();
-        let data = tempfile::tempdir().unwrap();
-        let held = hold(data.path(), &bundle("review", "# Review", &[]));
-        live(&relayed.rig.store, &[&held]);
-        relayed
-            .rig
-            .fake
-            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
-        relayed.rig.fake.when(
-            "operation show",
-            "op_skills",
-            Reply::ok(finished.to_owned()),
-        );
-        (relayed, data)
-    }
-
-    fn started(relayed: &Relayed, data: &tempfile::TempDir) -> SessionId {
-        for _ in 0..8 {
-            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
-            if let Ok(id) = worker.start_session(build_id(), start(), first()) {
-                relayed.ticks(4);
-                return id;
-            }
-            relayed.ticks(1);
-        }
-        panic!("the session never started");
-    }
+    const REASON: &str = "the skills hub did not reach the Vims workspace";
 
     fn launch_args(relayed: &Relayed) -> Vec<String> {
         relayed
@@ -843,104 +824,460 @@ mod lessons_in_launch {
             .collect()
     }
 
-    #[test]
-    fn the_skills_are_delivered_before_the_launch_and_its_command_names_their_plugin_folder() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        let at = args
-            .iter()
-            .position(|arg| arg == "--plugin-dir")
-            .expect("--plugin-dir");
-        assert!(args[at + 1].ends_with("/skills/foundry"), "{args:?}");
-        assert_eq!(relayed.relay_execs("launch"), 1);
-    }
-
-    #[test]
-    fn the_launch_carries_the_lessons_prompt_a_headless_turn_gets_for_the_same_folder() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        let folder = crate::factory::vims::relay::scripts::session_dir(session());
-        let prompt =
-            crate::lessons::bundle_prompt(std::path::Path::new(&format!("{folder}/skills")));
-        let at = args
-            .iter()
-            .position(|arg| arg == "--append-system-prompt")
-            .expect("--append-system-prompt");
-        assert_eq!(args[at + 1], prompt);
-        let plugin = args.iter().position(|arg| arg == "--plugin-dir").unwrap();
-        assert_eq!(args[plugin + 1], format!("{folder}/skills/foundry"));
-    }
-
-    #[test]
-    fn skills_that_could_not_be_delivered_leave_the_lessons_prompt_out_too() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        assert!(
-            !args.iter().any(|arg| arg == "--append-system-prompt"),
-            "{args:?}"
-        );
-    }
-
-    #[test]
-    fn skills_that_could_not_be_delivered_are_left_out_of_the_launch() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
-        assert_eq!(relayed.relay_execs("launch"), 1);
-    }
-
-    const DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
-    const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
-
-    fn relaunched(relayed: &Relayed, data: &tempfile::TempDir, finished: &str) -> String {
-        super::launch_ends::gone(relayed);
+    fn failing(finished: &str) -> Relayed {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
         relayed.rig.fake.when(
             "operation show",
             "op_skills",
             Reply::ok(finished.to_owned()),
         );
+        relayed
+    }
+
+    fn failed_start(relayed: &Relayed, worker: &VimsWorker<'_>) -> String {
         for _ in 0..8 {
-            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
-            if worker.start_session(build_id(), start(), first()).is_ok() {
-                relayed.ticks(4);
-                break;
+            match worker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => return why,
+                Err(_) => relayed.ticks(1),
+                Ok(_) => panic!("the session started without the hub"),
             }
-            relayed.ticks(1);
         }
-        super::launch_ends::launch_argv(relayed, 2)
+        panic!("the start never failed");
     }
 
     #[test]
-    fn a_delivery_that_failed_writes_nothing_but_steps_into_the_workspace_record() {
-        let (relayed, data) = skilled(FAILED);
-        started(&relayed, &data);
-        let attempts = relayed.rig.entry().attempts;
+    fn the_hub_is_delivered_before_the_launch_and_its_command_adds_the_skills_folder_and_the_prompt()
+     {
+        let relayed = Relayed::new();
+        relayed.started();
+        let args = launch_args(&relayed);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let at = args
+            .iter()
+            .position(|arg| arg == "--add-dir")
+            .expect("--add-dir");
+        assert_eq!(args[at + 1], format!("{folder}/skills"));
+        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
+        let prompt =
+            crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills")));
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .expect("--append-system-prompt");
+        assert_eq!(args[at + 1], prompt);
+        assert_eq!(relayed.relay_execs("launch"), 1);
+    }
+
+    #[test]
+    fn a_delivery_that_failed_launches_nothing_and_fails_the_start() {
+        let relayed = failing(FAILED);
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
+        assert!(relayed.rig.entry().attempts.contains_key("skills"));
+    }
+
+    #[test]
+    fn a_worker_with_no_hub_launches_nothing_and_fails_the_start() {
+        let relayed = failing(DELIVERED);
+        let rig = &relayed.rig;
+        let worker = VimsWorker::read(
+            Some(rig.spy.clone()),
+            rig.state.clone(),
+            &rig.store,
+            &AlwaysHeld(3),
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+        .with_wall(rig.wall())
+        .with_relay(relayed.relay.clone());
+        let why = failed_start(&relayed, &worker);
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    #[test]
+    fn a_relaunch_adds_the_skills_folder_and_the_prompt_and_never_the_plugin() {
+        let relayed = Relayed::new();
+        relayed.started();
+        super::launch_ends::gone(&relayed);
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let second = super::launch_ends::launch_argv(&relayed, 2);
         assert!(
-            attempts.keys().all(|key| Step::parse(key).is_some()),
-            "{attempts:?}"
+            second.contains(&format!("--add-dir {folder}/skills")),
+            "{second}"
+        );
+        assert!(second.contains("--append-system-prompt"), "{second}");
+        assert!(!second.contains("--plugin-dir"), "{second}");
+    }
+
+    #[test]
+    fn a_relaunch_whose_redelivery_fails_launches_nothing_and_fails_the_start() {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(DELIVERED.to_owned()),
+        );
+        relayed.started();
+        let launches = relayed.relay_execs("launch");
+        super::launch_ends::gone(&relayed);
+        relayed
+            .rig
+            .fake
+            .when("operation show", "op_skills", Reply::ok(FAILED.to_owned()));
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), launches);
+    }
+
+    #[test]
+    fn a_relaunch_the_script_refuses_for_a_hub_that_did_not_arrive_makes_the_run_stuck_with_the_reason()
+     {
+        let relayed = Relayed::new();
+        relayed.started();
+        super::launch_ends::gone(&relayed);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(
+                json!({"id": "op_launch2", "status": "succeeded", "exitCode": 1}).to_string(),
+            ),
+        );
+        relayed
+            .rig
+            .fake
+            .on("operation logs", Reply::ok(format!("{REASON}\n")));
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(10);
+        let view = relayed.view(&relayed.relay);
+        assert!(
+            view.session_refused(session())
+                .is_some_and(|why| why.contains(REASON)),
+            "{:?}",
+            view.session_refused(session())
         );
     }
 
     #[test]
-    fn a_relaunch_after_the_skills_were_delivered_carries_their_plugin_folder_again() {
-        let (relayed, data) = skilled(DELIVERED);
-        started(&relayed, &data);
-        let second = relaunched(&relayed, &data, DELIVERED);
-        assert!(second.contains("--plugin-dir"), "{second}");
-        assert!(second.contains("--append-system-prompt"), "{second}");
+    fn a_hub_that_lost_factory_build_launches_nothing_and_fails_the_start() {
+        let relayed = failing(DELIVERED);
+        std::fs::remove_dir_all(relayed.rig.skills.join("factory-build")).unwrap();
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    fn mark_launched(relayed: &Relayed) {
+        let record = foundry_proto::factory::FactoryRecord {
+            owner: me(),
+            version: 900,
+            body: foundry_proto::factory::FactoryBody::RunEvent(foundry_proto::factory::RunEvent {
+                run: run(),
+                generation: 3,
+                ts: "2026-10-04T10:00:00.000Z".into(),
+                ms: 900,
+                event: "session_launched".into(),
+                data: json!({"thread_id": session().to_string()}),
+                cause: None,
+            }),
+        };
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, me())
+            .unwrap();
+    }
+
+    fn skills_execs(relayed: &Relayed) -> usize {
+        relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter(|call| call.argv().iter().any(|arg| arg.contains("foundry:skills")))
+            .count()
+    }
+
+    fn taker<'a>(relayed: &'a Relayed) -> VimsWorker<'a> {
+        let rig = &relayed.rig;
+        rig.on("templates show", &template());
+        VimsWorker::read(
+            Some(rig.spy.clone()),
+            Arc::default(),
+            &rig.store,
+            Box::leak(Box::new(AlwaysHeld(3))),
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+        .with_wall(rig.wall())
+        .with_skills(rig.skills.clone())
+        .with_relay(relayed.relay.clone())
+    }
+
+    fn placed_elsewhere(relayed: &Relayed) -> foundry_proto::ids::MachineId {
+        let other = foundry_proto::ids::MachineId::random();
+        relayed
+            .worker()
+            .write(&run(), |v| v.placed_by = Some(other))
+            .unwrap();
+        other
     }
 
     #[test]
-    fn a_relaunch_whose_delivery_failed_leaves_the_plugin_folder_out() {
-        let (relayed, data) = skilled(DELIVERED);
-        started(&relayed, &data);
-        let second = relaunched(&relayed, &data, FAILED);
-        assert!(!second.is_empty());
-        assert!(!second.contains("--plugin-dir"), "{second}");
+    fn a_session_of_a_launched_run_that_another_machine_relaunches_is_delivered_from_its_own_hub() {
+        let relayed = Relayed::new();
+        relayed.started();
+        mark_launched(&relayed);
+        super::launch_ends::gone(&relayed);
+        placed_elsewhere(&relayed);
+        let taker = taker(&relayed);
+        for _ in 0..2 {
+            relayed
+                .rig
+                .fake
+                .when("operation list", ":build:skills:1", Reply::ok("[]"));
+        }
+        let sent_before = skills_execs(&relayed);
+        taker.start_session(build_id(), start(), first()).unwrap();
+        relayed.ticks(4);
+        assert_eq!(skills_execs(&relayed), sent_before + 1);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let second = super::launch_ends::launch_argv(&relayed, 2);
+        assert!(
+            second.contains(&format!("--add-dir {folder}/skills")),
+            "{second}"
+        );
+        assert_eq!(relayed.relay_execs("launch"), 2);
+    }
+
+    #[test]
+    fn a_feedback_session_a_non_placing_machine_starts_after_turn_1_is_delivered_from_its_own_hub()
+    {
+        let relayed = Relayed::new();
+        relayed.started();
+        mark_launched(&relayed);
+        placed_elsewhere(&relayed);
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                let mut entry = v.workspaces[0].clone();
+                entry.role = Role::Feedback(1);
+                entry.attempts.clear();
+                v.workspaces.push(entry);
+            })
+            .unwrap();
+        let feedback = workspace_id(&run(), Role::Feedback(1));
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let started = taker.start_session(feedback, start(), first());
+        relayed.ticks(4);
+        assert!(started.is_ok(), "{started:?}");
+        assert_eq!(skills_execs(&relayed), sent_before + 1);
+        assert_eq!(relayed.relay_execs("launch"), 2);
+    }
+
+    fn delivered_at(relayed: &Relayed, keys: &[u32]) {
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(DELIVERED.to_owned()),
+        );
+        for key in 1..=3 {
+            let listed = if keys.contains(&key) {
+                format!("[{DELIVERED}]")
+            } else {
+                "[]".to_owned()
+            };
+            relayed.rig.fake.when(
+                "operation list",
+                &format!(":build:skills:{key}"),
+                Reply::ok(listed),
+            );
+        }
+    }
+
+    fn takeover_after_a_finished_delivery(delivered: &[u32]) {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                for entry in &mut v.workspaces {
+                    entry.attempts.remove("skills");
+                }
+            })
+            .unwrap();
+        placed_elsewhere(&relayed);
+        delivered_at(&relayed, delivered);
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let mut started = None;
+        for _ in 0..4 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => panic!("the start failed: {why}"),
+                Err(_) => relayed.ticks(1),
+                Ok(id) => {
+                    started = Some(id);
+                    break;
+                }
+            }
+        }
+        relayed.ticks(4);
+        assert!(started.is_some(), "the session started");
+        assert_eq!(skills_execs(&relayed), sent_before);
+        assert_eq!(relayed.relay_execs("launch"), 1);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let argv = super::launch_ends::launch_argv(&relayed, 1);
+        assert!(
+            argv.contains(&format!("--add-dir {folder}/skills")),
+            "{argv}"
+        );
+    }
+
+    #[test]
+    fn a_relay_takeover_whose_reused_operation_cannot_be_read_is_stuck_once_its_attempts_are_used_up()
+     {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                for entry in &mut v.workspaces {
+                    entry.attempts.remove("skills");
+                }
+            })
+            .unwrap();
+        placed_elsewhere(&relayed);
+        for _ in 0..400 {
+            relayed
+                .rig
+                .fake
+                .when("operation show", "op_skills", Reply::timeout());
+            for key in 1..=3 {
+                let listed = if key == 1 {
+                    format!("[{DELIVERED}]")
+                } else {
+                    "[]".to_owned()
+                };
+                relayed.rig.fake.when(
+                    "operation list",
+                    &format!(":build:skills:{key}"),
+                    Reply::ok(listed),
+                );
+            }
+        }
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let mut said = None;
+        for _ in 0..8 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => {
+                    said = Some(why);
+                    break;
+                }
+                _ => relayed.ticks(1),
+            }
+        }
+        let said = said.expect("the start failed");
+        assert!(said.contains("its operation could not be read"), "{said}");
+        assert!(said.contains("attempts are used up"), "{said}");
+        assert_eq!(skills_execs(&relayed), sent_before);
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    #[test]
+    fn a_relay_takeover_whose_lookup_of_another_key_keeps_failing_is_stuck_once_its_attempts_are_used_up()
+     {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                for entry in &mut v.workspaces {
+                    entry.attempts.remove("skills");
+                }
+            })
+            .unwrap();
+        placed_elsewhere(&relayed);
+        for _ in 0..400 {
+            relayed
+                .rig
+                .fake
+                .when("operation list", ":build:skills:1", Reply::ok("[]"));
+            for key in 2..=3 {
+                relayed.rig.fake.when(
+                    "operation list",
+                    &format!(":build:skills:{key}"),
+                    Reply::timeout(),
+                );
+            }
+        }
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let mut said = None;
+        for _ in 0..8 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => {
+                    said = Some(why);
+                    break;
+                }
+                _ => relayed.ticks(1),
+            }
+        }
+        let said = said.expect("the start failed");
+        assert!(said.contains("could not be looked up"), "{said}");
+        assert!(said.contains("attempts are used up"), "{said}");
+        assert_eq!(skills_execs(&relayed), sent_before);
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    #[test]
+    fn a_relay_takeover_reuses_the_delivery_the_placing_machine_sent() {
+        takeover_after_a_finished_delivery(&[1]);
+    }
+
+    #[test]
+    fn a_relay_takeover_reuses_a_delivery_the_placing_machine_sent_at_its_second_key() {
+        takeover_after_a_finished_delivery(&[2]);
+    }
+
+    #[test]
+    fn a_session_of_a_run_not_yet_launched_that_another_machine_starts_fails_and_sends_nothing() {
+        let relayed = Relayed::new();
+        let before = relayed.rig.calls_of("exec").len();
+        placed_elsewhere(&relayed);
+        let taker = taker(&relayed);
+        let mut said = None;
+        for _ in 0..4 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => {
+                    said = Some(why);
+                    break;
+                }
+                _ => relayed.ticks(1),
+            }
+        }
+        let said = said.expect("the start failed");
+        assert!(said.contains("placed by another machine"), "{said}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), before);
+        assert_eq!(relayed.relay_execs("launch"), 0);
     }
 }
 
@@ -1948,6 +2285,7 @@ mod secrets {
             },
         )
         .unwrap()
+        .with_skills(relayed.rig.skills.clone())
         .with_wall(relayed.rig.wall())
         .with_relay(relayed.relay.clone())
     }

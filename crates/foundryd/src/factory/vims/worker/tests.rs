@@ -191,10 +191,34 @@ struct Rig {
     /// The ledger's wall clock the workers read, in milliseconds: a paced worker sets it to its
     /// pass's `now`, so the spans `limits.minutes` leaves out have bounds a test can name.
     wall: Arc<AtomicU64>,
+    skills: std::path::PathBuf,
+}
+
+pub(super) const SKILLS_OP: &str = r#"{"id":"op_skills","status":"running"}"#;
+pub(super) const SKILLS_DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+
+fn write_hub_skill(hub: &std::path::Path, name: &str, text: &str) {
+    std::fs::create_dir_all(hub.join(name)).unwrap();
+    std::fs::write(hub.join(name).join("SKILL.md"), text).unwrap();
+}
+
+fn factory_build_text() -> String {
+    "---\nname: factory-build\ndescription: Build one issue.\n---\nbody\n".to_owned()
 }
 
 impl Rig {
     fn new() -> Self {
+        let rig = Self::unstubbed();
+        for _ in 0..40 {
+            rig.fake
+                .when("exec", "foundry:skills", Reply::ok(SKILLS_OP));
+            rig.fake
+                .when("operation show", "op_skills", Reply::ok(SKILLS_DELIVERED));
+        }
+        rig
+    }
+
+    fn unstubbed() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
@@ -210,7 +234,10 @@ impl Rig {
         hub.file(BASE, config(&["cargo fetch"]));
         hub.tip("feature/x", BRANCH);
         hub.file(BRANCH, config(&["npm ci"]));
+        let skills = dir.path().join("home").join(".claude").join("skills");
+        write_hub_skill(&skills, "factory-build", &factory_build_text());
         Self {
+            skills,
             _dir: dir,
             store,
             fake,
@@ -256,6 +283,7 @@ impl Rig {
         )
         .unwrap()
         .with_wall(self.wall())
+        .with_skills(self.skills.clone())
     }
 
     /// A worker on a machine that cannot reach Vims: every call to it waits.
@@ -717,7 +745,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
     let links = real::github(&[("acme", "tomkaczocha")]);
     let vims = Arc::new(FakeVims::new());
     vims.on("github", Reply::ok(links));
-    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     vims.on("templates show", Reply::ok(template.clone()));
     let ask = crate::factory::vims::rules::VimsAsk {
         repo: "acme/widgets".into(),
@@ -745,7 +772,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
 
     let vims = FakeVims::new();
     vims.on("templates show", Reply::ok(template));
-    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),
@@ -5197,7 +5223,6 @@ fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_p
             Some(4),
         ),
     );
-    rig.on("profile show", &real::profile(&["factory-build"]));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),

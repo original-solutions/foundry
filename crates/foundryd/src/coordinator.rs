@@ -4407,7 +4407,6 @@ mod tests {
             Reply::ok(real::github(&[("Trilogy-Care", login)])),
         );
         vims.on("templates show", good_template());
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     }
 
     fn good_template() -> Reply {
@@ -4580,7 +4579,7 @@ mod tests {
         let stored = stored_host(&h).await.unwrap();
         assert!(stored.on);
         assert_eq!(stored.login, "tomkaczocha");
-        assert_eq!(h.vims.calls().len(), 3);
+        assert_eq!(h.vims.calls().len(), 2);
     }
 
     #[tokio::test]
@@ -4750,8 +4749,6 @@ mod tests {
                 Some(4),
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         run_event(&h, 3, "finished");
         numbered_ok(&h, &host_edit(false, "portal", "")).await;
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4950,30 +4947,9 @@ mod tests {
                 None,
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template gives no vCPU"), "{why}");
-        assert!(stored_host(&h).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn turning_vims_on_is_refused_for_a_profile_without_the_factory_build_skill() {
-        let h = hosted(|_| {});
-        h.vims.on(
-            "github",
-            Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
-        );
-        h.vims.on("templates show", good_template());
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["other"])));
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert!(
-            why.contains("the Vims profile does not hold the factory-build skill"),
-            "{why}"
-        );
         assert!(stored_host(&h).await.is_none());
     }
 
@@ -5291,6 +5267,7 @@ mod tests {
                             workspaces: vec![workspace; workspaces],
                             excused: Vec::new(),
                             turn_mode: Default::default(),
+                            placed_by: None,
                         }),
                     }),
                 },
@@ -5451,8 +5428,8 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "the edit went on waiting");
-        // One ask is three calls: the logins, the template, and the profile.
-        assert_eq!(h.vims.calls().len(), 3, "{:?}", h.vims.calls());
+        // One ask is two calls: the logins and the template.
+        assert_eq!(h.vims.calls().len(), 2, "{:?}", h.vims.calls());
     }
 
     #[tokio::test]

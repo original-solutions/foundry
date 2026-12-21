@@ -160,13 +160,8 @@ pub(super) fn template() -> String {
     )
 }
 
-/// The Vims profile, which holds the skill the factory's builds need.
-pub(super) fn profile() -> String {
-    real::profile(&["factory-build"])
-}
-
-/// A Vims that answers every step of a build's setup: `vims github` answers, the template and the
-/// profile are read each pass, `new` gives an operation that names the workspace, each `exec`
+/// A Vims that answers every step of a build's setup: `vims github` answers, the template is read
+/// each pass, `new` gives an operation that names the workspace, each `exec`
 /// gives an operation, and `operation show` says each of the create, the fetch and the checkout
 /// succeeded with exit code 0. The provision's `operation show` is `provision`.
 fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
@@ -177,11 +172,10 @@ fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
 fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims> {
     const OK: &str = r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#;
     let fake = std::sync::Arc::new(FakeVims::new());
-    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
+    let (github, template) = (real::github(&[("acme", LOGIN)]), template());
     for _ in 0..600 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", Reply::ok(template.clone()));
-        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for refusal in refusals {
         fake.on("new", refusal);
@@ -206,35 +200,15 @@ fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims
     fake
 }
 
-/// A Vims whose sign-in answers and whose profile and template reads answer `profile` and
-/// `template` on every pass: the conditions of P2c's "Claiming".
-fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> {
+/// A Vims whose sign-in answers and whose template read answers `template` on every pass: the conditions of P2c's "Claiming".
+fn vims_conditions(template: Reply) -> std::sync::Arc<FakeVims> {
     let fake = std::sync::Arc::new(FakeVims::new());
     let github = real::github(&[("acme", LOGIN)]);
     for _ in 0..600 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", template.clone());
-        fake.on("profile show", profile.clone());
     }
     fake
-}
-
-#[test]
-fn a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
-    isolated(
-        module_path!(),
-        "a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready",
-        || async {
-            let fake = vims_conditions(Reply::ok(real::profile(&[])), Reply::ok(template()));
-            let h = issue_12_ready(Options {
-                vims: Some(fake),
-                config: config(&["make deps"], &["test -f feature.txt"], 2),
-                ..Options::default()
-            })
-            .await;
-            left_with_no_machine(&h, 12).await;
-        },
-    );
 }
 
 #[test]
@@ -243,7 +217,7 @@ fn a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in
         module_path!(),
         "a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in_ready",
         || async {
-            let fake = vims_conditions(Reply::ok(profile()), Reply::timeout());
+            let fake = vims_conditions(Reply::timeout());
             let h = issue_12_ready(Options {
                 vims: Some(fake),
                 config: config(&["make deps"], &["test -f feature.txt"], 2),
@@ -332,7 +306,7 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 .filter(|c| c.command() == "new")
                 .collect();
             assert_eq!(news[0].argv()[1], "golden:abc123");
-            // The template and the profile are read before the first workspace is asked for.
+            // The template is read before the first workspace is asked for.
             let commands: Vec<String> = vims
                 .calls()
                 .iter()
@@ -340,7 +314,6 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 .collect();
             let first = |name: &str| commands.iter().position(|c| c == name).unwrap();
             assert!(first("templates show") < first("new"), "{commands:?}");
-            assert!(first("profile show") < first("new"), "{commands:?}");
             // Each changing call was sent after a record that holds its attempt.
             let changing = vims.changing();
             assert_eq!(changing.len(), 4);
@@ -864,6 +837,12 @@ fn vims_with_a_turn(result: &str) -> std::sync::Arc<FakeVims> {
     let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
     let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
     let fake = vims();
+    fake.when("exec", ":build:skills:", Reply::ok(running("op_skills1")));
+    fake.when(
+        "operation show",
+        "op_skills1",
+        Reply::ok(done("op_skills1")),
+    );
     fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
     fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
     fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));
@@ -960,7 +939,7 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
                 turn[0]
                     .argv()
                     .iter()
-                    .all(|arg| !arg.contains("factory-build"))
+                    .all(|arg| !arg.contains("/factory-build acme/widgets"))
             );
             let argv = turn[0].argv();
             assert!(argv.iter().any(|arg| arg == "--model"), "{argv:?}");
@@ -1378,11 +1357,10 @@ fn vims_gated_core(
         }
     };
     // The sign-in and the conditions of P2c's "Claiming", read each pass.
-    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
+    let (github, template) = (real::github(&[("acme", LOGIN)]), template());
     for _ in 0..5000 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", Reply::ok(template.clone()));
-        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(
@@ -1405,7 +1383,7 @@ fn vims_gated_core(
     };
     fake.when("new", ":build:create:", made("wsp_1", "op_bnew", false));
     often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
-    for step in ["fetch", "checkout"] {
+    for step in ["fetch", "checkout", "skills"] {
         let op = format!("op_b_{step}");
         fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op, 0));

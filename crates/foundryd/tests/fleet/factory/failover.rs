@@ -49,7 +49,7 @@ use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-use super::build::{profile, template, turn_result};
+use super::build::{template, turn_result};
 use super::{
     FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
     built, config, git, isolated, live, write_held,
@@ -750,7 +750,8 @@ async fn rig_machine(
     });
     let leases = Arc::new(Leases::default());
     let factory = Factory::new(store.clone(), me, host, freshness.clone(), clock.clone())
-        .with_leases(leases.clone());
+        .with_leases(leases.clone())
+        .with_skills(foundryd::skills::hub::path(std::env::var_os("HOME")).unwrap());
     let attention = Arc::new(
         Attention::new(me, store.clone(), peers.clone(), daemon.coordinator()).with_factory(
             clock.clone(),
@@ -841,11 +842,10 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
             fake.when(command, needle, reply.clone());
         }
     };
-    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
+    let (github, template) = (real::github(&[("acme", LOGIN)]), template());
     for _ in 0..5000 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", Reply::ok(template.clone()));
-        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(
@@ -861,7 +861,7 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
     }
     fake.when("new", ":build:create:", made("wsp_1", "op_bnew", false));
     often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
-    for step in ["fetch", "checkout"] {
+    for step in ["fetch", "checkout", "skills"] {
         let op = format!("op_b_{step}");
         fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op));

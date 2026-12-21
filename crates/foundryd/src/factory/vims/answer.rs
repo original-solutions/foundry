@@ -601,16 +601,6 @@ impl GithubLinks {
     }
 }
 
-/// Whether the profile `vims profile show` gives holds the skill named `skill`.
-pub(super) fn profile_has_skill(stdout: &str, skill: &str) -> Option<bool> {
-    Some(
-        json(stdout)?
-            .get("manifest")?
-            .as_object()?
-            .contains_key(&format!("claude/skills/{skill}/SKILL.md")),
-    )
-}
-
 /// `text` read as JSON, or `None`.
 fn json(text: &str) -> Option<Value> {
     serde_json::from_str(text.trim()).ok()

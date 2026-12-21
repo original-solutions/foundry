@@ -363,8 +363,8 @@ pub fn fleet_machine(target: Target) -> Result<MachineId, WorkerError> {
 /// "Claiming" that fails), and what some step of it waits on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostState {
-    /// Why a condition of the host fails (the sign-in, the login, a template, the profile's
-    /// skill): the project is left idle with it, and each pass checks again.
+    /// Why a condition of the host fails (the sign-in, the login, a template): the project is
+    /// left idle with it, and each pass checks again.
     pub refused: Option<String>,
     /// The host's reason for a refusal for quota, credit or a member's limit that some step of
     /// the project waits on.

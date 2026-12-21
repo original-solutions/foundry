@@ -3177,6 +3177,7 @@ fn vims_host_run() -> FactoryBody {
             }],
             excused: Vec::new(),
             turn_mode: Default::default(),
+            placed_by: None,
         }),
     })
 }
