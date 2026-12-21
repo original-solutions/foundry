@@ -1013,6 +1013,7 @@ async fn bench_s3_sqlite_queries_and_usage(scale: usize) -> BenchResult {
                 paused: false,
                 armed: EpochMs(1_730_000_000_000),
                 fired: None,
+                effort: None,
             },
         );
         settings_a.stamps.insert(
