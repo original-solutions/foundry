@@ -846,7 +846,11 @@ fn vims_with_a_turn(result: &str) -> std::sync::Arc<FakeVims> {
     let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
     let fake = vims();
     fake.when("exec", ":build:skills:", Reply::ok(running("op_skills1")));
-    fake.when("operation show", "op_skills1", Reply::ok(done("op_skills1")));
+    fake.when(
+        "operation show",
+        "op_skills1",
+        Reply::ok(done("op_skills1")),
+    );
     fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
     fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
     fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));

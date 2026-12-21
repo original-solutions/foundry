@@ -681,7 +681,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_passes() {
+    async fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_passes()
+     {
         let without = with_profile(Reply::ok(real::profile(&["other"])));
         assert_eq!(check(without, &ask()).await, Ok(()));
         let silent = with_profile(Reply::timeout());

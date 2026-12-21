@@ -403,7 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_is_ready() {
+    fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_is_ready()
+     {
         let options = options("w", "");
         for profile in [
             Some(Reply::ok(real::profile(&["other"]))),
@@ -423,7 +424,11 @@ mod tests {
                 ready(&fake, &ask(&options), &links("tomkaczocha")).is_ok(),
                 "a profile is not read"
             );
-            assert!(fake.calls().iter().all(|call| call.command() != "profile show"));
+            assert!(
+                fake.calls()
+                    .iter()
+                    .all(|call| call.command() != "profile show")
+            );
         }
     }
 

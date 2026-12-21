@@ -195,8 +195,7 @@ struct Rig {
 }
 
 pub(super) const SKILLS_OP: &str = r#"{"id":"op_skills","status":"running"}"#;
-pub(super) const SKILLS_DELIVERED: &str =
-    r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+pub(super) const SKILLS_DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
 
 fn write_hub_skill(hub: &std::path::Path, name: &str, text: &str) {
     std::fs::create_dir_all(hub.join(name)).unwrap();
@@ -211,7 +210,8 @@ impl Rig {
     fn new() -> Self {
         let rig = Self::unstubbed();
         for _ in 0..40 {
-            rig.fake.when("exec", "foundry:skills", Reply::ok(SKILLS_OP));
+            rig.fake
+                .when("exec", "foundry:skills", Reply::ok(SKILLS_OP));
             rig.fake
                 .when("operation show", "op_skills", Reply::ok(SKILLS_DELIVERED));
         }

@@ -5738,9 +5738,7 @@ mod vims_hub {
             let tar = foundryd::lessons::vims_tar(&listing, &SharedSettings::default(), &shown_as)
                 .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
             assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
-            let out = self.run(&foundryd::skills::vims_exec(
-                &shown_as, "contract", tar.tar,
-            ));
+            let out = self.run(&foundryd::skills::vims_exec(&shown_as, "contract", tar.tar));
             assert!(out.status.success(), "the unpack failed: {out:?}");
             assert!(
                 self.skills()
@@ -5792,7 +5790,10 @@ mod vims_hub {
         assert!(out.status.success(), "turn 1 did not launch: {out:?}");
         let turn = workspace.dir().join("turn-1");
         assert!(turn.join("hub").exists(), "turn 1 wrote no hub marker");
-        assert!(!turn.join("plugin").exists(), "turn 1 wrote a plugin marker");
+        assert!(
+            !turn.join("plugin").exists(),
+            "turn 1 wrote a plugin marker"
+        );
         assert!(
             workspace.trusted(&workspace.skills()),
             "the skills folder is not marked trusted in {}",
@@ -5821,8 +5822,7 @@ mod vims_hub {
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn the_relays_interactive_start_loads_factory_build_from_a_fresh_unpack_with_no_trust_prompt()
-    {
+    fn the_relays_interactive_start_loads_factory_build_from_a_fresh_unpack_with_no_trust_prompt() {
         let Some(workspace) = Workspace::new() else {
             return;
         };

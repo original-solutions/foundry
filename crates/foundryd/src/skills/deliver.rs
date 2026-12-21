@@ -409,11 +409,7 @@ impl Walk<'_> {
     }
 }
 
-fn gather(
-    found: &hub::Found,
-    sources: &[PathBuf],
-    lessons_file: &str,
-) -> (Gathered, Vec<String>) {
+fn gather(found: &hub::Found, sources: &[PathBuf], lessons_file: &str) -> (Gathered, Vec<String>) {
     let name = found.skill.name.as_str();
     let mut walk = Walk {
         lessons_file,
@@ -513,7 +509,12 @@ fn build(
         }
     }
     put(
-        append_file(&mut builder, carrier.prompt_file(), 0o644, prompt.as_bytes()),
+        append_file(
+            &mut builder,
+            carrier.prompt_file(),
+            0o644,
+            prompt.as_bytes(),
+        ),
         carrier.prompt_file(),
     );
     builder.into_inner().unwrap_or_default()

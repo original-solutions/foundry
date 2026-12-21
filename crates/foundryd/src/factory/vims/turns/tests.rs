@@ -635,7 +635,11 @@ exec /bin/sleep "$1"
             assert!(!has_dir_flag(&rig));
             let out = delivered(&rig, LAST);
             assert!(out.status.success(), "{out:?}");
-            assert!(rig.dir().join("skills/.claude/skills/review/SKILL.md").is_file());
+            assert!(
+                rig.dir()
+                    .join("skills/.claude/skills/review/SKILL.md")
+                    .is_file()
+            );
             turn_2(&rig);
             assert!(!has_dir_flag(&rig));
             assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
@@ -721,7 +725,10 @@ exec /bin/sleep "$1"
                 true
             );
             assert_eq!(state["theme"], "dark");
-            assert_eq!(state["projects"]["/other"]["allowedTools"], serde_json::json!([]));
+            assert_eq!(
+                state["projects"]["/other"]["allowedTools"],
+                serde_json::json!([])
+            );
         }
 
         #[test]

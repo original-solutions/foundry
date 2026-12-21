@@ -862,9 +862,8 @@ mod hub_in_launch {
             .expect("--add-dir");
         assert_eq!(args[at + 1], format!("{folder}/skills"));
         assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
-        let prompt = crate::lessons::lessons_prompt(std::path::Path::new(&format!(
-            "{folder}/skills"
-        )));
+        let prompt =
+            crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills")));
         let at = args
             .iter()
             .position(|arg| arg == "--append-system-prompt")

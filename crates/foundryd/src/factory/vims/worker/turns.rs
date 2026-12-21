@@ -1048,7 +1048,8 @@ impl VimsWorker<'_> {
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return Ok(Skills::Waiting);
         };
-        let Some(listing) = skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
+        let Some(listing) =
+            skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
         else {
             return Ok(self.skills_failed(
                 run,
