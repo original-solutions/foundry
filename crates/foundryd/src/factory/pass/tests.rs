@@ -6594,6 +6594,71 @@ mod a_run_whose_end_is_wound_up {
     }
 }
 
+mod guarding_a_resumed_run {
+    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+    use foundry_proto::ids::SessionId;
+
+    use super::*;
+    use crate::factory::ledger::testing::put_resume_ask;
+
+    fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+        put_resume_ask(
+            &rig.ledger,
+            me(),
+            1,
+            ResumeAsk {
+                run: run.clone(),
+                generation: 1,
+                session: SessionId::random(),
+                asked_by: ResumeAsker::Card { machine: me() },
+                message: None,
+                state,
+            },
+        );
+    }
+
+    fn stuck_mid_stop(rig: &Rig) -> RunId {
+        rig.hub.issue(5, &["factory:building"]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        let run = rig.run_in(5, 1, State::Stuck);
+        rig.ledger
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: "stuck-stop {\"code\":\"label-removed\",\"stop\":{\"reason\":\"a person moved it\"}}".into(),
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        run
+    }
+
+    fn reconciled(report: &PassReport, run: &RunId) -> bool {
+        report
+            .runs
+            .iter()
+            .any(|(r, said)| r == run && said.starts_with("reconcile:"))
+    }
+
+    #[test]
+    fn a_run_whose_ask_is_starting_is_not_reconciled() {
+        let mut rig = Rig::new();
+        let run = stuck_mid_stop(&rig);
+        ask_for(&rig, &run, ResumeState::Starting);
+        let report = rig.pass();
+        assert!(!reconciled(&report, &run), "{report:?}");
+    }
+
+    #[test]
+    fn a_run_whose_ask_is_deleted_is_reconciled() {
+        let mut rig = Rig::new();
+        let run = stuck_mid_stop(&rig);
+        ask_for(&rig, &run, ResumeState::Deleted);
+        let report = rig.pass();
+        assert!(reconciled(&report, &run), "{report:?}");
+    }
+}
+
 mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     use super::*;
 
