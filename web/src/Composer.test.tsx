@@ -894,6 +894,20 @@ describe("Composer effort", () => {
     expect(calls.find((c) => c.url === "/api/schedules")?.body).toMatchObject({ model: "opus", effort: "low", prompt: "Bump the deps" });
   });
 
+  it("lets a repeating task choose its effort even after a machine that takes no start choices was picked to run it now", async () => {
+    const calls = daemon({ "/api/schedules": () => json(201, { id: "s1", next: null }) });
+    await renderApp(<Box schedulable />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: "m3" } });
+    expect(effortBox().disabled).toBe(true);
+    fireEvent.change(taskBox(), { target: { value: "Bump the deps" } });
+    fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "day" } });
+    expect(effortBox().disabled).toBe(false);
+    expect(effortBox().value).toBe("medium");
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/schedules")).toBe(true));
+    expect(calls.find((c) => c.url === "/api/schedules")?.body).toMatchObject({ effort: "medium" });
+  });
+
   it("keeps the effort picked in the draft, and goes back to the default once the task starts", async () => {
     daemon();
     const created = vi.fn();

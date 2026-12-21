@@ -1093,6 +1093,15 @@ describe("SettingsSchedules effort", () => {
     expect(effortBox(on).disabled).toBe(false);
   });
 
+  it("keeps Edit open when Escape closes the Model picker", async () => {
+    const { on } = await editing(active);
+    fireEvent.click(within(on).getByRole("button", { name: "Model opus" }));
+    const popover = screen.getByTestId("model-picker-popover");
+    fireEvent.keyDown(within(popover).getByRole("button", { name: "sonnet" }), { key: "Escape" });
+    expect(within(on).getByRole("button", { name: "Save" })).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Model opus" })).toBeDefined();
+  });
+
   it("starts Edit's effort at AI accounts' default effort when the schedule has none, and at high when that default is not a known effort", async () => {
     const { on } = await editing(active, defaults("medium"));
     expect(effortBox(on).value).toBe("medium");
