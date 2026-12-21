@@ -119,6 +119,12 @@ if [ "$n" -gt 1 ]; then
     fi
   fi
 fi
+if [ "$n" -eq 1 ] && [ -d "$dir/skills/.claude" ] && [ ! -f "$dir/skills/.claude/skills/factory-build/SKILL.md" ]; then
+  echo '"#,
+    crate::skills::hub_not_reached!(),
+    r#"'
+  exit 1
+fi
 part="$dir/.line-$n.part"
 trap 'rm -f "$part"' EXIT
 take "$len" "$part" || exit 6

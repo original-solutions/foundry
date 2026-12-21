@@ -132,7 +132,11 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
     );
     // The line is in no argument of either.
     assert!(two.argv.iter().all(|arg| !arg.contains("Read the file")));
-    assert!(one.argv.iter().all(|arg| !arg.contains("factory-build")));
+    assert!(
+        one.argv[3..]
+            .iter()
+            .all(|arg| !arg.contains("factory-build"))
+    );
 }
 
 #[test]

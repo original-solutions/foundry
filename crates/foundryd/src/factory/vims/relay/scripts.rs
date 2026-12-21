@@ -197,12 +197,16 @@ checkout=$2
 shift 2
 digits "$len" "the length of standard input"
 owned
-exec 8>> "$dir/launch.lock" || { echo "the launch lock could not be opened"; exit 1; }
-flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
+exec 8>> "$dir/launch.lock" && flock -x 8 || { echo "the launch lock could not be taken"; exit 1; }
 if t has-session -t "$name" 2> /dev/null; then
   echo "the session is running already, so nothing was launched"
   exit 4
 fi
+for a; do
+  [ "$a" = "$dir/skills" ] && [ ! -f "$a/.claude/skills/factory-build/SKILL.md" ] && { echo '"#,
+    crate::skills::hub_not_reached!(),
+    r#"'; exit 1; }
+done
 if ! { take "$len" "$dir/.hooks.part" && put "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
   rm -f "$dir/.hooks.part"
   echo "the hooks file could not be written"

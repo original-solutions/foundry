@@ -265,6 +265,16 @@ pub struct HubTar {
     pub left_out: Vec<String>,
 }
 
+macro_rules! hub_not_reached {
+    () => {
+        "the skills hub did not reach the Vims workspace"
+    };
+}
+
+pub(crate) use hub_not_reached;
+
+pub const HUB_NOT_REACHED: &str = hub_not_reached!();
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRefusal {
     NoFactoryBuild,
@@ -278,7 +288,7 @@ fn size(bytes: u64) -> String {
 impl HubRefusal {
     pub fn says(&self) -> String {
         match self {
-            Self::NoFactoryBuild => "the skills hub did not reach the Vims workspace".to_owned(),
+            Self::NoFactoryBuild => HUB_NOT_REACHED.to_owned(),
             Self::TooLarge { bytes, files } => format!(
                 "{} is {} and {files} files, over the Vims limit",
                 hub::FACTORY_BUILD,

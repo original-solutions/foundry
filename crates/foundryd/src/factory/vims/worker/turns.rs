@@ -42,8 +42,6 @@ pub(super) enum Skills {
     Failed(String),
 }
 
-const SKILLS_NOT_REACHED: &str = "the skills hub did not reach the Vims workspace";
-
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
@@ -1028,14 +1026,14 @@ impl VimsWorker<'_> {
             .placed_by(run)
             .is_some_and(|placed| placed != self.scope.me)
         {
-            return Ok(self.skills_failed(
+            return Ok(self.hub_not_reached(
                 run,
                 entry,
                 "the run was placed by another machine, whose skills hub this machine cannot send",
             ));
         }
         let Some(hub) = &self.skills else {
-            return Ok(self.skills_failed(run, entry, "this machine has no skills hub"));
+            return Ok(self.hub_not_reached(run, entry, "this machine has no skills hub"));
         };
         match self.ready(vims, entry, ready) {
             Ready::Run => {}
@@ -1051,7 +1049,7 @@ impl VimsWorker<'_> {
         let Some(listing) =
             skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
         else {
-            return Ok(self.skills_failed(
+            return Ok(self.hub_not_reached(
                 run,
                 entry,
                 "this machine's skills hub has no factory-build",
@@ -1068,14 +1066,14 @@ impl VimsWorker<'_> {
             Ok(settings) => settings,
             Err(error) => {
                 let why = format!("the settings could not be read: {error}");
-                return Ok(self.skills_failed(run, entry, &why));
+                return Ok(self.hub_not_reached(run, entry, &why));
             }
         };
         let shown = format!("{dir}/skills");
         let tar = match crate::lessons::vims_tar(&listing, &settings, &shown) {
             Ok(tar) => tar,
             Err(refusal) => {
-                return Ok(self.skills_failure(run, entry, refusal.says()));
+                return Ok(self.skills_stuck(run, entry, refusal.says()));
             }
         };
         for line in &tar.left_out {
@@ -1123,7 +1121,7 @@ impl VimsWorker<'_> {
             Ok(shown) => shown,
             Err(error) => {
                 let why = format!("its operation could not be read: {}", said(&error));
-                return Ok(self.skills_failed(run, entry, &why));
+                return Ok(self.hub_not_reached(run, entry, &why));
             }
         };
         match shown.state {
@@ -1136,7 +1134,7 @@ impl VimsWorker<'_> {
                     Some(code) => format!("its script exited with code {code}"),
                     None => "its command ended with no exit code".to_owned(),
                 };
-                Ok(self.skills_failed(run, entry, &why))
+                Ok(self.hub_not_reached(run, entry, &why))
             }
         }
     }
@@ -1153,7 +1151,7 @@ impl VimsWorker<'_> {
                 self.again(run, entry, &Step::Skills)?;
                 Ok(Skills::Waiting)
             }
-            Retry::Fail(why) => Ok(self.skills_failed(run, entry, &why)),
+            Retry::Fail(why) => Ok(self.hub_not_reached(run, entry, &why)),
         }
     }
 
@@ -1173,14 +1171,14 @@ impl VimsWorker<'_> {
             return Ok(Skills::Waiting);
         }
         let why = format!("{why}, and its {PRECONDITION_ATTEMPTS} attempts are used up");
-        Ok(self.skills_failed(run, entry, &why))
+        Ok(self.hub_not_reached(run, entry, &why))
     }
 
-    fn skills_failed(&self, run: &RunId, entry: &VimsWorkspace, why: &str) -> Skills {
-        self.skills_failure(run, entry, format!("{SKILLS_NOT_REACHED}: {why}"))
+    fn hub_not_reached(&self, run: &RunId, entry: &VimsWorkspace, why: &str) -> Skills {
+        self.skills_stuck(run, entry, format!("{}: {why}", skills::HUB_NOT_REACHED))
     }
 
-    fn skills_failure(&self, run: &RunId, entry: &VimsWorkspace, why: String) -> Skills {
+    fn skills_stuck(&self, run: &RunId, entry: &VimsWorkspace, why: String) -> Skills {
         tracing::warn!(
             "factory: the skills of session {} were not delivered to the {} workspace {} of {run}, so turn 1 is not launched: {why}",
             session_id(run, entry.role),

@@ -53,41 +53,41 @@ macro_rules! trust {
         r#"trust() {
   python3 -I -c '
 import json, os, sys, tempfile
-folder = os.path.realpath(sys.argv[1])
+d = os.path.realpath(sys.argv[1])
 base = os.environ.get("HOME") or os.path.expanduser("~")
 path = os.path.realpath(os.path.join(base, ".claude.json"))
 mode = 0o600
 try:
-    with open(path, "rb") as handle:
-        raw = handle.read()
+    with open(path, "rb") as h:
+        raw = h.read()
     mode = os.stat(path).st_mode & 0o777
-    state = json.loads(raw)
+    s = json.loads(raw)
 except FileNotFoundError:
-    state = {}
+    s = {}
 except Exception:
     sys.exit(1)
-if not isinstance(state, dict):
+if not isinstance(s, dict):
     sys.exit(1)
-projects = state.setdefault("projects", {})
-if not isinstance(projects, dict):
+ps = s.setdefault("projects", {})
+if not isinstance(ps, dict):
     sys.exit(1)
-entry = projects.setdefault(folder, {})
-if not isinstance(entry, dict):
+e = ps.setdefault(d, {})
+if not isinstance(e, dict):
     sys.exit(1)
-if entry.get("hasTrustDialogAccepted") is True:
+if e.get("hasTrustDialogAccepted") is True:
     sys.exit(0)
-entry["hasTrustDialogAccepted"] = True
-fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude.json.")
+e["hasTrustDialogAccepted"] = True
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude.json.")
 try:
     os.fchmod(fd, mode)
-    with os.fdopen(fd, "w") as handle:
-        json.dump(state, handle, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    with os.fdopen(fd, "w") as h:
+        json.dump(s, h, indent=2)
+        h.flush()
+        os.fsync(h.fileno())
+    os.replace(tmp, path)
 except Exception:
     try:
-        os.unlink(temp)
+        os.unlink(tmp)
     except Exception:
         pass
     sys.exit(1)

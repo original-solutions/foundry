@@ -241,7 +241,11 @@ fn start_session_writes_the_body_by_stdin_then_launches_turn_1_with_the_model_ef
     );
     let line = format!("/factory-build acme/widgets#7 {}/body-1.md\n", dir());
     assert_eq!(turn.stdin(), line.as_bytes());
-    assert!(turn.argv().iter().all(|arg| !arg.contains("factory-build")));
+    assert!(
+        script_args(turn)
+            .iter()
+            .all(|arg| !arg.contains("factory-build"))
+    );
     assert!(
         turn.argv()
             .windows(2)
