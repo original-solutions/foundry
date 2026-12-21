@@ -2330,6 +2330,41 @@ mod hub_tar {
     }
 
     #[test]
+    fn a_factory_build_whose_skill_file_links_outside_the_hub_is_refused() {
+        let rig = Rig::new();
+        let outside = rig.base().join("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), b"---\nname: factory-build\n---\n").unwrap();
+        let skill_file = rig.source(FACTORY_BUILD).join("SKILL.md");
+        fs::remove_file(&skill_file).unwrap();
+        symlink(outside.join("SKILL.md"), &skill_file).unwrap();
+        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+    }
+
+    #[test]
+    fn a_factory_build_file_that_cannot_be_read_refuses_the_tar() {
+        let rig = Rig::new();
+        rig.skill(FACTORY_BUILD, &[("helper.txt", b"h")]);
+        let helper = rig.source(FACTORY_BUILD).join("helper.txt");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&helper).is_ok() {
+            return;
+        }
+        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+    }
+
+    #[test]
+    fn a_factory_build_skill_file_that_cannot_be_read_refuses_the_tar() {
+        let rig = Rig::new();
+        let skill_file = rig.source(FACTORY_BUILD).join("SKILL.md");
+        fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&skill_file).is_ok() {
+            return;
+        }
+        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+    }
+
+    #[test]
     fn a_factory_build_over_ten_mib_is_refused_with_its_size_and_file_count() {
         let rig = Rig::new();
         rig.sparse(FACTORY_BUILD, "blob.bin", 10 * MIB + 1);
