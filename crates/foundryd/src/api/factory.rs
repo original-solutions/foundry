@@ -1675,6 +1675,7 @@ async fn stop_run(
             body: &[],
             not_done: "the stop was not written",
             holder_does: "writes it",
+            project: None,
         },
     )
     .await
@@ -1686,6 +1687,7 @@ struct Carry<'a> {
     body: &'a [u8],
     not_done: &'a str,
     holder_does: &'a str,
+    project: Option<ProjectId>,
 }
 
 async fn to_lease_holder(
@@ -1700,6 +1702,7 @@ async fn to_lease_holder(
         body,
         not_done,
         holder_does,
+        project: target,
     } = carry;
     let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
@@ -1721,6 +1724,7 @@ async fn to_lease_holder(
             .filter(|project| {
                 github_repo(&project.repo).is_some_and(|repo| repo.eq_ignore_ascii_case(&wanted))
             })
+            .filter(|project| target.is_none_or(|target| project.id == target))
             .filter_map(|project| believed.get(&project.id))
             .find(|(_, status)| status.holds)
             .map(|(writer, _)| *writer))
@@ -1763,6 +1767,7 @@ async fn merge_run(
             body: &[],
             not_done: "the merge was not made",
             holder_does: "makes it",
+            project: None,
         },
     )
     .await
@@ -1839,6 +1844,7 @@ async fn issue_labels(
                 body: &body,
                 not_done: "the labels were not set",
                 holder_does: "sets them",
+                project: Some(project),
             },
         )
         .await;
@@ -1881,13 +1887,21 @@ async fn issue_labels_here(
         move |tracker, repo| {
             let adds = |label: &str| match label {
                 PRIORITY_HIGH => matches!(priority, Some(LabelPriority::High)),
-                _ => postponed == Some(true),
+                POSTPONED => postponed == Some(true),
+                _ => false,
+            };
+            let has = |names: &[String], label: &str| {
+                names.iter().any(|name| name.eq_ignore_ascii_case(label))
             };
             if BOARD_LABELS.iter().any(|(label, ..)| adds(label)) {
                 let known = tracker.label_names(repo)?;
                 for (label, color, description) in BOARD_LABELS {
-                    if adds(label) && !known.iter().any(|name| name.eq_ignore_ascii_case(label)) {
-                        tracker.create_label(repo, label, color, description)?;
+                    if adds(label)
+                        && !has(&known, label)
+                        && let Err(error) = tracker.create_label(repo, label, color, description)
+                        && !has(&tracker.label_names(repo)?, label)
+                    {
+                        return Err(error.into());
                     }
                 }
             }
@@ -1896,15 +1910,24 @@ async fn issue_labels_here(
                 let on = matches!(priority, LabelPriority::High);
                 tracker.set_issue_label(repo, issue, PRIORITY_HIGH, on)?;
                 made = format!(
-                    ", so postponed was not set; the priority change was made first and stands: \
-                     the issue {} {PRIORITY_HIGH}",
+                    "; the issue {} {PRIORITY_HIGH}, as asked",
                     if on { "has" } else { "does not have" }
                 );
             }
             if let Some(postponed) = postponed {
                 tracker
                     .set_issue_label(repo, issue, POSTPONED, postponed)
-                    .map_err(|error| Refused { error, after: made })?;
+                    .map_err(|error| Refused {
+                        error,
+                        after: if made.is_empty() {
+                            made
+                        } else {
+                            format!(
+                                ", so postponed was not {}{made}",
+                                if postponed { "added" } else { "removed" }
+                            )
+                        },
+                    })?;
             }
             Ok(())
         },
@@ -2024,6 +2047,7 @@ async fn resolve_conflicts_run(
             body: &[],
             not_done: "the request to resolve the conflicts was not written",
             holder_does: "writes it",
+            project: None,
         },
     )
     .await
