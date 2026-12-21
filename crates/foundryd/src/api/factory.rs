@@ -160,10 +160,12 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::file_read::{Git, ReadError, file_read};
-use crate::factory::github::Tracker;
+use crate::factory::github::write::create_label_if_missing;
+use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
+use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
@@ -1232,6 +1234,10 @@ pub fn view_router(view: View) -> Router {
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route(
+            "/api/projects/{id}/issues/{issue}/labels",
+            post(issue_labels),
+        )
         .route("/api/factory/hosts/vims", post(vims_settings))
         .route("/api/projects/{id}/host", post(project_host))
         .route(ROOM_PATH, post(room))
@@ -1674,23 +1680,43 @@ async fn stop_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "stop",
-        "the stop was not written",
-        "writes it",
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/stop"),
+            content_type: None,
+            body: &[],
+            not_done: "the stop was not written",
+            holder_does: "writes it",
+            project: None,
+        },
     )
     .await
+}
+
+struct Carry<'a> {
+    path: &'a str,
+    content_type: Option<&'a str>,
+    body: &'a [u8],
+    not_done: &'a str,
+    holder_does: &'a str,
+    project: Option<ProjectId>,
 }
 
 async fn to_lease_holder(
     view: &View,
     headers: &HeaderMap,
-    run: &RunId,
-    action: &str,
-    not_done: &str,
-    holder_does: &str,
+    repo: &str,
+    carry: Carry<'_>,
 ) -> Result<Response, ApiError> {
-    let repo = run.repo().to_owned();
+    let Carry {
+        path,
+        content_type,
+        body,
+        not_done,
+        holder_does,
+        project: target,
+    } = carry;
+    let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
         return Err(conflict(format!(
@@ -1710,16 +1736,14 @@ async fn to_lease_holder(
             .filter(|project| {
                 github_repo(&project.repo).is_some_and(|repo| repo.eq_ignore_ascii_case(&wanted))
             })
+            .filter(|project| target.is_none_or(|target| project.id == target))
             .filter_map(|project| believed.get(&project.id))
             .find(|(_, status)| status.holds)
             .map(|(writer, _)| *writer))
     })
     .await?;
     match holder {
-        Some(holder) if holder != me => {
-            let path = format!("/api/factory/runs/{run}/{action}");
-            Ok(view.carry_to(holder, &path, None, &[]).await)
-        }
+        Some(holder) if holder != me => Ok(view.carry_to(holder, path, content_type, body).await),
         Some(_) => Err(conflict(format!(
             "this machine's status says it holds the lease of {repo}, but it no longer does, \
              so {not_done}; try again once the lease is held"
@@ -1748,12 +1772,223 @@ async fn merge_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "merge",
-        "the merge was not made",
-        "makes it",
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/merge"),
+            content_type: None,
+            body: &[],
+            not_done: "the merge was not made",
+            holder_does: "makes it",
+            project: None,
+        },
     )
     .await
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LabelPriority {
+    High,
+    Normal,
+}
+
+impl LabelPriority {
+    fn name(self) -> &'static str {
+        match self {
+            LabelPriority::High => "high",
+            LabelPriority::Normal => "normal",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LabelChange {
+    #[serde(default)]
+    priority: Option<LabelPriority>,
+    #[serde(default)]
+    postponed: Option<bool>,
+}
+
+async fn issue_labels(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let issue: u64 = issue
+        .parse()
+        .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
+    let change = match serde_json::from_slice::<LabelChange>(&body) {
+        Ok(change) if change.priority.is_some() || change.postponed.is_some() => change,
+        _ => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_REQUEST,
+                "send priority as \"high\" or \"normal\", postponed as true or false, or both"
+                    .to_owned(),
+            ));
+        }
+    };
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    };
+    let Some(repo) = github_repo(&known.repo) else {
+        return Err(conflict(format!(
+            "project {:?} names no GitHub repo, so the labels were not set",
+            known.name
+        )));
+    };
+    let held =
+        view.leases
+            .of_repo(&repo)
+            .is_some_and(|(leased_project, leased): (ProjectId, Leased)| {
+                leased_project == project && leased.holding().is_some()
+            });
+    if !held {
+        return to_lease_holder(
+            &view,
+            &headers,
+            &repo,
+            Carry {
+                path: &format!("/api/projects/{project}/issues/{issue}/labels"),
+                content_type: Some("application/json"),
+                body: &body,
+                not_done: "the labels were not set",
+                holder_does: "sets them",
+                project: Some(project),
+            },
+        )
+        .await;
+    }
+    view.readable().await?;
+    issue_labels_here(&view, &settings, project, &repo, issue, change).await
+}
+
+async fn issue_labels_here(
+    view: &View,
+    settings: &SharedSettings,
+    project: ProjectId,
+    repo: &str,
+    issue: u64,
+    change: LabelChange,
+) -> Result<Response, ApiError> {
+    let LabelChange {
+        priority,
+        postponed,
+    } = change;
+    on_tracker(
+        view,
+        settings,
+        project,
+        repo,
+        "the labels were not set",
+        move |tracker, repo| {
+            let adds = |label: &str| match label {
+                PRIORITY_HIGH => matches!(priority, Some(LabelPriority::High)),
+                POSTPONED => postponed == Some(true),
+                _ => false,
+            };
+            if BOARD_LABELS.iter().any(|(label, ..)| adds(label)) {
+                let known = tracker.label_names(repo)?;
+                for (label, color, description) in BOARD_LABELS {
+                    if adds(label) {
+                        create_label_if_missing(
+                            tracker,
+                            repo,
+                            &known,
+                            label,
+                            color,
+                            description,
+                            str::eq_ignore_ascii_case,
+                        )?;
+                    }
+                }
+            }
+            let mut made = String::new();
+            if let Some(priority) = priority {
+                let on = matches!(priority, LabelPriority::High);
+                tracker.set_issue_label(repo, issue, PRIORITY_HIGH, on)?;
+                made = format!(
+                    "; the issue {} {PRIORITY_HIGH}, as asked",
+                    if on { "has" } else { "does not have" }
+                );
+            }
+            if let Some(postponed) = postponed {
+                tracker
+                    .set_issue_label(repo, issue, POSTPONED, postponed)
+                    .map_err(|error| Refused {
+                        error,
+                        after: if made.is_empty() {
+                            made
+                        } else {
+                            format!(
+                                ", so postponed was not {}{made}",
+                                if postponed { "added" } else { "removed" }
+                            )
+                        },
+                    })?;
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let mut done = Map::new();
+    if let Some(priority) = priority {
+        done.insert("priority".to_owned(), Value::from(priority.name()));
+    }
+    if let Some(postponed) = postponed {
+        done.insert("postponed".to_owned(), Value::from(postponed));
+    }
+    view.answer_made(Value::Object(done)).await
+}
+
+struct Refused {
+    error: TrackerError,
+    after: String,
+}
+
+impl From<TrackerError> for Refused {
+    fn from(error: TrackerError) -> Self {
+        Refused {
+            error,
+            after: String::new(),
+        }
+    }
+}
+
+async fn on_tracker<T: Send + 'static>(
+    view: &View,
+    settings: &SharedSettings,
+    project: ProjectId,
+    repo: &str,
+    not_done: &str,
+    work: impl FnOnce(&dyn Tracker, &str) -> Result<T, Refused> + Send + 'static,
+) -> Result<T, ApiError> {
+    let logins = crate::factory::watched(settings)
+        .into_iter()
+        .find(|watched| watched.project == project)
+        .map(|watched| watched.logins)
+        .unwrap_or_default();
+    let github = view.github.clone();
+    let looked = repo.to_owned();
+    let worked = blocking(move || {
+        github
+            .as_ref()
+            .and_then(|github| github(&looked, &logins))
+            .map(|tracker| work(&*tracker, &looked))
+    })
+    .await?;
+    match worked {
+        None => Err(conflict(format!(
+            "this machine holds no GitHub credential for {repo}, so {not_done}"
+        ))),
+        Some(Ok(value)) => Ok(value),
+        Some(Err(Refused { error, after })) => Err(ApiError::Rejected(
+            super::projects::status_of(&error),
+            view.hide(format!("{error}{after}")).await,
+        )),
+    }
 }
 
 async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
@@ -1775,34 +2010,17 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             "the gate has not passed on this pull request's head".to_owned(),
         ));
     };
-    let repo = run.repo().to_owned();
-    let logins = crate::factory::watched(&settings)
-        .into_iter()
-        .find(|watched| watched.project == project)
-        .map(|watched| watched.logins)
-        .unwrap_or_default();
-    let github = view.github.clone();
-    let looked = repo.clone();
-    let merged = blocking(move || {
-        github
-            .as_ref()
-            .and_then(|github| github(&looked, &logins))
-            .map(|tracker| tracker.merge_pull_request(&looked, pr, &pass.sha))
-    })
+    on_tracker(
+        view,
+        &settings,
+        project,
+        run.repo(),
+        "the merge was not made",
+        move |tracker, repo| Ok(tracker.merge_pull_request(repo, pr, &pass.sha)?),
+    )
     .await?;
-    match merged {
-        None => Err(conflict(format!(
-            "this machine holds no GitHub credential for {repo}, so the merge was not made"
-        ))),
-        Some(Ok(())) => {
-            view.answer_made(serde_json::json!({ "merged": true }))
-                .await
-        }
-        Some(Err(e)) => Err(ApiError::Rejected(
-            super::projects::status_of(&e),
-            view.hide(e.to_string()).await,
-        )),
-    }
+    view.answer_made(serde_json::json!({ "merged": true }))
+        .await
 }
 
 async fn resolve_conflicts_run(
@@ -1822,10 +2040,15 @@ async fn resolve_conflicts_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "resolve-conflicts",
-        "the request to resolve the conflicts was not written",
-        "writes it",
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/resolve-conflicts"),
+            content_type: None,
+            body: &[],
+            not_done: "the request to resolve the conflicts was not written",
+            holder_does: "writes it",
+            project: None,
+        },
     )
     .await
 }
@@ -4486,10 +4709,13 @@ mod view_tests {
         asked: Asked,
         pooled: Pooled,
         tracker: Lent,
+        heard: Heard,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
+
+    type Heard = Arc<Mutex<Vec<(String, bool, Option<String>)>>>;
 
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
@@ -4611,6 +4837,7 @@ mod view_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
+            let heard: Heard = Arc::default();
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),
@@ -4619,7 +4846,26 @@ mod view_tests {
                 leases: leases.clone(),
                 relay: None,
                 github: Some(github),
-            });
+            })
+            .layer(axum::middleware::from_fn({
+                let heard = heard.clone();
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let heard = heard.clone();
+                    async move {
+                        let content_type = request
+                            .headers()
+                            .get(axum::http::header::CONTENT_TYPE)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        heard.lock().unwrap().push((
+                            request.uri().path().to_owned(),
+                            request.headers().contains_key(CARRIED),
+                            content_type,
+                        ));
+                        next.run(request).await
+                    }
+                }
+            }));
             let mut tasks = vec![tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             })];
@@ -4643,6 +4889,7 @@ mod view_tests {
                 asked,
                 pooled,
                 tracker,
+                heard,
                 addr,
                 tasks,
                 _dir: dir,
@@ -8027,7 +8274,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -8436,6 +8683,602 @@ mod view_tests {
                 assert!(body.contains("lease"), "{body}");
                 assert_eq!(asks(second), 0, "the carried request went no further");
             }
+        }
+    }
+
+    mod issue_labels_from_the_board {
+        use super::*;
+        use crate::factory::github::fake::{FakeIssue, Op};
+        use crate::factory::github::{OtherKind, Retried, TrackerError};
+        use crate::factory::pass::{POSTPONED, PRIORITY_HIGH};
+
+        const ISSUE: u64 = 8;
+
+        fn path() -> String {
+            format!("/api/projects/{}/issues/{ISSUE}/labels", project_id().0)
+        }
+
+        fn held(machine: &Served, generation: u64) {
+            machine.hold(
+                LeaseState::Held { generation },
+                Arc::new(AlwaysHeld(generation)),
+            );
+        }
+
+        fn error_of(answer: &Value) -> String {
+            answer["error"].as_str().unwrap_or_default().to_owned()
+        }
+
+        fn issue_with(machine: &Served, labels: &[&str]) {
+            machine.hub.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "t".into(),
+                    labels: labels.iter().map(|label| label.to_string()).collect(),
+                    ..FakeIssue::default()
+                },
+            );
+        }
+
+        fn labels(machine: &Served) -> Vec<String> {
+            machine.hub.labels(REPO, ISSUE)
+        }
+
+        struct Refusing {
+            hub: Arc<FakeGitHub>,
+            refuses: &'static str,
+            error: fn() -> TrackerError,
+            races: bool,
+        }
+
+        impl Refusing {
+            fn hub(&self) -> &FakeGitHub {
+                &self.hub
+            }
+        }
+
+        impl Tracker for Refusing {
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+
+            fn retry_stuck(
+                &self,
+                repo: &str,
+                issue: u64,
+                approved_at: &str,
+            ) -> Result<Retried, TrackerError> {
+                Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+            }
+
+            fn merge_pull_request(
+                &self,
+                repo: &str,
+                pull: u64,
+                sha: &str,
+            ) -> Result<(), TrackerError> {
+                Tracker::merge_pull_request(self.hub(), repo, pull, sha)
+            }
+
+            fn set_issue_label(
+                &self,
+                repo: &str,
+                issue: u64,
+                label: &str,
+                on: bool,
+            ) -> Result<(), TrackerError> {
+                if label == self.refuses {
+                    return Err((self.error)());
+                }
+                Tracker::set_issue_label(self.hub(), repo, issue, label, on)
+            }
+
+            fn create_label(
+                &self,
+                repo: &str,
+                name: &str,
+                color: &str,
+                description: &str,
+            ) -> Result<(), TrackerError> {
+                if self.races {
+                    self.hub.put_repo_label(repo, name);
+                }
+                Tracker::create_label(self.hub(), repo, name, color, description)
+            }
+        }
+
+        fn refusing(machine: &Served, refuses: &'static str, error: fn() -> TrackerError) {
+            let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+                hub: machine.hub.clone(),
+                refuses,
+                error,
+                races: false,
+            });
+            *machine.tracker.lock().unwrap() = Some(tracker);
+        }
+
+        fn racing(machine: &Served) {
+            let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+                hub: machine.hub.clone(),
+                refuses: "",
+                error: || TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: "unused".to_owned(),
+                },
+                races: true,
+            });
+            *machine.tracker.lock().unwrap() = Some(tracker);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_holder_adds_and_removes_priority_high_and_postponed() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+
+            let (status, answer) = holder
+                .post(&path(), Some(json!({"priority": "high"})))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high"]);
+            let (status, answer) = holder
+                .post(&path(), Some(json!({"priority": "normal"})))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug"]);
+            let (status, answer) = holder.post(&path(), Some(json!({"postponed": true}))).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "postponed"]);
+            let (status, answer) = holder
+                .post(&path(), Some(json!({"postponed": false})))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug"]);
+            assert_eq!(holder.hub.label_writes(REPO), 4);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn both_fields_in_one_body_make_both_changes() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["priority:high"]);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "normal", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["postponed"]);
+            assert_eq!(holder.hub.label_writes(REPO), 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn adding_a_label_the_issue_has_or_removing_one_it_lacks_is_200_and_writes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["priority:high"]);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": false})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["priority:high"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_body_with_neither_field_or_another_value_is_400_and_writes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            for body in [
+                Some(json!({})),
+                Some(json!({"priority": "urgent"})),
+                Some(json!({"postponed": "yes"})),
+                Some(json!("not an object")),
+                None,
+            ] {
+                let (status, answer) = holder.post(&path(), body.clone()).await;
+                assert_eq!(status, 400, "{body:?}: {answer}");
+            }
+            assert_eq!(labels(holder), ["bug"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_project_not_in_settings_is_404() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            let unknown = format!(
+                "/api/projects/{}/issues/{ISSUE}/labels",
+                uuid::Uuid::from_u128(0x99)
+            );
+            let (status, answer) = holder
+                .post(&unknown, Some(json!({"postponed": true})))
+                .await;
+            assert_eq!(status, 404, "{answer}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_call_to_a_machine_that_is_not_the_holder_is_carried_to_the_holder_with_its_body()
+        {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            held(holder, 3);
+            holder.write_status(holding(3, 4));
+            issue_with(holder, &["bug"]);
+            issue_with(other, &["bug"]);
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+            assert_eq!(labels(other), ["bug"]);
+            assert_eq!(
+                holder.heard.lock().unwrap().clone(),
+                [(path(), true, Some("application/json".to_owned()))],
+                "the holder heard the call carried, as JSON"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_whose_lease_another_holds_carries_the_call_to_the_holder() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            held(holder, 3);
+            holder.write_status(holding(3, 4));
+            other.hold(
+                LeaseState::HeldBy {
+                    machine: holder.me,
+                    generation: 3,
+                },
+                Arc::new(AlwaysHeld(3)),
+            );
+            issue_with(holder, &["bug"]);
+            issue_with(other, &["bug"]);
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other.post(&path(), Some(json!({"priority": "high"}))).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high"]);
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+            assert_eq!(labels(other), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_call_already_carried_or_with_no_holder_is_409() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            issue_with(first, &["bug"]);
+            issue_with(second, &["bug"]);
+            let (status, answer) = second.post(&path(), Some(json!({"postponed": true}))).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).contains("no machine is known to hold the lease"),
+                "{answer}"
+            );
+            held(second, 1);
+            second.write_status(holding(1, 1));
+            until(|| first.statuses().len() == 1).await;
+            let (status, body) = first
+                .send(
+                    "POST",
+                    &path(),
+                    Some(json!({"postponed": true})),
+                    &[(CARRIED, "1")],
+                )
+                .await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains("lease"), "{body}");
+            assert_eq!(first.hub.calls(), []);
+            assert_eq!(labels(second), ["bug"], "the carried call went no further");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_tracker_refusal_is_answered_as_a_merges_is_with_the_token_hidden() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            refusing(holder, POSTPONED, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: format!("gh issue edit refused for credential {TOKEN}"),
+            });
+            let (status, body) = holder
+                .send("POST", &path(), Some(json!({"postponed": true})), &[])
+                .await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            assert!(
+                body.contains("gh issue edit refused for credential ***"),
+                "{body}"
+            );
+            assert_eq!(labels(holder), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_refused_postponed_write_after_the_priority_change_names_the_change_made() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            refusing(holder, POSTPONED, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "gh issue edit refused".to_owned(),
+            });
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "gh issue edit refused, so postponed was not added; the issue has \
+                 priority:high, as asked"
+            );
+            assert_eq!(labels(holder), ["bug", "priority:high"]);
+            assert_eq!(holder.hub.label_writes(REPO), 1);
+
+            issue_with(holder, &["bug", "priority:high"]);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "normal", "postponed": false})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert!(
+                error_of(&answer).ends_with(
+                    ", so postponed was not removed; the issue does not have priority:high, \
+                     as asked"
+                ),
+                "{answer}"
+            );
+            assert_eq!(labels(holder), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_unreadable_secret_store_is_503_and_writes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            holder.secrets.readable(false);
+            let (status, answer) = holder.post(&path(), Some(json!({"postponed": true}))).await;
+            assert_eq!(status, 503, "{answer}");
+            assert!(
+                error_of(&answer)
+                    .starts_with("the secret store could not be read, so nothing was done"),
+                "{answer}"
+            );
+            assert_eq!(holder.hub.calls(), []);
+            assert_eq!(labels(holder), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_repo_that_lacks_a_label_being_added_gets_it_created_first() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(holder.hub.repo_labels(REPO), ["priority:high", "postponed"]);
+            assert_eq!(
+                holder
+                    .hub
+                    .writes()
+                    .into_iter()
+                    .filter(|(op, _)| *op == Op::CreateLabel)
+                    .count(),
+                2
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_label_the_repo_has_in_any_case_or_one_being_removed_is_not_created() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            holder.hub.put_repo_label(REPO, "Postponed");
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "normal", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "postponed"]);
+            assert_eq!(holder.hub.repo_labels(REPO), ["Postponed"]);
+            assert!(
+                !holder
+                    .hub
+                    .calls()
+                    .iter()
+                    .any(|(op, _)| *op == Op::CreateLabel),
+                "{:?}",
+                holder.hub.calls()
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_holding_another_project_on_the_same_repo_carries_the_call() {
+            let url = format!("https://github.com/{REPO}");
+            let fleet = fleet_of(
+                2,
+                &[(project_id(), &url, on()), (other_project(), &url, on())],
+            )
+            .await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            held(holder, 3);
+            holder.write_status(holding(3, 4));
+            other.hold_of(
+                other_project(),
+                REPO,
+                LeaseState::Held { generation: 3 },
+                Arc::new(AlwaysHeld(3)),
+            );
+            issue_with(holder, &["bug"]);
+            issue_with(other, &["bug"]);
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other.post(&path(), Some(json!({"postponed": true}))).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "postponed"]);
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+            assert_eq!(labels(other), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_refused_priority_write_is_answered_with_the_trackers_reason_alone() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            refusing(holder, PRIORITY_HIGH, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "gh issue edit refused".to_owned(),
+            });
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert_eq!(error_of(&answer), "gh issue edit refused");
+            assert_eq!(labels(holder), ["bug"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_unchanged_priority_and_a_refused_postponed_removal_claim_no_change() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug", "priority:high", "postponed"]);
+            refusing(holder, POSTPONED, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "gh issue edit refused".to_owned(),
+            });
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": false})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "gh issue edit refused, so postponed was not removed; the issue has \
+                 priority:high, as asked"
+            );
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_label_another_call_created_after_the_list_is_used_as_it_is() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            racing(holder);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(holder.hub.repo_labels(REPO), ["priority:high", "postponed"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_call_for_one_project_is_carried_to_its_holder_not_another_projects() {
+            let url = format!("https://github.com/{REPO}");
+            let fleet = fleet_of(
+                2,
+                &[(project_id(), &url, on()), (other_project(), &url, on())],
+            )
+            .await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            held(first, 3);
+            first.write_status(holding(3, 4));
+            second.hold_of(
+                other_project(),
+                REPO,
+                LeaseState::Held { generation: 3 },
+                Arc::new(AlwaysHeld(3)),
+            );
+            second.write_status(FactoryStatus {
+                project: other_project(),
+                ..holding(3, 4)
+            });
+            issue_with(first, &["bug"]);
+            issue_with(second, &["bug"]);
+            until(|| {
+                first.statuses_of(other_project()).len() == 1
+                    && second.statuses_of(project_id()).len() == 1
+            })
+            .await;
+
+            let (status, answer) = first
+                .post(
+                    &format!("/api/projects/{}/issues/{ISSUE}/labels", other_project().0),
+                    Some(json!({"postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(second), ["bug", "postponed"]);
+            assert_eq!(
+                first.hub.calls(),
+                [],
+                "only the project's holder calls GitHub"
+            );
+            assert_eq!(labels(first), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_holder_with_no_github_credential_is_409_and_writes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            *holder.tracker.lock().unwrap() = None;
+            let (status, answer) = holder.post(&path(), Some(json!({"postponed": true}))).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                format!(
+                    "this machine holds no GitHub credential for {REPO}, so the labels were not set"
+                )
+            );
+            assert_eq!(holder.hub.calls(), []);
+            assert_eq!(labels(holder), ["bug"]);
         }
     }
 

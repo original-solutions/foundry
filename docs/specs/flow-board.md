@@ -6,16 +6,14 @@ The home page becomes a pipeline of work. It has five columns that follow an iss
 
 ## Targets
 
-The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are the targets, and two more replace them once `## Up next queue` is built. They are exported into this folder so a factory machine can read them:
+The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are the targets. They are exported into this folder so a factory machine can read them:
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
-| Pipeline | `Flow · Pipeline v3 (dark)` | `flow-board/pipeline-v3.png` | `flow-board/pipeline-v3.html` |
-| Card peek | `Flow · Card peek v4 (dark)` | `flow-board/peek-v4.png` | `flow-board/peek-v4.html` |
 | Pipeline, Up next queue | `Flow · Pipeline v4 (dark)` | `flow-board/pipeline-v4.png` | `flow-board/pipeline-v4.html` |
 | Card peek, Up next queue | `Flow · Card peek v5 (dark)` | `flow-board/peek-v5.png` | `flow-board/peek-v5.html` |
 
-All four are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. The v3 pipeline and v4 peek draw Up next as five cards and a More row; the v4 pipeline and v5 peek draw it as `## Up next queue` states, and are otherwise the same frames. The pixel test compares against v3 and v4 until the build that ships the queue moves it to v4 and v5 and deletes the older pair. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -41,7 +39,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Done when
 
-1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v3.html`. The same page with the `#2406` card's peek open matches the render of `peek-v4.html`. "Matches" is defined under Pixel test.
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v4.html`. The same page with the `#2406` card's peek open matches the render of `peek-v5.html`. "Matches" is defined under Pixel test.
 2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
 3. Every card that has terminals shows one row per terminal.
 4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
@@ -82,7 +80,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Layout
 
-From top to bottom, as in `pipeline-v3.png`:
+From top to bottom, as in `pipeline-v4.png`:
 
 1. **Top bar** (56 px).
    - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). On the Flow page, `Flow` draws no badge and is named `Flow, N need you` (`Flow, 1 needs you` for one) through `aria-label` when something needs you, where N is the Need you column's card count. Off the Flow page it carries today's attention badge. The reference shows the state with nothing extra, since its count is drawn on the board.
@@ -103,7 +101,7 @@ From top to bottom, as in `pipeline-v3.png`:
 3. **Board**. Five columns of equal width, 14 px apart.
    - Each column has a header: a dot and a label in spaced capitals, then a large count and one qualifier, then a rule.
    - Cards stack under the header, 8 px apart.
-   - A column shows at most its list limit: Need you all, Up next 5, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more ready · {m} blocked`, `{n} more building`) that expands the column in place.
+   - A column shows at most its list limit: Need you all, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more building`) that expands the column in place. Up next's limit and its `More` row are `## Up next queue`'s, rule 4.
 
 **Empty and error states.**
 - With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
@@ -158,7 +156,7 @@ Nothing uses wall-clock time.
 | Column | Count | Qualifier |
 |--------|-------|-----------|
 | Need you | cards | `oldest {age}`: the oldest wait among `held_since` of held runs and the `since` of waiting sessions. Left out when neither exists. |
-| Up next | unblocked entries | `+{n} blocked` |
+| Up next | as `## Up next queue` rule 2 states | as `## Up next queue` rule 2 states |
 | Building | cards | `avg {n} min`: mean `minutes_used` of the column's runs. Left out when there are none. |
 | Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
 | Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
@@ -210,7 +208,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`. A run card in the Ready for merge column whose live run has `conflict: true` shows ` · conflicts` in `flow-err` after ` · gate passed`. A card without `conflict` keeps its meta as it is.
    - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`. While a feedback round waits for a slot it reads the same, then ` · waiting for a feedback slot`.
    - Right: `minutes_used` as an age. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
-   - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
+   - Ready entries are drawn as `## Up next queue` states: the Next card's meta is its rule 3.
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time. A run that waits for a gate slot has no bar.
 8. **Actions** (Need you and Ready for merge). Styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`. They are 26 px tall at `md` and wider, and 40 px below `md`, where the primary grows to fill the row.
    - Need you: per the Need you table.
@@ -321,7 +319,7 @@ The board can be narrowed to one project, one machine, or both. Two selects are 
    - **Where, phone.** Below `md` it is a row directly under navigation `Stages` (`## Phone`, rule 12).
    - **What it holds.** It holds two native `<select>`s and, while either half is on, button `Clear`, directly after the second select, which turns both halves off. No `Showing …` text is rendered.
    - **The selects.** `Filter by project` offers `All projects`, then every project in Settings order by name. `Filter by machine` offers `All machines`, then every machine in the Slots strip's order by full name, with no `vims` option. Choosing an option sets that half through the helpers in `web/src/flow/filter.ts`, and choosing `All …` turns that half off. Each select shows the stored choice, so a change made from a chip, the Slots strip, the palette or another tab shows in it at once, and a choice made in it shows in those at once.
-   - **Looks, desktop.** At `md` and wider the Slots strip and its closed selects match `pipeline-v3.html`: the strip stays 48 px tall, and the selects have the frame's position and gap from the machine groups. Each select is 160 px wide whatever its options, with the frame's fill, border, radius, font and colour and lucide `chevron-down` at its right. A select has `appearance: none` and takes the page theme's `color-scheme`. `All …` is `flow-muted`; a chosen name is `flow-text` and truncates with an ellipsis, as `pipeline-filter-on-v3.html` draws it. `Clear` is 12 px `flow-muted` text with an underline on hover, as drawn there. Keyboard focus shows the board's usual focus ring.
+   - **Looks, desktop.** At `md` and wider the Slots strip and its closed selects match `pipeline-v4.html`: the strip stays 48 px tall, and the selects have the frame's position and gap from the machine groups. Each select is 160 px wide whatever its options, with the frame's fill, border, radius, font and colour and lucide `chevron-down` at its right. A select has `appearance: none` and takes the page theme's `color-scheme`. `All …` is `flow-muted`; a chosen name is `flow-text` and truncates with an ellipsis, as `pipeline-filter-on-v3.html` draws it. `Clear` is 12 px `flow-muted` text with an underline on hover, as drawn there. Keyboard focus shows the board's usual focus ring.
    - **Looks, phone.** Below `md` the row follows `## Phone`, rule 12.
 10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
 11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
@@ -409,7 +407,7 @@ A workspace with a finished or idle session is never archived by this rule. It s
 
 ## Up next queue
 
-Up next answers "what goes next?" instead of listing whatever waits. `pipeline-v4` and `peek-v5` draw it under the pixel test's fixture. Where this section and the older rules in `## Layout` (Up next's limit of 5 and its More row), `### Header counts` (Up next's count and qualifier) and `### Card anatomy` (Up next card meta) disagree, this section wins. At `md` and wider all of it applies; below `md`, rule 9 says what changes.
+Up next answers "what goes next?" instead of listing whatever waits. `pipeline-v4` and `peek-v5` draw it under the pixel test's fixture. `## Layout` (Up next's limit and its More row), `### Header counts` (Up next's count and qualifier) and `### Card anatomy` (Up next card meta) point here. At `md` and wider all of it applies; below `md`, rule 9 says what changes.
 
 1. **Three groups.** The Up next entries split into three groups. *Claimable*: not blocked and not postponed. *Postponed*: `Waiting.postponed` is true (`## Daemon changes`). *Waiting*: blocked, as `### Header counts` defines it, and not postponed. A postponed entry that is also blocked counts as postponed. Within each group the order is `### Order`'s, so the first claimable entry is the next to start.
 2. **Header.** The count is the claimable entries. The qualifier is `+` then the non-empty parts of `{p} postponed` and `{b} blocked`, joined by ` · `: `+34 blocked`, `+2 postponed · 34 blocked`, `+2 postponed`. No part is shown for 0, and a column with neither shows no qualifier.
@@ -456,7 +454,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
-  - The bytes follow `peek-v4.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
+  - The bytes follow `peek-v5.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -475,7 +473,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
 - The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
-**Reference render.** In the same browser and context, the test loads `pipeline-v3.html` and `peek-v4.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+**Reference render.** In the same browser and context, the test loads `pipeline-v4.html` and `peek-v5.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 

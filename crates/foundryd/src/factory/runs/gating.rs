@@ -1732,6 +1732,7 @@ impl Log {
             | Step::RulingStarted { .. }
             | Step::RulingRefused { .. }
             | Step::RulingLogin { .. }
+            | Step::RulingBase { .. }
             | Step::RulingSecretWaiting { .. }
             | Step::RulingSecretHeld { .. }
             | Step::RulingSecretCommenting { .. }
