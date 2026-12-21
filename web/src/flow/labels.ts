@@ -17,6 +17,7 @@ let held: Held[] = [];
 let snapshot: Labels = { asks: [], alert: undefined };
 let made = 0;
 let queues = new Map<string, Promise<void>>();
+let stalled = new Set<string>();
 const listeners = new Set<() => void>();
 
 function publish(alert: string | undefined) {
@@ -69,17 +70,28 @@ function answered(id: number) {
 
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
+  if (stalled.has(key)) return Promise.reject(new Error(`#${ask.issue} still has an earlier change with no answer; try again once it lands`));
   const before = queues.get(key);
-  const stop = new AbortController();
-  const late = new Promise<never>((_resolve, reject) => stop.signal.addEventListener("abort", () => reject(new Error(LATE))));
-  const timer = setTimeout(() => stop.abort(), SEND_MS);
-  const go = () => (stop.signal.aborted ? late : setIssueLabels(ask.project, ask.issue, ask.change, { signal: stop.signal }));
+  const marks = stalled;
+  let ran = false;
+  let give: (error: Error) => void = () => undefined;
+  const late = new Promise<never>((_resolve, reject) => (give = reject));
+  const timer = setTimeout(() => {
+    ran = true;
+    marks.add(key);
+    give(new Error(LATE));
+  }, SEND_MS);
+  const go = () => {
+    if (ran) return late;
+    return setIssueLabels(ask.project, ask.issue, ask.change);
+  };
   const request = before === undefined ? go() : before.then(go);
   const tail = request.catch(() => undefined);
   const line = queues;
   line.set(key, tail);
   void tail.then(() => {
     clearTimeout(timer);
+    marks.delete(key);
     if (line.get(key) === tail) line.delete(key);
   });
   late.catch(() => undefined);
@@ -142,5 +154,6 @@ export function labelled(statuses: Record<string, FactoryStatus> | undefined, as
 export function forgetLabels() {
   drop(new Set(held.map((ask) => ask.id)));
   queues = new Map();
+  stalled = new Set();
   publish(undefined);
 }
