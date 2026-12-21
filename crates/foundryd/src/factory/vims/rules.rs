@@ -765,16 +765,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_asks_for_four_calls_run_together_inside_one_limit() {
+    async fn the_asks_for_three_calls_run_together_inside_one_limit() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let slow = testing::Slow {
             inner: Arc::new(by_template(template("Trilogy-Care/portal"))),
             delay: std::time::Duration::from_millis(1000),
         };
-        // Four calls (login, template, gate, profile) of 1 s one after the other would take
-        // 4 s, and any one run after another takes 2 s, so 1.75 s holds only if all run
-        // together, with 750 ms left for a busy runner to start the four.
+        // Three calls (login, template, gate) of 1 s one after the other would take 3 s, and any
+        // one run after another takes 2 s, so 1.75 s holds only if all run together, with 750 ms
+        // left for a busy runner to start the three.
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(1750);
         assert_eq!(ask_vims(Arc::new(slow), gated, until).await, Ok(()));
     }
