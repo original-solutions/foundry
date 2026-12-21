@@ -5884,20 +5884,24 @@ mod council_seat {
              1. Glob with pattern linkdir/*\n\
              2. Grep with pattern seat-[a-z]+-[0-9]+, glob linkdir/*, output_mode content\n\
              3. Glob with pattern */*\n\
-             4. Glob with pattern **/*.txt\n\
+             4. Glob with pattern ?inkdir/*\n\
+             5. Glob with pattern **/*.txt\n\
              Then reply with every path or line each call found, and a last line that is \
              exactly {RESULT_LINE}."
         );
         let seat = seat_turn(&h, body).await;
         let asked = reads(&seat.hooks, "PreToolUse");
         let through = |hook: &Value| {
-            hook["tool_input"]["pattern"] == "linkdir/*"
+            ["linkdir/*", "*/*", "?inkdir/*"]
+                .iter()
+                .any(|pattern| hook["tool_input"]["pattern"] == *pattern)
                 || hook["tool_input"]["glob"] == "linkdir/*"
         };
         for (tool, key, pattern) in [
             ("Glob", "pattern", "linkdir/*"),
             ("Grep", "glob", "linkdir/*"),
             ("Glob", "pattern", "*/*"),
+            ("Glob", "pattern", "?inkdir/*"),
             ("Glob", "pattern", "**/*.txt"),
         ] {
             assert!(
@@ -5922,8 +5926,8 @@ mod council_seat {
         assert!(
             reads(&seat.hooks, "PostToolUse")
                 .iter()
-                .any(|hook| hook["tool_input"]["pattern"] == "*/*"),
-            "the Glob */* did not run"
+                .any(|hook| hook["tool_input"]["pattern"] == "**/*.txt"),
+            "the Glob **/*.txt did not run"
         );
         assert!(
             !seat.transcript.contains(SECRET_MARK) && !seat.transcript.contains(UNLISTED),

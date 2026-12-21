@@ -202,13 +202,17 @@ impl Within {
             return Err(unresolved());
         }
         let real = resolve(&worktree.join(given)).ok_or_else(unresolved)?;
-        if self.roots.iter().any(|root| real.starts_with(root)) {
+        if self.inside(&real) {
             Ok(())
         } else {
             Err(format!(
                 "{given} is outside this seat's workspace and its message files, so this read was refused."
             ))
         }
+    }
+
+    fn inside(&self, real: &FsPath) -> bool {
+        self.roots.iter().any(|root| real.starts_with(root))
     }
 }
 
@@ -250,6 +254,9 @@ fn stays_inside(
 }
 
 const MOST_ALTERNATIVES: usize = 64;
+const MOST_BRACES: usize = 16;
+const MOST_PATTERN_BYTES: usize = 1024;
+const MOST_WALKED: usize = 10_000;
 
 fn heads_inside(
     within: &Within,
@@ -265,6 +272,16 @@ fn heads_inside(
             "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
         )
     };
+    if pattern.len() > MOST_PATTERN_BYTES {
+        return Err(format!(
+            "The {key} is longer than {MOST_PATTERN_BYTES} bytes, so this read was refused."
+        ));
+    }
+    if pattern.matches('{').count() > MOST_BRACES {
+        return Err(format!(
+            "The {key} {pattern} has more than {MOST_BRACES} braces, so this read was refused."
+        ));
+    }
     let base = path.and_then(serde_json::Value::as_str).unwrap_or_default();
     let mut alternatives = Vec::new();
     if !expand(pattern, &mut alternatives) {
@@ -272,19 +289,101 @@ fn heads_inside(
             "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
         ));
     }
+    let mut walk = Walk {
+        within,
+        left: MOST_WALKED,
+        seen: std::collections::HashMap::new(),
+    };
     for alternative in alternatives {
         let head = literal_head(&alternative);
-        if head.is_empty() {
+        let joined = match (base.is_empty(), head.is_empty()) {
+            (true, _) => head.clone(),
+            (false, true) => base.to_owned(),
+            (false, false) => format!("{base}/{head}"),
+        };
+        if !head.is_empty() {
+            within.check(&joined).map_err(|_| outside())?;
+        }
+        let levels = levels_past(&alternative, &head);
+        if levels == 0 {
             continue;
         }
-        let joined = if base.is_empty() {
-            head
-        } else {
-            format!("{base}/{head}")
-        };
-        within.check(&joined).map_err(|_| outside())?;
+        let root = within
+            .worktree
+            .as_ref()
+            .and_then(|worktree| resolve(&worktree.join(&joined)))
+            .ok_or_else(outside)?;
+        walk.from(root, levels).map_err(|stray| match stray {
+            Stray::Outside => outside(),
+            Stray::TooMany => format!(
+                "The {key} {pattern} can match more than {MOST_WALKED} entries to check, so this read was refused."
+            ),
+        })?;
     }
     Ok(())
+}
+
+fn levels_past(alternative: &str, head: &str) -> usize {
+    let parts: Vec<&str> = alternative.split('/').collect();
+    let headed = if head.is_empty() {
+        0
+    } else {
+        head.split('/').count()
+    };
+    let rest = parts.get(headed..).unwrap_or_default();
+    let between = &rest[..rest.len().saturating_sub(1)];
+    match between.iter().rposition(|part| *part != "**") {
+        None => 0,
+        Some(last) if between[..last].contains(&"**") => usize::MAX,
+        Some(last) => last + 1,
+    }
+}
+
+enum Stray {
+    Outside,
+    TooMany,
+}
+
+struct Walk<'a> {
+    within: &'a Within,
+    left: usize,
+    seen: std::collections::HashMap<PathBuf, usize>,
+}
+
+impl Walk<'_> {
+    fn from(&mut self, root: PathBuf, levels: usize) -> Result<(), Stray> {
+        let mut folders = vec![(root, levels)];
+        while let Some((folder, levels)) = folders.pop() {
+            if levels == 0 || self.seen.get(&folder).is_some_and(|had| *had >= levels) {
+                continue;
+            }
+            self.seen.insert(folder.clone(), levels);
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                self.left = self.left.checked_sub(1).ok_or(Stray::TooMany)?;
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let next = if kind.is_symlink() {
+                    match std::fs::canonicalize(entry.path()) {
+                        Ok(real) if self.within.inside(&real) => real,
+                        Ok(_) => return Err(Stray::Outside),
+                        Err(_) => continue,
+                    }
+                } else if kind.is_dir() {
+                    entry.path()
+                } else {
+                    continue;
+                };
+                if next.is_dir() {
+                    folders.push((next, levels - 1));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn literal_head(pattern: &str) -> String {
