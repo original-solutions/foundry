@@ -3055,6 +3055,131 @@ mod director_records {
 }
 
 #[cfg(test)]
+mod resume_asks {
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState, RunId,
+    };
+    use foundry_proto::ids::{MachineId, SessionId};
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn run(repo: &str, issue: u64, attempt: u32) -> RunId {
+        RunId::new(repo, issue, attempt).unwrap()
+    }
+
+    fn ask(run: RunId, generation: u64, state: ResumeState) -> ResumeAsk {
+        ResumeAsk {
+            run,
+            generation,
+            session: SessionId::random(),
+            asked_by: ResumeAsker::Card {
+                machine: MachineId::random(),
+            },
+            message: None,
+            state,
+        }
+    }
+
+    fn put(store: &mut Store, owner: MachineId, version: u64, ask: ResumeAsk) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ResumeAsk(ask),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    #[test]
+    fn a_runs_resume_ask_is_the_one_of_its_highest_generation() {
+        let (_dir, mut store) = open();
+        let first = MachineId::random();
+        let second = MachineId::random();
+        let stuck = run("acme/app", 7, 1);
+        assert_eq!(store.resume_ask(&stuck).unwrap(), None);
+        put(
+            &mut store,
+            first,
+            9,
+            ask(stuck.clone(), 1, ResumeState::Starting),
+        );
+        let failed = ResumeState::Failed {
+            cause: ResumeFailure::Gone,
+            reason: None,
+        };
+        put(&mut store, second, 2, ask(stuck.clone(), 2, failed.clone()));
+        let read = store.resume_ask(&stuck).unwrap().unwrap();
+        assert_eq!(read.owner, second);
+        assert_eq!(read.version, 2);
+        assert_eq!(read.record.state, failed);
+        assert_eq!(store.resume_ask(&run("acme/app", 7, 2)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_deleted_ask_is_read_as_written_and_its_state_says_so() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let stuck = run("acme/app", 7, 1);
+        put(
+            &mut store,
+            owner,
+            1,
+            ask(stuck.clone(), 1, ResumeState::Starting),
+        );
+        put(&mut store, owner, 2, ask(stuck.clone(), 1, ResumeState::Deleted));
+        let read = store.resume_ask(&stuck).unwrap().unwrap();
+        assert_eq!(read.record.state, ResumeState::Deleted);
+    }
+
+    #[test]
+    fn a_projects_asks_are_listed_by_run_and_no_other_repos() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        put(
+            &mut store,
+            owner,
+            1,
+            ask(run("acme/app", 7, 1), 1, ResumeState::Starting),
+        );
+        put(
+            &mut store,
+            owner,
+            2,
+            ask(run("acme/app", 12, 3), 4, ResumeState::Starting),
+        );
+        put(
+            &mut store,
+            owner,
+            3,
+            ask(run("acme/app-two", 7, 1), 1, ResumeState::Starting),
+        );
+        let mut runs: Vec<String> = store
+            .resume_asks("acme/app")
+            .unwrap()
+            .iter()
+            .map(|held| held.record.run.to_string())
+            .collect();
+        runs.sort();
+        assert_eq!(
+            runs,
+            vec![
+                run("acme/app", 12, 3).to_string(),
+                run("acme/app", 7, 1).to_string()
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
 mod perf_factory_batch {
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
     use foundry_proto::ids::MachineId;
