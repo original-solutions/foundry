@@ -192,11 +192,14 @@ export interface SettledSession {
   since?: number;
   run?: string;
   project?: string;
+  stuck?: true;
 }
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
 export const STUCK_BUILD = "Stuck. Set factory:ready to start a fresh run.";
+
+export const RUN_ENDED = "Ended. It resumes through its run.";
 
 export const settledUntil = (session: Pick<SettledSession, "state" | "since">): number | undefined =>
   sessionEnded(session.state) && session.since !== undefined ? session.since + SETTLED_FOR : undefined;
@@ -560,8 +563,10 @@ export function buildSessionLetGo(statuses: Record<string, FactoryStatus> | unde
 
 function listedSettled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined): MachineView[] {
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
+  const held = buildSessionHeld(statuses);
   const letGo = buildSessionLetGo(statuses);
-  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)) } : machine));
+  const marked = (s: SettledSession): SettledSession => (s.run !== undefined && held(s.run, s.project) === "stuck" ? { ...s, stuck: true } : s);
+  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)).map(marked) } : machine));
 }
 
 export function withFactory(all: MachineView[], statuses: Record<string, FactoryStatus> | undefined, factories: Record<string, ProjectFactory> = {}): MachineView[] {
