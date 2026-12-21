@@ -7599,6 +7599,44 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_begin_looks_among_the_sessions_but_the_seats() {
+            let f = Fx::new("- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n").await;
+            let workspace = WorkspaceId::random();
+            let project = ProjectId::random();
+            let seat = start_seat(&f, workspace, project).await;
+            f.shown(seat, |t| value(t, "PROMPT=").is_some()).await;
+
+            assert_eq!(f.sessions.factory_sessions(project), [seat]);
+            assert!(f.sessions.factory_sessions_but_seats(project).is_empty());
+
+            let gate = f
+                .sessions
+                .start_gate_session(
+                    workspace,
+                    f.worktree.path(),
+                    GateStart {
+                        project,
+                        model: MODEL.into(),
+                        effort: EFFORT.into(),
+                    },
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            f.shown(gate, |t| value(t, "PROMPT=").is_some()).await;
+
+            assert_eq!(f.sessions.factory_sessions_but_seats(project), [gate]);
+            assert!(
+                f.sessions
+                    .factory_sessions_but_seats(ProjectId::random())
+                    .is_empty()
+            );
+            let mut both = vec![seat, gate];
+            both.sort();
+            assert_eq!(f.sessions.factory_sessions(project), both);
+        }
+
+        #[tokio::test]
         async fn ending_a_session_the_daemon_does_not_know_is_not_an_error() {
             let f = Fx::new("- wait_input\n").await;
 
