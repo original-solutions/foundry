@@ -788,9 +788,10 @@ describe("terminals and lead", () => {
 });
 
 describe("a stuck run's ended build session", () => {
+  const SINCE = Date.now() - MIN;
   const built = (id: string, terminalId: string, run: string, extra: { version?: number } = {}): AnyRecord => {
-    const record = session(ME, id, "w1", terminalId, "failed", { version: extra.version ?? 5, since: 1000 });
-    return { ...record, body: { ...record.body, conversation: `c-${id}`, run } };
+    const record = session(ME, id, "w1", terminalId, "failed", { version: extra.version ?? 5, since: SINCE });
+    return { ...record, body: { ...record.body, conversation: `c-${id}`, run } } as AnyRecord;
   };
   const ended = (archived = false) => [workspace(ME, "w1", "fac/12-1", { deleted: archived }), terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }), built("s1", "t1", RUN)];
   const stuck = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["w1"] })] }));
@@ -803,7 +804,7 @@ describe("a stuck run's ended build session", () => {
       ["session", "t2"],
       ["shell", "sh1"],
     ]);
-    expect(c.terminals[0]).toMatchObject({ kind: "session", session: "s1", state: "failed", since: 1000, model: "opus", workspace: "w1", settled: true });
+    expect(c.terminals[0]).toMatchObject({ kind: "session", session: "s1", state: "failed", since: SINCE, model: "opus", workspace: "w1", settled: true });
     expect(c.terminals[0].machine?.id).toBe(ME);
     expect(c.terminals[1]).not.toHaveProperty("settled");
   });

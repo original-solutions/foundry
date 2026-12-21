@@ -57,6 +57,7 @@ type PaneProps = {
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   const { state, now } = useFleetView();
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
+  if (settled?.run) return <RunEndedPane session={settled} flow={props.look === "flow"} />;
   if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
   return <LivePane {...props} />;
 });
@@ -133,6 +134,18 @@ function ForgetConfirm({ name, forget }: { name: string; forget: ReturnType<type
         </button>
       </div>
     </Modal>
+  );
+}
+
+function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean }) {
+  return (
+    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
+      <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
+        <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
+        <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
+        {sessionEnded(session.state) && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>Ended. It resumes through its run.</p>}
+      </div>
+    </div>
   );
 }
 
@@ -220,7 +233,7 @@ function ResumeBeside({ session }: { session: string }) {
 
 function resumableOn(records: AnyRecord[], terminal: string, now: number): string | undefined {
   for (const r of records) {
-    if (r.kind !== "session" || r.deleted || r.body.terminal !== terminal || !r.body.conversation) continue;
+    if (r.kind !== "session" || r.deleted || r.body.terminal !== terminal || !r.body.conversation || r.body.run) continue;
     const until = settledUntil({ state: r.body.state, since: r.body.since ?? undefined });
     if (until === undefined || until <= now) continue;
     return r.body.id;

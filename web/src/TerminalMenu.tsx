@@ -646,7 +646,7 @@ export function useCardCommands(): CardCommands | undefined {
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {
   const end = useMutation({ mutationFn: () => closeTerminal(id), onSuccess: onDone });
   const records = useContext(FleetViewContext)?.state.records ?? [];
-  const resumable = !!found.session && records.some((r) => r.kind === "session" && !r.deleted && r.body.id === found.session && !!r.body.conversation);
+  const resumable = !!found.session && records.some((r) => r.kind === "session" && !r.deleted && r.body.id === found.session && !!r.body.conversation && !r.body.run);
   const what = !found.session
     ? "Whatever runs in it stops and the terminal closes."
     : found.glyph === "working"

@@ -5,7 +5,7 @@ import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
 import { gateWorkspace, inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
-import type { MachineView } from "../fleet";
+import { type MachineView, STUCK_BUILD } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
@@ -67,7 +67,8 @@ function sessionLook(session: { state: SessionState; since?: number; model?: str
 
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
   if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
-  return sessionLook(terminal, card, now);
+  const look = sessionLook(terminal, card, now);
+  return terminal.settled ? { ...look, label: STUCK_BUILD } : look;
 }
 
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {

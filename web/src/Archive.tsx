@@ -79,7 +79,7 @@ export function ArchiveDialog({
   const lostOnly = blockers ? lost.filter((f) => !blockers.uncommitted.includes(f.path)) : lost;
   const terminals = rows(workspace);
   const records = useContext(FleetViewContext)?.state.records ?? [];
-  const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation);
+  const resumable = records.some((r) => r.kind === "session" && !r.deleted && r.body.workspace === workspace.id && !!r.body.conversation && !r.body.run);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || unpushed > 0 || cuts || blockers !== null || changes.isError || shipping.isError;
   const [seen, setSeen] = useState(workspace.factory);

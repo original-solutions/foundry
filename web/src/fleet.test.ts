@@ -1322,7 +1322,7 @@ describe("a factory build session", () => {
   const RUN = "o__r__12__1";
   const built = (id: string, terminalId: string, run: string | undefined, version: number): AnyRecord => {
     const record = session(ME, id, "w1", terminalId, "failed", { version, since: NOW - 1000 });
-    return { ...record, body: { ...record.body, conversation: `c-${id}`, ...(run && { run }) } };
+    return { ...record, body: { ...record.body, conversation: `c-${id}`, ...(run && { run }) } } as AnyRecord;
   };
   const records = [
     sample(ME, 1),
