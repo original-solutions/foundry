@@ -103,7 +103,13 @@ pub enum ResumeRefused {
 
 impl ResumeRefused {
     pub fn failure(&self) -> ResumeFailure {
-        ResumeFailure::Error
+        match self {
+            Self::Gone(_) => ResumeFailure::Gone,
+            Self::Unknown(_) => ResumeFailure::Unknown,
+            Self::Failed(_) => ResumeFailure::Error,
+            Self::Refused(_) => ResumeFailure::Refused,
+            Self::Unreachable(_) => ResumeFailure::Unreachable,
+        }
     }
 
     pub fn reason(&self) -> &str {
@@ -117,7 +123,7 @@ impl ResumeRefused {
     }
 
     pub fn answered(&self) -> bool {
-        true
+        !matches!(self, Self::Unreachable(_))
     }
 }
 

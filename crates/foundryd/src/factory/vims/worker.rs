@@ -3453,8 +3453,8 @@ impl Worker for VimsWorker<'_> {
         _: FactoryStart,
         _: Message,
     ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
-        Err(crate::factory::worker::ResumeRefused::Failed(
-            "not implemented".into(),
+        Err(crate::factory::worker::ResumeRefused::Refused(
+            "a run on Vims cannot be resumed".into(),
         ))
     }
 

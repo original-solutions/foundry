@@ -140,8 +140,42 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
 }
 
 fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
-    let _ = answer;
-    Err(ResumeRefused::Failed("not implemented".into()))
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            let said = redact(&error.to_string());
+            return Err(match error {
+                CallError::NotListed(_) | CallError::Older(_) => ResumeRefused::Refused(said),
+                _ => ResumeRefused::Unreachable(said),
+            });
+        }
+    };
+    if success(&answer) {
+        let value = serde_json::from_slice::<Value>(&answer.body).ok();
+        let id = |key: &str| {
+            value
+                .as_ref()
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_str)
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        };
+        return match (id("session"), id("terminal")) {
+            (Some(session), Some(terminal)) => Ok(Resumed {
+                session: SessionId(session),
+                terminal: TerminalId(terminal),
+            }),
+            _ => Err(ResumeRefused::Failed(
+                "the machine's answer names no session and terminal".into(),
+            )),
+        };
+    }
+    let said = reason(&answer);
+    Err(match answer.status {
+        410 => ResumeRefused::Gone(said),
+        404 => ResumeRefused::Unknown(said),
+        409 | 426 => ResumeRefused::Refused(said),
+        _ => ResumeRefused::Failed(said),
+    })
 }
 
 /// What a turn read's answer says. `404` is a turn not written yet while its session runs: asked
