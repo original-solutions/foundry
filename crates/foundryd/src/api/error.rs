@@ -383,3 +383,27 @@ mod typed_refusal {
         }
     }
 }
+
+#[cfg(test)]
+mod refusal_log {
+    use super::*;
+    use crate::test_log::Logged;
+
+    #[test]
+    fn a_5xx_answered_off_a_worker_route_still_logs_one_api_line_and_a_4xx_none() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+
+        let refused =
+            ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, "not this".into()).into_response();
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+
+        let failed = ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, "it broke".into())
+            .into_response();
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("api: it broke"), "{warnings:?}");
+    }
+}
