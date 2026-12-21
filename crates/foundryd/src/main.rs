@@ -54,6 +54,11 @@ enum Command {
         #[command(subcommand)]
         command: FactoryCommand,
     },
+    #[command(about = "Whether this machine appends the fleet's lessons to its skills source")]
+    Lessons {
+        #[command(subcommand)]
+        command: LessonsCommand,
+    },
     #[command(about = "This machine's identity, for enrolling it at the gateway's issuer")]
     Keys {
         #[command(subcommand)]
@@ -85,6 +90,22 @@ enum SecretCommand {
     Clear {
         #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum LessonsCommand {
+    #[command(
+        about = "Turn on or off the appending of held lessons to this machine's skills source folders",
+        long_about = "Turn on or off the appending of held lessons to this machine's skills source \
+            folders. With it on, the daemon appends each held lesson for a skill in this \
+            machine's skills hub to `references/field-lessons.md` in the skill's source folder, \
+            when that folder is in a git work tree, and then removes the lesson from the \
+            fleet's settings. It never commits. Turn it on on one machine only."
+    )]
+    WriteHere {
+        #[arg(value_parser = ["on", "off"], help = "`on` or `off`")]
+        choice: String,
     },
 }
 
@@ -249,6 +270,9 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Init { login, gate, base },
         } => factory_init(&login, &gate, &base),
+        Command::Lessons {
+            command: LessonsCommand::WriteHere { choice },
+        } => foundryd::lessons::write_here_command(choice == "on"),
         Command::Keys {
             command: KeysCommand::Show,
         } => session_keys::show_command(),

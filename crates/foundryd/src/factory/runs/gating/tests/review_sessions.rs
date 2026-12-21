@@ -2591,6 +2591,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         login: LOGIN.into(),
                         model: "opus".into(),
                         effort: "high".into(),
+                        run: None,
                     },
                     messages::reminder(),
                 )

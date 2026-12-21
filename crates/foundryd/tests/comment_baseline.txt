@@ -74,15 +74,15 @@ crates/foundryd/src/factory/runs/start.rs 237
 crates/foundryd/src/factory/runs/stop.rs 316
 crates/foundryd/src/factory/status.rs 79
 crates/foundryd/src/factory/text.rs 78
-crates/foundryd/src/factory/vims/answer.rs 85
+crates/foundryd/src/factory/vims/answer.rs 84
 crates/foundryd/src/factory/vims/cli.rs 65
 crates/foundryd/src/factory/vims/fake.rs 42
 crates/foundryd/src/factory/vims/gate.rs 39
 crates/foundryd/src/factory/vims/ids.rs 18
 crates/foundryd/src/factory/vims/keys.rs 32
-crates/foundryd/src/factory/vims/mod.rs 115
+crates/foundryd/src/factory/vims/mod.rs 113
 crates/foundryd/src/factory/vims/room.rs 32
-crates/foundryd/src/factory/vims/rules.rs 100
+crates/foundryd/src/factory/vims/rules.rs 92
 crates/foundryd/src/factory/vims/turns.rs 81
 crates/foundryd/src/factory/vims/turns/tests.rs 49
 crates/foundryd/src/factory/vims/worker.rs 479
@@ -137,7 +137,7 @@ crates/foundryd/tests/cli.rs 42
 crates/foundryd/tests/daemon.rs 135
 crates/foundryd/tests/fleet/call.rs 107
 crates/foundryd/tests/fleet/coordinator.rs 154
-crates/foundryd/tests/fleet/factory/build.rs 143
+crates/foundryd/tests/fleet/factory/build.rs 141
 crates/foundryd/tests/fleet/factory/failover.rs 120
 crates/foundryd/tests/fleet/factory/github.rs 57
 crates/foundryd/tests/fleet/factory/mod.rs 112

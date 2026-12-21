@@ -725,6 +725,8 @@ pub struct VimsRun {
     pub excused: Vec<(u64, u64)>,
     #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
     pub turn_mode: TurnMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_by: Option<MachineId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1839,6 +1841,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub claude: Option<ClaudeCode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub writes_lessons: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2717,6 +2722,7 @@ pub(crate) mod tests {
                 ],
                 excused: Vec::new(),
                 turn_mode: TurnMode::Headless,
+                placed_by: None,
             }),
         }
     }
@@ -2836,6 +2842,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            writes_lessons: false,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3307,6 +3314,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                writes_lessons: false,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,
@@ -3481,6 +3489,28 @@ pub(crate) mod tests {
                 serde_json::json!([])
             );
             assert_round_trip(&held);
+        }
+    }
+
+    mod writes_lessons {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_writes_lessons_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.writes_lessons);
+        }
+
+        #[test]
+        fn writes_lessons_false_is_left_out_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("writes_lessons").is_none(), "{json}");
+            let held = MachineHeld {
+                writes_lessons: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
         }
     }
 
@@ -4474,6 +4504,7 @@ pub(crate) mod tests {
                         ],
                         excused: Vec::new(),
                         turn_mode: TurnMode::Headless,
+                        placed_by: None,
                     }),
                 }),
             }
@@ -5206,6 +5237,25 @@ pub(crate) mod tests {
             assert_eq!(TurnMode::default(), TurnMode::Headless);
             let json = serde_json::to_value(&read).unwrap();
             assert_eq!(json, serde_json::json!({"workspaces": []}));
+        }
+
+        #[test]
+        fn a_vims_run_written_before_placed_by_reads_as_none_and_none_is_not_written() {
+            let read: VimsRun = serde_json::from_str(r#"{"workspaces":[]}"#).unwrap();
+            assert_eq!(read.placed_by, None);
+            let json = serde_json::to_value(&read).unwrap();
+            assert!(json.get("placed_by").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_vims_run_placed_by_a_machine_reads_back_with_it() {
+            let run = VimsRun {
+                placed_by: Some(MachineId::random()),
+                ..VimsRun::default()
+            };
+            let json = serde_json::to_value(&run).unwrap();
+            assert!(json.get("placed_by").is_some(), "{json}");
+            assert_eq!(serde_json::from_value::<VimsRun>(json).unwrap(), run);
         }
 
         #[test]

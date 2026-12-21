@@ -9265,6 +9265,7 @@ mod a_project_on_a_host_that_waits {
                         workspaces: Vec::new(),
                         excused: vec![(now - HOUR_MS, now)],
                         turn_mode: Default::default(),
+                        placed_by: None,
                     }),
                 }),
             };

@@ -472,6 +472,37 @@ describe("ended gate session row", () => {
   });
 });
 
+describe("factory build session", () => {
+  const STUCK = "Stuck. Set factory:ready to start a fresh run.";
+  const ended = sessionRow("failed", { terminal: "t9", session: "s9", settled: true });
+  const stuck = (extra: Partial<Placed>): Placed =>
+    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, ...extra });
+
+  it("shows a stuck run's ended build session as a row that says how to start a fresh run, counted with the others", async () => {
+    const lead = sessionRow("idle");
+    const { drawer } = await peek(stuck({ terminals: [ended, lead, shellRow("running")], lead }));
+    expect(rows()).toHaveLength(3);
+    expect(within(rows()[0]).getByText(STUCK)).toBeDefined();
+    expect(within(rows()[1]).queryByText(STUCK)).toBeNull();
+    expect(within(drawer).getByText("3 sessions · foundry-studio · login-fix")).toBeDefined();
+  });
+
+  it("shows the row when the run has no workspace on the fleet, and counts it", async () => {
+    const { drawer } = await peek(stuck({ workspaces: [], terminals: [ended], lead: ended }));
+    expect(rows()).toHaveLength(1);
+    expect(within(rows()[0]).getByText(STUCK)).toBeDefined();
+    expect(within(drawer).getByText("1 session")).toBeDefined();
+    expect(within(drawer).queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("counts no rows it does not show", async () => {
+    const { drawer } = await peek(stuck({ workspaces: [], terminals: [sessionRow("idle")], lead: undefined }));
+    expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
+    expect(within(drawer).getByText("No workspace on this fleet")).toBeDefined();
+    expect(within(drawer).queryByText(/^\d+ sessions?/)).toBeNull();
+  });
+});
+
 describe("flow peek changes", () => {
   const changes: Changes = {
     base: "main",

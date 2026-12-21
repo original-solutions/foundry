@@ -604,6 +604,42 @@ describe("the jump palette's preview", () => {
     });
   });
 
+  describe("factory build session", () => {
+    const RUN = "o__r__12__1";
+    const built = (): AnyRecord => {
+      const r = session(ME, "s7", "w7", "t7", "failed", { since: Date.now() - 60_000 });
+      return { ...r, body: { ...r.body, conversation: "c-s7", run: RUN } } as AnyRecord;
+    };
+    const stuck = [sample(ME, 1), workspace(ME, "w7", "fac/12-1", { deleted: true }), terminal(ME, "t7", "w7", "exited", { deleted: true }), built()];
+
+    it("says a stuck run's ended build session is stuck and how to start a fresh run, with no Resume", async () => {
+      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } })));
+      fireEvent.change(input, { target: { value: "fac/12-1" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of fac/12-1" });
+      expect(within(peek).getByText("An opus session. Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
+      expect(within(peek).queryByText(/resume/i)).toBeNull();
+      expect(within(peek).getByText("Opens its page.")).toBeDefined();
+    });
+
+    it.each([
+      ["no factory status has arrived", undefined],
+      ["its project's status has not arrived", factoryStatus("p2", {})],
+    ])("lists a build session whose run's status is unknown without saying it is stuck: %s", async (_, statuses) => {
+      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), statuses));
+      fireEvent.change(input, { target: { value: "fac/12-1" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of fac/12-1" });
+      expect(within(peek).getByText("An opus session. Ended. It resumes through its run.")).toBeDefined();
+      expect(within(peek).queryByText(/Stuck|factory:ready/)).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Resume/ })).toBeNull();
+    });
+
+    it("lists no build session of a run that is not stuck", async () => {
+      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", { [RUN]: [] })));
+      fireEvent.change(input, { target: { value: "fac/12-1" } });
+      expect(within(dialog).queryByRole("region", { name: "Preview of fac/12-1" })).toBeNull();
+    });
+  });
+
   it("has no preview on a narrow screen, and reads nothing for one", async () => {
     wide = false;
     vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -909,7 +909,7 @@ mod lesson_setting {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_lesson_removed_on_one_side_stays_removed_after_an_export_on_the_other() {
+    async fn a_lesson_removed_on_one_side_stays_removed_and_an_export_on_the_other_is_refused() {
         let fleet = Fleet::start_coordinated(3);
         holding_the_skill(&fleet, &[0, 1, 2]).await;
         let first = fleet.daemons[0].coordinator();
@@ -939,13 +939,13 @@ mod lesson_setting {
                 .await
                 .unwrap();
         }
-        other
-            .edit(Edit::ExportLesson { id: added.id })
-            .await
-            .unwrap();
-        let exported = fleet.daemons[1].settings();
-        assert!(exported.lessons[&added.id].exported);
-        assert!(exported.stamps[&key(1)] > removed);
+        assert!(matches!(
+            other.edit(Edit::ExportLesson { id: added.id }).await,
+            Err(CoordinatorError::Conflict { reason, .. })
+                if reason.contains("lessons are written by the machine with the lessons switch on")
+        ));
+        let held = fleet.daemons[1].settings();
+        assert!(!held.lessons[&added.id].exported);
         agreed(&fleet, &[1, 2], "the rest agree").await;
 
         fleet.heal(0);
@@ -3177,6 +3177,7 @@ fn vims_host_run() -> FactoryBody {
             }],
             excused: Vec::new(),
             turn_mode: Default::default(),
+            placed_by: None,
         }),
     })
 }

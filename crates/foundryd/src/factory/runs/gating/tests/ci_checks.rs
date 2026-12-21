@@ -1205,6 +1205,7 @@ mod ci_gate {
                     login: LOGIN.into(),
                     model: "opus".into(),
                     effort: "high".into(),
+                    run: None,
                 },
                 messages::reminder(),
             )
@@ -1228,6 +1229,7 @@ mod ci_gate {
                     login: LOGIN.into(),
                     model: "opus".into(),
                     effort: "high".into(),
+                    run: None,
                 },
                 messages::reminder(),
             )

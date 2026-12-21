@@ -7544,3 +7544,60 @@ mod ruling_in_flight_and_moved_owner {
         );
     }
 }
+
+mod factory_build_session {
+    use super::*;
+    use foundry_proto::messages::FACTORY_RUN_SINCE;
+
+    fn resumed_on(protocol: u16) -> (Rig, RunId) {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .speaks(m2(), protocol)
+            .build();
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { resumes: 1, .. }
+        ));
+        (rig, run)
+    }
+
+    #[test]
+    fn an_interruption_resumes_session_names_its_run_on_a_machine_that_speaks_factory_run() {
+        let (rig, run) = resumed_on(FACTORY_RUN_SINCE);
+        assert_eq!(rig.worker.started_runs(), [Some(run)]);
+    }
+
+    #[test]
+    fn an_interruption_resumes_session_on_an_older_machine_names_no_run() {
+        let (rig, _) = resumed_on(FACTORY_RUN_SINCE - 1);
+        assert_eq!(rig.worker.started_runs(), [None]);
+    }
+
+    fn ended_build_cut_off(run: &RunId, span: Duration) -> StoreView {
+        StoreView::builder()
+            .online(m2())
+            .workspace(workspace_record(m1(), old(), BRANCH))
+            .session(
+                session_record(m1(), session(), old(), SessionState::Finished).with(|s| {
+                    s.conversation = Some("conv-a".into());
+                    s.run = Some(run.clone());
+                }),
+            )
+            .unreachable(m1(), span)
+            .build()
+    }
+
+    #[test]
+    fn an_ended_build_session_whose_machine_goes_offline_is_interrupted_only_after_15_minutes() {
+        let (mut rig, run) = interrupted();
+        rig.view = ended_build_cut_off(&run, secs(14 * 60 + 59));
+        let before = event_count(&rig, &run);
+        assert!(is_skipped(&pass(&rig, &run)));
+        assert_eq!(event_count(&rig, &run), before);
+        assert!(rig.worker.calls().is_empty());
+        rig.view = ended_build_cut_off(&run, secs(15 * 60));
+        pass_one(&rig, &run);
+        assert_eq!(interruptions(&rig, &run).len(), 1);
+    }
+}

@@ -2071,6 +2071,7 @@ mod tests {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -5967,6 +5968,7 @@ mod tests {
             transcript: None,
             resumed_from: None,
             account: None,
+            run: None,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6432,6 +6434,7 @@ mod tests {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         });
         {
@@ -6474,6 +6477,7 @@ mod tests {
             transcript: None,
             resumed_from: None,
             account: None,
+            run: None,
         };
         let record = AnyRecord::Session(Record {
             owner: me,

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::factory::vims::relay::ending;
 use crate::placement::{Created, Refusal, Started, Want};
 use crate::secrets::redact;
-use crate::sessions::{StartChoice, Unsettled};
+use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
@@ -855,6 +855,10 @@ pub(super) async fn unsettle_session(
             "The conversation is gone".into(),
         )),
         Unsettled::Unrestored(reason) => Err(ApiError::Rejected(StatusCode::CONFLICT, reason)),
+        Unsettled::Factory => Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            "This is a factory session. It resumes through its run.".into(),
+        )),
     }
 }
 
@@ -867,12 +871,15 @@ pub(super) async fn forget_session(
     let forgotten = tokio::spawn(async move { sessions.forget_settled(id).await })
         .await
         .map_err(crate::sessions::SessionError::from)??;
-    if forgotten {
-        Ok(StatusCode::NO_CONTENT.into_response())
-    } else {
-        Err(ApiError::NotFound(format!(
+    match forgotten {
+        Forgot::Done => Ok(StatusCode::NO_CONTENT.into_response()),
+        Forgot::Unknown => Err(ApiError::NotFound(format!(
             "no resumable session {id} on this machine"
-        )))
+        ))),
+        Forgot::Factory => Err(ApiError::Rejected(
+            StatusCode::CONFLICT,
+            "This is a factory session.".into(),
+        )),
     }
 }
 

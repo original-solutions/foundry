@@ -60,7 +60,7 @@ mod tests;
 pub mod turns;
 mod unsettle;
 
-pub use unsettle::{Resume, Unsettled};
+pub use unsettle::{Forgot, Resume, Unsettled};
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -779,13 +779,14 @@ impl Inner {
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
-                        .is_none()
+                        .is_none_or(|f| f.run.is_some())
                         .then(|| worktree.to_string_lossy().into_owned()),
                 },
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
+                run: factory.and_then(|f| f.run.clone()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -1415,17 +1416,21 @@ impl Inner {
             return Ok(body.state);
         }
         let kept = body.clone();
-        body.conversation = Some(conversation.to_owned());
-        body.transcript = transcript.map(str::to_owned);
-        if body.folder.is_none() {
-            body.folder = self.workspace_folder(body.workspace).await;
-        }
+        self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
         let answer = self.apply(live, &mut body, event, unwritten).await;
         if answer.is_err() {
             *body = kept;
         }
         answer
+    }
+
+    async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
+        body.conversation = Some(conversation.to_owned());
+        body.transcript = transcript.map(str::to_owned);
+        if body.folder.is_none() {
+            body.folder = self.workspace_folder(body.workspace).await;
+        }
     }
 
     async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
@@ -2356,6 +2361,7 @@ mod adopt_tests {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         }));
         for record in &records {
@@ -2742,6 +2748,7 @@ mod adopt_tests {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             });
             store.apply(&session, me).unwrap();

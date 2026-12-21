@@ -563,6 +563,117 @@ fn a_factory_launch_skips_permissions_with_its_effort_and_then_its_further_argum
     );
 }
 
+mod hub_trust {
+    use super::*;
+
+    fn claude_json(rig: &Rig) -> PathBuf {
+        rig.root.path().join("home").join(".claude.json")
+    }
+
+    fn fenced(rig: &Rig) -> Owner {
+        let me = owner(6, 1);
+        passed(&rig.fence(me));
+        me
+    }
+
+    #[test]
+    fn a_launch_with_a_skills_hub_marks_the_skills_folder_trusted_before_tmux_starts() {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+        fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            claude_json(&rig),
+            r#"{"theme":"dark","projects":{"/other":{"x":1}}}"#,
+        )
+        .unwrap();
+        let add = format!("{}/skills", rig.dir().display());
+        passed(&rig.launch(me, factory(&["--add-dir", &add])));
+        let state: serde_json::Value = serde_json::from_str(&read(&claude_json(&rig))).unwrap();
+        let folder = fs::canonicalize(rig.dir().join("skills")).unwrap();
+        assert_eq!(
+            state["projects"][folder.to_str().unwrap()]["hasTrustDialogAccepted"],
+            true
+        );
+        assert_eq!(state["theme"], "dark");
+        assert_eq!(state["projects"]["/other"]["x"], 1);
+        let call = &rig.calls_of("new-session")[0];
+        assert!(call.contains(&format!("--add-dir {add}")), "{call}");
+    }
+
+    #[test]
+    fn a_launch_with_no_skills_hub_writes_no_claude_json() {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills")).unwrap();
+        passed(&rig.launch(me, factory(&[])));
+        assert!(!claude_json(&rig).exists());
+        assert_eq!(rig.calls_of("new-session").len(), 1);
+    }
+
+    #[test]
+    fn a_launch_that_adds_the_skills_folder_when_the_hub_has_no_factory_build_is_refused_before_tmux_starts()
+     {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/foundry")).unwrap();
+        let add = format!("{}/skills", rig.dir().display());
+        let out = rig.launch(me, factory(&["--add-dir", &add]));
+        refused(&out, 1);
+        assert!(
+            text(&out).contains("the skills hub did not reach the Vims workspace"),
+            "{}",
+            text(&out)
+        );
+        assert!(rig.calls_of("new-session").is_empty());
+        assert!(!rig.dir().join(HOOKS).exists());
+    }
+
+    #[test]
+    fn a_launch_that_adds_the_skills_folder_when_the_hub_has_its_factory_build_is_launched() {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+        fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
+        let add = format!("{}/skills", rig.dir().display());
+        passed(&rig.launch(me, factory(&["--add-dir", &add])));
+        assert_eq!(rig.calls_of("new-session").len(), 1);
+    }
+
+    #[test]
+    fn a_claude_json_that_cannot_be_read_refuses_the_launch_before_tmux_starts() {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+        fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
+        fs::write(claude_json(&rig), "[1]").unwrap();
+        let out = rig.launch(me, factory(&[]));
+        refused(&out, 1);
+        assert!(
+            text(&out).contains("the skills folder could not be marked trusted"),
+            "{}",
+            text(&out)
+        );
+        assert!(rig.calls_of("new-session").is_empty());
+        assert_eq!(read(&claude_json(&rig)), "[1]");
+    }
+}
+
 #[test]
 fn a_launch_run_twice_starts_one_tmux_session() {
     let rig = Rig::new();

@@ -505,6 +505,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const [stopping, setStopping] = useState(false);
   const live = liveOf(card);
   const first = card.workspaces[0];
+  const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
 
   usePeekEscape(panel, close);
@@ -561,9 +562,9 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
-            {first && (
+            {(first || shownRows.length > 0) && (
               <span className="min-w-0 truncate font-flow-mono text-[11px] text-(--flow-dim)">
-                {[plural(card.terminals.length, "session"), first.machine?.name, branchOf(first.workspace)].filter(Boolean).join(" · ")}
+                {[plural(shownRows.length, "session"), first?.machine?.name, first && branchOf(first.workspace)].filter(Boolean).join(" · ")}
               </span>
             )}
           </div>
@@ -577,12 +578,12 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
           )}
         </div>
         <WorkspaceActions card={card} />
-        {!first ? (
+        {!first && shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
-        ) : card.terminals.length === 0 ? (
+        ) : shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          <TerminalRows card={card} here={here} gating={live?.gating === true} />
+          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} />
         )}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />

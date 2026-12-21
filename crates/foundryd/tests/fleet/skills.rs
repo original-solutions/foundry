@@ -223,13 +223,23 @@ mod hub_lessons {
         }
     }
 
-    async fn a_session_on_b_harvests_a_lesson_for_a_hub_skill_no_setting_holds() {
-        let fleet = Fleet::start_coordinated(3);
+    struct Harvest {
+        id: foundry_proto::ids::SessionId,
+        data: tempfile::TempDir,
+        queued: tokio::task::JoinHandle<()>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Harvest {
+        fn stop(self) {
+            self.queued.abort();
+            self.server.abort();
+            close_holders(self.data.path());
+        }
+    }
+
+    async fn harvest_on_b(fleet: &Fleet) -> Harvest {
         let b = &fleet.daemons[1];
-        assert!(
-            fleet.daemons.iter().all(|d| d.settings().skills.is_empty()),
-            "the shared library is empty"
-        );
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         assert!(home.join(".claude/skills").join(SKILL).is_dir());
 
@@ -300,7 +310,39 @@ mod hub_lessons {
                 .is_ok_and(|text| text.contains(BULLET))
         })
         .await;
+        Harvest {
+            id,
+            data,
+            queued,
+            server,
+        }
+    }
 
+    fn home_with_the_hub_skill(git: bool) -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let skill = home.path().join(".claude/skills").join(SKILL);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {SKILL}\ndescription: Updates the dependencies.\n---\n# Deps\n"),
+        )
+        .unwrap();
+        if git {
+            std::fs::create_dir_all(home.path().join(".git")).unwrap();
+        }
+        let gitconfig = home.path().join(".gitconfig");
+        std::fs::write(&gitconfig, "").unwrap();
+        (home, gitconfig)
+    }
+
+    async fn a_session_on_b_harvests_a_lesson_for_a_hub_skill_no_setting_holds() {
+        let fleet = Fleet::start_coordinated(3);
+        assert!(
+            fleet.daemons.iter().all(|d| d.settings().skills.is_empty()),
+            "the shared library is empty"
+        );
+        let harvest = harvest_on_b(&fleet).await;
+        let id = harvest.id;
         for (i, daemon) in fleet.daemons.iter().enumerate() {
             until(WAIT, &format!("machine {i} holds the lesson"), || {
                 daemon
@@ -311,9 +353,68 @@ mod hub_lessons {
             })
             .await;
         }
-        queued.abort();
-        server.abort();
-        close_holders(data.path());
+        harvest.stop();
+    }
+
+    async fn a_lesson_harvested_on_b_is_appended_on_a_with_the_switch_and_then_gone() {
+        let fleet = Fleet::start_coordinated(3);
+        let a = &fleet.daemons[0];
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let hub = home.join(".claude/skills");
+        let switch = tempfile::tempdir().unwrap();
+        foundryd::lessons::set_write_here(switch.path(), true).unwrap();
+        let appender = tokio::spawn(foundryd::lessons::append(
+            a.store.clone(),
+            switch.path().to_path_buf(),
+            Some(hub.clone()),
+            a.coordinator(),
+        ));
+
+        let harvest = harvest_on_b(&fleet).await;
+        let file = hub.join(SKILL).join("references/field-lessons.md");
+        until(WAIT, "a appends the lesson to its source folder", || {
+            std::fs::read_to_string(&file).is_ok_and(|text| text.contains(BULLET))
+        })
+        .await;
+        for (i, daemon) in fleet.daemons.iter().enumerate() {
+            until(
+                WAIT,
+                &format!("machine {i} no longer holds the lesson"),
+                || {
+                    !daemon
+                        .settings()
+                        .lessons
+                        .values()
+                        .any(|l| l.skill == SKILL && l.text == BULLET)
+                },
+            )
+            .await;
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.starts_with(&format!("# {SKILL} field lessons\n")),
+            "{text}"
+        );
+        assert_eq!(text.matches(BULLET).count(), 1, "{text}");
+        appender.abort();
+        harvest.stop();
+    }
+
+    #[test]
+    fn a_lesson_harvested_on_b_is_appended_to_the_source_folder_of_the_machine_with_the_switch_and_then_gone_from_every_copy()
+     {
+        let name = "a_lesson_harvested_on_b_is_appended_to_the_source_folder_of_the_machine_with_the_switch_and_then_gone_from_every_copy";
+        let module = module_path!();
+        if ran_in_child(
+            module,
+            name,
+            tokio::runtime::Builder::new_multi_thread(),
+            a_lesson_harvested_on_b_is_appended_on_a_with_the_switch_and_then_gone,
+        ) {
+            return;
+        }
+        let (home, gitconfig) = home_with_the_hub_skill(true);
+        run_child(module, name, home.path(), &gitconfig, |_| {});
     }
 
     #[test]
@@ -328,16 +429,7 @@ mod hub_lessons {
         ) {
             return;
         }
-        let home = tempfile::tempdir().unwrap();
-        let skill = home.path().join(".claude/skills").join(SKILL);
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(
-            skill.join("SKILL.md"),
-            format!("---\nname: {SKILL}\ndescription: Updates the dependencies.\n---\n# Deps\n"),
-        )
-        .unwrap();
-        let gitconfig = home.path().join(".gitconfig");
-        std::fs::write(&gitconfig, "").unwrap();
+        let (home, gitconfig) = home_with_the_hub_skill(false);
         run_child(module, name, home.path(), &gitconfig, |_| {});
     }
 }

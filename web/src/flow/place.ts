@@ -28,7 +28,7 @@ export interface FlowInput {
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
 
 export type FlowTerminal =
-  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; model?: string; machine?: MachineView; workspace: string; relay?: true }
+  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true }
   | { kind: "shell"; terminal: string; state: TerminalState; exitCode: number | null; machine?: MachineView; workspace: string };
 
 export interface FlowWorkspace {
@@ -104,8 +104,9 @@ function leadOf(terminals: FlowTerminal[], versions: Map<string, number>): FlowT
   });
 }
 
-function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versions: Map<string, number>): FlowTerminal[] {
+function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versions: Map<string, number>, settled: FlowTerminal[] = []): FlowTerminal[] {
   const sessions: FlowTerminal[] = [
+    ...settled,
     ...workspaces.flatMap(({ workspace, machine }) =>
       workspace.sessions.map((s): FlowTerminal => ({ kind: "session", terminal: s.terminal, session: s.id, state: s.state, ...(s.since !== undefined && { since: s.since }), model: s.model, machine, workspace: workspace.id })),
     ),
@@ -125,6 +126,14 @@ export function newestGate(workspaces: FlowWorkspace[]): FlowWorkspace | undefin
 function endedGate(workspaces: FlowWorkspace[]): { ended?: FlowEnded } {
   const gate = newestGate(workspaces)?.workspace;
   return gate?.ended === undefined || gate.sessions.length > 0 ? {} : { ended: { ...gate.ended, workspace: gate.id } };
+}
+
+function settledRows(machines: MachineView[], run: string): FlowTerminal[] {
+  return machines.flatMap((machine) =>
+    (machine.settled ?? [])
+      .filter((s) => s.run === run)
+      .map((s): FlowTerminal => ({ kind: "session", terminal: s.terminal, session: s.id, state: s.state, ...(s.since !== undefined && { since: s.since }), model: s.model, machine, workspace: s.workspaceId, settled: true })),
+  );
 }
 
 function relayTerminal(session: HostSession, machines: MachineView[]): FlowTerminal {
@@ -156,7 +165,7 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
         title: run.held === undefined ? run.item.title : (run.item.title ?? ""),
         run,
         workspaces,
-        terminals: terminalsOf(workspaces, relays, versions),
+        terminals: terminalsOf(workspaces, relays, versions, run.held === "stuck" ? settledRows(machines, id) : []),
         ...endedGate(workspaces),
         dead: live !== undefined && runDead(live, input.records, input.synced, input.onHost[status.project] ?? false),
         feedbackWaiting: status.feedback_waiting.some((f) => (f.run === null ? parts !== undefined && f.issue === parts.issue : f.run === id)),
