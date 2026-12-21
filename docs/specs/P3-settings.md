@@ -31,7 +31,7 @@ Out:
 
 - Removing a token, token expiry and token scopes.
 - One action that applies a value to every machine at once.
-- Search across settings, and an overlay mode for Settings.
+- Search across settings beyond the jump palette's entries (`settings-clarity.md`, SC15), and an overlay mode for Settings.
 - Install-time configuration (`FOUNDRY_PORT`, `FOUNDRY_HOME`, `FOUNDRY_GATEWAY_URL`) and a repo's `.dw/config.yml`. They stay where they are.
 
 ## Decisions

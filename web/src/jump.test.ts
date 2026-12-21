@@ -344,7 +344,7 @@ describe("settings in the palette", () => {
   });
 
   it("still finds Claim new issues by its old name, Pause claims", () => {
-    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
+    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Pause Director", "Claim new issues"]);
     expect(search(all, "paused").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
   });
 

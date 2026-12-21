@@ -960,7 +960,7 @@ describe("SettingsMachine", () => {
     it("lands on each limit the jump palette finds for this machine, under the label it shows there", async () => {
       const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
       const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.href.startsWith(`/settings/machines/${OTHER}#`));
-      expect(found.length).toBe(3);
+      expect(found.length).toBe(4);
       for (const setting of found) {
         const view = await show(OTHER, { ...online, path: setting.href });
         await waitFor(() => expect(document.activeElement).toBe(field(setting.label)));
@@ -1018,6 +1018,30 @@ describe("machine pause", () => {
   const pause = () => screen.getByRole<HTMLInputElement>("switch", { name: "Pause this machine" });
   const section = () => screen.getByRole("region", { name: "Pause" });
   const paused = { ...limited, paused: [OTHER] };
+
+  describe("landing from the jump palette", () => {
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    const animate = Element.prototype.animate;
+    afterEach(() => {
+      Element.prototype.scrollIntoView = scrollIntoView;
+      Element.prototype.animate = animate;
+    });
+
+    it("lands on the pause switch the jump palette finds for this machine, scrolls its row into view and lights it once", async () => {
+      const scrolled = vi.fn();
+      const lit = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      Element.prototype.animate = lit;
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).find((s) => s.href === `/settings/machines/${OTHER}#pause`);
+      expect(found?.label).toBe("Pause this machine");
+      await show(OTHER, { path: found!.href });
+      await waitFor(() => expect(document.activeElement).toBe(pause()));
+      const target = pause().closest("[data-row]");
+      expect(scrolled.mock.contexts).toEqual([target]);
+      expect(lit.mock.contexts).toEqual([target]);
+    });
+  });
 
   it("puts the pause switch at the top of the page, before Update", async () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
