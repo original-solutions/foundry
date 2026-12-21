@@ -146,7 +146,7 @@ describe("SettingsSkills hub rows", () => {
   it("has none of what MS13 and MS14 take away", async () => {
     lessonServer([held(1, "alpha", "- a"), held(2, "alpha", "- b", { exported: true })]);
     await open({ m1: withHub([hubSkill("alpha"), hubSkill("beta")]) });
-    await screen.findByText(/1 new lesson in 1 skill\./);
+    await screen.findByText(/2 new lessons in 1 skill\./);
     for (const name of [/Add skills/, /^Import/, /^Remove/, /Write/, /Download/]) expect(screen.queryByRole("button", { name })).toBeNull();
     expect(screen.queryByText(/Duplicate name/)).toBeNull();
     expect(screen.queryByText(/\/foundry:/)).toBeNull();
@@ -236,19 +236,29 @@ describe("SettingsSkills lessons band", () => {
     expect(band().textContent).toBe("1 new lesson in 1 skill. Mac and VPS both write lessons. Turn it off on one.");
   });
 
-  it("shows no band when no lesson is new", async () => {
-    const server = lessonServer([held(1, "review", "- a", { exported: true })]);
+  it("shows no band when no lesson is held", async () => {
+    const server = lessonServer([]);
     await open({ m1: withHub([hubSkill("review")]) });
     await waitFor(() => expect(server.reads()).toBe(1));
     expect(screen.queryByRole("region", { name: "Lessons" })).toBeNull();
     expect(screen.queryByText(/new lessons? in/)).toBeNull();
   });
 
-  it("counts a new lesson whose skill no machine's hub holds", async () => {
+  it("counts a lesson P6 marked exported like any other held lesson", async () => {
+    lessonServer([held(1, "review", "- a", { exported: true })]);
+    await open({ m1: withHub([hubSkill("review")]) });
+    await screen.findByText(/1 new lesson in 1 skill\./);
+    expect(rowOf("review").textContent).toContain("1 new lesson");
+  });
+
+  it("counts a new lesson whose skill no machine's hub holds, and lists it on a row of its own", async () => {
     lessonServer([held(1, "gone", "- a"), held(2, "review", "- b")]);
     await open({ m1: withHub([hubSkill("review")], { writes_lessons: true }) });
     expect(await screen.findByText(/2 new lessons in 2 skills\./)).toBeDefined();
     expect(rowOf("review").textContent).toContain("1 new lesson");
+    expect(shownNames()).toEqual(["gone", "review"]);
+    expect(rowOf("gone").textContent).toContain("1 new lesson");
+    expect(rowOf("gone").textContent).not.toContain("only");
   });
 
   it("shows a lesson for a skill's alias on that skill's row", async () => {
@@ -327,6 +337,28 @@ describe("SettingsSkills lesson list", () => {
     expect(server.posts()[0]!.url).toBe(`/api/lessons/${held(1, "review", "").id}/remove`);
     await waitFor(() => expect(server.reads()).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByRole("list", { name: "New lessons" })).toBeNull());
+  });
+
+  it("discards a lesson whose skill no machine's hub holds", async () => {
+    const server = lessonServer([held(1, "gone", "- old")]);
+    await open({ m1: machineHeld() });
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for gone" }));
+    const item = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    fireEvent.click(within(item).getByRole("button", { name: "Discard" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Discard lesson" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(server.posts()[0]!.url).toBe(`/api/lessons/${held(1, "gone", "").id}/remove`);
+  });
+
+  it("discards a lesson P6 marked exported", async () => {
+    const server = lessonServer([held(1, "review", "- old", { exported: true })]);
+    await open({ m1: withHub([hubSkill("review")]) });
+    fireEvent.click(await screen.findByRole("button", { name: "Show lessons for review" }));
+    const item = within(screen.getByRole("list", { name: "New lessons" })).getByRole("listitem");
+    fireEvent.click(within(item).getByRole("button", { name: "Discard" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Discard lesson" }));
+    await waitFor(() => expect(server.posts()).toHaveLength(1));
+    expect(server.posts()[0]!.url).toBe(`/api/lessons/${held(1, "review", "").id}/remove`);
   });
 
   it("backs out of a discard with Cancel", async () => {
