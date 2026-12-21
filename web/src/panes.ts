@@ -1,6 +1,6 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { buildSessionHeld, rows, settledSessions, type Located, type MachineView } from "./fleet";
+import { buildSessionLetGo, rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord, FactoryStatus } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
@@ -15,19 +15,13 @@ interface PanesIn {
   factory?: Record<string, FactoryStatus>;
 }
 
-function runLetGo(records: AnyRecord[], statuses: Record<string, FactoryStatus> | undefined): (s: { run?: string; workspaceId: string }) => boolean {
-  const held = buildSessionHeld(statuses);
-  const projectOf = new Map(records.flatMap((r) => (r.kind === "workspace" ? [[r.body.id, r.body.project] as const] : [])));
-  return ({ run, workspaceId }) => run !== undefined && held(run, projectOf.get(workspaceId)) === "gone";
-}
-
 export function usePanes({ terminalId, machines, records, located, now, factory }: PanesIn) {
   const navigate = useNavigate();
   const router = useRouter();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
   const gone = useMemo(() => {
-    const letGo = runLetGo(records, factory);
+    const letGo = buildSessionLetGo(factory);
     const kept = new Set(settledSessions(records, now).flatMap((s) => (letGo(s) ? [] : [s.terminal])));
     return new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted && !kept.has(r.body.id) ? [r.body.id] : [])));
   }, [records, now, factory]);

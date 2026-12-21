@@ -191,6 +191,7 @@ export interface SettledSession {
   state: SessionState;
   since?: number;
   run?: string;
+  project?: string;
 }
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
@@ -206,10 +207,10 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
   const cached = settledCache.get(records);
   if (cached) return cached;
   const closed = new Set<string>();
-  const workspaces = new Map<string, { name: string; deleted: boolean }>();
+  const workspaces = new Map<string, { name: string; deleted: boolean; project: string }>();
   for (const r of records) {
     if (r.kind === "terminal" && r.deleted) closed.add(r.body.id);
-    if (r.kind === "workspace") workspaces.set(r.body.id, { name: r.body.name, deleted: r.deleted });
+    if (r.kind === "workspace") workspaces.set(r.body.id, { name: r.body.name, deleted: r.deleted, project: r.body.project });
   }
   const found: SettledRecord[] = [];
   for (const r of records) {
@@ -226,7 +227,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
       ...(place?.deleted ? { archived: true as const } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
-      ...(r.body.run ? { run: r.body.run } : {}),
+      ...(r.body.run ? { run: r.body.run, ...(place ? { project: place.project } : {}) } : {}),
       owner: r.owner,
       version: r.version,
     });
@@ -242,7 +243,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since, run }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}) });
+const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since, run, project }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }) });
 
 export interface WorkspaceView {
   id: string;
@@ -552,10 +553,15 @@ export function buildSessionHeld(statuses: Record<string, FactoryStatus> | undef
   };
 }
 
+export function buildSessionLetGo(statuses: Record<string, FactoryStatus> | undefined): (s: Pick<SettledSession, "run" | "project">) => boolean {
+  const held = buildSessionHeld(statuses);
+  return ({ run, project }) => run !== undefined && held(run, project) === "gone";
+}
+
 function listedSettled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined): MachineView[] {
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
-  const held = buildSessionHeld(statuses);
-  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => s.run === undefined || held(s.run, undefined) === "stuck") } : machine));
+  const letGo = buildSessionLetGo(statuses);
+  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)) } : machine));
 }
 
 export function withFactory(all: MachineView[], statuses: Record<string, FactoryStatus> | undefined, factories: Record<string, ProjectFactory> = {}): MachineView[] {
