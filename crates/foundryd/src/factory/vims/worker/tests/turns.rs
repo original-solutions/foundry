@@ -906,6 +906,31 @@ mod skills {
             assert!(said.contains("attempts are used up"), "{said}");
         }
 
+        #[test]
+        fn a_takeover_whose_lookup_fails_once_moves_on_and_still_reuses_the_placers_delivery() {
+            let rig = hubbed();
+            start_with(&without_hub(&rig));
+            rig.fake.when("operation list", &key(1), Reply::timeout());
+            taken_by_the_placer(&rig);
+            rig.fake.when("operation list", &key(2), Reply::ok("[]"));
+            say(&rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(&rig);
+            let state: Arc<VimsState> = Arc::default();
+            let placer = placed_elsewhere(&rig);
+            let taker = rig.worker_with(state.clone());
+            let _ = taker.start_session(build_id(), start(), first());
+            assert_eq!(rig.entry().attempts.get("skills"), Some(&2));
+            assert_eq!(refusal_in(&state), None);
+            for _ in 0..4 {
+                taker.tidy();
+            }
+            assert!(sent(&rig).is_empty());
+            assert!(execs(&rig, MARKER).is_empty());
+            assert_eq!(refusal_in(&state), None);
+            assert_eq!(placed_by(&rig), Some(placer));
+            launched_for(&rig, &state);
+        }
+
         fn refusal_in(state: &Arc<VimsState>) -> Option<String> {
             match state.turn_seen(workspace_id(&run(), Role::Build), 1) {
                 Some(TurnSeen::Refused(why)) => Some(why),
