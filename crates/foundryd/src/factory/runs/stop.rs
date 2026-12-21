@@ -185,8 +185,8 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, UNREACHABLE_FOR, live_workspaces, pending_relaunch, read_progress, step_text,
-    watched_text_stop,
+    Live, Seen, UNREACHABLE_FOR, live_workspaces, pending_relaunch, read_progress,
+    resumed_in_place, step_text, watched_text_stop,
 };
 use super::stuck::StuckCode;
 use super::{
@@ -1067,6 +1067,9 @@ fn sweep(
     events: &[RunEvent],
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
+    if holds_resumed_workspace(ctx, run)? {
+        return Ok(ReconcileStep::Unchanged);
+    }
     let live = live_workspaces(ctx, run, events);
     if live.is_empty() {
         return Ok(ReconcileStep::Unchanged);
@@ -1105,6 +1108,23 @@ fn sweep(
             workspaces: archived,
         }
     })
+}
+
+fn holds_resumed_workspace(ctx: &RunContext<'_>, run: &RunId) -> Result<bool, RunError> {
+    if ctx
+        .ledger
+        .live_resume_ask(run)?
+        .is_some_and(|ask| ask.starting())
+    {
+        return Ok(true);
+    }
+    let next = RunId::new(run.repo(), run.issue(), run.attempt() + 1).map_err(RunError::Invalid)?;
+    let events = ctx.ledger.read(&next)?;
+    if events.is_empty() {
+        return Ok(false);
+    }
+    let seen = read_progress(&events);
+    Ok(!seen.finished && resumed_in_place(&next, &seen).as_ref() == Some(run))
 }
 
 fn end_kept_session(
@@ -3908,14 +3928,24 @@ mod tests {
 
             #[test]
             fn end_kept_session_spares_resumed_session() {
-                let (rig, run) = stuck_run();
+                let (mut rig, run) = building_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(calls(&rig).is_empty());
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Working,
+                    ))
+                    .build();
                 ask_for(&rig, &run, ResumeState::Starting);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
-                assert!(
-                    !calls(&rig)
-                        .iter()
-                        .any(|call| matches!(call, Call::EndSessions { .. }))
-                );
+                assert!(calls(&rig).is_empty());
             }
         }
 
