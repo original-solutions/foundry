@@ -14,6 +14,8 @@ const images = readdirSync(join(root, "docs/guide/images")).map((name) => `docs/
 
 const GUIDE = "docs/guide/";
 const guidePages = Object.keys(pages).filter((p) => p.startsWith(GUIDE) && !p.slice(GUIDE.length).includes("/"));
+const RUNBOOKS = "docs/runbooks/onboarding/";
+const runbookPages = Object.keys(pages).filter((p) => p.startsWith(RUNBOOKS) && !p.slice(RUNBOOKS.length).includes("/"));
 
 function resolve(from: string, target: string): string {
   const parts = from.split("/").slice(0, -1);
@@ -50,6 +52,16 @@ function links(markdown: string): { image: boolean; alt: string; target: string 
   return [...text.matchAll(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g)].map((m) => ({ image: m[1] === "!", alt: m[2], target: m[3] }));
 }
 
+function expectLinksResolve(page: string) {
+  for (const { target } of links(pages[page]).filter((l) => !l.image && !/^[a-z]+:/.test(l.target))) {
+    const [file, anchor] = target.split("#");
+    const path = file ? resolve(page, file) : page;
+    if (!path.endsWith(".md")) continue;
+    expect(Object.keys(pages), `${page} links ${target}`).toContain(path);
+    if (anchor) expect([...anchors(pages[path])], `${page} links ${target}`).toContain(anchor);
+  }
+}
+
 describe("the user guide", () => {
   it("has pages", () => {
     expect(guidePages.length).toBeGreaterThan(0);
@@ -67,14 +79,39 @@ describe("the user guide", () => {
     expect(images.filter((image) => !shown.has(image))).toEqual([]);
   });
 
-  it.each(guidePages)("%s: every link to a page or heading resolves", (page) => {
-    for (const { target } of links(pages[page]).filter((l) => !l.image && !/^[a-z]+:/.test(l.target))) {
-      const [file, anchor] = target.split("#");
-      const path = file ? resolve(page, file) : page;
-      if (!path.endsWith(".md")) continue;
-      expect(Object.keys(pages), `${page} links ${target}`).toContain(path);
-      if (anchor) expect([...anchors(pages[path])], `${page} links ${target}`).toContain(anchor);
-    }
+  it.each(guidePages)("%s: every link to a page or heading resolves", expectLinksResolve);
+});
+
+describe("the onboarding runbooks", () => {
+  const journeys = [
+    `${RUNBOOKS}j1-claude-subscription-mac-web.md`,
+    `${RUNBOOKS}j2-claude-console-linux-cli.md`,
+    `${RUNBOOKS}j3-claude-console-mac-and-linux-web.md`,
+  ];
+
+  it("are the README and one runbook per journey", () => {
+    expect([...runbookPages].sort()).toEqual([`${RUNBOOKS}README.md`, ...journeys].sort());
+  });
+
+  it.each(runbookPages)("%s: every link to a page or heading resolves", expectLinksResolve);
+
+  it("README links every runbook", () => {
+    const linked = links(pages[`${RUNBOOKS}README.md`] ?? "").map((l) => resolve(`${RUNBOOKS}README.md`, l.target.split("#")[0]));
+    for (const journey of journeys) expect(linked, journey).toContain(journey);
+  });
+
+  it.each(journeys)("%s: opens with Status and Before you start, runs C1 to C9 in order and ends with Record", (journey) => {
+    const text = pages[journey] ?? "";
+    const headings = text
+      .split("\n")
+      .filter((line) => /^##\s/.test(line))
+      .map((line) => line.replace(/^##\s+/, ""));
+    expect(text.split("\n").find((line) => line.trim() !== "" && !line.startsWith("#")), journey).toMatch(/^Status: outline/);
+    const checks = headings.filter((h) => /^C\d\b/.test(h)).map((h) => h.slice(0, 2));
+    expect(headings[0], journey).toBe("Before you start");
+    expect(checks, journey).toEqual(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"]);
+    expect(headings.at(-1), journey).toBe("Record");
+    expect(text.match(/^Passes when: /gm)?.length, journey).toBe(9);
   });
 });
 
