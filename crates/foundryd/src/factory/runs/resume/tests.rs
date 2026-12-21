@@ -2202,6 +2202,70 @@ mod foundry {
         assert!(event_count(&rig, &run) > mid);
     }
 
+    mod guarding_a_resumed_run {
+        use super::*;
+        use crate::factory::ledger::events::{Cause, CauseStep, Outcome};
+
+        fn resumed_in_place(rig: &Rig) -> RunId {
+            let run = run_id(2);
+            rig.write(
+                &run,
+                Event::SessionLaunched {
+                    thread_id: SESSION.into(),
+                    worktree: Some(OLD.into()),
+                    branch: Some(BRANCH.into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: Some(ResumedFrom {
+                        run: run_id(1).to_string(),
+                        branch: BRANCH.into(),
+                    }),
+                    base: None,
+                    title: None,
+                },
+            );
+            run
+        }
+
+        fn view() -> StoreView {
+            StoreView::builder()
+                .online(m1())
+                .workspace(workspace_record(m1(), old(), BRANCH))
+                .build()
+        }
+
+        #[test]
+        fn orphans_keep_n_workspace_for_n_plus_one() {
+            let rig = Rig::on_fake();
+            let run = resumed_in_place(&rig);
+            assert_eq!(
+                orphans(&view(), project_id(), &run, &rig.events(&run)),
+                vec![]
+            );
+        }
+
+        #[test]
+        fn orphans_list_n_workspace_once_n_plus_one_has_ended() {
+            let rig = Rig::on_fake();
+            let run = resumed_in_place(&rig);
+            rig.ledger
+                .finish(
+                    &run,
+                    Outcome::PrOpen,
+                    None,
+                    None,
+                    &Cause::new(CauseStep::Advance, "test"),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                orphans(&view(), project_id(), &run, &rig.events(&run)),
+                vec![old()]
+            );
+        }
+    }
+
     mod orphans_of_a_run {
         use super::*;
 
