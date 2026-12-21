@@ -144,21 +144,36 @@ impl Gate<'_, '_> {
         if log.passed_review(pass.attempt, &pass.sha).is_some() {
             return self.finish_pass(pass, true);
         }
-        let attempt = pass.attempt;
+        self.advance_review(pass.attempt, &pass.sha, turn, &log)
+    }
+
+    pub(super) fn review_while_ci_pending(
+        &self,
+        attempt: u32,
+        sha: &str,
+        turn: Option<u64>,
+    ) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if log.passed_review(attempt, sha).is_some() {
+            return Ok(GateStep::ChecksPending);
+        }
+        self.advance_review(attempt, sha, turn, &log)
+    }
+
+    fn advance_review(
+        &self,
+        attempt: u32,
+        sha: &str,
+        turn: Option<u64>,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
         if let Some(req) = log
             .reviews
             .reqs
             .last()
-            .filter(|req| req.attempt == attempt && req.cut_short(&log))
+            .filter(|req| req.attempt == attempt && req.cut_short(log))
         {
-            return self.could_not_run_as(
-                ReqKind::Review,
-                &log,
-                attempt,
-                req.k,
-                GATE_CUT_OFF,
-                None,
-            );
+            return self.could_not_run_as(ReqKind::Review, log, attempt, req.k, GATE_CUT_OFF, None);
         }
         if let Some(req) = log
             .reviews
@@ -172,7 +187,7 @@ impl Gate<'_, '_> {
             if req.ended.is_none() {
                 return self.could_not_run_as(
                     ReqKind::Review,
-                    &log,
+                    log,
                     attempt,
                     req.k,
                     "an older build placed this review in a workspace of its own",
@@ -209,7 +224,7 @@ impl Gate<'_, '_> {
                 Err(error) => Err(error),
             };
         }
-        self.review_in_session(pass, turn, gate_req, &log)
+        self.review_in_session(attempt, sha, turn, gate_req, log)
     }
 
     fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
@@ -271,19 +286,29 @@ impl Gate<'_, '_> {
 
     fn review_in_session(
         &self,
-        pass: &PassRecord,
+        attempt: u32,
+        sha: &str,
         turn: Option<u64>,
         gate_req: &Req,
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        let attempt = pass.attempt;
+        for dropped in log
+            .reviews
+            .reqs
+            .iter()
+            .filter(|req| req.attempt == attempt && req.dropped && req.held())
+        {
+            if self.archive_gate(ReqKind::Review, dropped, Mode::Place)? == Archive::Waiting {
+                return Ok(GateStep::NotReady);
+            }
+        }
         let Some(req) = log
             .reviews
             .reqs
             .iter()
             .rev()
-            .find(|req| req.attempt == attempt && req.session && !req.cnr)
+            .find(|req| req.attempt == attempt && req.session && !req.cnr && !req.dropped)
             .cloned()
         else {
             if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
@@ -323,7 +348,7 @@ impl Gate<'_, '_> {
                 &Step::ReviewSessionRequested {
                     attempt,
                     k,
-                    head: pass.sha.clone(),
+                    head: sha.to_owned(),
                     target: gate_req.machine.clone(),
                     workspace,
                 },
@@ -344,7 +369,7 @@ impl Gate<'_, '_> {
         if !req.review_started {
             return self.start_review_session(&req, workspace, log);
         }
-        match ctx.worker()?.review_state(workspace, &pass.sha) {
+        match ctx.worker()?.review_state(workspace, sha) {
             Ok(ReviewRead {
                 state: ReviewState::Running,
                 ..
@@ -571,11 +596,19 @@ impl Gate<'_, '_> {
         pass: &PassRecord,
         log: &Log,
     ) -> Result<Option<GateStep>, RunError> {
+        self.drop_reviews_for(pass.attempt, log)
+    }
+
+    pub(super) fn drop_reviews_for(
+        &self,
+        attempt: u32,
+        log: &Log,
+    ) -> Result<Option<GateStep>, RunError> {
         for req in log
             .reviews
             .reqs
             .iter()
-            .filter(|req| req.attempt == pass.attempt && req.held())
+            .filter(|req| req.attempt == attempt && req.held())
         {
             if !req.dropped {
                 self.write(
@@ -710,10 +743,7 @@ impl Gate<'_, '_> {
         }
         let text = self.review_text(&tail)?;
         let (seen, log) = self.fresh()?;
-        let pass = seen
-            .pass
-            .clone()
-            .ok_or_else(|| RunError::Invalid("the reviewed pass is not on record".into()))?;
+        let pass = seen.pass.clone();
         let last = log
             .saved
             .last()
@@ -792,7 +822,10 @@ impl Gate<'_, '_> {
                         Some(req.attempt),
                     )?;
                 }
-                self.reviewed_pass(&pass, turn)
+                match pass {
+                    Some(pass) => self.reviewed_pass(&pass, turn),
+                    None => Ok(GateStep::ChecksPending),
+                }
             }
             Some(Outcome::Findings { saved, findings }) => {
                 self.save_round(&log, &req, &saved)?;

@@ -32,6 +32,10 @@ impl Gate<'_, '_> {
         pull: Option<PullRequest>,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if let Some(step) = self.drop_reviews_for(attempt, &log)? {
+            return Ok(step);
+        }
         let (mut seen, mut log) = self.fresh()?;
         if Self::session_open(&log, attempt) {
             if let Some(step) = self.drop_session(attempt, &log)? {

@@ -1486,6 +1486,7 @@ impl Log {
             Step::GateFailing { attempt, kind } => {
                 self.note(attempt, 0);
                 self.failing.insert(attempt, kind);
+                self.last_ruling = None;
             }
             Step::GateReadyMarked { attempt } => {
                 self.ready_marked.insert(attempt);
@@ -2601,7 +2602,13 @@ impl Gate<'_, '_> {
             if let Some(step) = self.resume_session_stuck(log, wait.attempt)? {
                 return Ok(step);
             }
-            if let Some(step) = self.drop_session(wait.attempt, log)? {
+            if self.ctx.config.review_gate
+                && let Some(step) = self.drop_reviews_for(wait.attempt, log)?
+            {
+                return Ok(step);
+            }
+            let (_, log) = self.fresh()?;
+            if let Some(step) = self.drop_session(wait.attempt, &log)? {
                 return Ok(step);
             }
         }
@@ -3780,6 +3787,13 @@ impl Gate<'_, '_> {
         if !self.ctx.config.review_gate || !seen.sent_back_attempts.contains(&prev) {
             return false;
         }
+        if log.ruled_wrong.is_some_and(|k| {
+            log.ruling_heads
+                .get(&k)
+                .is_some_and(|ruled| ruled.eq_ignore_ascii_case(head))
+        }) {
+            return false;
+        }
         let Some(kind) = log.failing.get(&prev).and_then(|kind| Kind::of(kind)) else {
             return false;
         };
@@ -3846,10 +3860,14 @@ impl Gate<'_, '_> {
         {
             return Ok(GateStep::NotReady);
         }
-        if self.ctx.config.review_gate
-            && let Some(step) = self.drop_session(attempt, &held)?
-        {
-            return Ok(step);
+        if self.ctx.config.review_gate {
+            if let Some(step) = self.drop_reviews_for(attempt, &held)? {
+                return Ok(step);
+            }
+            let (_, held) = self.fresh()?;
+            if let Some(step) = self.drop_session(attempt, &held)? {
+                return Ok(step);
+            }
         }
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;
