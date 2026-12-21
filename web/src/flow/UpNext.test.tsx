@@ -424,7 +424,7 @@ describe("Up next queue", () => {
 
     async function choose(key: string, label: string) {
       fireEvent.contextMenu(article(key));
-      const item = await screen.findByText(label, { selector: "[role^=menuitem]" });
+      const item = await screen.findByText(label, { selector: "[role^=menuitem] span" });
       fireEvent.click(item);
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
