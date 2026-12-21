@@ -375,6 +375,21 @@ describe("held asks", () => {
       });
     });
 
+    it("does not count a status that leaves the issue out as showing it without the change", async () => {
+      const pending = answers();
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {
+        pending[0].lost();
+        await first;
+      });
+      act(() => settleLabels(undefined));
+      act(() => settleLabels({ p1: statusOf("p1", []) }));
+      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
+      void changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+      await act(async () => {});
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+    });
+
     it("frees the issue 5 minutes after the change was made when no status shows it", async () => {
       vi.useFakeTimers();
       const pending = answers();
