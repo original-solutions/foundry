@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
-    HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
+    HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -1561,7 +1561,8 @@ fn apply_factory_in_tx(
         | FactoryBody::Status(FactoryStatus { generation, .. })
         | FactoryBody::HostRun(HostRun { generation, .. })
         | FactoryBody::HostSession(HostSession { generation, .. })
-        | FactoryBody::Director(DirectorRecord { generation, .. }) => {
+        | FactoryBody::Director(DirectorRecord { generation, .. })
+        | FactoryBody::ResumeAsk(ResumeAsk { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
         FactoryBody::Held(_)

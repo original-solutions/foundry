@@ -447,6 +447,8 @@ pub enum FactoryBody {
     Account(AccountRecord),
     #[serde(rename = "director")]
     Director(DirectorRecord),
+    #[serde(rename = "resume_ask")]
+    ResumeAsk(ResumeAsk),
 }
 
 impl FactoryBody {
@@ -461,6 +463,7 @@ impl FactoryBody {
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
             Self::Director(_) => "director",
+            Self::ResumeAsk(_) => "resume_ask",
         }
     }
 
@@ -470,6 +473,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -501,6 +505,7 @@ impl FactoryRecord {
             }
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
+            FactoryBody::ResumeAsk(ask) => format!("{}/{}", ask.run, ask.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -539,6 +544,72 @@ impl HostRunBody {
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeAsk {
+    pub run: RunId,
+    pub generation: u64,
+    pub session: SessionId,
+    pub asked_by: ResumeAsker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(flatten)]
+    pub state: ResumeState,
+}
+
+impl ResumeAsk {
+    pub fn starting(&self) -> bool {
+        self.state == ResumeState::Starting
+    }
+
+    pub fn failed(&self) -> Option<ResumeFailure> {
+        match self.state {
+            ResumeState::Failed { cause, .. } => Some(cause),
+            ResumeState::Starting | ResumeState::Deleted => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum ResumeAsker {
+    Card { machine: MachineId },
+    Comment { id: u64, login: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ResumeState {
+    Starting,
+    Failed {
+        cause: ResumeFailure,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Deleted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeFailure {
+    Gone,
+    Unknown,
+    Error,
+    Refused,
+    Unreachable,
+}
+
+impl ResumeFailure {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Gone => "gone",
+            Self::Unknown => "unknown",
+            Self::Error => "error",
+            Self::Refused => "refused",
+            Self::Unreachable => "unreachable",
         }
     }
 }
