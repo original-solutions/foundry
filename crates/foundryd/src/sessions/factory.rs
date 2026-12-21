@@ -6899,8 +6899,48 @@ exec "$agent" "$@""#;
     mod settled_sessions {
         use super::*;
 
+        fn bodies(f: &Fx, id: SessionId) -> Vec<Session> {
+            let store = f.store.lock().unwrap();
+            store
+                .since(f.me, 0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(r) if r.body.id == id => Some(r.body),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn kept(f: &Fx, id: SessionId) -> Session {
+            f.store.lock().unwrap().session(id).unwrap().unwrap().body
+        }
+
+        fn run() -> RunId {
+            RunId::new("acme/widgets", 2056, 1).unwrap()
+        }
+
+        async fn start_build(f: &Fx) -> SessionId {
+            f.sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    FactoryStart {
+                        run: Some(run()),
+                        ..f.start_for(ProjectId::random())
+                    },
+                    f.line(),
+                )
+                .await
+                .unwrap()
+        }
+
+        fn worktree(f: &Fx) -> String {
+            f.worktree.path().to_string_lossy().into_owned()
+        }
+
         #[tokio::test]
-        async fn a_factory_session_records_no_folder_and_no_conversation() {
+        async fn a_factory_session_with_no_run_records_no_folder_and_no_conversation() {
             let f = Fx::new(
                 "
 - hook: {event: SessionStart}
@@ -6918,23 +6958,115 @@ exec "$agent" "$@""#;
             })
             .await;
 
-            let store = f.store.lock().unwrap();
-            let bodies: Vec<Session> = store
-                .since(f.me, 0)
-                .unwrap()
-                .into_iter()
-                .filter_map(|record| match record {
-                    AnyRecord::Session(r) if r.body.id == id => Some(r.body),
-                    _ => None,
-                })
-                .collect();
+            let bodies = bodies(&f, id);
             assert!(!bodies.is_empty());
             for body in bodies {
                 assert_eq!(
-                    (body.folder, body.conversation, body.transcript),
-                    (None, None, None)
+                    (body.folder, body.conversation, body.transcript, body.run),
+                    (None, None, None, None)
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn a_build_sessions_first_record_names_its_run_and_its_worktree() {
+            let f = Fx::new("- wait_input\n").await;
+
+            let id = start_build(&f).await;
+
+            let first = bodies(&f, id).into_iter().next().unwrap();
+            assert_eq!(
+                (first.run, first.folder, first.conversation),
+                (Some(run()), Some(worktree(&f)), None)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_build_session_records_its_newest_conversation_and_keeps_it_past_exit_and_a_restart()
+         {
+            let mut f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
+- hook: {event: UserPromptSubmit, session_id: '', transcript_path: /t/c.jsonl}
+- hook: {event: UserPromptSubmit, session_id: '-x', transcript_path: /t/d.jsonl}
+- exit: 0
+",
+            )
+            .await;
+            let id = start_build(&f).await;
+
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+
+            let ended = kept(&f, id);
+            assert_eq!(
+                (
+                    ended.conversation.as_deref(),
+                    ended.transcript.as_deref(),
+                    ended.folder.clone(),
+                    ended.run.clone()
+                ),
+                (
+                    Some("conv-b"),
+                    Some("/t/b.jsonl"),
+                    Some(worktree(&f)),
+                    Some(run())
+                )
+            );
+
+            f.restart().await;
+
+            let after = kept(&f, id);
+            assert_eq!(
+                (
+                    after.conversation,
+                    after.transcript,
+                    after.folder,
+                    after.run
+                ),
+                (
+                    Some("conv-b".to_owned()),
+                    Some("/t/b.jsonl".to_owned()),
+                    Some(worktree(&f)),
+                    Some(run())
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn a_build_sessions_prompt_is_written_when_its_state_stays_and_keeps_its_since() {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
+- wait_input
+",
+            )
+            .await;
+            let id = start_build(&f).await;
+
+            until("the second prompt's conversation", || {
+                bodies(&f, id)
+                    .last()
+                    .is_some_and(|body| body.conversation.as_deref() == Some("conv-b"))
+            })
+            .await;
+
+            let bodies = bodies(&f, id);
+            let first = bodies
+                .iter()
+                .find(|body| body.conversation.as_deref() == Some("conv-a"))
+                .unwrap();
+            let second = bodies.last().unwrap();
+            assert_eq!(
+                (second.state, second.since, second.transcript.as_deref()),
+                (first.state, first.since, Some("/t/b.jsonl"))
+            );
         }
     }
 
