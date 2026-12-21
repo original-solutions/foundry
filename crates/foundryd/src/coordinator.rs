@@ -11584,6 +11584,43 @@ mod tests {
             assert_eq!(project_named(&held, 7).as_deref(), Some("forge"));
             assert_eq!(project_named(&held, 9).as_deref(), Some("new"));
         }
+
+        #[tokio::test]
+        async fn a_rename_to_a_name_another_project_has_in_any_case_is_refused_naming_no_value() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal"), project(8, "forge")]);
+            let renamed = Edit::SetProject {
+                project: Project {
+                    name: " FORGE ".into(),
+                    ..project(7, "portal")
+                },
+            };
+            let reason = conflict(coordinator.edit(renamed).await);
+            assert!(
+                reason.ends_with("holds another project with that name"),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains("forge") && !reason.contains("FORGE"),
+                "{reason}"
+            );
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("portal"));
+        }
+
+        #[tokio::test]
+        async fn projects_that_already_share_a_name_can_still_be_edited_keeping_it() {
+            let (_dir, coordinator) = alone_with(&[project(7, "dup"), project(8, "dup")]);
+            let recased = Edit::SetProject {
+                project: Project {
+                    name: "DUP".into(),
+                    ..project(7, "dup")
+                },
+            };
+            coordinator.edit(recased).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("DUP"));
+            assert_eq!(project_named(&held, 8).as_deref(), Some("dup"));
+        }
     }
 
     mod machine_pause {
