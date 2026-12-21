@@ -241,6 +241,31 @@ describe("Up next queue", () => {
     });
   });
 
+  describe("storage that throws", () => {
+    const cards = () => [entry(1), entry(5, { postponed: true }), entry(3, after(1))];
+
+    it("still draws both groups hidden and lets Show and Hide work for this page", () => {
+      const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("denied");
+      });
+      show(cards());
+      const postponed = screen.getByRole("group", { name: "Postponed" });
+      expect(screen.getByRole("group", { name: "Waiting on another issue" })).toBeDefined();
+      expect(article("p1#5")).toBeNull();
+      fireEvent.click(within(postponed).getByRole("button", { name: "Show" }));
+      expect(article("p1#5")).not.toBeNull();
+      fireEvent.click(within(postponed).getByRole("button", { name: "Hide" }));
+      expect(article("p1#5")).toBeNull();
+      read.mockRestore();
+      write.mockRestore();
+      fireEvent.click(within(postponed).getByRole("button", { name: "Show" }));
+      fireEvent.click(within(postponed).getByRole("button", { name: "Hide" }));
+    });
+  });
+
   describe("the Waiting group", () => {
     const cards = () => [entry(1), entry(2), entry(3, after(1)), entry(4, after(1)), entry(7, after(2)), entry(8, { blocked_by: [{ repo: "a/b", number: 9 }] })];
 
