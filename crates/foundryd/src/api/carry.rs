@@ -165,6 +165,7 @@ pub(super) enum Worker {
     Message(SessionId),
     /// A read of a factory session's turn.
     Turn(SessionId),
+    /// A resume of a factory build session as a named attempt.
     Resume(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
@@ -276,6 +277,9 @@ fn target(path: &str) -> Option<Target> {
         }
         ["sessions", id, "factory", "turn"] => {
             Some(Target::Worker(Worker::Turn(SessionId(id.parse().ok()?))))
+        }
+        ["sessions", id, "factory", "resume"] => {
+            Some(Target::Worker(Worker::Resume(SessionId(id.parse().ok()?))))
         }
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
@@ -536,8 +540,7 @@ pub(super) async fn worker_owner(
 }
 
 fn session_owner(owner: MachineId, deleted: bool, resumes: bool) -> Option<(MachineId, bool)> {
-    let _ = (owner, deleted, resumes);
-    None
+    (resumes || !deleted).then_some((owner, false))
 }
 
 /// The other machine a create's `body` names, or `None` when it names this one or none. A body

@@ -41,9 +41,9 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FORGET_SINCE, HOSTS_SINCE,
-    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE,
-    SKILLS_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
+    HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
+    SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -123,6 +123,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
+        ["", "api", "sessions", _, "factory", "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,

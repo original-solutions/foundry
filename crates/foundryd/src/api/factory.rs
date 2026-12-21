@@ -188,7 +188,9 @@ use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
-use crate::workspaces::{Checkout, FactoryTag, ReviewSetup, Setup, WorkspaceError, is_commit_id};
+use crate::workspaces::{
+    Checkout, FactoryTag, Restored, ReviewSetup, Setup, WorkspaceError, is_commit_id,
+};
 
 /// The most bytes of a terminal's tail answered.
 pub const TAIL_LIMIT: usize = 64 * 1024;
@@ -512,19 +514,73 @@ struct Start {
 }
 
 async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
-    let _ = (api, id, body);
-    Err(ApiError::Rejected(
-        StatusCode::NOT_IMPLEMENTED,
-        "not implemented".into(),
-    ))
+    let start: Start = read(body)?;
+    one_word("a model", &start.model)?;
+    one_word("an effort", &start.effort)?;
+    let first = start.message.checked()?;
+    let (Some(login), Some(run)) = (start.login, start.run) else {
+        return Err(ApiError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "a resume names its login and the run it becomes".to_owned(),
+        ));
+    };
+    let factory = FactoryStart {
+        project: start.project,
+        login,
+        model: start.model,
+        effort: start.effort,
+        run: Some(run.clone()),
+    };
+    let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
+    let resumed = tokio::spawn(async move {
+        let starting = sessions.clone();
+        let restoring = workspaces.clone();
+        sessions
+            .resume_factory(
+                id,
+                run,
+                move |workspace, folder| async move {
+                    Ok::<_, ApiError>(match restoring.restore(workspace, folder).await? {
+                        Restored::Ready => Ok(()),
+                        Restored::Refused(refusal) => Err(refusal.to_string()),
+                    })
+                },
+                move |resume| async move {
+                    workspaces
+                        .start_in(resume.workspace, move |worktree| async move {
+                            starting
+                                .start_factory_resumed(&worktree, &resume, factory, first)
+                                .await
+                                .map_err(start_refused)
+                        })
+                        .await
+                },
+            )
+            .await
+    })
+    .await
+    .map_err(SessionError::from)??;
+    resume_answer(id, resumed)
 }
 
 fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, ApiError> {
-    let _ = (id, resumed);
-    Err(ApiError::Rejected(
-        StatusCode::NOT_IMPLEMENTED,
-        "not implemented".into(),
-    ))
+    match resumed {
+        FactoryResumed::Started { session, terminal } => Ok(Json(serde_json::json!({
+            "session": session.to_string(),
+            "terminal": terminal.to_string(),
+        }))
+        .into_response()),
+        FactoryResumed::Unknown => Err(ApiError::NotFound(format!(
+            "no resumable factory session {id} on this machine"
+        ))),
+        FactoryResumed::Gone => Err(ApiError::Rejected(
+            StatusCode::GONE,
+            "The conversation is gone".into(),
+        )),
+        FactoryResumed::Unrestored(reason) => {
+            Err(ApiError::Rejected(StatusCode::CONFLICT, redact(&reason)))
+        }
+    }
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
