@@ -984,6 +984,111 @@ mod hub_in_launch {
         assert!(why.contains(REASON), "{why}");
         assert_eq!(relayed.relay_execs("launch"), 0);
     }
+
+    fn mark_launched(relayed: &Relayed) {
+        let record = foundry_proto::factory::FactoryRecord {
+            owner: me(),
+            version: 900,
+            body: foundry_proto::factory::FactoryBody::RunEvent(foundry_proto::factory::RunEvent {
+                run: run(),
+                generation: 3,
+                ts: "2026-10-04T10:00:00.000Z".into(),
+                ms: 900,
+                event: "session_launched".into(),
+                data: json!({"thread_id": session().to_string()}),
+                cause: None,
+            }),
+        };
+        relayed
+            .rig
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, me())
+            .unwrap();
+    }
+
+    fn skills_execs(relayed: &Relayed) -> usize {
+        relayed
+            .rig
+            .calls_of("exec")
+            .iter()
+            .filter(|call| call.argv().iter().any(|arg| arg.contains("foundry:skills")))
+            .count()
+    }
+
+    fn taker<'a>(relayed: &'a Relayed) -> VimsWorker<'a> {
+        let rig = &relayed.rig;
+        rig.on("templates show", &template());
+        VimsWorker::read(
+            Some(rig.spy.clone()),
+            Arc::default(),
+            &rig.store,
+            Box::leak(Box::new(AlwaysHeld(3))),
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+        .with_wall(rig.wall())
+        .with_skills(rig.skills.clone())
+        .with_relay(relayed.relay.clone())
+    }
+
+    fn placed_elsewhere(relayed: &Relayed) -> foundry_proto::ids::MachineId {
+        let other = foundry_proto::ids::MachineId::random();
+        relayed
+            .worker()
+            .write(&run(), |v| v.placed_by = Some(other))
+            .unwrap();
+        other
+    }
+
+    #[test]
+    fn a_session_of_a_launched_run_that_another_machine_relaunches_is_delivered_from_its_own_hub() {
+        let relayed = Relayed::new();
+        relayed.started();
+        mark_launched(&relayed);
+        super::launch_ends::gone(&relayed);
+        placed_elsewhere(&relayed);
+        let taker = taker(&relayed);
+        relayed
+            .rig
+            .fake
+            .when("operation list", ":build:skills:1", Reply::ok("[]"));
+        let sent_before = skills_execs(&relayed);
+        taker.start_session(build_id(), start(), first()).unwrap();
+        relayed.ticks(4);
+        assert_eq!(skills_execs(&relayed), sent_before + 1);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let second = super::launch_ends::launch_argv(&relayed, 2);
+        assert!(
+            second.contains(&format!("--add-dir {folder}/skills")),
+            "{second}"
+        );
+        assert_eq!(relayed.relay_execs("launch"), 2);
+    }
+
+    #[test]
+    fn a_session_of_a_run_not_yet_launched_that_another_machine_starts_fails_and_sends_nothing() {
+        let relayed = Relayed::new();
+        let before = relayed.rig.calls_of("exec").len();
+        placed_elsewhere(&relayed);
+        let taker = taker(&relayed);
+        let mut said = None;
+        for _ in 0..4 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => {
+                    said = Some(why);
+                    break;
+                }
+                _ => relayed.ticks(1),
+            }
+        }
+        let said = said.expect("the start failed");
+        assert!(said.contains("placed by another machine"), "{said}");
+        assert_eq!(relayed.rig.calls_of("exec").len(), before);
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
 }
 
 mod results_once {
