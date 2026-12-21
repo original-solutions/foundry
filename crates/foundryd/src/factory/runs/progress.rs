@@ -391,6 +391,7 @@ pub struct Seen {
     pub relaunch: Option<Relaunch>,
     /// A `session_launched` line follows the newest `gate-sending` step or relaunch decision.
     pub launched_since_sending: bool,
+    pub relaunch_launched: bool,
     /// The branch the newest `session_launched` line says its worktree was made from (a relaunch
     /// for a failed re-gate or feedback, or an attempt resumed onto an earlier one's work);
     /// `None` for a first launch.
@@ -667,7 +668,7 @@ fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
 /// reached the worker.
 pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
-    if seen.launched_since_sending {
+    if seen.relaunch_launched {
         None
     } else {
         seen.relaunch.as_ref()
@@ -679,8 +680,7 @@ pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
 pub fn committing_feedback(seen: &Seen) -> Option<&Relaunch> {
     let relaunch = seen.relaunch.as_ref()?;
     let feedback = matches!(relaunch.fixes, Fixes::Feedback { .. });
-    (feedback && seen.launched_since_sending && seen.state == Some(State::PrOpen))
-        .then_some(relaunch)
+    (feedback && seen.relaunch_launched && seen.state == Some(State::PrOpen)).then_some(relaunch)
 }
 
 /// The wait markers of a run: the session is working until a run newer than `after` has ended.
@@ -1170,6 +1170,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 seen.state = to;
                 seen.relaunch = None;
+                seen.relaunch_launched = false;
                 seen.regating = false;
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
@@ -1218,6 +1219,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.worktree = worktree;
                 seen.worktree_done = false;
                 seen.launched_since_sending = true;
+                seen.relaunch_launched = true;
+                if seen.state != Some(State::PrOpen) {
+                    seen.relaunch = None;
+                }
                 let (resumed_branch, resumed_run) =
                     resumed_from.map(|from| (from.branch, from.run)).unzip();
                 seen.resumed_from = resumed_branch;
@@ -1533,6 +1538,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     run_ordinal: 0,
                 });
                 seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Regate { attempt },
                     branch,
@@ -1552,6 +1558,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     continue;
                 };
                 seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Feedback { n },
                     branch,
@@ -7486,6 +7493,155 @@ mod tests {
             assert_eq!(live.len(), 1, "{live:?}");
             assert_eq!(live[0].id, gate_ws());
             assert!(live[0].gate);
+        }
+    }
+
+    mod relaunch_after_gate_send_back {
+        use super::*;
+
+        fn feedback_relaunching(ms: u64, n: u32) -> Line {
+            line(
+                ms,
+                "feedback_relaunching",
+                json!({
+                    "n": n,
+                    "branch": "t3code/abc",
+                    "items": ["review:11"],
+                    "message": "fix it"
+                }),
+            )
+        }
+
+        fn regate_relaunching(ms: u64, attempt: u32) -> Line {
+            line(
+                ms,
+                "regate_relaunching",
+                json!({
+                    "attempt": attempt,
+                    "branch": "t3code/abc",
+                    "message": "boom"
+                }),
+            )
+        }
+
+        fn pr_opened(ms: u64) -> Line {
+            line(
+                ms,
+                "pr_opened",
+                json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+            )
+        }
+
+        fn gate_sent_back(ms: u64, attempt: u32, run_ordinal: u32) -> Line {
+            line(
+                ms,
+                "gate_sent_back",
+                json!({"attempt": attempt, "run_ordinal": run_ordinal}),
+            )
+        }
+
+        #[test]
+        fn feedback_relaunch_followed_by_gate_send_back_does_not_reopen_pending_relaunch() {
+            let decided = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                pr_opened(3),
+                moved(4, "building", "pr-open"),
+                feedback_relaunching(5, 1),
+                moved(6, "pr-open", "building"),
+                feedback_relaunching(7, 1),
+            ];
+            let seen_decided = seen_of(&decided);
+            assert!(pending_relaunch(&seen_decided).is_some());
+
+            let after_launch = plus(&decided, vec![launched(8)]);
+            let seen_launched = seen_of(&after_launch);
+            assert_eq!(pending_relaunch(&seen_launched), None);
+            assert_eq!(committing_feedback(&seen_launched), None);
+            assert_eq!(seen_launched.relaunch, None);
+
+            let after_send_back = plus(
+                &after_launch,
+                vec![
+                    pr_opened(9),
+                    step(10, "turn-read 1"),
+                    step(11, "gate-sending 2 1"),
+                    gate_sent_back(12, 2, 1),
+                ],
+            );
+            let seen = seen_of(&after_send_back);
+            assert!(!seen.launched_since_sending);
+            assert_eq!(seen.relaunch, None);
+            assert_eq!(pending_relaunch(&seen), None);
+            assert_eq!(committing_feedback(&seen), None);
+        }
+
+        #[test]
+        fn regate_relaunch_in_building_followed_by_gate_send_back_does_not_reopen_pending_relaunch()
+        {
+            let events = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                regate_relaunching(3, 2),
+                launched(4),
+                pr_opened(5),
+                step(6, "turn-read 1"),
+                step(7, "gate-sending 3 1"),
+                gate_sent_back(8, 3, 1),
+            ];
+            let seen = seen_of(&events);
+            assert!(!seen.launched_since_sending);
+            assert_eq!(seen.relaunch, None);
+            assert_eq!(pending_relaunch(&seen), None);
+        }
+
+        #[test]
+        fn a_subsequent_relaunch_after_gate_send_back_is_pending_until_launched() {
+            let after_second_round = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                pr_opened(3),
+                moved(4, "building", "pr-open"),
+                feedback_relaunching(5, 1),
+                moved(6, "pr-open", "building"),
+                feedback_relaunching(7, 1),
+                launched(8),
+                pr_opened(9),
+                step(10, "turn-read 1"),
+                step(11, "gate-sending 2 1"),
+                gate_sent_back(12, 2, 1),
+                pr_opened(13),
+                step(14, "turn-read 2"),
+                moved(15, "building", "pr-open"),
+                feedback_relaunching(16, 2),
+                moved(17, "pr-open", "building"),
+                feedback_relaunching(18, 2),
+            ];
+            let seen_pending = seen_of(&after_second_round);
+            assert_eq!(
+                pending_relaunch(&seen_pending),
+                Some(&Relaunch {
+                    fixes: Fixes::Feedback { n: 2 },
+                    branch: "t3code/abc".into(),
+                    message: "fix it".into(),
+                })
+            );
+            let seen_launched = seen_of(&plus(&after_second_round, vec![launched(19)]));
+            assert_eq!(pending_relaunch(&seen_launched), None);
+        }
+
+        #[test]
+        fn legacy_pr_open_launch_stays_committing_even_if_gate_sending_follows() {
+            let events = vec![
+                launched(1),
+                moved(2, "building", "pr-open"),
+                feedback_relaunching(3, 1),
+                launched(4),
+                step(5, "gate-sending 2 1"),
+            ];
+            let seen = seen_of(&events);
+            assert_eq!(pending_relaunch(&seen), None);
+            assert_ne!(committing_feedback(&seen), None);
         }
     }
 }
