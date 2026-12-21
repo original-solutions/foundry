@@ -1504,17 +1504,45 @@ mod council_seat {
         allowed_both_ways(&s, "**/x*/*");
     }
 
+    const SMALL: Budget = Budget {
+        matched: 20,
+        searched: 100,
+    };
+
+    fn walked(s: &Seat, pattern: &str, budget: Budget) -> Result<(), String> {
+        heads_inside(
+            &Within::of(&s.worktree, &s.folder),
+            "pattern",
+            None,
+            Some(&json!(pattern)),
+            budget,
+        )
+    }
+
+    fn folders_in(at: &Path, count: usize) {
+        std::fs::create_dir_all(at).unwrap();
+        for n in 0..count {
+            std::fs::create_dir(at.join(n.to_string())).unwrap();
+        }
+    }
+
     #[test]
     fn a_wildcard_walk_over_too_many_entries_is_refused() {
         let s = seat();
-        let many = s.worktree.join("many");
-        std::fs::create_dir(&many).unwrap();
-        for n in 0..=MOST_WALKED {
-            std::fs::create_dir(many.join(n.to_string())).unwrap();
-        }
-        refused_both_ways(&s, "*/*/*");
-        refused_both_ways(&s, "**/tests/*.rs");
-        allowed_both_ways(&s, "*/*");
+        folders_in(&s.worktree.join("many"), SMALL.matched + 1);
+        let reason = walked(&s, "*/*/*", SMALL).unwrap_err();
+        assert!(
+            reason.contains("can match more than 20 folders"),
+            "{reason}"
+        );
+        assert_eq!(walked(&s, "*/*", SMALL), Ok(()));
+        assert_eq!(walked(&s, "**/tests/*.rs", SMALL), Ok(()));
+        folders_in(&s.worktree.join("more"), SMALL.searched);
+        let reason = walked(&s, "**/tests/*.rs", SMALL).unwrap_err();
+        assert!(
+            reason.contains("searches more than 100 folders"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -1523,26 +1551,43 @@ mod council_seat {
         std::fs::create_dir_all(s.worktree.join("crate/tests")).unwrap();
         let files = s.worktree.join("target");
         std::fs::create_dir(&files).unwrap();
-        for n in 0..=MOST_WALKED {
+        for n in 0..=SMALL.searched {
             std::fs::write(files.join(n.to_string()), "").unwrap();
         }
-        allowed_both_ways(&s, "**/tests/*.rs");
+        folders_in(&s.worktree.join("other"), SMALL.matched + 1);
+        for pattern in [
+            "**/tests/*.rs",
+            "c*/*/*.rs",
+            "{crate,src}/*/*.rs",
+            "?rate/*/*",
+        ] {
+            assert_eq!(walked(&s, pattern, SMALL), Ok(()), "{pattern}");
+        }
+        assert!(walked(&s, "*/*/*", SMALL).is_err());
         let link = s.worktree.join("crate/link");
         symlink(s.root.join("outside"), &link).unwrap();
         for pattern in ["c*/*/*.rs", "**/l*/*", "?rate/*/*"] {
             refused_both_ways(&s, pattern);
+            assert!(walked(&s, pattern, SMALL).is_err(), "{pattern}");
         }
-        allowed_both_ways(&s, "**/tests/*.rs");
-        std::fs::remove_file(&link).unwrap();
-        let folders = s.worktree.join("other");
-        std::fs::create_dir(&folders).unwrap();
-        for n in 0..=MOST_WALKED {
-            std::fs::create_dir(folders.join(n.to_string())).unwrap();
+        assert_eq!(walked(&s, "**/tests/*.rs", SMALL), Ok(()));
+    }
+
+    #[test]
+    fn a_recursive_wildcard_does_not_spend_the_budget_for_folders_a_part_matches() {
+        let s = seat();
+        std::fs::create_dir_all(s.worktree.join("crate/tests")).unwrap();
+        folders_in(&s.worktree.join("web/node_modules"), SMALL.matched * 3);
+        for pattern in ["**/tests/*.rs", "**/src/*.rs", "src/**/*.rs", "**/x*/*"] {
+            assert_eq!(walked(&s, pattern, SMALL), Ok(()), "{pattern}");
         }
-        for pattern in ["c*/*/*.rs", "{crate,src}/*/*.rs", "?rate/*/*"] {
-            allowed_both_ways(&s, pattern);
-        }
-        refused_both_ways(&s, "**/tests/*.rs");
+        symlink(
+            s.root.join("outside"),
+            s.worktree.join("web/node_modules/0/out"),
+        )
+        .unwrap();
+        assert!(walked(&s, "**/ou*/*", SMALL).is_err());
+        assert_eq!(walked(&s, "**/tests/*.rs", SMALL), Ok(()));
     }
 
     #[test]
