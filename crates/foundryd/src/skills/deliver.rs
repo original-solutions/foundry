@@ -555,10 +555,16 @@ fn build(
     (builder.into_inner().unwrap_or_default(), factory_dropped)
 }
 
-pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, HubRefusal> {
-    if !listing.has(hub::FACTORY_BUILD) {
-        return Err(HubRefusal::NoFactoryBuild);
+pub fn hub_has_factory_build(listing: &Listing) -> Result<(), HubRefusal> {
+    if listing.has(hub::FACTORY_BUILD) {
+        Ok(())
+    } else {
+        Err(HubRefusal::NoFactoryBuild)
     }
+}
+
+pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, HubRefusal> {
+    hub_has_factory_build(listing)?;
     let sources: Vec<PathBuf> = listing
         .skills
         .iter()

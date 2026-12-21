@@ -1040,14 +1040,12 @@ impl VimsWorker<'_> {
         let Some(hub) = &self.skills else {
             return Ok(self.hub_not_reached(run, entry, "this machine has no skills hub"));
         };
-        let Some(listing) =
-            skills::hub::list(hub).filter(|listing| listing.has(skills::hub::FACTORY_BUILD))
-        else {
-            return Ok(self.hub_not_reached(
-                run,
-                entry,
-                "this machine's skills hub has no factory-build",
-            ));
+        let listing = skills::hub::list(hub)
+            .ok_or(skills::HubRefusal::NoFactoryBuild)
+            .and_then(|listing| skills::hub_has_factory_build(&listing).map(|()| listing));
+        let listing = match listing {
+            Ok(listing) => listing,
+            Err(refusal) => return Ok(self.skills_stuck(run, entry, refusal.says())),
         };
         match self.ready(vims, entry, ready) {
             Ready::Run => {}
