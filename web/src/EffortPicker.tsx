@@ -4,6 +4,7 @@ import { EFFORTS } from "./accounts";
 
 export function EffortPicker({
   value,
+  unset,
   onChange,
   onKeyDown,
   onMouseDown,
@@ -15,6 +16,7 @@ export function EffortPicker({
   "aria-disabled": ariaDisabled,
 }: {
   value?: string;
+  unset?: string;
   onChange: (effort: string) => void;
   onKeyDown?: KeyboardEventHandler<HTMLSelectElement>;
   onMouseDown?: MouseEventHandler<HTMLSelectElement>;
@@ -41,7 +43,7 @@ export function EffortPicker({
         onMouseDown={onMouseDown}
         className="h-full w-full min-w-0 appearance-none bg-transparent pr-8 pl-2.5 disabled:cursor-not-allowed"
       >
-        {value === undefined && <option value="">auto</option>}
+        {(value === undefined || unset !== undefined) && <option value="">{unset ?? "auto"}</option>}
         {EFFORTS.map((effort) => (
           <option key={effort} value={effort}>
             {effort}
