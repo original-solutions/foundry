@@ -1229,8 +1229,8 @@ fn one_pass<H: Host>(
         }
     });
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
-    // whether the sign-in works, then `templates show` for each template and `profile show`,
-    // which with it give the conditions of P2c's "Claiming".
+    // whether the sign-in works, then `templates show` for each template,
+    // which give the conditions of P2c's "Claiming".
     let vims_view = scope.as_ref().map(|scope| {
         let ask = Ask {
             login: &scope.login,

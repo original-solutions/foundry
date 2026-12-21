@@ -18,7 +18,7 @@ use foundryd::factory::vims::{FakeVims, Reply, Role, Vims};
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use super::build::{profile, template};
+use super::build::template;
 use super::{Harness, LOGIN, Options, REPO, WAIT, config, git, isolated};
 use crate::{Fleet, lock, until};
 
@@ -62,11 +62,10 @@ fn relay_vims(gate_one_fails: bool, log: &str) -> Arc<FakeVims> {
             fake.when(command, needle, reply.clone());
         }
     };
-    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
+    let (github, template) = (real::github(&[("acme", LOGIN)]), template());
     for _ in 0..5000 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", Reply::ok(template.clone()));
-        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(

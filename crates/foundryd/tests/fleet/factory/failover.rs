@@ -49,7 +49,7 @@ use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-use super::build::{profile, template, turn_result};
+use super::build::{template, turn_result};
 use super::{
     FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
     built, config, git, isolated, live, write_held,
@@ -842,11 +842,10 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
             fake.when(command, needle, reply.clone());
         }
     };
-    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
+    let (github, template) = (real::github(&[("acme", LOGIN)]), template());
     for _ in 0..5000 {
         fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", Reply::ok(template.clone()));
-        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(

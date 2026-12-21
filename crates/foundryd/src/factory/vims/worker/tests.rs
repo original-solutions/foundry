@@ -745,7 +745,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
     let links = real::github(&[("acme", "tomkaczocha")]);
     let vims = Arc::new(FakeVims::new());
     vims.on("github", Reply::ok(links));
-    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     vims.on("templates show", Reply::ok(template.clone()));
     let ask = crate::factory::vims::rules::VimsAsk {
         repo: "acme/widgets".into(),
@@ -773,7 +772,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
 
     let vims = FakeVims::new();
     vims.on("templates show", Reply::ok(template));
-    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),
@@ -5225,7 +5223,6 @@ fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_p
             Some(4),
         ),
     );
-    rig.on("profile show", &real::profile(&["factory-build"]));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),
