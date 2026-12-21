@@ -3,11 +3,53 @@ pub mod deliver;
 pub mod fetch;
 pub mod hub;
 
+use std::path::Path;
+use std::sync::Mutex;
+use std::{fs, io};
+
+use foundry_proto::ids::MachineId;
+
+use crate::lock::lock;
+use crate::store::Store;
+
 pub(crate) use deliver::hub_not_reached;
 pub use deliver::{
     Delivery, HUB_NOT_REACHED, HubRefusal, HubSkillText, HubTar, TarLessons, deliver, deliver_now,
     end, folder, hub_has_factory_build, hub_tar, tar_folder, vims_exec,
 };
+
+const LIBRARY: [&str; 3] = ["skills", "skills-cache", "factory-skill"];
+
+pub fn sweep_library(data_dir: &Path, me: MachineId, store: &Mutex<Store>) {
+    for name in LIBRARY {
+        let path = data_dir.join(name);
+        let removed = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
+            Ok(_) => fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "could not remove the old skill library")
+            }
+        }
+    }
+    let sessions = match lock(store).sessions_of(me) {
+        Ok(sessions) => sessions,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read sessions to sweep old skill folders");
+            return;
+        }
+    };
+    for record in sessions {
+        let id = record.body.id;
+        if record.body.state.is_ended() && deliver::plugin(&folder(data_dir, id)).exists() {
+            end(data_dir, id);
+        }
+    }
+}
 
 #[cfg(test)]
 mod library_removal {
