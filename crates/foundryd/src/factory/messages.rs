@@ -317,11 +317,17 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     )
 }
 
+pub const RESUMED_WITH_MESSAGE: &str = "A person resumed this stuck run. Their message is in {body}. Read it, then carry on to a result line.";
+
+pub const RESUMED_WITHOUT_MESSAGE: &str = "You were stopped as stuck. A person has resumed you. Re-read your last result, decide whether it still stands, and carry on to a result line.";
+
 pub fn resume_first(message: Option<&str>) -> Message {
-    let _ = message;
-    Message {
-        line: String::new(),
-        body: None,
+    match message.filter(|text| !text.trim().is_empty()) {
+        Some(text) => Message::new(RESUMED_WITH_MESSAGE.to_string(), text.to_string()),
+        None => Message {
+            line: RESUMED_WITHOUT_MESSAGE.to_string(),
+            body: None,
+        },
     }
 }
 
@@ -331,12 +337,18 @@ pub fn resumed_status(
     pr: Option<u64>,
     by: &str,
 ) -> String {
-    let _ = by;
-    status(State::Building, machine, session, pr)
+    format!(
+        "{}\n- Resumed by: {}",
+        status(State::Building, machine, session, pr),
+        name_in_prose(by)
+    )
 }
 
 pub fn resume_failed(cause: &str, reason: &str) -> String {
-    format!("{cause}: {reason}")
+    format!(
+        "Resume failed ({cause}): {}. Set `factory:ready` to start a fresh run.",
+        one_line(reason.trim_end_matches('.'), NAME_LIMIT)
+    )
 }
 
 pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";
