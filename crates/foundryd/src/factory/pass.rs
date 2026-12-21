@@ -1886,7 +1886,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("resume: {other:?}")),
             }
         }
-        if !matches!(state, None | Some(State::Triage | State::NeedsInfo)) {
+        let resuming = ctx
+            .ledger
+            .live_resume_ask(run)?
+            .is_some_and(|ask| ask.starting());
+        if !resuming && !matches!(state, None | Some(State::Triage | State::NeedsInfo)) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged
                 | ReconcileStep::Skipped { .. }
