@@ -150,12 +150,24 @@ pub(super) fn seat_decision(
         "Grep" => {
             within.search(input.get("path"))?;
             stays_inside("glob", input.get("glob"), false)?;
-            heads_inside(&within, "glob", input.get("path"), input.get("glob"))
+            heads_inside(
+                &within,
+                "glob",
+                input.get("path"),
+                input.get("glob"),
+                BUDGET,
+            )
         }
         "Glob" => {
             within.search(input.get("path"))?;
             stays_inside("pattern", input.get("pattern"), true)?;
-            heads_inside(&within, "pattern", input.get("path"), input.get("pattern"))
+            heads_inside(
+                &within,
+                "pattern",
+                input.get("path"),
+                input.get("pattern"),
+                BUDGET,
+            )
         }
         _ => Err(format!(
             "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
@@ -256,13 +268,24 @@ fn stays_inside(
 const MOST_ALTERNATIVES: usize = 64;
 const MOST_BRACES: usize = 16;
 const MOST_PATTERN_BYTES: usize = 1024;
-const MOST_WALKED: usize = 50_000;
+
+#[derive(Clone, Copy)]
+struct Budget {
+    matched: usize,
+    searched: usize,
+}
+
+const BUDGET: Budget = Budget {
+    matched: 50_000,
+    searched: 1_000_000,
+};
 
 fn heads_inside(
     within: &Within,
     key: &str,
     path: Option<&serde_json::Value>,
     pattern: Option<&serde_json::Value>,
+    budget: Budget,
 ) -> Result<(), String> {
     let Some(pattern) = pattern.and_then(serde_json::Value::as_str) else {
         return Ok(());
@@ -289,10 +312,7 @@ fn heads_inside(
             "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
         ));
     }
-    let mut walk = Walk {
-        within,
-        left: MOST_WALKED,
-    };
+    let mut walk = Walk { within, budget };
     for alternative in alternatives {
         let head = literal_head(&alternative);
         let joined = match (base.is_empty(), head.is_empty()) {
@@ -315,7 +335,12 @@ fn heads_inside(
         walk.from(root, &parts).map_err(|stray| match stray {
             Stray::Outside => outside(),
             Stray::TooMany => format!(
-                "The {key} {pattern} can match more than {MOST_WALKED} folders to check, so this read was refused."
+                "The {key} {pattern} can match more than {} folders to check, so this read was refused.",
+                budget.matched
+            ),
+            Stray::TooWide => format!(
+                "The {key} {pattern} searches more than {} folders, so this read was refused.",
+                budget.searched
             ),
             Stray::Unchecked => format!(
                 "The {key} {pattern} matches a folder or link that could not be checked, so this read was refused."
@@ -343,12 +368,13 @@ fn parts_past<'a>(alternative: &'a str, head: &str) -> Vec<&'a str> {
 enum Stray {
     Outside,
     TooMany,
+    TooWide,
     Unchecked,
 }
 
 struct Walk<'a> {
     within: &'a Within,
-    left: usize,
+    budget: Budget,
 }
 
 fn gone(error: &std::io::Error) -> Result<(), Stray> {
@@ -360,6 +386,16 @@ fn gone(error: &std::io::Error) -> Result<(), Stray> {
 }
 
 impl Walk<'_> {
+    fn spend(&mut self, any_depth: bool) -> Result<(), Stray> {
+        let (left, empty) = if any_depth {
+            (&mut self.budget.searched, Stray::TooWide)
+        } else {
+            (&mut self.budget.matched, Stray::TooMany)
+        };
+        *left = left.checked_sub(1).ok_or(empty)?;
+        Ok(())
+    }
+
     fn from(&mut self, root: PathBuf, parts: &[&str]) -> Result<(), Stray> {
         let mut seen = std::collections::HashSet::new();
         let mut folders = vec![(root, 0)];
@@ -396,7 +432,7 @@ impl Walk<'_> {
                 if !kind.is_dir() && !kind.is_symlink() {
                     continue;
                 }
-                self.left = self.left.checked_sub(1).ok_or(Stray::TooMany)?;
+                self.spend(any_depth)?;
                 let next = if kind.is_symlink() {
                     match std::fs::canonicalize(entry.path()) {
                         Ok(real) if self.within.inside(&real) => real,
