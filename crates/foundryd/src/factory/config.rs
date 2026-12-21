@@ -2411,5 +2411,85 @@ factory:
                 );
             }
         }
+
+        fn contains_ident(text: &str, ident: &str) -> bool {
+            let bytes = text.as_bytes();
+            let mut start = 0;
+            while let Some(offset) = text[start..].find(ident) {
+                let pos = start + offset;
+                let before_ok =
+                    pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+                let end = pos + ident.len();
+                let after_ok = end == bytes.len()
+                    || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+                if before_ok && after_ok {
+                    return true;
+                }
+                start = end;
+            }
+            false
+        }
+
+        fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        #[test]
+        fn release_cfg_filter_matches_every_src_module_that_checks_release_mode() {
+            let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+            let mut files = Vec::new();
+            collect_rs_files(&src_dir, &mut files);
+            let needle = concat!("debug_", "assertions");
+            let mut src_modules = std::collections::BTreeSet::new();
+            for path in files {
+                let contents = std::fs::read_to_string(&path).unwrap();
+                if contains_ident(&contents, needle) {
+                    let rel = path.strip_prefix(&src_dir).unwrap();
+                    let first = rel
+                        .components()
+                        .next()
+                        .unwrap()
+                        .as_os_str()
+                        .to_str()
+                        .unwrap();
+                    let module = first.strip_suffix(".rs").unwrap_or(first);
+                    src_modules.insert(module.to_string());
+                }
+            }
+
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            let steps = tree["jobs"]["release-cfg"]["steps"].as_sequence().unwrap();
+            let run = steps
+                .iter()
+                .filter_map(|step| step["run"].as_str())
+                .find(|run| run.contains("cargo nextest run --cargo-profile release-cfg"))
+                .expect("release-cfg job runs cargo nextest with --cargo-profile release-cfg");
+            let rest = run
+                .split_once("-E 'test(/^(")
+                .expect("release-cfg nextest filter uses -E 'test(/^(...)::/)'")
+                .1;
+            let (alternation, _) = rest
+                .split_once(")::/)'")
+                .expect("release-cfg nextest filter closes with )::/)'");
+            let parts: Vec<&str> = alternation.split('|').collect();
+            let filtered: std::collections::BTreeSet<String> =
+                parts.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(
+                parts.len(),
+                filtered.len(),
+                "release-cfg -E filter contains duplicate modules: {alternation}"
+            );
+            assert_eq!(
+                filtered, src_modules,
+                "release-cfg -E filter must match the top-level foundryd/src modules branching on {needle}"
+            );
+        }
     }
 }
