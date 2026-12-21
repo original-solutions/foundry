@@ -1284,6 +1284,9 @@ pub struct Waiting {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub high_priority: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub postponed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<IssueRef>>"))]
     pub blocked_by: Vec<IssueRef>,
@@ -2464,6 +2467,7 @@ pub(crate) mod tests {
                 reason: "no room".into(),
                 run: None,
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director: None,
@@ -2474,6 +2478,7 @@ pub(crate) mod tests {
                 reason: "every run slot is held".into(),
                 run: Some(other.clone()),
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director: None,
@@ -3046,6 +3051,7 @@ pub(crate) mod tests {
                 reason: "no room".into(),
                 run: None,
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director: None,
@@ -4526,6 +4532,7 @@ pub(crate) mod tests {
                 reason: "no room".into(),
                 run: None,
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director,
@@ -4567,6 +4574,48 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!(read.director, Some(WaitingDirector::Unknown));
+        }
+    }
+
+    mod waiting_postponed {
+        use super::*;
+
+        fn waiting(postponed: bool) -> Waiting {
+            Waiting {
+                issue: 131,
+                title: "feat: the clock".into(),
+                reason: "labelled postponed, so it is not claimed".into(),
+                run: None,
+                high_priority: false,
+                postponed,
+                blocked_by: vec![],
+                blockers_read: false,
+                director: None,
+            }
+        }
+
+        #[test]
+        fn a_postponed_waiting_round_trips_with_its_key() {
+            let waiting = waiting(true);
+            assert_round_trip(&waiting);
+            let json = serde_json::to_value(&waiting).unwrap();
+            assert_eq!(json["postponed"], true, "{json}");
+        }
+
+        #[test]
+        fn a_waiting_that_is_not_postponed_writes_no_postponed_key() {
+            let json = serde_json::to_value(waiting(false)).unwrap();
+            assert!(json.get("postponed").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_waiting_with_no_postponed_key_reads_as_not_postponed() {
+            let read: Waiting = serde_json::from_str(
+                r#"{"issue":131,"title":"t","reason":"r","run":null,"high_priority":true}"#,
+            )
+            .unwrap();
+            assert!(!read.postponed);
+            assert!(read.high_priority);
         }
     }
 

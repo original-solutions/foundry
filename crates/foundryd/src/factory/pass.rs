@@ -2025,6 +2025,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 reason: reason.clone(),
                 run: Some(run.clone()),
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director: None,
@@ -2122,6 +2123,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     reason,
                     run: None,
                     high_priority: high_priority(&issue),
+                    postponed: postponed(&issue),
                     blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
                     blockers_read: blockers.is_some(),
                     director,
@@ -2168,11 +2170,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
             }
-            if issue
-                .labels
-                .iter()
-                .any(|l| l.eq_ignore_ascii_case(POSTPONED))
-            {
+            if postponed(&issue) {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
@@ -3152,6 +3150,13 @@ fn high_priority(issue: &IssueSummary) -> bool {
         .labels
         .iter()
         .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
+}
+
+fn postponed(issue: &IssueSummary) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
 }
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else

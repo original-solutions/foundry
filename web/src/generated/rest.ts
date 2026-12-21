@@ -74,7 +74,7 @@ export type Placement = { id: string, project: ProjectId, name: string, state: P
 
 export type PlacementPreview = { pick: MachineId | null, room: { [key in MachineId]: Room }, reasons: Array<string>, };
 
-export type PlacementWaiting = { request: string, reasons: Array<string>, };
+export type PlacementWaiting = { request: string, reasons: Array<string>, warning?: string, };
 
 export type PrState = "open" | "merged" | "closed";
 
@@ -92,9 +92,9 @@ export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
 
-export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, };
+export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
 
-export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, };
+export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
 
 export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 

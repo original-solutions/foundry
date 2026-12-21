@@ -1,4 +1,4 @@
-//! Creates, lists, pauses and removes scheduled tasks, through the acting coordinator as every
+//! Creates, lists, changes, pauses and removes scheduled tasks, through the acting coordinator as every
 //! shared-settings change goes, so a schedule made on one machine shows on every machine. Nothing
 //! here fires a schedule; the timing is [`crate::schedule`].
 //!
@@ -6,16 +6,20 @@
 //!   Each entry has the schedule's fields and `next`, in milliseconds, or `null` when the
 //!   schedule is paused, its project is gone or its zone does not load. Entries are sorted by
 //!   name, then id.
-//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone}`: `201 {id, next}`.
-//!   `422` for a project this machine does not hold, a prompt that is blank, holds a NUL or is
-//!   too long, a model that is not one word, a base that is not blank once trimmed and that
-//!   [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`] is over
-//!   [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23 or a
-//!   minute over 59; the message names the field. A name that folds to another schedule's
+//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone, effort?}`:
+//!   `201 {id, next}`. `422` for a project this machine does not hold, a prompt that is blank,
+//!   holds a NUL or is too long, a model that is not one word, a base that is not blank once
+//!   trimmed and that [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`]
+//!   is over [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, an hour over 23
+//!   or a minute over 59, and an effort that is not blank and not one of
+//!   [`foundry_proto::settings::EFFORTS`]; the message names the field. A name that folds to another schedule's
 //!   in the same project is `409`. `base` is trimmed and the name stored is
 //!   `safe_branch(name.trim())`. `next` comes from the schedule in this machine's copy when it
 //!   has arrived, and otherwise from the request, armed at this machine's clock: on a machine
 //!   that is not acting, the stamp can arrive before the copy.
+//! - `POST /api/schedules/{id}/change` `{model, prompt, when, effort?}`: `204`. A missing
+//!   `effort` keeps the one the acting coordinator holds, `""` clears it, and an effort that is
+//!   not one of `EFFORTS` is `422` only when it differs from this machine's stored one.
 //! - `POST /api/schedules/{id}/pause` `{"paused": bool}`: `204`.
 //! - `POST /api/schedules/{id}/remove`: `204`.
 //!
@@ -36,6 +40,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
+use super::actions::check_effort;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
@@ -64,7 +69,6 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
         .with_state(Arc::new(Schedules { coordinator, store }))
 }
 
-/// A schedule as `GET /api/schedules` lists it.
 #[derive(Serialize)]
 struct Entry {
     #[serde(flatten)]
@@ -105,6 +109,9 @@ pub(crate) struct Create {
     prompt: String,
     when: AskedWhen,
     zone: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +138,8 @@ async fn create(
         )));
     }
     task(&create.model, &create.prompt)?;
+    let effort = create.effort.filter(|e| !e.is_empty());
+    check_effort(effort.as_deref())?;
     let base = create.base.trim();
     if !base.is_empty() && branch_refused(base) {
         return Err(unprocessable(format!(
@@ -174,6 +183,7 @@ async fn create(
         paused: false,
         armed: EpochMs(SystemWall.now()),
         fired: None,
+        effort,
     };
     let id = asked.id;
     edit(
@@ -229,6 +239,9 @@ pub(crate) struct Change {
     model: String,
     prompt: String,
     when: AskedWhen,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    effort: Option<String>,
 }
 
 async fn change(
@@ -238,6 +251,16 @@ async fn change(
 ) -> Result<Response, ApiError> {
     let id = known(&schedules, &id).await?;
     task(&change.model, &change.prompt)?;
+    if let Some(asked) = change.effort.as_deref().filter(|asked| !asked.is_empty()) {
+        let settings = on_store(&schedules.store, |store| store.settings()).await?;
+        let stored = settings
+            .schedules
+            .get(&id)
+            .and_then(|s| s.effort.as_deref());
+        if stored != Some(asked) {
+            check_effort(Some(asked))?;
+        }
+    }
     let when = checked_when(change.when)?;
     edit(
         &schedules,
@@ -246,6 +269,7 @@ async fn change(
             model: change.model,
             prompt: change.prompt,
             when,
+            effort: change.effort,
         },
     )
     .await?;
@@ -357,7 +381,6 @@ mod tests {
         }
     }
 
-    /// The schedule routes of one machine, served on a loopback port.
     struct Served {
         _data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
@@ -368,7 +391,6 @@ mod tests {
     }
 
     impl Served {
-        /// A machine that acts alone, holding the settings `settings` makes.
         async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
@@ -397,7 +419,6 @@ mod tests {
             }
         }
 
-        /// `(status, body)` of `method path`, with `body` as JSON when there is one.
         async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let body = body.map(|b| b.to_string()).unwrap_or_default();
@@ -519,6 +540,7 @@ mod tests {
             paused,
             armed: EpochMs(1),
             fired: None,
+            effort: None,
         }
     }
 
@@ -1017,6 +1039,205 @@ mod tests {
                 served.settings().schedules[&id].prompt,
                 "update the dependencies"
             );
+        }
+    }
+
+    mod schedule_effort {
+        use super::*;
+
+        fn field_of(body: &str) -> Value {
+            let json: Value = serde_json::from_str(body).unwrap();
+            json["field"].clone()
+        }
+
+        async fn holding(effort: Option<&str>) -> (Served, ScheduleId) {
+            let p = project("foundry");
+            let mut mine = held(p.id, "nightly", false);
+            mine.effort = effort.map(str::to_owned);
+            let id = mine.id;
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            (served, id)
+        }
+
+        fn change_to(effort: Option<&str>) -> Value {
+            let mut body = json!({
+                "model": "sonnet",
+                "prompt": "bump the lockfile",
+                "when": { "every": "day", "hour": 9, "minute": 0 },
+            });
+            if let Some(effort) = effort {
+                body["effort"] = json!(effort);
+            }
+            body
+        }
+
+        async fn behind(acting: &str, local: &str) -> (Served, Served, ScheduleId) {
+            let p = project("foundry");
+            let mut theirs = held(p.id, "nightly", false);
+            theirs.effort = Some(acting.to_owned());
+            let id = theirs.id;
+            let mut ours = theirs.clone();
+            ours.effort = Some(local.to_owned());
+            let acting = Served::new({
+                let p = p.clone();
+                move |_, s| {
+                    s.projects = vec![p];
+                    s.schedules.insert(theirs.id, theirs);
+                }
+            })
+            .await;
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut copy = store.settings().unwrap();
+            copy.seq += 1;
+            copy.projects = vec![p];
+            copy.schedules.insert(ours.id, ours);
+            store.apply_settings(copy).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let app = router(acting.coordinator.clone(), Arc::clone(&store));
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let local = Served {
+                _data: data,
+                store,
+                peers: acting.peers.clone(),
+                coordinator: acting.coordinator.clone(),
+                addr,
+                _server: server,
+            };
+            (acting, local, id)
+        }
+
+        #[tokio::test]
+        async fn a_change_with_no_effort_on_a_machine_whose_copy_is_behind_keeps_the_acting_coordinators_effort()
+         {
+            let (acting, behind, id) = behind("max", "high").await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = behind.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = acting.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "bump the lockfile");
+            assert_eq!(stored.effort.as_deref(), Some("max"));
+        }
+
+        #[tokio::test]
+        async fn the_machine_whose_copy_is_behind_reads_its_own_copy() {
+            let (acting, behind, id) = behind("max", "high").await;
+            assert_eq!(
+                behind.settings().schedules[&id].effort.as_deref(),
+                Some("high")
+            );
+            assert_eq!(
+                acting.settings().schedules[&id].effort.as_deref(),
+                Some("max")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_change_with_a_blank_effort_on_a_machine_whose_copy_is_behind_clears_it() {
+            let (acting, behind, id) = behind("max", "high").await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = behind.post(&path, Some(change_to(Some("")))).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(acting.settings().schedules[&id].effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_create_with_an_effort_stores_it_and_one_without_stores_none() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let mut asked = request(id);
+            asked["effort"] = json!("high");
+            let (status, body) = served.post("/api/schedules", Some(asked)).await;
+            assert_eq!(status, 201, "{body}");
+            let stored = served.settings().schedules[&id_of(&body)].clone();
+            assert_eq!(stored.effort.as_deref(), Some("high"));
+
+            let mut plain = request(id);
+            plain["name"] = json!("plain");
+            let (status, body) = served.post("/api/schedules", Some(plain)).await;
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(served.settings().schedules[&id_of(&body)].effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_create_with_an_unknown_effort_is_422_naming_the_field_and_stores_nothing() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let mut asked = request(id);
+            asked["effort"] = json!("hihg");
+            let (status, body) = served.post("/api/schedules", Some(asked)).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(field_of(&body), "effort", "{body}");
+            assert!(served.settings().schedules.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_change_without_an_effort_keeps_the_stored_one() {
+            let (served, id) = holding(Some("high")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "bump the lockfile");
+            assert_eq!(stored.effort.as_deref(), Some("high"));
+        }
+
+        #[tokio::test]
+        async fn a_change_with_a_blank_effort_clears_it() {
+            let (served, id) = holding(Some("high")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(Some("")))).await;
+            assert_eq!(status, 204, "{body}");
+            assert_eq!(served.settings().schedules[&id].effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_change_to_each_known_effort_sets_it() {
+            let (served, id) = holding(None).await;
+            let path = format!("/api/schedules/{id}/change");
+            for effort in foundry_proto::settings::EFFORTS {
+                let (status, body) = served.post(&path, Some(change_to(Some(effort)))).await;
+                assert_eq!(status, 204, "{effort}: {body}");
+                assert_eq!(
+                    served.settings().schedules[&id].effort.as_deref(),
+                    Some(effort)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_to_an_unknown_effort_is_422_naming_the_field_and_keeps_the_stored_one() {
+            let (served, id) = holding(Some("low")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(Some("hihg")))).await;
+            assert_eq!(status, 422, "{body}");
+            assert_eq!(field_of(&body), "effort", "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.effort.as_deref(), Some("low"));
+            assert_eq!(stored.prompt, "update the dependencies");
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_blocks_no_change_that_leaves_it_alone() {
+            let (served, id) = holding(Some("hihg")).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, body) = served.post(&path, Some(change_to(None))).await;
+            assert_eq!(status, 204, "{body}");
+            let (status, body) = served.post(&path, Some(change_to(Some("hihg")))).await;
+            assert_eq!(status, 204, "{body}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.effort.as_deref(), Some("hihg"));
+            assert_eq!(stored.prompt, "bump the lockfile");
         }
     }
 }

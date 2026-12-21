@@ -569,6 +569,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
                 paused: true,
                 armed: EpochMs(0),
                 fired: Some(EpochMs(1)),
+                effort: None,
             },
         })
         .await
@@ -633,6 +634,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             paused: false,
             armed: EpochMs(0),
             fired: None,
+            effort: None,
         },
     });
     assert!(matches!(

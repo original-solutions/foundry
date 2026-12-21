@@ -1254,6 +1254,8 @@ pub enum Edit {
         model: String,
         prompt: String,
         when: When,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     PutSkill {
         skill: Skill,
@@ -1448,6 +1450,7 @@ impl Edit {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum EditValue {
     Sets(SettingValue),
     Removes,
@@ -1566,6 +1569,9 @@ pub struct Schedule {
     pub paused: bool,
     pub armed: EpochMs,
     pub fired: Option<EpochMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1723,6 +1729,83 @@ pub(crate) mod tests {
             for effort in ["", "High", " high", "high ", "hihg", "ultra", "auto"] {
                 assert!(!is_effort(effort), "{effort:?}");
             }
+        }
+    }
+
+    mod schedule_effort {
+        use super::*;
+
+        #[test]
+        fn a_schedule_with_an_effort_writes_it_and_reads_it_back() {
+            let mut held = schedule(ProjectId::random());
+            held.effort = Some("high".into());
+            let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["effort"], "high", "{written}");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_with_no_effort_writes_no_effort_key() {
+            let held = schedule(ProjectId::random());
+            assert_eq!(held.effort, None);
+            let written = serde_json::to_value(&held).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
+        }
+
+        #[test]
+        fn a_schedule_written_before_the_effort_reads_with_none() {
+            let held = schedule(ProjectId::random());
+            let mut written = serde_json::to_value(&held).unwrap();
+            written.as_object_mut().unwrap().remove("effort");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read.effort, None);
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_change_carries_its_effort_and_one_without_reads_with_none() {
+            let change = Edit::ChangeSchedule {
+                id: ScheduleId::random(),
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                effort: Some("max".into()),
+            };
+            let written = serde_json::to_value(&change).unwrap();
+            assert_eq!(written["effort"], "max", "{written}");
+            assert_eq!(
+                serde_json::from_value::<Edit>(written.clone()).unwrap(),
+                change
+            );
+            let mut older = written;
+            older.as_object_mut().unwrap().remove("effort");
+            let Edit::ChangeSchedule { effort, .. } = serde_json::from_value(older).unwrap() else {
+                panic!("not a schedule change");
+            };
+            assert_eq!(effort, None);
+            let Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                ..
+            } = change
+            else {
+                unreachable!()
+            };
+            let none = Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                effort: None,
+            };
+            let written = serde_json::to_value(&none).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
         }
     }
 
@@ -3545,6 +3628,7 @@ pub(crate) mod tests {
             paused: false,
             armed: EpochMs(1_700_000_000_000),
             fired: Some(EpochMs(1_700_086_400_000)),
+            effort: None,
         }
     }
 
@@ -3754,6 +3838,7 @@ pub(crate) mod tests {
                 hour: Hour::new(15).unwrap(),
                 minute: Minute::new(0).unwrap(),
             },
+            effort: None,
         }
         .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
@@ -3799,6 +3884,7 @@ pub(crate) mod tests {
                         hour: Hour::new(15).unwrap(),
                         minute: Minute::new(0).unwrap(),
                     },
+                    effort: None,
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -3843,6 +3929,7 @@ pub(crate) mod tests {
                     hour: Hour::new(15).unwrap(),
                     minute: Minute::new(0).unwrap(),
                 },
+                effort: None,
             }
         );
         assert_eq!(
