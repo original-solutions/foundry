@@ -1156,7 +1156,7 @@ mod hub_in_launch {
     #[test]
     fn a_relay_takeover_whose_reused_operation_cannot_be_read_is_stuck_once_its_attempts_are_used_up()
      {
-        let relayed = Relayed::new();
+        let relayed = Relayed::on(Rig::unstubbed());
         relayed
             .worker()
             .write(&run(), |v| {
@@ -1166,7 +1166,7 @@ mod hub_in_launch {
             })
             .unwrap();
         placed_elsewhere(&relayed);
-        for _ in 0..40 {
+        for _ in 0..400 {
             relayed
                 .rig
                 .fake
