@@ -779,6 +779,9 @@ fn host_refusal(
         return factory_refusal(store, held, *project, factory);
     }
     let why = match edit {
+        Edit::SetProject { project } if project_removed(held, project.id) => {
+            Some("holds that project removed".to_owned())
+        }
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
             .project_named(&project.name)
             .map(|_| "holds another project with that name".to_owned()),
@@ -817,6 +820,12 @@ fn host_refusal(
         _ => None,
     };
     Ok(why.map(|why| Refusal::of(why, None)))
+}
+
+fn project_removed(held: &SharedSettings, id: ProjectId) -> bool {
+    held.stamps
+        .contains_key(&StampKey::Setting(SettingKey::Project(id)))
+        && !held.projects.iter().any(|p| p.id == id)
 }
 
 fn factory_refusal(

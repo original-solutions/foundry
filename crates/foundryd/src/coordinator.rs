@@ -11560,6 +11560,32 @@ mod tests {
         }
     }
 
+    mod project_rename {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_project_edit_for_a_removed_project_is_refused_and_the_removal_stands() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal"), project(8, "other")]);
+            coordinator.edit(remove_project(7)).await.unwrap();
+            let reason = conflict(coordinator.edit(set_project(7, "forge")).await);
+            assert!(reason.ends_with("holds that project removed"), "{reason}");
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7), None);
+            assert_eq!(project_named(&held, 8).as_deref(), Some("other"));
+        }
+
+        #[tokio::test]
+        async fn a_project_held_or_never_held_is_still_set() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal")]);
+            coordinator.edit(set_project(7, "anvil")).await.unwrap();
+            coordinator.edit(set_project(7, "forge")).await.unwrap();
+            coordinator.edit(set_project(9, "new")).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("forge"));
+            assert_eq!(project_named(&held, 9).as_deref(), Some("new"));
+        }
+    }
+
     mod machine_pause {
         use foundry_proto::messages::{LEARNINGS_SINCE, MACHINE_PAUSE_SINCE};
 
