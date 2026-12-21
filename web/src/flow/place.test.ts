@@ -822,6 +822,15 @@ describe("a stuck run's ended build session", () => {
     expect(card(build({ records: ended(), statuses: said }), RUN).terminals).toEqual([]);
   });
 
+  it("is not on a needs-info run's card even when the machines it is given still list it", () => {
+    const records = ended();
+    const said = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "needs_info", workspaces: ["w1"] })] }));
+    const machines = fleet(records, SETTINGS, {}, [ME, OTHER]);
+    expect(machines[0].settled?.map((s) => s.run)).toEqual([RUN]);
+    const board = flowBoard({ machines, statuses: said, attention: [], hostSessions: [], hostWorkspaces: [], prs: {}, projects: SETTINGS.projects, projectFactory: {}, versions: new Map(), records, synced: true, onHost: {} });
+    expect(card(board, RUN).terminals).toEqual([]);
+  });
+
   it("is not on another stuck run's card", () => {
     const other = "o__r__13__1";
     const said = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck" }), heldUp({ run: other, kind: "stuck", workspaces: ["w1"] })] }));
