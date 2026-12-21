@@ -14202,6 +14202,43 @@ mod tests {
         }
 
         #[test]
+        fn a_merge_that_changes_only_the_council_takes_a_new_seq() {
+            for unseen_stamp in [false, true] {
+                let mut other = base();
+                other.seq = 7;
+                if unseen_stamp {
+                    other.stamps.insert(
+                        StampKey::Setting(SettingKey::Director),
+                        Stamp { seq: 3, by: id(A) },
+                    );
+                    assert_ne!(
+                        &family_seen(&other, Family::Director),
+                        other.seen_of(Family::Director)
+                    );
+                }
+                let mut unstamped = other.clone();
+                unstamped.council = council("opus");
+                let out = merged(&unstamped, &other);
+                assert_eq!(out.council, council("opus"), "{unseen_stamp}");
+                assert_eq!(out.seq, 8, "{unseen_stamp}");
+            }
+        }
+
+        #[test]
+        fn copies_that_differ_only_in_the_council_or_its_seen_are_not_the_same_settings() {
+            let held = base();
+            let mut other_council = held.clone();
+            other_council.council = council("opus");
+            assert!(!same_settings(&held, &other_council));
+            assert!(!same_settings(&other_council, &held));
+            let mut other_seen = held.clone();
+            other_seen.council_seen.insert(id(A), 3);
+            assert!(!same_settings(&held, &other_seen));
+            assert!(!same_settings(&other_seen, &held));
+            assert!(same_settings(&held, &held.clone()));
+        }
+
+        #[test]
         fn a_split_that_sets_the_council_on_both_sides_keeps_the_later_and_leaves_an_overwritten_item()
          {
             let start = base();

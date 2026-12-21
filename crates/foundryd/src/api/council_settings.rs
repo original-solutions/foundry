@@ -382,6 +382,77 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_null_model_and_effort_save_as_unset() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                },
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            body["intent"] = serde_json::json!({ "model": null, "effort": null });
+            body["correctness"] = serde_json::json!({ "model": "sonnet", "effort": null });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "settings": { "correctness": { "model": "sonnet" } } })
+            );
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings {
+                    correctness: CouncilSeat {
+                        model: Some("sonnet".into()),
+                        effort: None,
+                    },
+                    ..CouncilSettings::default()
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_body_or_a_seat_that_is_not_an_object_is_422_with_no_field() {
+            let served = Served::new().await;
+            for body in [
+                serde_json::json!([]),
+                serde_json::json!("opus"),
+                serde_json::json!(null),
+            ] {
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, "the council settings are an object of three seats");
+                assert_eq!(field, Value::Null);
+            }
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                let mut body = whole();
+                body[lens] = serde_json::json!("opus");
+                let (error, field) = served.refused(body).await;
+                assert_eq!(
+                    error,
+                    format!(
+                        "a council seat is an object of model and effort; {lens} sends \"opus\""
+                    )
+                );
+                assert_eq!(field, Value::Null);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_effort_that_is_not_a_string_is_422_and_names_the_seat_s_effort_field() {
+            let served = Served::new().await;
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                for bad in [serde_json::json!(3), serde_json::json!(["high"])] {
+                    let mut body = whole();
+                    body[lens] = serde_json::json!({ "effort": bad });
+                    let (error, field) = served.refused(body).await;
+                    assert_eq!(error, "an effort is one of low, medium, high, xhigh or max");
+                    assert_eq!(field, format!("{lens}_effort"));
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn a_stored_legacy_effort_sent_back_unchanged_saves_and_a_change_to_one_does_not() {
             let served = Served::new().await;
             served.hold(CouncilSettings {
