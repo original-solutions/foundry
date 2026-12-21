@@ -7116,6 +7116,56 @@ exec "$agent" "$@""#;
             assert_eq!(f.turn_of(id).unwrap().prompts, 2);
             assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 2);
         }
+
+        #[tokio::test]
+        async fn a_build_sessions_prompt_that_starts_its_turn_writes_one_record_with_its_state_and_conversation()
+         {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- print: READY
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- print: SAW-A
+- wait_input
+",
+            )
+            .await;
+            let id = start_build(&f).await;
+            f.shown(id, |text| text.contains("READY")).await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let before = f
+                .store
+                .lock()
+                .unwrap()
+                .session(id)
+                .unwrap()
+                .unwrap()
+                .version;
+
+            f.terminals
+                .input(f.terminal_of(id), bytes::Bytes::from_static(b"\n"))
+                .await
+                .unwrap();
+            f.shown(id, |text| text.contains("SAW-A")).await;
+            until("the prompt's conversation", || {
+                kept(&f, id).conversation.as_deref() == Some("conv-a")
+            })
+            .await;
+
+            let after = f.store.lock().unwrap().session(id).unwrap().unwrap();
+            assert_eq!(
+                (
+                    after.version,
+                    after.body.state,
+                    after.body.transcript.as_deref()
+                ),
+                (before + 1, SessionState::Working, Some("/t/a.jsonl"))
+            );
+        }
     }
 
     mod skills_hub {

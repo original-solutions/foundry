@@ -346,6 +346,7 @@ impl Inner {
         hook: Hook,
         text: &str,
         api_error: Option<&str>,
+        prompted: Option<(&str, Option<&str>)>,
         prepared: &mut bool,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
@@ -357,9 +358,21 @@ impl Inner {
             self.prepare(&body, hook, text, api_error).await?;
             *prepared = true;
         }
-        let state = self
-            .event_locked(live, &mut body, Event::Hook(hook))
-            .await?;
+        let kept = body.clone();
+        if let Some((conversation, transcript)) = prompted {
+            self.take_prompt(&mut body, conversation, transcript).await;
+        }
+        let unwritten = *body != kept;
+        let state = match self
+            .apply(live, &mut body, Event::Hook(hook), unwritten)
+            .await
+        {
+            Ok(state) => state,
+            Err(error) => {
+                *body = kept;
+                return Err(error);
+            }
+        };
         self.flush(&body, project).await?;
         Ok(state)
     }

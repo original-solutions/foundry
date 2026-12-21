@@ -1400,11 +1400,7 @@ impl Inner {
             return Ok(body.state);
         }
         let kept = body.clone();
-        body.conversation = Some(conversation.to_owned());
-        body.transcript = transcript.map(str::to_owned);
-        if body.folder.is_none() {
-            body.folder = self.workspace_folder(body.workspace).await;
-        }
+        self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
         let answer = self.apply(live, &mut body, event, unwritten).await;
         if answer.is_err() {
@@ -1413,26 +1409,12 @@ impl Inner {
         answer
     }
 
-    async fn capture(
-        &self,
-        live: &Arc<Live>,
-        conversation: &str,
-        transcript: Option<&str>,
-    ) -> Result<(), SessionError> {
-        let mut body = live.body.lock().await;
-        if !self.is_live(live) {
-            return Ok(());
+    async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
+        body.conversation = Some(conversation.to_owned());
+        body.transcript = transcript.map(str::to_owned);
+        if body.folder.is_none() {
+            body.folder = self.workspace_folder(body.workspace).await;
         }
-        let changed = Session {
-            conversation: Some(conversation.to_owned()),
-            transcript: transcript.map(str::to_owned),
-            ..body.clone()
-        };
-        if changed != *body {
-            self.write(changed.clone()).await?;
-            *body = changed;
-        }
-        Ok(())
     }
 
     async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
