@@ -7983,6 +7983,25 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
+                        fn a_ruling_whose_workspace_is_gone_is_launched_again_on_its_recorded_base()
+                        {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            flow.hub.set_tip("main", MOVED);
+                            let reads = tip_reads(&flow);
+                            let made = creates_of(&flow.rig).len();
+                            fleet(&mut flow, 2, &[], None);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(creates_of(&flow.rig).len(), made + 1);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                            let starts = flow.arbiter.arbiter_starts();
+                            assert_eq!(starts[1].base, BASE_TIP);
+                            assert_eq!(tip_reads(&flow), reads);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-base "), 1);
+                        }
+
+                        #[test]
                         fn the_base_is_read_once_and_recorded_after_its_ruling_request() {
                             let mut flow = arbitrated();
                             let ruled = stopped(&mut flow);
