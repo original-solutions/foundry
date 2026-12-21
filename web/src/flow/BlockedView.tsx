@@ -12,9 +12,9 @@ const CHIPS = [
   "text-(--flow-chip-5) bg-(--flow-chip-5-fill)",
 ];
 
-type Group = { key: string; id: string | undefined; column: Column | undefined; cards: FlowCard[] };
+export type Group = { key: string; id: string | undefined; column: Column | undefined; cards: FlowCard[] };
 
-function groupsOf(blocked: FlowCard[], board: FlowBoard): Group[] {
+export function groupsOf(blocked: FlowCard[], board: FlowBoard): Group[] {
   const groups = new Map<string, Group>();
   const other: FlowCard[] = [];
   for (const card of blocked) {

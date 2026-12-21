@@ -154,6 +154,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
         Step::RulingRequested { .. }
         | Step::RulingLogin { .. }
+        | Step::RulingBase { .. }
         | Step::RulingStarted { .. }
         | Step::RulingRefused { .. }
         | Step::RulingUnseen { .. }
@@ -718,6 +719,10 @@ mod arbiter_ruling {
             Step::RulingLogin {
                 k: 1,
                 login: "arb".into(),
+            },
+            Step::RulingBase {
+                k: 1,
+                base: "a".repeat(40),
             },
             Step::RulingStarted { k: 1 },
             Step::RulingRefused { k: 1 },

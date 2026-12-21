@@ -26,6 +26,7 @@ export const ACCOUNTS_SINCE = 24;
 export const DIRECTOR_SETTINGS_SINCE = 30;
 export const LEARNINGS_SINCE = 34;
 export const MACHINE_PAUSE_SINCE = 37;
+export const COUNCIL_SETTINGS_SINCE = 39;
 export const EFFORTS = ["low","medium","high","xhigh","max"];
 export const KNOWN_MODELS = ["opus","sonnet","haiku","fable"];
 export const DIRECTOR_MODEL = "fable";

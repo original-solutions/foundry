@@ -292,6 +292,11 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
+        ["projects", id, "issues", issue, "labels"] => {
+            id.parse::<uuid::Uuid>().ok()?;
+            issue.parse::<u64>().ok()?;
+            Some(Target::View)
+        }
         ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
@@ -2147,6 +2152,31 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/director/state/more"),
                 format!("/api/workspaces/{id}/factory/director/more"),
                 format!("/api/workspaces/{id}/factory/director?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod issue_labels_from_the_board {
+        use super::*;
+
+        #[test]
+        fn a_project_issue_label_call_is_a_view_target() {
+            let project = uuid::Uuid::new_v4();
+            let path = format!("/api/projects/{project}/issues/12/labels");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::View)), "{path}");
+            assert!(worker(&path).is_none(), "{path}");
+        }
+
+        #[test]
+        fn a_bad_project_a_bad_issue_or_an_extra_segment_is_not() {
+            let project = uuid::Uuid::new_v4();
+            for path in [
+                "/api/projects/not-an-id/issues/12/labels".to_owned(),
+                format!("/api/projects/{project}/issues/twelve/labels"),
+                format!("/api/projects/{project}/issues/12/labels/more"),
             ] {
                 assert!(!carries(&path), "{path}");
             }

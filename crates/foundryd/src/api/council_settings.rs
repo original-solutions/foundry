@@ -1,0 +1,484 @@
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use super::factory::{known_efforts, one_word};
+use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
+use crate::coordinator::Coordinator;
+use crate::store::Store;
+
+struct Held {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+        .route("/api/council/settings", post(save))
+        .with_state(Arc::new(Held { coordinator, store }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilSaved {
+    settings: CouncilSettings,
+}
+
+fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match seat.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(()),
+    }
+}
+
+fn read_seat(
+    lens: CouncilLens,
+    sent: &Value,
+    stored: &CouncilSeat,
+) -> Result<CouncilSeat, ApiError> {
+    let name = lens.as_str();
+    let Value::Object(seat) = sent else {
+        return Err(unprocessable(format!(
+            "a council seat is an object of model and effort; {name} sends {sent}"
+        )));
+    };
+    if let Some(key) = seat
+        .keys()
+        .find(|key| !matches!(key.as_str(), "model" | "effort"))
+    {
+        return Err(unprocessable(format!(
+            "a council seat takes model and effort only; {name} sends \"{key}\""
+        )));
+    }
+    let model_field = format!("{name}_model");
+    let model_refused = |message: String| unprocessable_field(message, &model_field);
+    let model = word(seat, "model").map_err(|()| {
+        model_refused("a model is one word that does not start with \"-\"".to_owned())
+    })?;
+    if let Some(model) = &model {
+        one_word("a model", model).map_err(|e| match e {
+            ApiError::Rejected(_, message) => model_refused(message),
+            other => other,
+        })?;
+    }
+    let effort_field = format!("{name}_effort");
+    let effort =
+        word(seat, "effort").map_err(|()| unprocessable_field(known_efforts(), &effort_field))?;
+    if let Some(effort) = &effort
+        && !is_effort(effort)
+        && stored.effort.as_deref() != Some(effort.as_str())
+    {
+        return Err(unprocessable_field(known_efforts(), &effort_field));
+    }
+    Ok(CouncilSeat { model, effort })
+}
+
+async fn save(
+    State(held): State<Arc<Held>>,
+    Body(sent): Body<Value>,
+) -> Result<Response, ApiError> {
+    let Value::Object(sent) = sent else {
+        return Err(unprocessable(
+            "the council settings are an object of three seats".to_owned(),
+        ));
+    };
+    for lens in CouncilLens::ALL {
+        if !sent.contains_key(lens.as_str()) {
+            return Err(unprocessable(format!(
+                "the council settings are sent whole; this edit leaves out {}",
+                lens.as_str()
+            )));
+        }
+    }
+    if let Some(key) = sent.keys().find(|key| {
+        !CouncilLens::ALL
+            .iter()
+            .any(|lens| lens.as_str() == key.as_str())
+    }) {
+        return Err(unprocessable(format!(
+            "the council settings have no seat \"{key}\""
+        )));
+    }
+    let stored = on_store(&held.store, |store| store.settings())
+        .await?
+        .council;
+    let seat = |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens));
+    let settings = CouncilSettings {
+        correctness: seat(CouncilLens::Correctness)?,
+        shipping_risk: seat(CouncilLens::ShippingRisk)?,
+        intent: seat(CouncilLens::Intent)?,
+    };
+    match held
+        .coordinator
+        .edit(Edit::SetCouncil {
+            settings: settings.clone(),
+        })
+        .await
+    {
+        Ok(_) => Ok(Json(CouncilSaved { settings }).into_response()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::{CouncilSeat, CouncilSettings, Machine, SharedSettings};
+    use futures::future::BoxFuture;
+    use serde_json::Value;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::coordinator::Coordinator;
+    use crate::store::Store;
+    use crate::sync::{Conn, Dialer, Peers};
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+            Box::pin(async { Err(io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    struct Served {
+        _data: tempfile::TempDir,
+        store: Arc<Mutex<Store>>,
+        addr: std::net::SocketAddr,
+        _server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.machines.push(Machine {
+                id: me,
+                name: "studio".into(),
+                address: "100.64.0.1".into(),
+                key: Hex::default(),
+            });
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let app = router(coordinator, store.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                _data: data,
+                store,
+                addr,
+                _server: server,
+            }
+        }
+
+        fn hold(&self, council: CouncilSettings) {
+            let mut store = self.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.council = council;
+            store.apply_settings(held).unwrap();
+        }
+
+        fn settings(&self) -> SharedSettings {
+            self.store.lock().unwrap().settings().unwrap()
+        }
+
+        async fn post(&self, body: &Value) -> (u16, Value) {
+            let body = body.to_string();
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let request = format!(
+                "POST /api/council/settings HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                .await
+                .expect("the route answers in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split(' ').nth(1).unwrap().parse().unwrap(),
+                serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+            )
+        }
+
+        async fn refused(&self, body: Value) -> (String, Value) {
+            let before = self.settings();
+            let (status, answer) = self.post(&body).await;
+            assert_eq!(status, 422, "{body} answered {answer}");
+            let after = self.settings();
+            assert_eq!(after.seq, before.seq, "{body} was sent");
+            assert_eq!(after.council, before.council, "{body} was saved");
+            (
+                answer["error"].as_str().unwrap_or_default().to_owned(),
+                answer["field"].clone(),
+            )
+        }
+    }
+
+    fn whole() -> Value {
+        serde_json::json!({
+            "correctness": {},
+            "shipping_risk": {},
+            "intent": {},
+        })
+    }
+
+    mod council {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_whole_save_goes_through_the_coordinator_and_answers_the_value_as_saved() {
+            let served = Served::new().await;
+            let before = served.settings();
+            assert!(before.council.is_default());
+
+            let body = serde_json::json!({
+                "correctness": { "model": "opus", "effort": "xhigh" },
+                "shipping_risk": { "effort": "low" },
+                "intent": {},
+            });
+            let (status, answer) = served.post(&body).await;
+
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({
+                    "settings": {
+                        "correctness": { "model": "opus", "effort": "xhigh" },
+                        "shipping_risk": { "effort": "low" },
+                    }
+                })
+            );
+            let after = served.settings();
+            assert_eq!(
+                after.council,
+                CouncilSettings {
+                    correctness: CouncilSeat {
+                        model: Some("opus".into()),
+                        effort: Some("xhigh".into()),
+                    },
+                    shipping_risk: CouncilSeat {
+                        model: None,
+                        effort: Some("low".into()),
+                    },
+                    intent: CouncilSeat::default(),
+                }
+            );
+            assert!(after.seq > before.seq);
+            assert!(after.stamps.keys().any(|key| key.setting().is_council()));
+        }
+
+        #[tokio::test]
+        async fn a_save_of_three_empty_seats_puts_the_council_back_to_the_factory_s_values() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some("opus".into()),
+                    effort: None,
+                },
+                ..CouncilSettings::default()
+            });
+            let (status, answer) = served.post(&whole()).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, serde_json::json!({ "settings": {} }));
+            assert!(served.settings().council.is_default());
+        }
+
+        #[tokio::test]
+        async fn a_seat_left_out_is_422_and_names_the_lens() {
+            let served = Served::new().await;
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                let mut body = whole();
+                body.as_object_mut().unwrap().remove(lens);
+                let (error, _) = served.refused(body).await;
+                assert_eq!(
+                    error,
+                    format!("the council settings are sent whole; this edit leaves out {lens}")
+                );
+            }
+            let (error, _) = served.refused(serde_json::json!({})).await;
+            assert_eq!(
+                error,
+                "the council settings are sent whole; this edit leaves out correctness"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_seat_that_is_not_one_of_the_three_is_422_and_names_the_key() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["fourth"] = serde_json::json!({});
+            let (error, _) = served.refused(body).await;
+            assert_eq!(error, "the council settings have no seat \"fourth\"");
+        }
+
+        #[tokio::test]
+        async fn a_key_in_a_seat_other_than_model_and_effort_is_422_and_names_the_lens_and_key() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["shipping_risk"] = serde_json::json!({ "model": "opus", "budget": 3 });
+            let (error, _) = served.refused(body).await;
+            assert_eq!(
+                error,
+                "a council seat takes model and effort only; shipping_risk sends \"budget\""
+            );
+        }
+
+        #[tokio::test]
+        async fn a_model_that_is_not_one_word_is_422_and_names_the_seat_s_model_field() {
+            let served = Served::new().await;
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                for bad in [
+                    serde_json::json!(""),
+                    serde_json::json!("-opus"),
+                    serde_json::json!("two words"),
+                    serde_json::json!(7),
+                ] {
+                    let mut body = whole();
+                    body[lens] = serde_json::json!({ "model": bad });
+                    let (error, field) = served.refused(body).await;
+                    assert_eq!(error, "a model is one word that does not start with \"-\"");
+                    assert_eq!(field, format!("{lens}_model"));
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_effort_outside_the_known_ones_is_422_and_names_the_seat_s_effort_field() {
+            let served = Served::new().await;
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                let mut body = whole();
+                body[lens] = serde_json::json!({ "effort": "extreme" });
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, "an effort is one of low, medium, high, xhigh or max");
+                assert_eq!(field, format!("{lens}_effort"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_null_model_and_effort_save_as_unset() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                },
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            body["intent"] = serde_json::json!({ "model": null, "effort": null });
+            body["correctness"] = serde_json::json!({ "model": "sonnet", "effort": null });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                serde_json::json!({ "settings": { "correctness": { "model": "sonnet" } } })
+            );
+            assert_eq!(
+                served.settings().council,
+                CouncilSettings {
+                    correctness: CouncilSeat {
+                        model: Some("sonnet".into()),
+                        effort: None,
+                    },
+                    ..CouncilSettings::default()
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_body_or_a_seat_that_is_not_an_object_is_422_with_no_field() {
+            let served = Served::new().await;
+            for body in [
+                serde_json::json!([]),
+                serde_json::json!("opus"),
+                serde_json::json!(null),
+            ] {
+                let (error, field) = served.refused(body).await;
+                assert_eq!(error, "the council settings are an object of three seats");
+                assert_eq!(field, Value::Null);
+            }
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                let mut body = whole();
+                body[lens] = serde_json::json!("opus");
+                let (error, field) = served.refused(body).await;
+                assert_eq!(
+                    error,
+                    format!(
+                        "a council seat is an object of model and effort; {lens} sends \"opus\""
+                    )
+                );
+                assert_eq!(field, Value::Null);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_effort_that_is_not_a_string_is_422_and_names_the_seat_s_effort_field() {
+            let served = Served::new().await;
+            for lens in ["correctness", "shipping_risk", "intent"] {
+                for bad in [serde_json::json!(3), serde_json::json!(["high"])] {
+                    let mut body = whole();
+                    body[lens] = serde_json::json!({ "effort": bad });
+                    let (error, field) = served.refused(body).await;
+                    assert_eq!(error, "an effort is one of low, medium, high, xhigh or max");
+                    assert_eq!(field, format!("{lens}_effort"));
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_stored_legacy_effort_sent_back_unchanged_saves_and_a_change_to_one_does_not() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: CouncilSeat {
+                    model: None,
+                    effort: Some("ultra".into()),
+                },
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            body["intent"] = serde_json::json!({ "effort": "ultra" });
+            body["correctness"] = serde_json::json!({ "model": "opus" });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council.intent.effort.as_deref(),
+                Some("ultra")
+            );
+            assert_eq!(
+                served.settings().council.correctness.model.as_deref(),
+                Some("opus")
+            );
+
+            body["intent"] = serde_json::json!({ "effort": "mega" });
+            let (_, field) = served.refused(body).await;
+            assert_eq!(field, "intent_effort");
+        }
+    }
+}
