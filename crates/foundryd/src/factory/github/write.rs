@@ -2727,6 +2727,7 @@ mod tests {
                 "priority:high",
                 "e99695",
                 "d",
+                str::eq_ignore_ascii_case,
             )
             .unwrap();
             assert!(made);
@@ -2743,6 +2744,7 @@ mod tests {
                 "priority:high",
                 "e99695",
                 "d",
+                str::eq_ignore_ascii_case,
             )
             .unwrap();
             assert!(!made);
@@ -2755,9 +2757,16 @@ mod tests {
                 Answer::fail(1, "label with name \"priority:high\" already exists"),
                 Answer::ok("[{\"name\":\"Priority:High\"}]"),
             ]);
-            let made =
-                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
-                    .unwrap();
+            let made = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&[]),
+                "priority:high",
+                "e99695",
+                "d",
+                str::eq_ignore_ascii_case,
+            )
+            .unwrap();
             assert!(!made);
             assert_eq!(fake.calls().len(), 2);
         }
@@ -2768,9 +2777,16 @@ mod tests {
                 Answer::fail(1, "HTTP 403: Resource not accessible"),
                 Answer::ok("[{\"name\":\"bug\"}]"),
             ]);
-            let error =
-                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
-                    .unwrap_err();
+            let error = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&[]),
+                "priority:high",
+                "e99695",
+                "d",
+                str::eq_ignore_ascii_case,
+            )
+            .unwrap_err();
             assert!(is_failed(&error), "{error}");
             assert!(error.to_string().contains("HTTP 403"), "{error}");
         }
@@ -2781,22 +2797,53 @@ mod tests {
                 Answer::fail(1, "HTTP 403: Resource not accessible"),
                 Answer::fail(1, "gh: Not Found (HTTP 404)"),
             ]);
-            let error =
-                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
-                    .unwrap_err();
+            let error = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&[]),
+                "priority:high",
+                "e99695",
+                "d",
+                str::eq_ignore_ascii_case,
+            )
+            .unwrap_err();
             assert!(error.to_string().contains("HTTP 403"), "{error}");
         }
 
         #[test]
-        fn ensure_labels_does_not_create_a_factory_label_the_repo_has_in_another_case() {
-            let fake = FakeTracker::answering([Answer::ok("[{\"name\":\"Factory:Ready\"}]")]);
-            for _ in 0..6 {
-                fake.then(Answer::ok(""));
-            }
-            let created = fake.ensure_labels(REPO).unwrap();
-            assert!(!created.contains(&State::Ready), "{created:?}");
-            assert_eq!(created.len(), 6);
-            assert_eq!(fake.calls().len(), 7);
+        fn an_exact_match_does_not_take_a_label_in_another_case_for_the_one_asked() {
+            let fake = FakeTracker::answering([
+                Answer::fail(1, "label with name \"factory:ready\" already exists"),
+                Answer::ok("[{\"name\":\"Factory:Ready\"}]"),
+            ]);
+            let error = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&["Factory:Ready"]),
+                "factory:ready",
+                "e99695",
+                "d",
+                |known, name| known == name,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("already exists"), "{error}");
+            assert_eq!(fake.calls().len(), 2);
+            assert_eq!(fake.calls()[0][..3], ["label", "create", "factory:ready"]);
+        }
+
+        #[test]
+        fn ensure_labels_fails_when_the_repo_has_a_factory_label_only_in_another_case() {
+            let fake = FakeTracker::answering([
+                Answer::ok("[{\"name\":\"Factory:Ready\"}]"),
+                Answer::ok(""),
+                Answer::fail(1, "label with name \"factory:ready\" already exists"),
+                Answer::ok("[{\"name\":\"Factory:Ready\"},{\"name\":\"factory:proposed\"}]"),
+            ]);
+            let error = fake.ensure_labels(REPO).unwrap_err();
+            assert!(error.to_string().contains("already exists"), "{error}");
+            let calls = fake.calls();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[2][..3], ["label", "create", "factory:ready"]);
         }
 
         #[test]
