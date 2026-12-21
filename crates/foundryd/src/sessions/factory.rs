@@ -7491,4 +7491,101 @@ exec "$agent" "$@""#;
             }
         }
     }
+
+    mod factory_resume {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+        use crate::sessions::Resume;
+
+        fn resume_of(workspace: WorkspaceId, from: SessionId) -> Resume {
+            Resume {
+                workspace,
+                model: "old-model".into(),
+                from,
+                name: Some("kept".into()),
+                folder: Some("/work/folder".into()),
+                conversation: "conv-a".into(),
+                transcript: None,
+                account: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_session_reopens_its_conversation_with_the_factory_flags_as_the_named_attempt()
+         {
+            let f = Fx::new(ENV_SCRIPT).await;
+            let project = ProjectId::random();
+            let workspace = WorkspaceId::random();
+            let from = SessionId::random();
+            let attempt = RunId::new("acme/widgets", 2057, 2).unwrap();
+
+            let (id, terminal) = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume_of(workspace, from),
+                    FactoryStart {
+                        run: Some(attempt.clone()),
+                        ..f.start_for(project)
+                    },
+                    Fx::message("You were stopped as stuck. A person has resumed you."),
+                )
+                .await
+                .unwrap();
+
+            let seen = f
+                .shown(id, |t| value(t, "FOUNDRY_GIT_TOKEN=").is_some())
+                .await;
+            let args = args(&seen);
+            let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+            assert_eq!(args[at("--resume") + 1], "conv-a", "{args:?}");
+            assert_eq!(args[at("--model") + 1], "old-model", "{args:?}");
+            assert_eq!(args[at("--effort") + 1], EFFORT, "{args:?}");
+            assert!(
+                args.contains(&"--dangerously-skip-permissions".to_string()),
+                "{args:?}"
+            );
+            assert!(args.contains(&"--add-dir".to_string()), "{args:?}");
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
+            assert_eq!(value(&seen, "ASKPASS=").as_deref(), Some(TOKEN), "{seen}");
+
+            assert_eq!(
+                std::fs::read_to_string(f.mark_file(id)).unwrap(),
+                project.to_string()
+            );
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
+            assert_eq!(record.body.terminal, terminal);
+            assert_eq!(record.body.workspace, workspace);
+            assert_eq!(record.body.run, Some(attempt));
+            assert_eq!(record.body.resumed_from, Some(from));
+            assert_eq!(record.body.conversation.as_deref(), Some("conv-a"));
+            assert_eq!(record.body.model, "old-model");
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_session_is_refused_without_the_token_and_leaves_nothing() {
+            let f = Fx::new(ENV_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume_of(WorkspaceId::random(), SessionId::random()),
+                    FactoryStart {
+                        login: "nobody".into(),
+                        run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
+                        ..f.start_for(project)
+                    },
+                    Fx::message("You were stopped as stuck."),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(!format!("{refused} {refused:?}").contains(TOKEN));
+            f.assert_nothing_left(&f.sessions, project);
+        }
+    }
 }
