@@ -931,6 +931,70 @@ mod skills {
             launched_for(&rig, &state);
         }
 
+        #[test]
+        fn a_takeover_whose_reused_operation_cannot_be_read_is_stuck_once_its_attempts_are_used_up()
+        {
+            let rig = hubbed();
+            start_with(&without_hub(&rig));
+            for _ in 0..3 {
+                rig.on("templates show", &template());
+            }
+            rig.fake.when("operation list", ":turn:", Reply::ok("[]"));
+            for _ in 0..40 {
+                rig.fake.when(
+                    "operation list",
+                    &key(1),
+                    Reply::ok(format!("[{OP_SKILLS}]")),
+                );
+                rig.fake.when("operation list", &key(2), Reply::ok("[]"));
+                rig.fake.when("operation list", &key(3), Reply::ok("[]"));
+                rig.fake
+                    .when("operation show", "op_skills", Reply::timeout());
+            }
+            turn_1(&rig);
+            let state: Arc<VimsState> = Arc::default();
+            placed_elsewhere(&rig);
+            let taker = rig.worker_with(state.clone());
+            let _ = taker.start_session(build_id(), start(), first());
+            for _ in 0..8 {
+                taker.tidy();
+            }
+            assert!(sent(&rig).is_empty());
+            assert_eq!(turns(&rig), 0);
+            let said = refusal_in(&state).expect("the run is stuck");
+            assert!(said.contains("its operation could not be read"), "{said}");
+            assert!(said.contains("attempts are used up"), "{said}");
+        }
+
+        #[test]
+        fn a_takeover_whose_lookup_of_another_key_keeps_failing_is_stuck_once_its_attempts_are_used_up()
+         {
+            let rig = hubbed();
+            start_with(&without_hub(&rig));
+            for _ in 0..3 {
+                rig.on("templates show", &template());
+            }
+            rig.fake.when("operation list", ":turn:", Reply::ok("[]"));
+            for _ in 0..40 {
+                rig.fake.when("operation list", &key(1), Reply::ok("[]"));
+                rig.fake.when("operation list", &key(2), Reply::timeout());
+                rig.fake.when("operation list", &key(3), Reply::timeout());
+            }
+            turn_1(&rig);
+            let state: Arc<VimsState> = Arc::default();
+            placed_elsewhere(&rig);
+            let taker = rig.worker_with(state.clone());
+            let _ = taker.start_session(build_id(), start(), first());
+            for _ in 0..8 {
+                taker.tidy();
+            }
+            assert!(sent(&rig).is_empty());
+            assert_eq!(turns(&rig), 0);
+            let said = refusal_in(&state).expect("the run is stuck");
+            assert!(said.contains("could not be looked up"), "{said}");
+            assert!(said.contains("attempts are used up"), "{said}");
+        }
+
         fn refusal_in(state: &Arc<VimsState>) -> Option<String> {
             match state.turn_seen(workspace_id(&run(), Role::Build), 1) {
                 Some(TurnSeen::Refused(why)) => Some(why),

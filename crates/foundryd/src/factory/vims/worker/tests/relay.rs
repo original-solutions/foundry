@@ -1154,6 +1154,56 @@ mod hub_in_launch {
     }
 
     #[test]
+    fn a_relay_takeover_whose_reused_operation_cannot_be_read_is_stuck_once_its_attempts_are_used_up()
+     {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                for entry in &mut v.workspaces {
+                    entry.attempts.remove("skills");
+                }
+            })
+            .unwrap();
+        placed_elsewhere(&relayed);
+        for _ in 0..40 {
+            relayed
+                .rig
+                .fake
+                .when("operation show", "op_skills", Reply::timeout());
+            for key in 1..=3 {
+                let listed = if key == 1 {
+                    format!("[{DELIVERED}]")
+                } else {
+                    "[]".to_owned()
+                };
+                relayed.rig.fake.when(
+                    "operation list",
+                    &format!(":build:skills:{key}"),
+                    Reply::ok(listed),
+                );
+            }
+        }
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let mut said = None;
+        for _ in 0..8 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => {
+                    said = Some(why);
+                    break;
+                }
+                _ => relayed.ticks(1),
+            }
+        }
+        let said = said.expect("the start failed");
+        assert!(said.contains("its operation could not be read"), "{said}");
+        assert!(said.contains("attempts are used up"), "{said}");
+        assert_eq!(skills_execs(&relayed), sent_before);
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    #[test]
     fn a_relay_takeover_reuses_the_delivery_the_placing_machine_sent() {
         takeover_after_a_finished_delivery(&[1]);
     }
