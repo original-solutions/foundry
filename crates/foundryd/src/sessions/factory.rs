@@ -7043,29 +7043,34 @@ exec "$agent" "$@""#;
                 "
 - hook: {event: SessionStart}
 - hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- print: SAW-A
+- wait_input
 - hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
 - wait_input
 ",
             )
             .await;
             let id = start_build(&f).await;
+            f.shown(id, |text| text.contains("SAW-A")).await;
+            until("the first prompt's conversation", || {
+                kept(&f, id).conversation.as_deref() == Some("conv-a")
+            })
+            .await;
+            let a = kept(&f, id);
 
+            f.terminals
+                .input(f.terminal_of(id), bytes::Bytes::from_static(b"\n"))
+                .await
+                .unwrap();
             until("the second prompt's conversation", || {
-                bodies(&f, id)
-                    .last()
-                    .is_some_and(|body| body.conversation.as_deref() == Some("conv-b"))
+                kept(&f, id).conversation.as_deref() == Some("conv-b")
             })
             .await;
 
-            let bodies = bodies(&f, id);
-            let first = bodies
-                .iter()
-                .find(|body| body.conversation.as_deref() == Some("conv-a"))
-                .unwrap();
-            let second = bodies.last().unwrap();
+            let b = kept(&f, id);
             assert_eq!(
-                (second.state, second.since, second.transcript.as_deref()),
-                (first.state, first.since, Some("/t/b.jsonl"))
+                (b.state, b.since, b.transcript.as_deref()),
+                (a.state, a.since, Some("/t/b.jsonl"))
             );
         }
     }
