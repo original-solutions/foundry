@@ -8,11 +8,6 @@ use lex::{Kind, lex};
 
 const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     (
-        "api",
-        "factory",
-        "the api serves the factory's routes, and the factory's worker calls run through them",
-    ),
-    (
         "daemon",
         "service",
         "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
@@ -35,16 +30,8 @@ const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
         "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
     ),
     (
-        &[
-            "api",
-            "attention",
-            "coordinator",
-            "factory",
-            "lessons",
-            "sessions",
-            "skills",
-        ],
-        "the api, the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
+        &["factory", "lessons", "sessions", "skills"],
+        "the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
     ),
 ];
 
@@ -53,14 +40,6 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     (
         "daemon/listen.rs",
         "binds through api::bind and api::allowed and lists the machine through api::machine_names::Listing",
-    ),
-    (
-        "factory/fleet.rs",
-        "worker calls run through the carried worker routes",
-    ),
-    (
-        "factory/mod.rs",
-        "the factory hands the api's handle to its fleet",
     ),
 ];
 
@@ -133,6 +112,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 }
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "api",
+        "factory",
+        "the api serves the factory's routes and fills its Carrier port and room Asker, so a run's worker calls and room asks reach the api without the factory naming it",
+    ),
     (
         "sessions",
         "accounts",

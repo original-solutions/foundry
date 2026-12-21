@@ -76,7 +76,7 @@ impl Served {
             sessions,
             Vec::new(),
         );
-        let asker = foundryd::factory::room_asker(
+        let asker = foundryd::api::factory::room_asker(
             daemon.peers.clone(),
             daemon.coordinator(),
             tokio::runtime::Handle::current(),

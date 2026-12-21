@@ -624,17 +624,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         seams.host_names.unwrap_or_else(host_names),
     );
     api.secrets = Some(secrets.clone());
+    let room = crate::api::factory::room_asker(
+        peers.clone(),
+        coordinator.clone(),
+        tokio::runtime::Handle::current(),
+    );
     let relay = Arc::new(crate::factory::vims::relay::Relay::new(
         me,
         store.clone(),
         home.join("relay"),
         clock.clone(),
         crate::factory::vims::relay::Relay::signed_in(secrets.clone(), clock.clone()),
-        Some(crate::factory::room_asker(
-            peers.clone(),
-            coordinator.clone(),
-            tokio::runtime::Handle::current(),
-        )),
+        Some(room.clone()),
         {
             let secrets = secrets.clone();
             Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
@@ -814,7 +815,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         (
             "the factory",
             Box::pin(crate::factory::Factory::run(
-                placing.clone(),
+                crate::api::factory::reach(&placing),
+                room,
                 coordinator.clone(),
                 trackers,
                 freshness.clone(),
