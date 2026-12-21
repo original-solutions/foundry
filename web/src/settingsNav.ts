@@ -81,7 +81,7 @@ function skillsSummary(held: Record<string, MachineHeld> | undefined, lessons: S
   const hubs = Object.values(held ?? {}).flatMap((h) => (h.hub ? [h.hub] : []));
   if (hubs.length === 0) return "None";
   const count = new Set(hubs.flatMap((hub) => hub.map((s) => s.name))).size;
-  const fresh = Object.values(lessons ?? {}).filter((l) => !l.exported).length;
+  const fresh = Object.keys(lessons ?? {}).length;
   return fresh > 0 ? `${plural(count, "skill")} · ${plural(fresh, "new lesson")}` : plural(count, "skill");
 }
 

@@ -65,7 +65,6 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
   const list = useQuery({ queryKey: [...lessonsKey, state.settings.seq], queryFn: listLessons, retry: false, placeholderData: (previous) => previous });
   const fresh = new Map<string, HeldLesson[]>();
   for (const lesson of list.data ?? []) {
-    if (lesson.exported) continue;
     const name = rowOf(lesson.skill);
     fresh.set(name, [...(fresh.get(name) ?? []), lesson]);
   }
@@ -73,7 +72,8 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
   const writers = ids.filter((id) => held[id]?.writes_lessons).map(nameOf);
   const noHub = ids.filter((id) => held[id]?.hub === undefined).map(nameOf);
   const skipped = ids.filter((id) => (held[id]?.skipped ?? []).length > 0).map((id) => ({ id, line: `${nameOf(id)} skips ${held[id]!.skipped!.join(", ")}: ${NAME_RULE}` }));
-  const ranked = [...rows].sort((a, b) => (fresh.has(a.name) ? 0 : 1) - (fresh.has(b.name) ? 0 : 1));
+  const lessonOnly = [...fresh.keys()].filter((name) => !names.has(name)).map((name) => ({ name, description: "", machines: [] }));
+  const ranked = [...rows, ...lessonOnly].sort((a, b) => byName(a.name, b.name)).sort((a, b) => (fresh.has(a.name) ? 0 : 1) - (fresh.has(b.name) ? 0 : 1));
 
   return (
     <Page title="Skills" intro="Every skill in a machine's skills hub, named by its slash command. Lessons the fleet's sessions capture wait here until the machine with the lessons switch on writes them to its skills folders.">
