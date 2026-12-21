@@ -153,4 +153,21 @@ mod library_removal {
         assert!(!data.join("skills").exists());
         assert!(data.join("sessions").is_dir());
     }
+
+    #[test]
+    fn startup_keeps_the_rest_of_an_ended_sessions_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let me = MachineId::random();
+        let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+        let finished = put(&store, me, SessionState::Finished);
+        with_plugin(&data, finished);
+        let session = data.join("sessions").join(finished.to_string());
+        fs::write(session.join("factory"), "mark").unwrap();
+
+        sweep_library(&data, me, &store);
+
+        assert!(!folder(&data, finished).exists());
+        assert_eq!(fs::read_to_string(session.join("factory")).unwrap(), "mark");
+    }
 }
