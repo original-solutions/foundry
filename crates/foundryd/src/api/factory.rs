@@ -8666,6 +8666,7 @@ mod view_tests {
         use super::*;
         use crate::factory::github::fake::{FakeIssue, Op};
         use crate::factory::github::{OtherKind, Retried, TrackerError};
+        use crate::factory::pass::{POSTPONED, PRIORITY_HIGH};
 
         const ISSUE: u64 = 8;
 
@@ -8702,7 +8703,9 @@ mod view_tests {
 
         struct Refusing {
             hub: Arc<FakeGitHub>,
+            refuses: &'static str,
             error: fn() -> TrackerError,
+            races: bool,
         }
 
         impl Refusing {
@@ -8712,7 +8715,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -8739,17 +8742,45 @@ mod view_tests {
                 label: &str,
                 on: bool,
             ) -> Result<(), TrackerError> {
-                if label == crate::factory::pass::POSTPONED {
+                if label == self.refuses {
                     return Err((self.error)());
                 }
                 Tracker::set_issue_label(self.hub(), repo, issue, label, on)
             }
+
+            fn create_label(
+                &self,
+                repo: &str,
+                name: &str,
+                color: &str,
+                description: &str,
+            ) -> Result<(), TrackerError> {
+                if self.races {
+                    self.hub.put_repo_label(repo, name);
+                }
+                Tracker::create_label(self.hub(), repo, name, color, description)
+            }
         }
 
-        fn refusing(machine: &Served, error: fn() -> TrackerError) {
+        fn refusing(machine: &Served, refuses: &'static str, error: fn() -> TrackerError) {
             let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
                 hub: machine.hub.clone(),
+                refuses,
                 error,
+                races: false,
+            });
+            *machine.tracker.lock().unwrap() = Some(tracker);
+        }
+
+        fn racing(machine: &Served) {
+            let tracker: Arc<dyn Tracker> = Arc::new(Refusing {
+                hub: machine.hub.clone(),
+                refuses: "",
+                error: || TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: "unused".to_owned(),
+                },
+                races: true,
             });
             *machine.tracker.lock().unwrap() = Some(tracker);
         }
@@ -8938,7 +8969,7 @@ mod view_tests {
             let holder = &fleet[0];
             held(holder, 3);
             issue_with(holder, &["bug"]);
-            refusing(holder, || TrackerError::Other {
+            refusing(holder, POSTPONED, || TrackerError::Other {
                 kind: OtherKind::Failed,
                 message: format!("gh issue edit refused for credential {TOKEN}"),
             });
@@ -8960,7 +8991,7 @@ mod view_tests {
             let holder = &fleet[0];
             held(holder, 3);
             issue_with(holder, &["bug"]);
-            refusing(holder, || TrackerError::Other {
+            refusing(holder, POSTPONED, || TrackerError::Other {
                 kind: OtherKind::Failed,
                 message: "gh issue edit refused".to_owned(),
             });
@@ -8973,8 +9004,8 @@ mod view_tests {
             assert_eq!(status, 502, "{answer}");
             assert_eq!(
                 error_of(&answer),
-                "gh issue edit refused, so postponed was not set; the priority change was \
-                 made first and stands: the issue has priority:high"
+                "gh issue edit refused, so postponed was not added; the issue has \
+                 priority:high, as asked"
             );
             assert_eq!(labels(holder), ["bug", "priority:high"]);
             assert_eq!(holder.hub.label_writes(REPO), 1);
@@ -8989,8 +9020,8 @@ mod view_tests {
             assert_eq!(status, 502, "{answer}");
             assert!(
                 error_of(&answer).ends_with(
-                    "the priority change was made first and stands: the issue does not have \
-                     priority:high"
+                    ", so postponed was not removed; the issue does not have priority:high, \
+                     as asked"
                 ),
                 "{answer}"
             );
@@ -9094,6 +9125,117 @@ mod view_tests {
             assert_eq!(labels(holder), ["bug", "postponed"]);
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
             assert_eq!(labels(other), ["bug"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_refused_priority_write_is_answered_with_the_trackers_reason_alone() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            refusing(holder, PRIORITY_HIGH, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "gh issue edit refused".to_owned(),
+            });
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert_eq!(error_of(&answer), "gh issue edit refused");
+            assert_eq!(labels(holder), ["bug"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_unchanged_priority_and_a_refused_postponed_removal_claim_no_change() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug", "priority:high", "postponed"]);
+            refusing(holder, POSTPONED, || TrackerError::Other {
+                kind: OtherKind::Failed,
+                message: "gh issue edit refused".to_owned(),
+            });
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": false})),
+                )
+                .await;
+            assert_eq!(status, 502, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                "gh issue edit refused, so postponed was not removed; the issue has \
+                 priority:high, as asked"
+            );
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(holder.hub.label_writes(REPO), 0);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_label_another_call_created_after_the_list_is_used_as_it_is() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            issue_with(holder, &["bug"]);
+            racing(holder);
+            let (status, answer) = holder
+                .post(
+                    &path(),
+                    Some(json!({"priority": "high", "postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(holder.hub.repo_labels(REPO), ["priority:high", "postponed"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_call_for_one_project_is_carried_to_its_holder_not_another_projects() {
+            let url = format!("https://github.com/{REPO}");
+            let fleet = fleet_of(
+                2,
+                &[(project_id(), &url, on()), (other_project(), &url, on())],
+            )
+            .await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            held(first, 3);
+            first.write_status(holding(3, 4));
+            second.hold_of(
+                other_project(),
+                REPO,
+                LeaseState::Held { generation: 3 },
+                Arc::new(AlwaysHeld(3)),
+            );
+            second.write_status(FactoryStatus {
+                project: other_project(),
+                ..holding(3, 4)
+            });
+            issue_with(first, &["bug"]);
+            issue_with(second, &["bug"]);
+            until(|| {
+                first.statuses_of(other_project()).len() == 1
+                    && second.statuses_of(project_id()).len() == 1
+            })
+            .await;
+
+            let (status, answer) = first
+                .post(
+                    &format!("/api/projects/{}/issues/{ISSUE}/labels", other_project().0),
+                    Some(json!({"postponed": true})),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(second), ["bug", "postponed"]);
+            assert_eq!(
+                first.hub.calls(),
+                [],
+                "only the project's holder calls GitHub"
+            );
+            assert_eq!(labels(first), ["bug"]);
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
