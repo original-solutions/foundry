@@ -4,7 +4,7 @@ import type { AttentionItem } from "../attention/attention";
 import { fleet, withFactory } from "../fleet";
 import { runDead } from "../slots";
 import { ME, OTHER, factoryStatus, heldUp, liveRun, session, settings, terminal, waitingIssue, workspace } from "../test-fixtures";
-import { COLUMNS, type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable } from "./place";
+import { COLUMNS, type Column, type FlowBoard, type FlowCard, type FlowInput, ageText, flowBoard, headers, qualifierAge, stoppable, topBlocker, unlocks, upNextGroups } from "./place";
 
 const SETTINGS = settings({
   machines: [
@@ -1034,5 +1034,67 @@ describe("stoppable", () => {
     expect(stoppable(card({ column: "need", run: { item, held: item.kind } }))).toBe(false);
     expect(stoppable(card({ issue: undefined, run: live({ step: "building" }) }))).toBe(false);
     expect(stoppable(card({ kind: "manual", run: live({ step: "building" }) }))).toBe(false);
+  });
+});
+
+describe("Up next queue", () => {
+  const NOW = 10_000 * MIN;
+  const entry = (issue: number, extra: Partial<FactoryWaiting> = {}) => waitingIssue({ issue, title: `i${issue}`, ...extra });
+  const titles = (cards: FlowCard[]) => cards.map((c) => c.title);
+
+  it("splits Up next into claimable, postponed and waiting, merging each group on its own", () => {
+    const board = build({
+      statuses: statuses(
+        status("p1", { ready: [entry(5, { postponed: true }), entry(1), entry(2), entry(3, { blocked_by: [{ number: 1 }] })] }),
+        status("p2", { ready: [entry(9), entry(10), entry(11, { postponed: true, blocked_by: [{ number: 9 }] })] }),
+      ),
+      projectFactory: { p1: factory("normal"), p2: factory("normal") },
+    });
+    const groups = upNextGroups(board.columns.next);
+    expect(titles(groups.claimable)).toEqual(["i1", "i9", "i2", "i10"]);
+    expect(titles(groups.postponed)).toEqual(["i5", "i11"]);
+    expect(titles(groups.waiting)).toEqual(["i3"]);
+    expect(titles(board.columns.next)).toEqual([...titles(groups.claimable), ...titles(groups.postponed), ...titles(groups.waiting)]);
+  });
+
+  it("counts a postponed entry that is also blocked as postponed", () => {
+    const board = build({ statuses: statuses(status("p1", { ready: [entry(1), entry(2, { postponed: true, blocked_by: [{ number: 1 }] })] })) });
+    const groups = upNextGroups(board.columns.next);
+    expect(titles(groups.postponed)).toEqual(["i2"]);
+    expect(groups.waiting).toEqual([]);
+  });
+
+  it("counts the claimable entries and names postponed and blocked ones in the qualifier", () => {
+    const next = (ready: FactoryWaiting[]) => headers(build({ statuses: statuses(status("p1", { ready })) }), NOW).next;
+    const blocked = (n: number) => Array.from({ length: n }, (_, k) => entry(100 + k, { blocked_by: [{ number: 1 }] }));
+    const postponed = (n: number) => Array.from({ length: n }, (_, k) => entry(200 + k, { postponed: true }));
+    expect(next([entry(1), ...blocked(34)])).toEqual({ count: 1, qualifier: "+34 blocked" });
+    expect(next([entry(1), ...postponed(2), ...blocked(34)])).toEqual({ count: 1, qualifier: "+2 postponed · 34 blocked" });
+    expect(next([entry(1), entry(2), ...postponed(2)])).toEqual({ count: 2, qualifier: "+2 postponed" });
+    expect(next([entry(1), entry(2)])).toEqual({ count: 2 });
+  });
+
+  it("counts the entries of the same project that name an entry as its blocker", () => {
+    const board = build({
+      statuses: statuses(
+        status("p1", { ready: [entry(1), entry(2), entry(3, { blocked_by: [{ number: 1 }] }), entry(4, { blocked_by: [{ repo: "o/r", number: 1 }] }), entry(5, { blocked_by: [{ repo: "o/other", number: 1 }] })] }),
+        status("p2", { ready: [entry(6, { blocked_by: [{ number: 2 }] })] }),
+      ),
+    });
+    const counts = unlocks(board.columns.next, SETTINGS.projects);
+    expect(counts.get("p1#1")).toBe(2);
+    expect(counts.has("p1#2")).toBe(false);
+  });
+
+  it("counts an entry that names one blocker twice once", () => {
+    const board = build({ statuses: statuses(status("p1", { ready: [entry(1), entry(3, { blocked_by: [{ number: 1 }, { repo: "O/R", number: 1 }] })] })) });
+    expect(unlocks(board.columns.next, SETTINGS.projects).get("p1#1")).toBe(1);
+  });
+
+  it("names the blocker most waiting entries name, the lower number on a tie", () => {
+    const waiting = (ready: FactoryWaiting[]) => upNextGroups(build({ statuses: statuses(status("p1", { ready })) }).columns.next).waiting;
+    expect(topBlocker(waiting([entry(1, { blocked_by: [{ number: 9 }] }), entry(2, { blocked_by: [{ number: 7 }, { number: 9 }] }), entry(3, { blocked_by: [{ number: 7 }] }), entry(4, { blocked_by: [{ number: 8 }] })]))).toEqual({ blocker: "#7", count: 2 });
+    expect(topBlocker(waiting([entry(1, { blocked_by: [{ repo: "a/b", number: 73 }] }), entry(2, { blocked_by: [{ repo: "a/b", number: 73 }] }), entry(3, { blocked_by: [{ number: 80 }] })]))).toEqual({ blocker: "a/b#73", count: 2 });
+    expect(topBlocker([])).toBeUndefined();
   });
 });
