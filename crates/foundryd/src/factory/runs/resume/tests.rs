@@ -7482,7 +7482,7 @@ mod ruling_in_flight_and_moved_owner {
             }));
             let step = advance(&rig.ctx(), &run).unwrap();
             assert!(
-                matches!(step, ResumeStep::Skipped { .. }),
+                matches!(&step, ResumeStep::Skipped { reason } if reason.contains("has a ruling in flight")),
                 "{state:?}: {step:?}"
             );
             assert!(interruptions(&rig, &run).is_empty(), "{state:?}");

@@ -8,26 +8,31 @@
 # test in crates/foundryd/src/factory/config.rs fails when the two lists differ.
 #
 #   lint     cargo fmt --all --check, cargo clippy
-#   test     cargo nextest run --workspace, split over eight runners; the doc tests
-#            (cargo test --workspace --doc), which nextest does not run, are in the e2e job
+#   test     cargo nextest run --workspace, split over four runners (keeps total Linux jobs per run
+#            at eight so two concurrent runs fit inside GitHub's 20-runner cap with less queueing);
+#            the doc tests (cargo test --workspace --doc), which nextest does not run, are in e2e
 #   web      npm --prefix web run check
-#   macos-check  cargo clippy, and the tests of the code that behaves differently on macOS, on one
-#            macOS runner. Clippy covers every #[cfg(target_os = "macos")] line. The tests are the
-#            foundryd library modules that hold such code or drive processes and terminals
+#   macos-check  cargo clippy on the macOS targets, and the tests of the code that behaves
+#            differently on macOS, on one macOS runner. Clippy covers every #[cfg(target_os =
+#            "macos")] line (Linux lint already clippies --workspace --all-targets). The tests are
+#            the foundryd library modules that hold such code or drive processes and terminals
 #            (MACOS_MODULES), the daemon, cli, service and update test binaries, and the holder's
-#            tests; the rest are platform-neutral and run in the test job. A module that gains
-#            macOS-only code joins MACOS_MODULES. One job, not a matrix: the free plan runs at
-#            most five macOS jobs at once across every pull request. Its name matches no
-#            release.yml job: required check names must be unique across workflows
+#            tests; the rest (including platform-neutral foundry-proto) run in the test job. A
+#            module that gains macOS-only code joins MACOS_MODULES. One job, not a matrix: the free
+#            plan runs at most five macOS jobs at once across every pull request. Its name matches
+#            no release.yml job: required check names must be unique across workflows
 #
 # Three things are CI only and not in factory.gate:
 #
-# The release-cfg job runs the foundryd library tests with debug assertions off, as in a release
-# build, to prove such a build ignores the test-only overrides FOUNDRY_SECRETS, FOUNDRY_TAILSCALE
-# and FOUNDRY_CLOCK_AHEAD, which a debug build cannot run. It uses the release-cfg profile in
-# Cargo.toml: the release profile's optimisation adds minutes and changes nothing those tests
-# check. The factory gates on macOS, where a release build ignores FOUNDRY_SECRETS, so a release
-# test that reaches the secret store would use the real login keychain.
+# The release-cfg job runs the foundryd library tests that branch on debug_assertions
+# (daemon, tailscale and secrets) with debug assertions off, as in a release build, to prove such a
+# build ignores the test-only overrides FOUNDRY_SECRETS, FOUNDRY_TAILSCALE and FOUNDRY_CLOCK_AHEAD,
+# which a debug build cannot run. A test in crates/foundryd/src/factory/config.rs fails when the
+# filter drifts from the foundryd/src modules that check debug_assertions. It keeps a one-element
+# matrix so its check name stays `release-cfg (1)` across active draft PRs. It uses the release-cfg
+# profile in Cargo.toml: the release profile's optimisation adds minutes and changes nothing those
+# tests check. The factory gates on macOS, where a release build ignores FOUNDRY_SECRETS, so a
+# release test that reaches the secret store would use the real login keychain.
 #
 # The e2e job runs the browser test, web/e2e/ui.spec.ts: the real terminal against a real daemon,
 # with the fake agent as `claude`. It needs Google Chrome, which ubuntu-latest ships. Its setup
@@ -77,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4, 5, 6, 7, 8]
+        partition: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -88,8 +93,8 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
-      - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/8
-        run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/8
+      - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
+        run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
 
   release-cfg:
     runs-on: ubuntu-latest
@@ -97,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4]
+        partition: [1]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -111,8 +116,8 @@ jobs:
       # The library tests start the holder and the fake agent built beside them.
       - name: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
         run: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
-      - name: cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked --partition hash:${{ matrix.partition }}/4
-        run: cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked --partition hash:${{ matrix.partition }}/4
+      - name: cargo nextest run --cargo-profile release-cfg on debug_assertions modules
+        run: cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked -E 'test(/^(daemon|tailscale|secrets)::/)'
 
   e2e:
     runs-on: ubuntu-latest
@@ -164,8 +169,11 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
-      - name: cargo clippy --workspace --all-targets --locked -- -D warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo clippy on the macOS targets
+        run: >-
+          cargo clippy -p foundryd -p foundry-holder --lib --bins
+          --test daemon --test cli --test service --test update --test holder
+          --locked -- -D warnings
       # The tests start the holder and the fake agent built beside them.
       - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
@@ -173,6 +181,6 @@ jobs:
         env:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
         run: >-
-          cargo nextest run --workspace --locked --lib --bins
+          cargo nextest run -p foundryd -p foundry-holder --locked --lib --bins
           --test daemon --test cli --test service --test update --test holder
           -E "not binary_id(foundryd) or test(/^($MACOS_MODULES)::/)"

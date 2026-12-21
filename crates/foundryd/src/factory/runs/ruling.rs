@@ -2057,6 +2057,35 @@ mod dispute_across_resumes_and_rounds {
     }
 
     #[test]
+    fn a_session_launched_after_a_gate_sending_with_no_send_back_recorded_can_dispute_on_turn_one()
+    {
+        let rig = rig();
+        let events = [
+            launched(1, "s1"),
+            review_saved(2),
+            step(
+                3,
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "review".into(),
+                },
+            ),
+            step(
+                4,
+                Step::GateSending {
+                    attempt: 1,
+                    ordinal: 5,
+                },
+            ),
+            launched(5, "s2"),
+        ];
+        assert_eq!(
+            dispute(&rig.ctx(), &events, 1, STOP).unwrap(),
+            Dispute::Ask(vec!["F1".into()])
+        );
+    }
+
+    #[test]
     fn a_feedback_round_clears_an_earlier_rounds_review_send_back() {
         let rig = rig();
         let events = [
