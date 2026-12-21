@@ -7943,6 +7943,94 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         never_leaks(&flow);
                     }
 
+                    mod resent_base {
+                        use super::*;
+
+                        const MOVED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+                        fn tip_reads(flow: &Flow) -> usize {
+                            flow.hub
+                                .reads()
+                                .iter()
+                                .filter(|read| read.contains("/git/ref/heads/main"))
+                                .count()
+                        }
+
+                        #[test]
+                        fn a_start_sent_again_after_the_base_moved_carries_the_first_base_and_reads_no_tip()
+                         {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            assert_eq!(
+                                step_count(
+                                    &flow.rig,
+                                    &flow.run,
+                                    &format!("ruling-base 1 {BASE_TIP}")
+                                ),
+                                1
+                            );
+                            flow.hub.set_tip("main", MOVED);
+                            let reads = tip_reads(&flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 2);
+                            let starts = flow.arbiter.arbiter_starts();
+                            assert_eq!(starts[0].base, BASE_TIP);
+                            assert_eq!(starts[1].base, BASE_TIP);
+                            assert_eq!(tip_reads(&flow), reads);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-base "), 1);
+                            never_leaks(&flow);
+                        }
+
+                        #[test]
+                        fn the_base_is_read_once_and_recorded_after_its_ruling_request() {
+                            let mut flow = arbitrated();
+                            started_unanswered(&mut flow);
+                            let steps = flow.rig.steps(&flow.run);
+                            let requested = steps
+                                .iter()
+                                .position(|step| step.starts_with("ruling-requested 1 "))
+                                .unwrap();
+                            let based = steps
+                                .iter()
+                                .position(|step| step.starts_with("ruling-base 1 "))
+                                .unwrap();
+                            assert!(requested < based, "{steps:?}");
+                            assert_eq!(tip_reads(&flow), 1);
+                        }
+
+                        #[test]
+                        fn a_ruling_asked_before_the_base_was_recorded_reads_the_tip_when_sent_again()
+                         {
+                            let mut flow = arbitrated();
+                            stopped(&mut flow);
+                            flow.rig
+                                .ctx()
+                                .write_step(
+                                    &flow.run,
+                                    &Step::RulingRequested {
+                                        k: 1,
+                                        head: HEAD.into(),
+                                        machine: Target::Machine(machine()).to_string(),
+                                        ids: vec!["F1".into()],
+                                    },
+                                    &Cause::new(CauseStep::Gate, "ruling-requested")
+                                        .label("turn 1"),
+                                )
+                                .unwrap();
+                            flow.hub.set_tip("main", MOVED);
+                            let reads = tip_reads(&flow);
+                            fleet(&mut flow, 2, &[1], None);
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(arbiter_calls(&flow), 1);
+                            let starts = flow.arbiter.arbiter_starts();
+                            assert_eq!(starts[0].base, MOVED);
+                            assert_eq!(starts[0].head, HEAD);
+                            assert_eq!(tip_reads(&flow), reads + 1);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-base "));
+                        }
+                    }
+
                     mod secret_wait {
                         use super::*;
                         use crate::factory::lifecycle::result_line::SAID_STUCK;

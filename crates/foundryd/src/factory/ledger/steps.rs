@@ -2907,6 +2907,67 @@ mod tests {
             }
         }
 
+        mod the_recorded_base {
+            use super::super::super::Step;
+            use super::{HEAD, VPS};
+
+            const BASE: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+
+            #[test]
+            fn a_ruling_base_round_trips_byte_for_byte() {
+                let text = format!("ruling-base 2 {BASE}");
+                let step = Step::RulingBase {
+                    k: 2,
+                    base: BASE.to_owned(),
+                };
+                assert_eq!(Step::parse(&text), step);
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn a_ruling_base_read_back_parses_to_the_step_written() {
+                let step = Step::RulingBase {
+                    k: 7,
+                    base: "f".repeat(64),
+                };
+                let written = step.to_string();
+                assert_eq!(Step::parse(&written), step);
+                assert_eq!(Step::parse(&written).to_string(), written);
+            }
+
+            #[test]
+            fn a_malformed_ruling_base_is_unknown_and_prints_back_whole() {
+                for text in [
+                    "ruling-base".to_owned(),
+                    "ruling-base 1".to_owned(),
+                    "ruling-base 1 ".to_owned(),
+                    format!("ruling-base 01 {BASE}"),
+                    format!("ruling-base x {BASE}"),
+                    "ruling-base 1 nothead".to_owned(),
+                    format!("ruling-base 1 {}", &BASE[..39]),
+                    format!("ruling-base 1 {BASE} x"),
+                    format!("ruling-base 1  {BASE}"),
+                ] {
+                    let parsed = Step::parse(&text);
+                    assert_eq!(parsed, Step::Unknown(text.clone()), "{text:?}");
+                    assert_eq!(parsed.to_string(), text);
+                }
+            }
+
+            #[test]
+            fn a_ruling_requested_line_with_no_base_still_parses_as_it_did() {
+                let text = format!("ruling-requested 3 {HEAD} {VPS} f1");
+                let step = Step::RulingRequested {
+                    k: 3,
+                    head: HEAD.to_owned(),
+                    machine: VPS.to_owned(),
+                    ids: vec!["f1".to_owned()],
+                };
+                assert_eq!(Step::parse(&text), step);
+                assert_eq!(step.to_string(), text);
+            }
+        }
+
         #[test]
         fn no_ruling_step_holds_the_arbiters_token() {
             for (text, step) in accepted() {
