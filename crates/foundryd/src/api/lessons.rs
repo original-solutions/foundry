@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, State};
@@ -8,14 +7,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::LessonId;
 use foundry_proto::settings::{Edit, Lesson, SettingKey, SharedSettings, StampKey};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use super::{ApiError, Body, edit_status, on_store, unprocessable};
-use crate::coordinator::{Coordinator, CoordinatorError};
-use crate::lessons::LessonsFile;
+use super::{ApiError, edit_status, on_store};
+use crate::coordinator::Coordinator;
 use crate::store::Store;
-
-pub const EXPORT_MOST: usize = 500;
 
 struct Lessons {
     coordinator: Arc<Coordinator>,
@@ -25,7 +21,6 @@ struct Lessons {
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/lessons", get(list))
-        .route("/api/lessons/exported", post(exported))
         .route("/api/lessons/{id}/remove", post(remove))
         .with_state(Arc::new(Lessons { coordinator, store }))
 }
@@ -42,28 +37,6 @@ pub(crate) struct HeldLesson {
     #[serde(flatten)]
     lesson: Lesson,
     project_name: Option<String>,
-}
-
-pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId> {
-    let file = file.map(|bytes| LessonsFile::read(&String::from_utf8_lossy(bytes)));
-    settings
-        .lessons
-        .values()
-        .filter(|lesson| lesson.skill == skill)
-        .filter(|lesson| {
-            lesson.exported || file.as_ref().is_some_and(|file| file.holds(&lesson.text))
-        })
-        .map(|lesson| lesson.id)
-        .collect()
-}
-
-pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId> {
-    settings
-        .lessons
-        .values()
-        .filter(|lesson| lesson.skill == skill)
-        .map(|lesson| lesson.id)
-        .collect()
 }
 
 fn seq(settings: &SharedSettings, id: LessonId) -> u64 {
@@ -91,41 +64,6 @@ async fn list(State(lessons): State<Arc<Lessons>>) -> Result<Response, ApiError>
         })
         .collect();
     Ok(Json(LessonList { lessons }).into_response())
-}
-
-#[derive(Deserialize)]
-struct Exported {
-    ids: Vec<String>,
-}
-
-async fn exported(
-    State(lessons): State<Arc<Lessons>>,
-    Body(asked): Body<Exported>,
-) -> Result<Response, ApiError> {
-    if asked.ids.len() > EXPORT_MOST {
-        return Err(unprocessable(format!(
-            "ids: at most {EXPORT_MOST} lessons are exported at once"
-        )));
-    }
-    let ids = asked
-        .ids
-        .iter()
-        .map(|text| text.parse::<LessonId>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| unprocessable(format!("ids: {e}")))?;
-    let settings = on_store(&lessons.store, |store| store.settings()).await?;
-    let mut seen = BTreeSet::new();
-    for id in ids {
-        let new = settings.lessons.get(&id).is_some_and(|l| !l.exported);
-        if !new || !seen.insert(id) {
-            continue;
-        }
-        match lessons.coordinator.edit(Edit::ExportLesson { id }).await {
-            Ok(_) | Err(CoordinatorError::Conflict { .. }) => {}
-            Err(e) => return Err(ApiError::Rejected(edit_status(&e), e.to_string())),
-        }
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn remove(
@@ -345,14 +283,6 @@ mod tests {
         settings.lessons.insert(lesson.id, lesson);
     }
 
-    fn holding(lessons: &[Lesson]) -> SharedSettings {
-        let mut settings = SharedSettings::default();
-        for lesson in lessons {
-            settings.lessons.insert(lesson.id, lesson.clone());
-        }
-        settings
-    }
-
     fn id(n: u8) -> LessonId {
         LessonId([n; 16])
     }
@@ -366,12 +296,6 @@ mod tests {
                 key: Hex::default(),
             }];
             s.priority = vec![peer, me];
-        }
-    }
-
-    fn numbered(_: &Edit, peer: MachineId) -> Outcome {
-        Outcome::Numbered {
-            stamp: Stamp { seq: 1, by: peer },
         }
     }
 

@@ -1839,6 +1839,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub claude: Option<ClaudeCode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub writes_lessons: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2836,6 +2839,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            writes_lessons: false,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3307,6 +3311,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                writes_lessons: false,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,

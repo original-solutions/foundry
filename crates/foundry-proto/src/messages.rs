@@ -1254,6 +1254,7 @@ mod tests {
             protocol: 6,
             machine,
             held: MachineHeld {
+                writes_lessons: false,
                 vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,

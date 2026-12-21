@@ -377,17 +377,24 @@ mod hub_lessons {
         })
         .await;
         for (i, daemon) in fleet.daemons.iter().enumerate() {
-            until(WAIT, &format!("machine {i} no longer holds the lesson"), || {
-                !daemon
-                    .settings()
-                    .lessons
-                    .values()
-                    .any(|l| l.skill == SKILL && l.text == BULLET)
-            })
+            until(
+                WAIT,
+                &format!("machine {i} no longer holds the lesson"),
+                || {
+                    !daemon
+                        .settings()
+                        .lessons
+                        .values()
+                        .any(|l| l.skill == SKILL && l.text == BULLET)
+                },
+            )
             .await;
         }
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with(&format!("# {SKILL} field lessons\n")), "{text}");
+        assert!(
+            text.starts_with(&format!("# {SKILL} field lessons\n")),
+            "{text}"
+        );
         assert_eq!(text.matches(BULLET).count(), 1, "{text}");
         appender.abort();
         harvest.stop();

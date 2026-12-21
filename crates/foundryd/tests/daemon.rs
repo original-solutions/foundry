@@ -2314,7 +2314,6 @@ fn the_lesson_routes_refuse_a_request_from_another_site() {
     let remove = "/api/lessons/00000000-0000-0000-0000-000000000001/remove";
     let asks = [
         ("GET", "/api/lessons", ""),
-        ("POST", "/api/lessons/exported", r#"{"ids": []}"#),
         ("POST", remove, ""),
     ];
     for (method, path, _) in asks {
@@ -2325,7 +2324,7 @@ fn the_lesson_routes_refuse_a_request_from_another_site() {
         .iter()
         .map(|(method, path, body)| ask(method, path, &here, None, body))
         .collect();
-    assert_eq!(served, [200, 204, 404]);
+    assert_eq!(served, [200, 404]);
 }
 
 fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, bool, String) {

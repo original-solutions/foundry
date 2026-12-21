@@ -62,6 +62,7 @@ const POLL: Duration = Duration::from_millis(100);
 #[derive(Default)]
 struct HubWatch {
     path: Option<PathBuf>,
+    switch: Option<PathBuf>,
     hub: crate::skills::hub::Hub,
     seen: SkillSeen,
 }
@@ -114,6 +115,7 @@ pub async fn run(
     install: Option<String>,
     keys: KeysMode,
     claude: Vec<String>,
+    data: PathBuf,
 ) {
     let home = std::env::var_os("HOME");
     let skill = crate::skills::hub::path(home.clone());
@@ -130,6 +132,7 @@ pub async fn run(
         skill,
         review,
         claude,
+        Some(data),
         crate::clock::system(),
     )
     .await;
@@ -150,11 +153,13 @@ pub(crate) async fn run_with(
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     claude: Vec<String>,
+    data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
+        switch: data,
         ..HubWatch::default()
     }));
     let mut probed: Option<Result<PathBuf, String>> = None;
@@ -357,18 +362,25 @@ fn check(
     });
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
-    let (listing, skill) = {
+    let (listing, skill, writes_lessons) = {
         let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
-        let HubWatch { path, hub, seen } = &mut *watch;
+        let HubWatch {
+            path,
+            switch,
+            hub,
+            seen,
+        } = &mut *watch;
         let listing = path.as_deref().and_then(|path| hub.check(path));
         let has = listing
             .as_ref()
             .is_some_and(|listing| listing.has(crate::skills::hub::FACTORY_BUILD));
-        (listing, seen.note(has))
+        let writes_lessons = switch.as_deref().is_some_and(crate::lessons::writes_here);
+        (listing, seen.note(has), writes_lessons)
     };
     let held = MachineHeld {
         logins,
         skill,
+        writes_lessons,
         hub: listing.as_ref().map(|listing| {
             listing
                 .skills
@@ -732,6 +744,7 @@ mod tests {
             Some(skill.clone()),
             review,
             claude,
+            Some(dir.path().to_path_buf()),
             clock.clone(),
         ));
         let rig = Rig {
@@ -787,6 +800,7 @@ mod tests {
         assert_eq!(
             held(&rig),
             Some(MachineHeld {
+                writes_lessons: false,
                 vims: Some(false),
                 logins: vec![],
                 skill: false,
@@ -1408,6 +1422,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            None,
             clock.clone(),
         ));
         let rig = Rig {
@@ -1684,6 +1699,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                None,
                 Arc::new(FakeClock::new()),
             ));
             let read = || {
