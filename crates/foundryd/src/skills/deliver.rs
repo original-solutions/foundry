@@ -278,6 +278,8 @@ pub const HUB_NOT_REACHED: &str = hub_not_reached!();
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRefusal {
     NoFactoryBuild,
+    FactoryBuildUnreadable,
+    FactoryBuildOutside,
     TooLarge { bytes: u64, files: u32 },
 }
 
@@ -289,6 +291,14 @@ impl HubRefusal {
     pub fn says(&self) -> String {
         match self {
             Self::NoFactoryBuild => HUB_NOT_REACHED.to_owned(),
+            Self::FactoryBuildUnreadable => format!(
+                "{HUB_NOT_REACHED}: {}/SKILL.md could not be read",
+                hub::FACTORY_BUILD
+            ),
+            Self::FactoryBuildOutside => format!(
+                "{HUB_NOT_REACHED}: {}/SKILL.md links outside the skills hub",
+                hub::FACTORY_BUILD
+            ),
             Self::TooLarge { bytes, files } => format!(
                 "{} is {} and {files} files, over the Vims limit",
                 hub::FACTORY_BUILD,
@@ -2355,7 +2365,10 @@ mod hub_tar {
         assert_eq!(refused, HubRefusal::NoFactoryBuild);
         assert_eq!(
             refused.says(),
-            "the skills hub did not reach the Vims workspace"
+            format!(
+                "{}: this machine's skills hub has no factory-build",
+                super::HUB_NOT_REACHED
+            )
         );
     }
 
@@ -2368,7 +2381,15 @@ mod hub_tar {
         let skill_file = rig.source(FACTORY_BUILD).join("SKILL.md");
         fs::remove_file(&skill_file).unwrap();
         symlink(outside.join("SKILL.md"), &skill_file).unwrap();
-        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+        let refused = rig.tar().err().expect("refused");
+        assert_eq!(refused, HubRefusal::FactoryBuildOutside);
+        assert_eq!(
+            refused.says(),
+            format!(
+                "{}: factory-build/SKILL.md links outside the skills hub",
+                super::HUB_NOT_REACHED
+            )
+        );
     }
 
     #[test]
@@ -2380,7 +2401,15 @@ mod hub_tar {
         if fs::read(&helper).is_ok() {
             return;
         }
-        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+        let refused = rig.tar().err().expect("refused");
+        assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
+        assert_eq!(
+            refused.says(),
+            format!(
+                "{}: factory-build/SKILL.md could not be read",
+                super::HUB_NOT_REACHED
+            )
+        );
     }
 
     #[test]
@@ -2391,7 +2420,15 @@ mod hub_tar {
         if fs::read(&skill_file).is_ok() {
             return;
         }
-        assert_eq!(rig.tar().err(), Some(HubRefusal::NoFactoryBuild));
+        let refused = rig.tar().err().expect("refused");
+        assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
+        assert_eq!(
+            refused.says(),
+            format!(
+                "{}: factory-build/SKILL.md could not be read",
+                super::HUB_NOT_REACHED
+            )
+        );
     }
 
     #[test]
