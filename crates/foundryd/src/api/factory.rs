@@ -232,7 +232,17 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
     };
-    answered.unwrap_or_else(IntoResponse::into_response)
+    answered.unwrap_or_else(|error| refused(worker, error))
+}
+
+fn refused(worker: Worker, error: ApiError) -> Response {
+    let (refusal, response) = error.unlogged();
+    tracing::warn!(
+        "worker route {worker:?} answered {}: {}",
+        response.status().as_u16(),
+        refusal.error.as_deref().unwrap_or_default()
+    );
+    response
 }
 
 /// `body` as the JSON a route takes: `422` when it is JSON of another shape, `400` when it is
