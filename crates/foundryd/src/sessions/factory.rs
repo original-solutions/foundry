@@ -83,6 +83,7 @@ pub(super) enum FactoryArgs {
     Local,
     Watching,
     Arbiter,
+    Council,
 }
 
 /// The factory sessions, live or ended, and the project each is for, and how many times each

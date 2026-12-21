@@ -1344,6 +1344,7 @@ impl Inner {
                 factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
                 factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
                 factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
+                factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
             });
             env.extend(factory.env.iter().cloned());
         }

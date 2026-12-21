@@ -378,7 +378,7 @@ pub(super) fn hub_flag(args: Option<FactoryArgs>, other_account: bool) -> bool {
     match args {
         Some(FactoryArgs::Local) => true,
         None => other_account,
-        Some(FactoryArgs::Watching | FactoryArgs::Arbiter) => false,
+        Some(FactoryArgs::Watching | FactoryArgs::Arbiter | FactoryArgs::Council) => false,
     }
 }
 
@@ -439,6 +439,56 @@ pub fn arbiter_factory_args(effort: &str) -> Vec<String> {
         "Read,Grep,Glob".into(),
     ]);
     args
+}
+
+pub fn council_factory_args(effort: &str) -> Vec<String> {
+    arbiter_factory_args(effort)
+}
+
+pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
+     council seat reads only its workspace and its own message files.";
+
+pub(super) fn seat_allow() -> Value {
+    json!({"hookSpecificOutput": {
+        "hookEventName": event_name(Hook::PreToolUse),
+        "permissionDecision": "allow",
+    }})
+}
+
+pub(super) fn seat_deny(reason: &str) -> Value {
+    json!({"hookSpecificOutput": {
+        "hookEventName": event_name(Hook::PreToolUse),
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }})
+}
+
+fn seat_check_command(curl_config: &Path) -> String {
+    let allow = seat_allow().to_string();
+    let empty_deny = seat_deny("").to_string();
+    let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    format!(
+        "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m 5 -K {config} -X POST \
+         --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
+         {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
+         {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
+         *) printf '%s' {unchecked};; esac",
+        config = shell_quote(&curl_config.to_string_lossy()),
+        allow_answer = shell_quote(&format!("{allow}200")),
+        allow = shell_quote(&allow),
+        deny_prefix = shell_quote(deny_prefix),
+        deny_end = shell_quote("\"}}200"),
+        unchecked = shell_quote(&seat_deny(SEAT_UNCHECKED).to_string()),
+    )
+}
+
+pub fn council_settings_json(curl_config: &Path) -> Value {
+    let mut settings = factory_settings_json(curl_config);
+    settings["hooks"][event_name(Hook::PreToolUse)] = json!([{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": seat_check_command(curl_config)}],
+    }]);
+    settings
 }
 
 /// Creates a new file at `path`, readable by this user only, holding `bytes`. An existing file
@@ -1742,8 +1792,7 @@ mod tests {
     }
 
     mod council_seat {
-        use std::io::{Read as _, Write as _};
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::io::Read as _;
 
         use super::*;
 
@@ -1831,8 +1880,7 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let curl = dir.path().join("s.curl");
-            let url =
-                format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
+            let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
             write_curl_config(&curl, &url, TOKEN).unwrap();
             let answer = format!(
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1840,12 +1888,14 @@ mod tests {
             );
             let payload = r#"{"hook_event_name":"PreToolUse","tool_name":"Read"}"#;
             listener.set_nonblocking(true).unwrap();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let finished = Arc::clone(&done);
             let server = std::thread::spawn(move || {
                 let (mut posts, end) = (
                     0,
                     std::time::Instant::now() + std::time::Duration::from_secs(4),
                 );
-                while std::time::Instant::now() < end {
+                while std::time::Instant::now() < end && !finished.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             stream.set_nonblocking(false).unwrap();
@@ -1878,6 +1928,7 @@ mod tests {
             stdin.write_all(payload.as_bytes()).unwrap();
             drop(stdin);
             let output = child.wait_with_output().unwrap();
+            done.store(true, Ordering::SeqCst);
             assert!(output.status.success(), "the check fails");
             let text = String::from_utf8(output.stdout).unwrap();
             (server.join().unwrap(), printed(&text))
@@ -1941,8 +1992,7 @@ mod tests {
                 .unwrap()
                 .port();
             let curl = dir.path().join("s.curl");
-            let url =
-                format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
+            let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
             write_curl_config(&curl, &url, TOKEN).unwrap();
             let bin = dir.path().join("bin");
             std::fs::create_dir(&bin).unwrap();
