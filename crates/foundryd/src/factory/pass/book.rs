@@ -549,7 +549,7 @@ impl Book {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn ticket(&self, project: ProjectId) -> Ticket {
+    pub(crate) fn ticket(&self, project: ProjectId) -> Ticket {
         let epoch = self.lock().epochs.get(&project).copied().unwrap_or(0);
         Ticket { project, epoch }
     }
@@ -606,7 +606,7 @@ impl Book {
         }
     }
 
-    pub(super) fn take_run(&self, ticket: Ticket, max: u32) -> bool {
+    pub(crate) fn take_run(&self, ticket: Ticket, max: u32) -> bool {
         let mut state = self.lock();
         if !state.current(ticket) || state.total(|h| h.runs) >= max {
             return false;
@@ -739,7 +739,7 @@ impl Book {
         max.saturating_sub(self.lock().total(|h| h.runs))
     }
 
-    pub(super) fn give_run(&self, ticket: Ticket) {
+    pub(crate) fn give_run(&self, ticket: Ticket) {
         let mut state = self.lock();
         if state.current(ticket)
             && let Some(held) = state.held.get_mut(&ticket.project)

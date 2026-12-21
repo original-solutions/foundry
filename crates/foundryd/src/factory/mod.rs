@@ -390,9 +390,14 @@ impl Leased {
 #[derive(Default)]
 pub struct Leases {
     held: Mutex<BTreeMap<ProjectId, Leased>>,
+    book: Arc<pass::Book>,
 }
 
 impl Leases {
+    pub fn book(&self) -> Arc<pass::Book> {
+        self.book.clone()
+    }
+
     /// The lease of `project`, while this machine runs it.
     #[cfg(test)]
     pub(crate) fn of(&self, project: ProjectId) -> Option<Leased> {
@@ -516,14 +521,15 @@ impl<H: Host> Factory<H> {
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let leases = Arc::<Leases>::default();
         Self {
             store,
             me,
             host,
             freshness,
             clock,
-            book: Arc::default(),
-            leases: Arc::default(),
+            book: leases.book(),
+            leases,
             vims: Arc::default(),
             skills: None,
             pool: Arc::new(Pool::NoGateway),
@@ -540,6 +546,7 @@ impl<H: Host> Factory<H> {
 
     /// The same service, keeping each project it runs in `leases`.
     pub fn with_leases(mut self, leases: Arc<Leases>) -> Self {
+        self.book = leases.book();
         self.leases = leases;
         self
     }
