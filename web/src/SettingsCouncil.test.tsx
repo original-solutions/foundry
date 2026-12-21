@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
@@ -176,6 +177,59 @@ describe("council", () => {
       fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" }));
       expect(bar()).toBeNull();
       expect(model("Intent").textContent).toBe("opus");
+    });
+  });
+
+  describe("changed elsewhere", () => {
+    let setCouncil: (next: { seq: number; council: CouncilSettings }) => void = () => {};
+    function Harness({ start }: { start: CouncilSettings }) {
+      const [held, set] = useState({ seq: 1, council: start });
+      useEffect(() => {
+        setCouncil = set;
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings({ seq: held.seq, council: held.council }) };
+      return <SettingsCouncil {...pageProps({ state })} />;
+    }
+
+    async function hold(start: CouncilSettings, ...answers: Response[]) {
+      const daemon = fakeDaemon({ "GET /api/factory": loaded }, ...answers);
+      await renderApp(<Harness start={start} />);
+      await screen.findByRole("heading", { name: "Council" });
+      await waitFor(() => expect(model("Correctness").textContent).not.toBe("Factory's"));
+      return daemon.calls;
+    }
+
+    const incoming = (seq: number, council: CouncilSettings) => act(() => setCouncil({ seq, council }));
+
+    it("marks an edited seat that changed elsewhere, and asks for a look before it posts", async () => {
+      const calls = await hold({}, json(200, { settings: { correctness: { model: "opus" }, shipping_risk: {}, intent: {} } }));
+      pickModel(model("Correctness"), "opus");
+      await incoming(2, { correctness: { model: "haiku" } });
+      expect(row(model("Correctness")).getAttribute("data-stale")).toBe("true");
+      expect(row(model("Correctness")).textContent).toContain("This changed elsewhere, to haiku, since you edited it.");
+      expect(model("Correctness").textContent).toBe("opus");
+      expect(change("Correctness model")).toContain("Correctness model haiku → opus");
+      expect(within(bar()!).queryByRole("button", { name: /^Save/ })).toBeNull();
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(posted(calls)).toEqual([]);
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ correctness: { model: "opus" }, shipping_risk: {}, intent: {} });
+    });
+
+    it("lets an untouched seat follow a change made elsewhere, unmarked, and posts its new value", async () => {
+      const calls = await hold({}, json(200, { settings: { correctness: { model: "opus" }, shipping_risk: {}, intent: { model: "fable", effort: "low" } } }));
+      pickModel(model("Correctness"), "opus");
+      await incoming(2, { intent: { model: "fable", effort: "low" } });
+      expect(row(model("Intent")).getAttribute("data-stale")).toBeNull();
+      expect(row(effort("Intent")).getAttribute("data-stale")).toBeNull();
+      expect(model("Intent").textContent).toBe("fable");
+      expect(effort("Intent").value).toBe("low");
+      expect(bar()!.textContent).not.toContain("Intent");
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ correctness: { model: "opus" }, shipping_risk: {}, intent: { model: "fable", effort: "low" } });
     });
   });
 
