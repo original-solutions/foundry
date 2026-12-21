@@ -2294,6 +2294,75 @@ describe("flow board on a phone", () => {
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
       expect(picked()).toEqual(["issue 12"]);
     });
+
+    describe("card= to an entry of a hidden Up next group", () => {
+      const grouped = {
+        p1: status("p1", {
+          runs: [holding(1, ME, { title: "one" })],
+          ready: [ready(10), ready(11, [2]), { ...ready(12), postponed: true }, { ...ready(13, [2]), postponed: true }, { ...ready(14), postponed: true }, ready(15, [2])],
+        }),
+      };
+      const showButton = (group: string) => within(screen.getByRole("group", { name: group })).getByRole("button");
+
+      async function open() {
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        const shown = await renderApp(
+          withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            fleet({ factory: grouped }),
+          ),
+          "/",
+        );
+        const name = async (card: string) => {
+          await act(() => shown.router.navigate({ to: "/", search: { card } }));
+          await waitFor(() => expect(shown.router.state.location.search.card).toBeUndefined());
+        };
+        return name;
+      }
+
+      it("shows the Postponed group and selects a postponed entry at md and wider", async () => {
+        wide();
+        const name = await open();
+        await name("p1#12");
+        expect(picked()).toEqual(["issue 12"]);
+        expect(showButton("Postponed").textContent).toBe("Hide");
+      });
+
+      it("shows the Postponed group again for a second postponed entry after it was hidden", async () => {
+        wide();
+        const name = await open();
+        await name("p1#12");
+        fireEvent.click(showButton("Postponed"));
+        expect(showButton("Postponed").textContent).toBe("Show");
+        await name("p1#14");
+        await waitFor(() => expect(showButton("Postponed").textContent).toBe("Hide"));
+        expect(picked()).toEqual(["issue 14"]);
+      });
+
+      it("shows the Waiting group again for a second waiting entry after it was hidden", async () => {
+        wide();
+        const name = await open();
+        await name("p1#11");
+        fireEvent.click(showButton("Waiting on another issue"));
+        expect(showButton("Waiting on another issue").textContent).toBe("Show");
+        await name("p1#15");
+        await waitFor(() => expect(showButton("Waiting on another issue").textContent).toBe("Hide"));
+        expect(picked()).toEqual(["issue 15"]);
+      });
+
+      it("selects a postponed entry that is also blocked on a phone, with no Blocked view", async () => {
+        phone();
+        const name = await open();
+        await name("p1#13");
+        expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
+        expect(picked()).toEqual(["issue 13"]);
+        expect(showButton("Postponed").textContent).toBe("Hide");
+      });
+    });
   });
 });
 
