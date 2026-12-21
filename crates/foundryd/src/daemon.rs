@@ -655,6 +655,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
@@ -697,6 +698,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_settings: machine_settings_routes,
             machine_priority: machine_priority_routes,
             director: director_routes,
+            council: council_routes,
             accounts: account_routes,
             factory: factory_routes,
             sign_ins: sign_in_routes,

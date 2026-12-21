@@ -222,6 +222,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Director => "a Director setting",
         Family::Learning => "a learning",
         Family::Pause => "a machine pause",
+        Family::Council => "a council setting",
     }
 }
 
@@ -247,6 +248,7 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Skill
         | Family::Lesson
         | Family::Director
+        | Family::Council
         | Family::Learning
         | Family::Pause => "a",
     };
@@ -14222,7 +14224,10 @@ mod tests {
                 text.contains(&format!("protocol {COUNCIL_SETTINGS_SINCE}")),
                 "{text}"
             );
-            assert_eq!(older(foundry_proto::messages::PROTOCOL), older(BEFORE_COUNCIL));
+            assert_eq!(
+                older(foundry_proto::messages::PROTOCOL),
+                older(BEFORE_COUNCIL)
+            );
         }
 
         #[test]

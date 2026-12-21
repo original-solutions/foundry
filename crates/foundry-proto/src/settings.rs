@@ -153,6 +153,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub pause_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "CouncilSettings::is_default")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<CouncilSettings>")
+    )]
+    pub council: CouncilSettings,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub council_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +278,90 @@ impl<'de> Deserialize<'de> for AnswersPerIssue {
 impl From<AnswersPerIssue> for u8 {
     fn from(value: AnswersPerIssue) -> u8 {
         value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CouncilLens {
+    Correctness,
+    ShippingRisk,
+    Intent,
+}
+
+impl CouncilLens {
+    pub const ALL: [CouncilLens; 3] = [
+        CouncilLens::Correctness,
+        CouncilLens::ShippingRisk,
+        CouncilLens::Intent,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CouncilLens::Correctness => "correctness",
+            CouncilLens::ShippingRisk => "shipping_risk",
+            CouncilLens::Intent => "intent",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilSeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub effort: Option<String>,
+}
+
+impl CouncilSeat {
+    fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilSettings {
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub correctness: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub shipping_risk: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub intent: CouncilSeat,
+}
+
+impl CouncilSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn seat(&self, lens: CouncilLens) -> &CouncilSeat {
+        match lens {
+            CouncilLens::Correctness => &self.correctness,
+            CouncilLens::ShippingRisk => &self.shipping_risk,
+            CouncilLens::Intent => &self.intent,
+        }
+    }
+
+    pub fn model_and_effort(
+        &self,
+        lens: CouncilLens,
+        factory: &FactorySettings,
+    ) -> (String, String) {
+        let seat = self.seat(lens);
+        (
+            seat.model.clone().unwrap_or_else(|| factory.model.clone()),
+            seat.effort
+                .clone()
+                .unwrap_or_else(|| factory.effort.clone()),
+        )
     }
 }
 
@@ -706,6 +802,7 @@ impl SharedSettings {
             Family::Director => &self.director_seen,
             Family::Learning => &self.learning_seen,
             Family::Pause => &self.pause_seen,
+            Family::Council => &self.council_seen,
         }
     }
 
@@ -720,6 +817,7 @@ impl SharedSettings {
             Family::Director => &mut self.director_seen,
             Family::Learning => &mut self.learning_seen,
             Family::Pause => &mut self.pause_seen,
+            Family::Council => &mut self.council_seen,
         }
     }
 
@@ -741,6 +839,7 @@ impl SharedSettings {
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
+            Family::Council => self.council = CouncilSettings::default(),
         }
         self.seen_mut(family).clear();
     }
@@ -856,6 +955,7 @@ pub enum SettingKey {
     Director,
     Learning(ProjectId, u64),
     Paused(MachineId),
+    Council,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -869,10 +969,11 @@ pub enum Family {
     Director,
     Learning,
     Pause,
+    Council,
 }
 
 impl Family {
-    pub const ALL: [Family; 9] = [
+    pub const ALL: [Family; 10] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -882,6 +983,7 @@ impl Family {
         Family::Director,
         Family::Learning,
         Family::Pause,
+        Family::Council,
     ];
 
     pub fn since(self) -> u16 {
@@ -895,6 +997,7 @@ impl Family {
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
             Family::Learning => crate::messages::LEARNINGS_SINCE,
             Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
+            Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
         }
     }
 
@@ -909,6 +1012,7 @@ impl Family {
             Family::Director => "director",
             Family::Learning => "learning",
             Family::Pause => "machine pause",
+            Family::Council => "council",
         }
     }
 }
@@ -929,6 +1033,7 @@ impl SettingKey {
             Self::Director => Some(Family::Director),
             Self::Learning(..) => Some(Family::Learning),
             Self::Paused(_) => Some(Family::Pause),
+            Self::Council => Some(Family::Council),
         }
     }
 
@@ -958,6 +1063,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_council(&self) -> bool {
+        self.family() == Some(Family::Council)
     }
 
     pub fn is_learning(&self) -> bool {
@@ -1016,6 +1125,7 @@ impl fmt::Display for SettingKey {
             Self::Director => f.write_str("director"),
             Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
             Self::Paused(id) => write!(f, "paused:{id}"),
+            Self::Council => f.write_str("council"),
         }
     }
 }
@@ -1031,6 +1141,7 @@ impl FromStr for SettingKey {
             "factory" => return Ok(Self::Factory),
             "account_defaults" => return Ok(Self::AccountDefaults),
             "director" => return Ok(Self::Director),
+            "council" => return Ok(Self::Council),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1181,6 +1292,7 @@ pub enum SettingValue {
     Director(DirectorSettings),
     Learning(Learning),
     Paused,
+    Council(CouncilSettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1325,6 +1437,9 @@ pub enum Edit {
         machine: MachineId,
         paused: bool,
     },
+    SetCouncil {
+        settings: CouncilSettings,
+    },
 }
 
 impl Edit {
@@ -1382,6 +1497,7 @@ impl Edit {
             }
             | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
+            Self::SetCouncil { .. } => SettingKey::Council,
         };
         StampKey::Setting(setting)
     }
@@ -1428,6 +1544,9 @@ impl Edit {
                 EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
             }
             Self::SetPaused { paused: true, .. } => EditValue::Sets(SettingValue::Paused),
+            Self::SetCouncil { settings } => {
+                EditValue::Sets(SettingValue::Council(settings.clone()))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -7418,10 +7537,7 @@ pub(crate) mod tests {
             bare.council_seen.clear();
             bare.stamps.retain(|key, _| !key.setting().is_council());
             bare.overwritten.retain(|key, _| !key.is_council());
-            assert_eq!(
-                settings.for_protocol(COUNCIL_SETTINGS_SINCE - 1),
-                bare
-            );
+            assert_eq!(settings.for_protocol(COUNCIL_SETTINGS_SINCE - 1), bare);
             let json = serde_json::to_value(settings.for_protocol(MACHINE_PAUSE_SINCE)).unwrap();
             for field in ["council", "council_seen"] {
                 assert!(json.get(field).is_none(), "{field}: {json}");

@@ -1,3 +1,132 @@
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use super::factory::{known_efforts, one_word};
+use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
+use crate::coordinator::Coordinator;
+use crate::store::Store;
+
+struct Held {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+        .route("/api/council/settings", post(save))
+        .with_state(Arc::new(Held { coordinator, store }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilSaved {
+    settings: CouncilSettings,
+}
+
+fn word(seat: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match seat.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(()),
+    }
+}
+
+fn read_seat(
+    lens: CouncilLens,
+    sent: &Value,
+    stored: &CouncilSeat,
+) -> Result<CouncilSeat, ApiError> {
+    let name = lens.as_str();
+    let Value::Object(seat) = sent else {
+        return Err(unprocessable(format!(
+            "a council seat is an object of model and effort; {name} sends {sent}"
+        )));
+    };
+    if let Some(key) = seat
+        .keys()
+        .find(|key| !matches!(key.as_str(), "model" | "effort"))
+    {
+        return Err(unprocessable(format!(
+            "a council seat takes model and effort only; {name} sends \"{key}\""
+        )));
+    }
+    let model_field = format!("{name}_model");
+    let model_refused = |message: String| unprocessable_field(message, &model_field);
+    let model = word(seat, "model").map_err(|()| {
+        model_refused("a model is one word that does not start with \"-\"".to_owned())
+    })?;
+    if let Some(model) = &model {
+        one_word("a model", model).map_err(|e| match e {
+            ApiError::Rejected(_, message) => model_refused(message),
+            other => other,
+        })?;
+    }
+    let effort_field = format!("{name}_effort");
+    let effort =
+        word(seat, "effort").map_err(|()| unprocessable_field(known_efforts(), &effort_field))?;
+    if let Some(effort) = &effort
+        && !is_effort(effort)
+        && stored.effort.as_deref() != Some(effort.as_str())
+    {
+        return Err(unprocessable_field(known_efforts(), &effort_field));
+    }
+    Ok(CouncilSeat { model, effort })
+}
+
+async fn save(
+    State(held): State<Arc<Held>>,
+    Body(sent): Body<Value>,
+) -> Result<Response, ApiError> {
+    let Value::Object(sent) = sent else {
+        return Err(unprocessable(
+            "the council settings are an object of three seats".to_owned(),
+        ));
+    };
+    for lens in CouncilLens::ALL {
+        if !sent.contains_key(lens.as_str()) {
+            return Err(unprocessable(format!(
+                "the council settings are sent whole; this edit leaves out {}",
+                lens.as_str()
+            )));
+        }
+    }
+    if let Some(key) = sent.keys().find(|key| {
+        !CouncilLens::ALL
+            .iter()
+            .any(|lens| lens.as_str() == key.as_str())
+    }) {
+        return Err(unprocessable(format!(
+            "the council settings have no seat \"{key}\""
+        )));
+    }
+    let stored = on_store(&held.store, |store| store.settings())
+        .await?
+        .council;
+    let seat = |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens));
+    let settings = CouncilSettings {
+        correctness: seat(CouncilLens::Correctness)?,
+        shipping_risk: seat(CouncilLens::ShippingRisk)?,
+        intent: seat(CouncilLens::Intent)?,
+    };
+    match held
+        .coordinator
+        .edit(Edit::SetCouncil {
+            settings: settings.clone(),
+        })
+        .await
+    {
+        Ok(_) => Ok(Json(CouncilSaved { settings }).into_response()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -247,7 +376,6 @@ mod tests {
                 let mut body = whole();
                 body[lens] = serde_json::json!({ "effort": "extreme" });
                 let (error, field) = served.refused(body).await;
-                assert_eq!(error, super::super::known_efforts());
                 assert_eq!(error, "an effort is one of low, medium, high, xhigh or max");
                 assert_eq!(field, format!("{lens}_effort"));
             }
