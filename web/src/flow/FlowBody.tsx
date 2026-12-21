@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { Project } from "../api";
 import { BlockedRow, BlockedView } from "./BlockedView";
-import type { Column, FlowBoard, FlowCard } from "./place";
+import { type Column, type FlowBoard, type FlowCard, upNextGroups } from "./place";
 import { StageStrip } from "./StageStrip";
 
 const PHONE_ORDER: Column[] = ["need", "merge", "next", "building", "gate"];
@@ -41,7 +41,7 @@ export function FlowBody({
   projects: Project[];
   onOpen: (card: FlowCard) => void;
 }) {
-  const blocked = board.columns.next.filter((c) => c.blocked);
+  const blocked = upNextGroups(board.columns.next).waiting;
   const row = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (backs > 0) row.current?.focus();

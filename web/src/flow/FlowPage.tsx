@@ -17,7 +17,8 @@ import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFl
 import { LucideChevronDown } from "./icons";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
-import { type Column, COLUMNS, type FlowCard as Placed, headers } from "./place";
+import { type Column, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
 import { useFlowAttention } from "./attention";
@@ -32,7 +33,7 @@ declare module "@tanstack/history" {
 
 const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
   need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
-  next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)", shown: 5 },
+  next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)" },
   building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
   gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
   merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
@@ -120,11 +121,7 @@ function FilterRow({ filter, projects, machines }: { filter: FlowFilter; project
 }
 
 function moreText(column: Column, hidden: Placed[]): string | undefined {
-  if (column === "building") return `${hidden.length} more building`;
-  if (column !== "next") return undefined;
-  const blocked = hidden.filter((c) => c.blocked).length;
-  const ready = hidden.length - blocked;
-  return [ready > 0 && `${ready} more ready`, blocked > 0 && `${blocked} blocked`].filter(Boolean).join(" · ");
+  return column === "building" ? `${hidden.length} more building` : undefined;
 }
 
 export function FlowPage({
@@ -171,9 +168,12 @@ export function FlowPage({
   const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const phone = !useMediaQuery(MD, true);
-  const anyBlocked = board.columns.next.some((c) => c.blocked);
-  const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !c.blocked) : board.columns[id]);
+  const shownGroups = useShownGroups();
+  const waiting = new Set(upNextGroups(board.columns.next).waiting);
+  const anyBlocked = waiting.size > 0;
+  const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !waiting.has(c)) : board.columns[id]);
   const cut = (id: Column) => {
+    if (id === "next") return upNextOrder(board.columns.next, board, { phone, open: opened.has(id), shown: shownGroups });
     const cards = drawn(id);
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
@@ -184,11 +184,15 @@ export function FlowPage({
   const [took, setTook] = useState<string>();
   const [tookBlocked, setTookBlocked] = useState<boolean>();
   const [wasOpen, setWasOpen] = useState(() => blockedParam !== undefined && phone && anyBlocked);
+  const [reveal, setReveal] = useState<QueueGroup>();
+  useEffect(() => {
+    if (reveal !== undefined) showGroup(reveal, true);
+  }, [reveal]);
   if (asked !== took && !remembering) {
     setTook(asked);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
     if (card && !lift && !matches(card, filter)) setLift(true);
-    if (card && phone && card.column === "next" && card.blocked) {
+    if (card && phone && card.column === "next" && card.blocked && card.ready?.postponed !== true) {
       setChosen(undefined);
       setPeekOpen(false);
       setTookBlocked(true);
@@ -199,6 +203,8 @@ export function FlowPage({
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
+      const group = card.column !== "next" ? undefined : card.ready?.postponed === true ? "postponed" : card.blocked ? "waiting" : undefined;
+      if (group !== undefined && !shownGroups[group]) setReveal(group);
     } else {
       setTookBlocked(undefined);
     }
@@ -323,18 +329,20 @@ export function FlowPage({
         onOpen={() => setOpened((was) => new Set(was).add(id))}
         notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
-        {cards.map((card) => (
-          <FlowCard
-            key={card.key}
-            card={card}
-            now={now}
-            projects={settings.projects}
-            machines={machines}
-            typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
-            selected={card.key === selected?.key}
-            onPick={(event) => pick(card, event)}
-          />
-        ))}
+        {id === "next"
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={cards} board={board} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
+          : cards.map((card) => (
+              <FlowCard
+                key={card.key}
+                card={card}
+                now={now}
+                projects={settings.projects}
+                machines={machines}
+                typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
+                selected={card.key === selected?.key}
+                onPick={(event) => pick(card, event)}
+              />
+            ))}
       </FlowColumn>
     );
   };
