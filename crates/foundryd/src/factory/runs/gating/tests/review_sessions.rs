@@ -7985,7 +7985,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         #[test]
                         fn the_base_is_read_once_and_recorded_after_its_ruling_request() {
                             let mut flow = arbitrated();
-                            started_unanswered(&mut flow);
+                            let ruled = stopped(&mut flow);
+                            let reads = tip_reads(&flow);
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule_on(&flow, &ruled), GateStep::Running);
+                            assert_eq!(tip_reads(&flow), reads + 1);
                             let steps = flow.rig.steps(&flow.run);
                             let requested = steps
                                 .iter()
@@ -7996,7 +8000,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .position(|step| step.starts_with("ruling-base 1 "))
                                 .unwrap();
                             assert!(requested < based, "{steps:?}");
-                            assert_eq!(tip_reads(&flow), 1);
+                            assert!(steps[based].ends_with(BASE_TIP), "{steps:?}");
+                            assert_eq!(flow.arbiter.arbiter_starts()[0].base, BASE_TIP);
                         }
 
                         #[test]

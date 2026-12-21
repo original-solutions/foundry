@@ -380,6 +380,10 @@ pub enum Step {
         k: u32,
         login: String,
     },
+    RulingBase {
+        k: u32,
+        base: String,
+    },
     RulingSecretWaiting {
         k: u32,
     },
@@ -1211,6 +1215,16 @@ fn parse_gate(text: &str) -> Option<Step> {
                 login: login.to_owned(),
             })
         }
+        ("ruling-base", Some(rest)) => {
+            let (k, base) = rest.split_once(' ')?;
+            if !is_commit_id(base) {
+                return None;
+            }
+            Some(Step::RulingBase {
+                k: canonical(k)?,
+                base: base.to_owned(),
+            })
+        }
         ("ruling-gate-requested", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [attempt, k, head, target, from] = part[..] else {
@@ -1582,6 +1596,7 @@ impl fmt::Display for Step {
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
             Step::RulingRefused { k } => write!(f, "ruling-refused {k}"),
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
+            Step::RulingBase { k, base } => write!(f, "ruling-base {k} {base}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
             Step::RulingSecretHeld { k } => write!(f, "ruling-secret-held {k}"),
             Step::RulingSecretCommenting { above } => {
@@ -1918,6 +1933,7 @@ mod tests {
                 Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingRefused { .. } => "RulingRefused",
                 Step::RulingLogin { .. } => "RulingLogin",
+                Step::RulingBase { .. } => "RulingBase",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
                 Step::RulingSecretHeld { .. } => "RulingSecretHeld",
                 Step::RulingSecretCommenting { .. } => "RulingSecretCommenting",
@@ -2711,6 +2727,13 @@ mod tests {
                     },
                 ),
                 (
+                    format!("ruling-base 2 {HEAD}"),
+                    Step::RulingBase {
+                        k: 2,
+                        base: HEAD.to_owned(),
+                    },
+                ),
+                (
                     "ruling-secret-waiting 1".to_owned(),
                     Step::RulingSecretWaiting { k: 1 },
                 ),
@@ -2983,6 +3006,7 @@ mod tests {
                     | Step::RulingStarted { k: _ }
                     | Step::RulingRefused { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
+                    | Step::RulingBase { k: _, base: _ }
                     | Step::RulingSecretWaiting { k: _ }
                     | Step::RulingSecretHeld { k: _ }
                     | Step::RulingSecretCommenting { above: _ }
@@ -3033,6 +3057,7 @@ mod tests {
                             | Step::RulingStarted { .. }
                             | Step::RulingRefused { .. }
                             | Step::RulingLogin { .. }
+                            | Step::RulingBase { .. }
                             | Step::RulingSecretWaiting { .. }
                             | Step::RulingSecretHeld { .. }
                             | Step::RulingSecretCommenting { .. }
