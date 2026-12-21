@@ -1781,6 +1781,13 @@ describe("flow board on a phone", () => {
     expect(screen.getByRole("button", { name: "2 blocked, waiting on other issues" })).toBeDefined();
   });
 
+  it("counts the waiting entries the phone leaves out of Up next in the unlocks badge of the entry they wait on", async () => {
+    phone();
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ready(11), ...many(30, 2, [10]), ready(32, [11])] }) } }));
+    expect(within(within(column("Up next")).getByRole("article", { name: "issue 10" })).getByText("unlocks 2")).toBeDefined();
+    expect(within(within(column("Up next")).getByRole("article", { name: "issue 11" })).getByText("unlocks 1")).toBeDefined();
+  });
+
   it("renders no blocked row when nothing in Up next is blocked", async () => {
     phone();
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10)] }) } }));
