@@ -2361,6 +2361,41 @@ mod hub_tar {
     }
 
     #[test]
+    fn a_link_into_another_skills_git_folder_is_left_out_silently() {
+        let rig = Rig::new();
+        rig.skill("alpha", &[]);
+        rig.skill("beta", &[]);
+        fs::create_dir_all(rig.source("beta").join(".git")).unwrap();
+        fs::write(rig.source("beta").join(".git/config"), b"token").unwrap();
+        symlink(
+            rig.source("beta").join(".git/config"),
+            rig.source("alpha").join("config-link"),
+        )
+        .unwrap();
+        symlink(
+            rig.source("beta").join(".git"),
+            rig.source("alpha").join("git-link"),
+        )
+        .unwrap();
+        let built = rig.tar().unwrap();
+        let (_keep, out) = extract(&built.tar);
+        assert_eq!(
+            tree(&out.join(".claude/skills/alpha")),
+            BTreeSet::from(["SKILL.md"].map(str::to_owned))
+        );
+        assert!(
+            built.left_out.iter().all(|line| !line.contains("alpha/")),
+            "{:?}",
+            built.left_out
+        );
+        let names = listed(&built.tar);
+        assert!(
+            names.iter().all(|name| !name.contains("config")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
     fn a_link_outside_every_source_a_dangling_link_and_a_cycle_are_left_out_and_logged() {
         let rig = Rig::new();
         rig.skill("alpha", &[("sub/keep.txt", b"k")]);
