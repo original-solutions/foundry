@@ -1023,6 +1023,91 @@ mod council_seat {
     }
 
     #[test]
+    fn a_pattern_whose_literal_head_is_a_symlink_to_outside_is_refused() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("linkdir")).unwrap();
+        symlink(s.root.join("secret"), s.worktree.join("linkfile")).unwrap();
+        for pattern in [
+            "linkdir/*",
+            "linkdir/**/*.txt",
+            "./linkdir/*",
+            "src/../linkdir/*",
+            "linkfile",
+            "{src,linkdir}/*",
+            "{linkdir}/*",
+            "src/{x,../linkdir}/*",
+        ] {
+            let globbed = decided(&s, &call("Glob", json!({"pattern": pattern})));
+            let reason = globbed.expect_err(pattern);
+            assert!(reason.contains(pattern), "{reason}");
+            let grepped = decided(&s, &call("Grep", json!({"pattern": "x", "glob": pattern})));
+            let reason = grepped.expect_err(pattern);
+            assert!(reason.contains(pattern), "{reason}");
+        }
+        for (path, pattern) in [
+            (".", "linkdir/*"),
+            (path(&s.worktree).as_str(), "linkdir/*"),
+            ("src/..", "linkdir/*"),
+        ] {
+            assert!(
+                decided(&s, &call("Glob", json!({"path": path, "pattern": pattern}))).is_err(),
+                "{path} {pattern}"
+            );
+            assert!(
+                decided(
+                    &s,
+                    &call(
+                        "Grep",
+                        json!({"pattern": "x", "path": path, "glob": pattern})
+                    )
+                )
+                .is_err(),
+                "{path} {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_whose_literal_head_stays_inside_is_allowed() {
+        let s = seat();
+        std::fs::create_dir(s.worktree.join("docs")).unwrap();
+        symlink(s.worktree.join("docs"), s.worktree.join("inlink")).unwrap();
+        for pattern in [
+            "**/*.rs",
+            "src/*",
+            "src/**/*.rs",
+            "*.{rs,md}",
+            "{src,docs}/*",
+            "inlink/*",
+            "src/main.rs",
+            "missing/dir/*",
+            "*/*",
+        ] {
+            assert_eq!(
+                decided(&s, &call("Glob", json!({"pattern": pattern}))),
+                Ok(()),
+                "{pattern}"
+            );
+            assert_eq!(
+                decided(&s, &call("Grep", json!({"pattern": "x", "glob": pattern}))),
+                Ok(()),
+                "{pattern}"
+            );
+        }
+        assert_eq!(
+            decided(&s, &call("Glob", json!({"path": "src", "pattern": "*.rs"}))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_too_many_alternatives_is_refused() {
+        let s = seat();
+        let pattern = "{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}/*";
+        assert!(decided(&s, &call("Glob", json!({"pattern": pattern}))).is_err());
+    }
+
+    #[test]
     fn any_other_tool_is_refused() {
         let s = seat();
         for tool in ["Bash", "Edit", "Write", "WebFetch", "Task", ""] {
