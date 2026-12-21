@@ -807,3 +807,16 @@ impl Book {
         *epoch = epoch.saturating_add(1);
     }
 }
+
+#[cfg(test)]
+mod council_seat {
+    use super::*;
+
+    #[test]
+    fn a_council_seat_is_a_review_need() {
+        assert!(reviews(placing::Need::Council));
+        assert!(reviews(placing::Need::GateSession));
+        assert!(!reviews(placing::Need::Gate));
+        assert!(!reviews(placing::Need::Run));
+    }
+}

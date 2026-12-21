@@ -2782,6 +2782,170 @@ mod tests {
         }
     }
 
+    mod council_seat {
+        use super::*;
+        use crate::sessions::claude::OLDEST_PASSING;
+        use foundry_proto::factory::ClaudeCode;
+        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL};
+
+        fn plain() -> MachineHeld {
+            holds(&[LOGIN], false)
+        }
+
+        fn one(machine: MachineId, sessions: u32, held: MachineHeld, speaks: u16) -> StoreView {
+            StoreView::builder()
+                .sample(sample(machine, sessions, 0.1))
+                .held(machine, held)
+                .online(machine)
+                .speaks(machine, speaks)
+                .build()
+        }
+
+        fn seat(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Refused> {
+            place_check(
+                view,
+                settings,
+                LOGIN,
+                Need::Council,
+                &|_| 0,
+                &ForGates::default(),
+            )
+        }
+
+        #[test]
+        fn a_machine_with_no_review_gate_and_no_skill_takes_a_seat() {
+            let (mac, _, settings) = two();
+            let held = plain();
+            assert!(!held.review && !held.skill);
+            let view = one(mac, 0, held, PROTOCOL);
+            assert_eq!(seat(&view, &settings), Ok(mac));
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Council),
+                vec![mac]
+            );
+        }
+
+        #[test]
+        fn a_machine_at_a_session_limit_of_1_with_sessions_running_still_takes_one() {
+            let (mac, _, mut settings) = two();
+            settings.limits.get_mut(&mac).unwrap().max_sessions = 1;
+            let view = one(mac, 3, plain(), PROTOCOL);
+            assert_eq!(seat(&view, &settings), Ok(mac));
+            assert_eq!(
+                place_check(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    Need::Council,
+                    &|_| 2,
+                    &ForGates::default()
+                ),
+                Ok(mac)
+            );
+        }
+
+        #[test]
+        fn a_machine_at_a_session_limit_of_0_takes_none() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, plain(), PROTOCOL);
+            let refused = seat(&view, &paused(settings, mac)).unwrap_err();
+            assert!(refused.paused);
+            assert!(!refused.busy);
+        }
+
+        #[test]
+        fn a_paused_machine_takes_none_and_its_refusal_is_paused() {
+            let (mac, _, mut settings) = two();
+            settings.paused.insert(mac);
+            let view = one(mac, 0, plain(), PROTOCOL);
+            let refused = seat(&view, &settings).unwrap_err();
+            assert!(refused.paused);
+            assert!(!refused.busy);
+            assert_eq!(refused.reasons, ["mac: paused"]);
+            assert!(could_take(&view, &BTreeSet::from([mac]), LOGIN, Need::Council).is_empty());
+        }
+
+        #[test]
+        fn could_take_names_the_machines_a_seat_is_placed_on() {
+            let (mac, vps, settings) = two();
+            let old = MachineId::random();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .sample(sample(old, 0, 0.1))
+                .held(mac, plain())
+                .held(vps, holds(&["someone-else"], true))
+                .held(old, plain())
+                .online(mac)
+                .online(vps)
+                .online(old)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .speaks(old, GATE_SESSION_SINCE)
+                .build();
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Council),
+                vec![mac]
+            );
+            assert_eq!(seat(&view, &settings), Ok(mac));
+            assert!(could_take(&view, &BTreeSet::from([mac]), LOGIN, Need::Council).is_empty());
+        }
+
+        #[test]
+        fn a_machine_without_the_project_logins_token_is_refused_with_no_review_gate_reason() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, holds(&["someone-else"], false), PROTOCOL);
+            assert_eq!(
+                seat(&view, &settings).map_err(|r| r.reasons),
+                Err(vec!["mac: no token for rawphp".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_machine_below_gate_session_since_or_create_login_since_is_skipped_naming_it() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, plain(), GATE_SESSION_SINCE - 1);
+            assert_eq!(
+                seat(&view, &settings).map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: speaks protocol {}, below GATE_SESSION_SINCE",
+                    GATE_SESSION_SINCE - 1
+                )])
+            );
+            let view = one(mac, 0, plain(), CREATE_LOGIN_SINCE - 1);
+            assert_eq!(
+                seat(&view, &settings).map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: speaks protocol {}, below CREATE_LOGIN_SINCE",
+                    CREATE_LOGIN_SINCE - 1
+                )])
+            );
+            let view = one(mac, 0, plain(), CREATE_LOGIN_SINCE);
+            assert_eq!(seat(&view, &settings), Ok(mac));
+        }
+
+        #[test]
+        fn a_machine_below_the_oldest_passing_claude_code_takes_no_seat() {
+            let (mac, _, settings) = two();
+            let running = |version: &str| MachineHeld {
+                claude: Some(ClaudeCode {
+                    version: Some(version.to_owned()),
+                }),
+                ..plain()
+            };
+            let view = one(mac, 0, running("2.1.300"), PROTOCOL);
+            assert_eq!(
+                seat(&view, &settings).map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: Claude Code 2.1.300 is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+                )])
+            );
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Council).is_empty());
+            let view = one(mac, 0, running(&OLDEST_PASSING.to_string()), PROTOCOL);
+            assert_eq!(seat(&view, &settings), Ok(mac));
+        }
+    }
+
     mod director {
         use super::*;
         use crate::factory::worker::{HostSource, HostedView};
