@@ -935,7 +935,7 @@ pub fn holding_statuses(store: &foundryd::store::Store) -> Vec<FactoryStatus> {
 pub struct Harness {
     pub fleet: Fleet,
     /// What each daemon runs beside its store and peers, kept for the harness's life.
-    _machines: Vec<Machine>,
+    machines: Vec<Machine>,
     pub github: Arc<FakeTracker>,
     pub clock: Arc<FakeClock>,
     /// What Vims was asked, when the project is on it.
@@ -1132,7 +1132,7 @@ impl Harness {
         });
         Harness {
             fleet,
-            _machines: machines,
+            machines,
             github,
             clock,
             vims: watching,
@@ -1370,7 +1370,7 @@ pub fn live(session: &Record<Session>) -> bool {
 impl Harness {
     pub fn worker(&self, i: usize) -> foundryd::factory::fleet::FleetWorker {
         foundryd::factory::fleet::FleetWorker::new(
-            self._machines[i].api.clone(),
+            self.machines[i].api.clone(),
             tokio::runtime::Handle::current(),
         )
     }
