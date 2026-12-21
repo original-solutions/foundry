@@ -14193,6 +14193,15 @@ mod tests {
         }
 
         #[test]
+        fn a_council_with_no_stamp_is_kept_by_a_merge() {
+            let mut unstamped = base();
+            unstamped.council = council("opus");
+            let out = merged(&unstamped, &base());
+            assert_eq!(out.council, council("opus"));
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
         fn a_split_that_sets_the_council_on_both_sides_keeps_the_later_and_leaves_an_overwritten_item()
          {
             let start = base();
