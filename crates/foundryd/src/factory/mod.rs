@@ -5594,6 +5594,14 @@ mod tests {
             store.apply_factory(&record, me()).unwrap();
         }
 
+        fn refused_lines(logged: &crate::test_log::Logged) -> usize {
+            logged
+                .warnings()
+                .iter()
+                .filter(|line| line.contains("this machine has no skills hub"))
+                .count()
+        }
+
         async fn sent_skills(with_skills: bool) -> bool {
             let (_dir, store) = open_store();
             let data = tempfile::tempdir().unwrap();
@@ -5630,6 +5638,7 @@ mod tests {
             if with_skills {
                 service = service.with_skills(hub);
             }
+            let logged = crate::test_log::Logged::everywhere();
             let running = tokio::spawn(service.serve());
             let watched = vims.clone();
             let sent = tokio::task::spawn_blocking(move || {
@@ -5654,7 +5663,10 @@ mod tests {
                         "the pass carried the launch on"
                     );
                 } else {
-                    std::thread::sleep(Duration::from_secs(2));
+                    assert!(
+                        came(|| refused_lines(&logged) > 0),
+                        "the pass stopped at the missing skills hub"
+                    );
                 }
                 sent()
             })
