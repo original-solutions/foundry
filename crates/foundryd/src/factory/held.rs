@@ -1500,6 +1500,28 @@ mod tests {
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
     }
 
+    mod writes_lessons {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn the_lessons_switch_is_reported_and_its_change_writes_a_new_record() {
+            let rig = rig();
+            let first = version_after(&rig, None).await;
+            assert!(!held(&rig).unwrap().writes_lessons);
+
+            crate::lessons::set_write_here(rig.dir.path(), true).unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            let second = version_after(&rig, first).await;
+            assert!(second > first);
+            assert!(held(&rig).unwrap().writes_lessons);
+
+            crate::lessons::set_write_here(rig.dir.path(), false).unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, second).await > second);
+            assert!(!held(&rig).unwrap().writes_lessons);
+        }
+    }
+
     mod gateway_url {
         use super::*;
         use crate::secrets::{GATEWAY_URL, MemorySecrets};

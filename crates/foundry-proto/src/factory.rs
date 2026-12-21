@@ -3484,6 +3484,28 @@ pub(crate) mod tests {
         }
     }
 
+    mod writes_lessons {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_writes_lessons_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.writes_lessons);
+        }
+
+        #[test]
+        fn writes_lessons_false_is_left_out_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("writes_lessons").is_none(), "{json}");
+            let held = MachineHeld {
+                writes_lessons: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
+        }
+    }
+
     mod held_review {
         use super::*;
 

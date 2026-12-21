@@ -247,11 +247,6 @@ mod tests {
             self.send("POST", path, body).await
         }
 
-        async fn export(&self, ids: &[String]) -> (u16, String) {
-            self.post("/api/lessons/exported", Some(json!({ "ids": ids })))
-                .await
-        }
-
         fn settings(&self) -> SharedSettings {
             self.store.lock().unwrap().settings().unwrap()
         }
@@ -380,224 +375,6 @@ mod tests {
         }
     }
 
-    fn export_of(edit: &Edit) -> Option<LessonId> {
-        match edit {
-            Edit::ExportLesson { id } => Some(*id),
-            _ => None,
-        }
-    }
-
-    mod taken_and_of_skill {
-        use super::*;
-
-        #[test]
-        fn a_reupload_takes_the_written_lessons_and_those_whose_text_the_new_file_holds() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- written before", true),
-                lesson(2, "weekly-deps", "- in the new file", false),
-                lesson(3, "weekly-deps", "- captured since the write", false),
-                lesson(4, "other-skill", "- in the new file", true),
-                lesson(5, "weekly-deps", "## A section\n\nwith a body", false),
-            ]);
-            let file = b"# weekly-deps field lessons\n\n- in the new file\n\n## A section\n\nwith a body\n";
-            assert_eq!(
-                taken(&settings, "weekly-deps", Some(file)),
-                vec![id(1), id(2), id(5)]
-            );
-        }
-
-        #[test]
-        fn a_new_lesson_absent_from_the_new_file_stays() {
-            let settings = holding(&[lesson(1, "weekly-deps", "- captured since", false)]);
-            let file = b"# weekly-deps field lessons\n\n- something else\n";
-            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
-        }
-
-        #[test]
-        fn with_no_lessons_file_only_the_written_lessons_are_taken() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- written", true),
-                lesson(2, "weekly-deps", "- new", false),
-            ]);
-            assert_eq!(taken(&settings, "weekly-deps", None), vec![id(1)]);
-        }
-
-        #[test]
-        fn a_new_file_with_crlf_line_ends_still_holds_a_lesson_of_several_lines() {
-            let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
-            let file = b"# weekly-deps field lessons\r\n\r\n## Head\r\n\r\nbody line\r\n";
-            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
-        }
-
-        #[test]
-        fn a_lesson_equal_to_an_entry_is_taken() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- use pnpm", false),
-                lesson(2, "weekly-deps", "3. pin the lockfile", false),
-                lesson(3, "weekly-deps", "## Head\n\nbody line", false),
-                lesson(4, "weekly-deps", "* keep it", false),
-            ]);
-            let file = b"# weekly-deps field lessons\n- use pnpm\n* keep it\n3. pin the lockfile\n## Head\n\nbody line\n\n\n- next\n";
-            assert_eq!(
-                taken(&settings, "weekly-deps", Some(file)),
-                vec![id(1), id(2), id(3), id(4)]
-            );
-        }
-
-        #[test]
-        fn a_lesson_that_is_only_part_of_a_longer_entry_is_not_taken() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- use pnpm", false),
-                lesson(2, "weekly-deps", "## Head", false),
-                lesson(3, "weekly-deps", "- a", false),
-                lesson(4, "weekly-deps", "- keep", false),
-                lesson(5, "weekly-deps", "- rule", false),
-                lesson(6, "weekly-deps", "1. step", false),
-                lesson(7, "weekly-deps", "* star", false),
-            ]);
-            let file = b"# weekly-deps field lessons\n\n- use pnpm workspaces for installs\n\n## Head\nbody line\n\n- a b\n\n- keep\n. more\n\n- rule\n---\n\n1. step\n2.5 more\n\n* star\n**bold**\n";
-            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
-        }
-
-        #[test]
-        fn an_indented_bullet_stays_in_the_entry_above_it() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- use pnpm", false),
-                lesson(
-                    2,
-                    "weekly-deps",
-                    "- pin it\n  - for workspaces\n\t* and tools",
-                    false,
-                ),
-            ]);
-            let file = b"# weekly-deps field lessons\n- use pnpm\n  - for workspaces only\n- pin it\n  - for workspaces\n\t* and tools\n";
-            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(2)]);
-        }
-
-        #[test]
-        fn a_lesson_standing_as_a_block_of_whole_lines_is_taken_and_part_of_one_is_not() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "plain words\nsecond line", false),
-                lesson(2, "weekly-deps", "plain", false),
-                lesson(3, "weekly-deps", "second line", false),
-            ]);
-            let file = b"# weekly-deps field lessons\n\nplain words\nsecond line";
-            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
-        }
-
-        #[test]
-        fn the_files_first_and_last_entries_are_taken() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "plain words\nsecond", false),
-                lesson(2, "weekly-deps", "- b", false),
-            ]);
-            let file = b"\nplain words\nsecond\n- a\n- b";
-            assert_eq!(
-                taken(&settings, "weekly-deps", Some(file)),
-                vec![id(1), id(2)]
-            );
-        }
-
-        #[test]
-        fn a_lesson_longer_than_the_file_is_not_taken() {
-            let settings = holding(&[lesson(1, "weekly-deps", "## Head\n\nbody line", false)]);
-            let file = b"# weekly-deps field lessons\n";
-            assert!(taken(&settings, "weekly-deps", Some(file)).is_empty());
-        }
-
-        #[test]
-        fn a_lesson_at_the_size_cap_is_looked_for_in_time_linear_in_the_file() {
-            let text = format!("{}b", "a\n\n".repeat(1364));
-            assert!(text.len() <= foundry_proto::settings::LESSON_MAX_BYTES);
-            let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
-            let file = "a\n\n".repeat(400_000);
-            let started = std::time::Instant::now();
-            assert!(taken(&settings, "weekly-deps", Some(file.as_bytes())).is_empty());
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(3),
-                "{:?}",
-                started.elapsed()
-            );
-        }
-
-        #[test]
-        fn a_crlf_file_is_read_as_its_lf_form() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- use pnpm", false),
-                lesson(2, "weekly-deps", "- a", false),
-                lesson(3, "weekly-deps", "plain words", false),
-            ]);
-            let file =
-                b"# weekly-deps field lessons\r\n\r\n- use pnpm workspaces\r\n- a\r\n## Notes\r\n\r\nplain words\r\n";
-            assert_eq!(
-                taken(&settings, "weekly-deps", Some(file)),
-                vec![id(2), id(3)]
-            );
-        }
-
-        #[test]
-        fn a_leading_byte_order_mark_is_dropped_as_the_browser_reads_it() {
-            let settings = holding(&[lesson(1, "weekly-deps", "- a", false)]);
-            let file = "\u{feff}- a\n- b\n".as_bytes();
-            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
-        }
-
-        #[test]
-        fn a_line_of_whitespace_is_blank_as_the_browser_trims_it() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- a", false),
-                lesson(2, "weekly-deps", "- b", false),
-            ]);
-            let file = "- a\n\u{feff}\n- b\n\u{85}\n".as_bytes();
-            assert_eq!(taken(&settings, "weekly-deps", Some(file)), vec![id(1)]);
-        }
-
-        #[derive(serde::Deserialize)]
-        struct HoldsCases {
-            cases: Vec<HoldsCase>,
-        }
-
-        #[derive(serde::Deserialize)]
-        struct HoldsCase {
-            file: String,
-            lesson: String,
-            holds: bool,
-        }
-
-        #[test]
-        fn every_shared_holds_case_is_taken_as_the_browser_skips_it() {
-            let HoldsCases { cases } =
-                serde_json::from_str(include_str!("../../../../web/src/lesson_holds_cases.json"))
-                    .unwrap();
-            assert!(!cases.is_empty());
-            for HoldsCase {
-                file,
-                lesson: text,
-                holds,
-            } in cases
-            {
-                let settings = holding(&[lesson(1, "weekly-deps", &text, false)]);
-                let want = if holds { vec![id(1)] } else { vec![] };
-                assert_eq!(
-                    taken(&settings, "weekly-deps", Some(file.as_bytes())),
-                    want,
-                    "{text:?} in {file:?}"
-                );
-            }
-        }
-
-        #[test]
-        fn a_removal_takes_every_lesson_of_the_skill_new_and_written_and_no_other() {
-            let settings = holding(&[
-                lesson(1, "weekly-deps", "- new", false),
-                lesson(2, "weekly-deps", "- written", true),
-                lesson(3, "other-skill", "- new", false),
-            ]);
-            assert_eq!(of_skill(&settings, "weekly-deps"), vec![id(1), id(2)]);
-            assert!(of_skill(&settings, "no-such-skill").is_empty());
-        }
-    }
-
     mod routes {
         use super::*;
 
@@ -693,168 +470,29 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn an_export_marks_each_new_lesson_written_once_and_answers_204() {
-            let served = Served::new(|me, s| {
-                s.seq = 20;
-                hold_skill(s, "weekly-deps");
-                let at = Stamp { seq: 3, by: me };
-                hold(s, lesson(1, "weekly-deps", "- one", false), at);
-                hold(s, lesson(2, "weekly-deps", "- already written", true), at);
-                hold(s, lesson(4, "weekly-deps", "- four", false), at);
-                hold(s, lesson(5, "weekly-deps", "- not asked", false), at);
-            })
-            .await;
-            let before = served.settings();
-            let asked = [1, 1, 2, 3, 4].map(|n| id(n).to_string());
-            let (status, body) = served.export(&asked).await;
-            assert_eq!(status, 204, "{body}");
-            let after = served.settings();
-            assert!(after.lessons[&id(1)].exported);
-            assert!(after.lessons[&id(4)].exported);
-            assert!(!after.lessons[&id(5)].exported);
-            assert!(!after.lessons.contains_key(&id(3)));
-            let stamp =
-                |s: &SharedSettings, n| s.stamps[&StampKey::Setting(SettingKey::Lesson(id(n)))];
-            assert_eq!(stamp(&after, 2), stamp(&before, 2));
-            assert_eq!(stamp(&after, 5), stamp(&before, 5));
-            assert_ne!(stamp(&after, 1), stamp(&before, 1));
-            assert_ne!(stamp(&after, 4), stamp(&before, 4));
-        }
+        mod lessons_switch {
+            use super::*;
 
-        #[tokio::test]
-        async fn an_export_sends_one_edit_per_new_lesson_held_and_none_for_the_rest() {
-            let peer = MachineId::random();
-            let served = Served::new(move |me, s| {
-                peer_listed(peer)(me, s);
-                hold_skill(s, "weekly-deps");
-                let at = Stamp { seq: 3, by: me };
-                hold(s, lesson(1, "weekly-deps", "- one", false), at);
-                hold(s, lesson(2, "weekly-deps", "- written", true), at);
-                hold(s, lesson(4, "weekly-deps", "- four", false), at);
-            })
-            .await;
-            let got = served.acting(peer, numbered).await;
-            let asked = [4, 1, 4, 2, 3, 1].map(|n| id(n).to_string());
-            let (status, body) = served.export(&asked).await;
-            assert_eq!(status, 204, "{body}");
-            let sent: Vec<LessonId> = got.lock().unwrap().iter().filter_map(export_of).collect();
-            assert_eq!(sent, vec![id(4), id(1)]);
-        }
-
-        #[tokio::test]
-        async fn an_export_of_a_bad_id_or_of_501_ids_is_422_and_exports_nothing() {
-            let served = Served::new(|me, s| {
-                hold_skill(s, "weekly-deps");
-                hold(
-                    s,
-                    lesson(1, "weekly-deps", "- one", false),
-                    Stamp { seq: 1, by: me },
-                );
-            })
-            .await;
-            let good = id(1).to_string();
-            let many: Vec<String> = std::iter::once(good.clone())
-                .chain((0..500).map(|_| LessonId([7; 16]).to_string()))
-                .collect();
-            for asked in [
-                vec![good.clone(), "not-an-id".to_owned()],
-                vec![
-                    good.clone(),
-                    LessonId([0xab; 16]).to_string().to_uppercase(),
-                ],
-                vec![good.clone(), good[..31].to_owned()],
-                many,
-            ] {
-                let (status, body) = served.export(&asked).await;
-                assert_eq!(status, 422, "{} ids: {body}", asked.len());
-                assert!(body.contains("\"error\""), "{body}");
+            #[tokio::test]
+            async fn the_exported_route_is_gone_and_a_post_to_it_marks_nothing() {
+                let served = Served::new(|me, s| {
+                    hold_skill(s, "weekly-deps");
+                    hold(
+                        s,
+                        lesson(1, "weekly-deps", "- one", false),
+                        Stamp { seq: 1, by: me },
+                    );
+                })
+                .await;
+                let (status, body) = served
+                    .post(
+                        "/api/lessons/exported",
+                        Some(json!({ "ids": [id(1).to_string()] })),
+                    )
+                    .await;
+                assert_eq!(status, 404, "{body}");
                 assert!(!served.settings().lessons[&id(1)].exported);
             }
-            for body in [json!({}), json!({ "ids": "nope" }), json!({ "ids": [1] })] {
-                let (status, text) = served.post("/api/lessons/exported", Some(body)).await;
-                assert_eq!(status, 422, "{text}");
-            }
-        }
-
-        #[tokio::test]
-        async fn an_export_of_500_ids_is_taken() {
-            let served = Served::new(|me, s| {
-                hold_skill(s, "weekly-deps");
-                hold(
-                    s,
-                    lesson(1, "weekly-deps", "- one", false),
-                    Stamp { seq: 1, by: me },
-                );
-            })
-            .await;
-            let asked: Vec<String> = std::iter::once(id(1).to_string())
-                .chain((0..499).map(|_| LessonId([7; 16]).to_string()))
-                .collect();
-            let (status, body) = served.export(&asked).await;
-            assert_eq!(status, 204, "{body}");
-            assert!(served.settings().lessons[&id(1)].exported);
-        }
-
-        #[tokio::test]
-        async fn an_export_batch_with_one_id_discarded_elsewhere_still_exports_the_rest() {
-            let peer = MachineId::random();
-            let served = Served::new(move |me, s| {
-                peer_listed(peer)(me, s);
-                hold_skill(s, "weekly-deps");
-                let at = Stamp { seq: 3, by: me };
-                for n in 1..=3 {
-                    hold(s, lesson(n, "weekly-deps", &format!("- {n}"), false), at);
-                }
-            })
-            .await;
-            let got = served
-                .acting(peer, |edit, peer| match edit {
-                    Edit::ExportLesson { id } if *id == LessonId([2; 16]) => Outcome::Refused {
-                        reason: "holds no lesson with that id".into(),
-                        conflict: true,
-                        field: Some("lesson".into()),
-                        runs: Vec::new(),
-                    },
-                    edit => numbered(edit, peer),
-                })
-                .await;
-            let asked = [1, 2, 3].map(|n| id(n).to_string());
-            let (status, body) = served.export(&asked).await;
-            assert_eq!(status, 204, "{body}");
-            let sent: Vec<LessonId> = got.lock().unwrap().iter().filter_map(export_of).collect();
-            assert_eq!(sent, vec![id(1), id(2), id(3)]);
-        }
-
-        #[tokio::test]
-        async fn an_export_the_acting_machine_refuses_otherwise_stops_the_batch_with_its_status() {
-            let peer = MachineId::random();
-            let served = Served::new(move |me, s| {
-                peer_listed(peer)(me, s);
-                hold_skill(s, "weekly-deps");
-                let at = Stamp { seq: 3, by: me };
-                for n in 1..=3 {
-                    hold(s, lesson(n, "weekly-deps", &format!("- {n}"), false), at);
-                }
-            })
-            .await;
-            let got = served
-                .acting(peer, |edit, peer| match edit {
-                    Edit::ExportLesson { id } if *id == LessonId([2; 16]) => Outcome::Refused {
-                        reason: "the store is read-only".into(),
-                        conflict: false,
-                        field: None,
-                        runs: Vec::new(),
-                    },
-                    edit => numbered(edit, peer),
-                })
-                .await;
-            let asked = [1, 2, 3].map(|n| id(n).to_string());
-            let (status, body) = served.export(&asked).await;
-            assert_eq!(status, 502, "{body}");
-            assert!(body.contains("read-only"), "{body}");
-            let sent: Vec<LessonId> = got.lock().unwrap().iter().filter_map(export_of).collect();
-            assert_eq!(sent, vec![id(1), id(2)]);
         }
 
         #[tokio::test]

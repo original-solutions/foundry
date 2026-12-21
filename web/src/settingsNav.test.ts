@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FactorySettings, Lesson, MachineSample, Project, ProjectFactory, Schedule, Skill } from "./api";
+import type { FactorySettings, Lesson, MachineHeld, MachineSample, Project, ProjectFactory, Schedule } from "./api";
 import type { MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import { settingsLine } from "./factory";
@@ -148,24 +148,23 @@ describe("navEntries", () => {
     expect(entry("schedules").summary).toBe("None");
   });
 
-  it("summarises Skills as how many the settings hold, or None", () => {
-    const skill = (id: string): Skill => ({ id, name: id, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
-    const many = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`s${n}`, skill(`s${n}`)]));
-    expect(entry("skills", { skills: many }).summary).toBe("12 skills");
-    expect(entry("skills", { skills: { s1: skill("s1") } }).summary).toBe("1 skill");
-    expect(entry("skills", { skills: {} }).summary).toBe("None");
+  it("summarises Skills as how many distinct hub names the machines hold, or None when no machine has a hub", () => {
+    const hub = (...names: string[]) => names.map((name) => ({ name, description: "d" }));
+    const has = (h?: ReturnType<typeof hub>): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, ...(h && { hub: h }) });
+    expect(entry("skills", { held: { m1: has(hub("review", "lint")), m2: has(hub("lint", "docs")) } }).summary).toBe("3 skills");
+    expect(entry("skills", { held: { m1: has(hub("review")), m2: has() } }).summary).toBe("1 skill");
+    expect(entry("skills", { held: { m1: has(hub()) } }).summary).toBe("0 skills");
+    expect(entry("skills", { held: { m1: has(), m2: has() } }).summary).toBe("None");
     expect(entry("skills").summary).toBe("None");
   });
 
   it("adds every new lesson, whatever its skill, to the Skills summary", () => {
-    const skill = (id: string): Skill => ({ id, name: `n${id}`, description: "d", digest: "0".repeat(64), size: 1, files: 1 });
-    const skills = Object.fromEntries(Array.from({ length: 14 }, (_, n) => [`s${n}`, skill(`s${n}`)]));
+    const held = { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, hub: Array.from({ length: 14 }, (_, n) => ({ name: `ns${n}`, description: "d" })) } };
     const lesson = (id: string, skillName: string, exported = false): Lesson => ({ id, skill: skillName, text: "- t", session: "x", project: null, at: 1, exported });
     const lessons = (...all: Lesson[]) => Object.fromEntries(all.map((l) => [l.id, l]));
-    expect(entry("skills", { skills, lessons: lessons(lesson("1", "ns0"), lesson("2", "ns0"), lesson("3", "ns1"), lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 4 new lessons");
-    expect(entry("skills", { skills, lessons: lessons(lesson("1", "ns0"), lesson("4", "ns1", true)) }).summary).toBe("14 skills · 1 new lesson");
-    expect(entry("skills", { skills, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 1 new lesson");
-    expect(entry("skills", { skills, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone", true)) }).summary).toBe("14 skills");
+    expect(entry("skills", { held, lessons: lessons(lesson("1", "ns0"), lesson("2", "ns0"), lesson("3", "ns1"), lesson("4", "ns1", true), lesson("5", "gone")) }).summary).toBe("14 skills · 4 new lessons");
+    expect(entry("skills", { held, lessons: lessons(lesson("1", "ns0"), lesson("4", "ns1", true)) }).summary).toBe("14 skills · 1 new lesson");
+    expect(entry("skills", { held, lessons: lessons(lesson("4", "ns1", true), lesson("5", "gone", true)) }).summary).toBe("14 skills");
   });
 
   it("summarises Machines as how many, and how many are offline", () => {
