@@ -58,7 +58,7 @@ Preconditions:
 - The page's rows are table rows, so project regions are row groups, not regions, and a project's controls sit in columns, not under a heading.
 - Turning the factory on needs a `https://github.com/<owner>/<repo>` URL and a GitHub login. Only the refusal is reachable here.
 - A refused save leaves the change in the bar and the switch checked. Click `Discard` before going on.
-- `Add` and `Remove` are sent at once. Everything else waits for `Save N changes`, whose label counts the changes.
+- `Add`, `Rename` and `Remove` are sent at once. Everything else waits for `Save N changes`, whose label counts the changes.
 - Leaving the page with unsaved changes asks `You have unsaved changes. Leave and lose them?`.
 - Page `Remove` is behind `More for <project>`; opening another project's `More` resets a pending `Remove from every machine` confirm. The trigger and its popover share the name `More for <project>`: the trigger is a button, the popover is `role=dialog`, so scope Remove, Cancel and `Remove from every machine` to `role=dialog[name="More for <project>"]`. Escape or a click outside closes it and returns focus to the trigger.
 - `Remove` is refused while a live workspace of the project exists. Archive its workspaces first.
