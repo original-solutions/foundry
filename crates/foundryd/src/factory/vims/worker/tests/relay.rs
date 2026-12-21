@@ -39,6 +39,7 @@ fn start() -> FactoryStart {
         login: "tomkaczocha".into(),
         model: "opus".into(),
         effort: "high".into(),
+        run: None,
     }
 }
 

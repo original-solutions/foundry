@@ -559,6 +559,7 @@ pub(super) fn start_first(
         login: ctx.acting_login(seen).to_owned(),
         model: model_of(ctx, seen),
         effort: ctx.settings.fleet.effort.clone(),
+        run: None,
     };
     match ctx.start_session(workspace, start, message) {
         Ok(session) => Ok(Ok(session)),

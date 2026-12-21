@@ -1400,6 +1400,7 @@ struct FakeState {
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
+    started_runs: Vec<Option<RunId>>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
@@ -1501,6 +1502,10 @@ impl FakeWorker {
 
     pub fn review_starts(&self) -> Vec<ReviewStart> {
         self.lock().review_starts.clone()
+    }
+
+    pub fn started_runs(&self) -> Vec<Option<RunId>> {
+        self.lock().started_runs.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -1692,6 +1697,7 @@ impl Worker for FakeWorker {
         first: Message,
     ) -> Result<SessionId, WorkerError> {
         let mut state = self.lock();
+        state.started_runs.push(start.run);
         state.calls.push(Call::StartSession {
             workspace,
             project: start.project,
@@ -2042,6 +2048,7 @@ mod tests {
             login: "bot".into(),
             model: "m".into(),
             effort: "high".into(),
+            run: None,
         }
     }
 

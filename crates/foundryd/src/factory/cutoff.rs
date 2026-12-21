@@ -342,6 +342,7 @@ mod tests {
                         login: LOGIN.into(),
                         model: MODEL.into(),
                         effort: "xhigh".into(),
+                        run: None,
                     },
                     Message {
                         line: "/factory-build acme/widgets#7".into(),

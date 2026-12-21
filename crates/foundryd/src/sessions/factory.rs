@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::state::SessionState;
 
@@ -63,6 +64,7 @@ pub struct FactoryStart {
     pub model: String,
     /// Claude Code's `--effort`.
     pub effort: String,
+    pub run: Option<RunId>,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +132,7 @@ pub(super) struct FactoryLaunch {
     pub first_body: Option<String>,
     pub args: FactoryArgs,
     pub hub: Option<crate::skills::hub::Listed>,
+    pub run: Option<RunId>,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -788,6 +791,7 @@ impl Sessions {
                 first_body,
                 args: FactoryArgs::Local,
                 hub: Some(hub),
+                run: start.run,
             };
             inner
                 .start(
@@ -880,6 +884,7 @@ impl Sessions {
                 first_body,
                 args,
                 hub: None,
+                run: None,
             };
             inner
                 .start_kind(
@@ -1741,6 +1746,7 @@ exec "$agent" "$@""#;
                 login: LOGIN.into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),
+                run: None,
             }
         }
 

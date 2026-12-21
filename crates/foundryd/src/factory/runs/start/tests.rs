@@ -1628,6 +1628,42 @@ mod the_launch {
         messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
     }
 
+    mod factory_build_session {
+        use super::*;
+        use foundry_proto::messages::FACTORY_RUN_SINCE;
+
+        fn shown_speaking(rig: &mut Rig, protocol: u16) {
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .speaks(rig.machine, protocol)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .build();
+        }
+
+        #[test]
+        fn a_launch_on_a_machine_that_speaks_factory_run_names_its_run() {
+            let (mut rig, run) = workspace_shown();
+            shown_speaking(&mut rig, FACTORY_RUN_SINCE);
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(rig.worker.started_runs(), [Some(run)]);
+        }
+
+        #[test]
+        fn a_launch_on_an_older_machine_names_no_run() {
+            let (mut rig, run) = workspace_shown();
+            shown_speaking(&mut rig, FACTORY_RUN_SINCE - 1);
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(rig.worker.started_runs(), [None]);
+        }
+
+        #[test]
+        fn a_launch_on_a_machine_whose_protocol_is_unknown_names_no_run() {
+            let (rig, run) = workspace_shown();
+            assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            assert_eq!(rig.worker.started_runs(), [None]);
+        }
+    }
+
     mod each_run_as_its_own_hosts_login {
         use super::*;
         use foundry_proto::factory::HostKind;

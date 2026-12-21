@@ -4587,6 +4587,7 @@ mod tests {
             login: LOGIN.into(),
             model: "m".into(),
             effort: "e".into(),
+            run: None,
         };
         let results: Vec<(&str, Result<(), RunError>)> = vec![
             ("set_state", ctx.set_state(ISSUE, State::Triage)),
