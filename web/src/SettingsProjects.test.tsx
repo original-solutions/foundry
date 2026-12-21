@@ -928,7 +928,7 @@ describe("SettingsProjects", () => {
       mockFetch();
       await show();
       more("foundry");
-      expect(document.activeElement).toBe(inMenu("foundry").getByRole("button", { name: "Remove foundry" }));
+      expect(document.activeElement).toBe(inMenu("foundry").getByRole("button", { name: "Rename foundry" }));
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
       expect(menuOf("foundry")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(trigger("foundry")));
@@ -957,6 +957,76 @@ describe("SettingsProjects", () => {
       removeAndConfirm("foundry");
       expect((await within(block("foundry")).findByRole("alert")).textContent).toMatch(/fix login/);
       expect(within(block("demo")).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  describe("Rename", () => {
+    const trigger = (name: string) => within(block(name)).getByRole("button", { name: `More for ${name}` });
+    const more = (name: string) => {
+      fireEvent.pointerDown(trigger(name));
+      fireEvent.click(trigger(name));
+    };
+    const menuOf = (name: string) => screen.queryByRole("dialog", { name: `More for ${name}` });
+    const inMenu = (name: string) => within(menuOf(name)!);
+    const startRename = (name: string) => {
+      more(name);
+      fireEvent.click(inMenu(name).getByRole("button", { name: `Rename ${name}` }));
+      return inMenu(name).getByRole("textbox", { name: `Name for ${name}` }) as HTMLInputElement;
+    };
+
+    it("puts Rename above Remove in the menu", async () => {
+      mockFetch();
+      await show();
+      more("foundry");
+      const rename = inMenu("foundry").getByRole("button", { name: "Rename foundry" });
+      const remove = inMenu("foundry").getByRole("button", { name: "Remove foundry" });
+      expect(rename.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("shows the current name to edit, and posts the new name at once and outside the bar, closing the form", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show();
+      flip("demo");
+      const box = startRename("foundry");
+      expect(box.value).toBe("foundry");
+      fireEvent.change(box, { target: { value: "forge" } });
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/projects/p2/rename", method: "POST", body: { name: "forge" } }]));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name for foundry" })).toBeNull());
+      expect(bar()?.textContent).toContain("1 change");
+    });
+
+    it("shows a 409 beside that project and keeps the form", async () => {
+      mockFetch(json(409, { error: 'a project named "demo" already exists' }));
+      await show();
+      const box = startRename("foundry");
+      fireEvent.change(box, { target: { value: "Demo" } });
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Save" }));
+      expect((await within(block("foundry")).findByRole("alert")).textContent).toBe('a project named "demo" already exists');
+      expect(within(block("demo")).queryByRole("alert")).toBeNull();
+      expect(inMenu("foundry").getByRole("textbox", { name: "Name for foundry" })).toBeDefined();
+    });
+
+    it("sends nothing when cancelled, and shows the menu's buttons again", async () => {
+      const calls = mockFetch();
+      await show();
+      const box = startRename("foundry");
+      fireEvent.change(box, { target: { value: "forge" } });
+      fireEvent.click(inMenu("foundry").getByRole("button", { name: "Cancel" }));
+      expect(inMenu("foundry").queryByRole("textbox", { name: "Name for foundry" })).toBeNull();
+      expect(inMenu("foundry").getByRole("button", { name: "Rename foundry" })).toBeDefined();
+      expect(calls).toEqual([]);
+    });
+
+    it("drops an open form when the menu is opened again", async () => {
+      const calls = mockFetch();
+      await show();
+      startRename("foundry");
+      more("foundry");
+      more("foundry");
+      expect(inMenu("foundry").queryByRole("textbox", { name: "Name for foundry" })).toBeNull();
+      expect(inMenu("foundry").getByRole("button", { name: "Rename foundry" })).toBeDefined();
+      expect(calls).toEqual([]);
     });
   });
 
