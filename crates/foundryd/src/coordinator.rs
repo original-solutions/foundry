@@ -11582,6 +11582,69 @@ mod tests {
         }
     }
 
+    mod project_rename {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_project_edit_for_a_removed_project_is_refused_and_the_removal_stands() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal"), project(8, "other")]);
+            coordinator.edit(remove_project(7)).await.unwrap();
+            let reason = conflict(coordinator.edit(set_project(7, "forge")).await);
+            assert!(reason.ends_with("holds that project removed"), "{reason}");
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7), None);
+            assert_eq!(project_named(&held, 8).as_deref(), Some("other"));
+        }
+
+        #[tokio::test]
+        async fn a_project_held_or_never_held_is_still_set() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal")]);
+            coordinator.edit(set_project(7, "anvil")).await.unwrap();
+            coordinator.edit(set_project(7, "forge")).await.unwrap();
+            coordinator.edit(set_project(9, "new")).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("forge"));
+            assert_eq!(project_named(&held, 9).as_deref(), Some("new"));
+        }
+
+        #[tokio::test]
+        async fn a_rename_to_a_name_another_project_has_in_any_case_is_refused_naming_no_value() {
+            let (_dir, coordinator) = alone_with(&[project(7, "portal"), project(8, "forge")]);
+            let renamed = Edit::SetProject {
+                project: Project {
+                    name: " FORGE ".into(),
+                    ..project(7, "portal")
+                },
+            };
+            let reason = conflict(coordinator.edit(renamed).await);
+            assert!(
+                reason.ends_with("holds another project with that name"),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains("forge") && !reason.contains("FORGE"),
+                "{reason}"
+            );
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("portal"));
+        }
+
+        #[tokio::test]
+        async fn projects_that_already_share_a_name_can_still_be_edited_keeping_it() {
+            let (_dir, coordinator) = alone_with(&[project(7, "dup"), project(8, "dup")]);
+            let recased = Edit::SetProject {
+                project: Project {
+                    name: "DUP".into(),
+                    ..project(7, "dup")
+                },
+            };
+            coordinator.edit(recased).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(project_named(&held, 7).as_deref(), Some("DUP"));
+            assert_eq!(project_named(&held, 8).as_deref(), Some("dup"));
+        }
+    }
+
     mod machine_pause {
         use foundry_proto::messages::{LEARNINGS_SINCE, MACHINE_PAUSE_SINCE};
 

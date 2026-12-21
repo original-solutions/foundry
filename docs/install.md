@@ -5,7 +5,7 @@
 ## What you need
 
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
-- `gh`, logged in with read access to `original-solutions/foundry`. The daemon uses it to find and download new releases.
+- `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
 - Claude Code on the `PATH` of the user that runs the service.
 
 ## Get the binary
@@ -176,17 +176,18 @@ The App ID is the first line and the PEM key follows it. No restart is needed. T
 
 ### The `factory-build` skill
 
-Each run is a Claude Code session that starts with `/factory-build`. The daemon looks for `~/.claude/skills/factory-build/SKILL.md` under the service user's home every 5 seconds, and places no run on a machine where it is missing.
-
-Install the version changed for Foundry, which reads its brief from the file named on its command line and leaves the GitHub login to Foundry. An older copy picks a `gh` login of its own. That change, and the move of the skill's source to `~/EA/skills/factory-build`, are done by hand before P2 starts ([Before P2 starts](specs/P2-factory.md#before-p2-starts)). The daemon checks only that `SKILL.md` is there, so it cannot tell an older copy from the Foundry one. Replace any older copy before the machine takes its first run.
-
-Once the source is there, its installer links it into `~/.agents/skills/` on a machine with the skills hub, which `~/.claude/skills` links to:
+Each run is a Claude Code session that starts with `/factory-build`. Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):
 
 ```sh
-~/EA/skills/factory-build/install.sh
+git clone https://github.com/rawphp/skills ~/rawphp-skills
+cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh
 ```
 
-On any other machine, copy the folder to `~/.claude/skills/factory-build/`. If the service sets `CLAUDE_CONFIG_DIR`, Claude Code reads skills from `$CLAUDE_CONFIG_DIR/skills/` but the daemon still checks `~/.claude/skills/`, so put the skill in both.
+`install.sh` links the clone's `factory-build` folder into `~/.claude/skills`, the machine's skills hub. A `factory-build` folder already there is moved to `~/.claude/skills/.backups/` first. Keep the clone in place, because the hub links to it: move or remove it and the machine has no `factory-build`. `git -C ~/rawphp-skills pull` updates the skill. Foundry keeps no copy of it ([machine-skills.md](specs/machine-skills.md), MS3).
+
+The daemon checks the hub, `~/.claude/skills` under the service user's home, every 5 seconds, following its links, and places no run on a machine whose hub has no `factory-build` folder holding a `SKILL.md`. It checks only that the file is there, so it cannot tell an older copy of the skill from this one. One check that misses it still counts the skill as there; two in a row take it away. A factory build also checks the hub again just before it starts, and goes stuck when `factory-build` is gone.
+
+Install it into `~/.claude/skills` even when the service sets `CLAUDE_CONFIG_DIR`. Every factory build is given the hub with `--add-dir`, whichever account it runs on, and so is a manual or scheduled session on an account from Settings › AI accounts. A manual or scheduled session on the machine's default login is not: it reads its personal skills itself, from `~/.claude/skills` when the service sets no `CLAUDE_CONFIG_DIR`, and from `$CLAUDE_CONFIG_DIR/skills/` when it does, so it does not see the hub ([machine-skills.md](specs/machine-skills.md), MS1).
 
 ### Turn a project's factory on
 

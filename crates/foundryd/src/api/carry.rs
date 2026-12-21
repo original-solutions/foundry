@@ -894,6 +894,7 @@ mod tests {
             "/api/projects/not-an-id/factory".to_owned(),
             "/api/projects/not-an-id/host".to_owned(),
             format!("/api/projects/{project}/remove"),
+            format!("/api/projects/{project}/rename"),
             format!("/api/projects/{project}/host/more"),
             format!("/api/projects/{project}/factory/more"),
             "/api/factory/settings".to_owned(),
