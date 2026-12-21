@@ -8658,7 +8658,7 @@ mod refusal_log {
     }
 
     #[tokio::test]
-    async fn a_turn_read_answered_not_written_yet_logs_one_warn_line_from_here() {
+    async fn a_turn_read_answered_not_written_yet_logs_no_line() {
         let dir = tempfile::tempdir().unwrap();
         let (api, _) = owned(dir.path());
         let session = a_live_session_of_mine(&api);
@@ -8673,12 +8673,15 @@ mod refusal_log {
         .await;
 
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
-        assert!(said.contains("not written yet"), "{said}");
-        let lines = from_here(&logged);
-        assert_eq!(lines.len(), 1, "{}", logged.text());
-        assert!(lines[0].contains("Turn("), "{}", lines[0]);
-        assert!(lines[0].contains("404"), "{}", lines[0]);
-        assert!(lines[0].contains("not written yet"), "{}", lines[0]);
+        let body: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": format!("turn 1 of factory session {session} is not written yet")
+            })
+        );
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+        assert!(from_here(&logged).is_empty(), "{}", logged.text());
     }
 
     #[tokio::test]
