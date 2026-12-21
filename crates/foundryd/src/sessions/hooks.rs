@@ -1557,6 +1557,85 @@ mod council_seat {
     }
 
     #[test]
+    fn a_brace_alternative_is_walked_even_when_an_earlier_one_walked_the_same_folder() {
+        let s = seat();
+        std::fs::create_dir(s.worktree.join("crate")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("crate/linkdir")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("linkdir")).unwrap();
+        for pattern in [
+            "*/{zz,linkdir}/*",
+            "**/{zz,linkdir}/*",
+            "{zz,l*}/*",
+            "{zz/*,*}/*",
+        ] {
+            refused_both_ways(&s, pattern);
+        }
+    }
+
+    #[test]
+    fn a_folder_the_walk_reaches_but_cannot_read_or_look_inside_refuses_the_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let s = seat();
+        let locked = s.worktree.join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        let shut = s.worktree.join("shut");
+        std::fs::create_dir_all(shut.join("inner")).unwrap();
+        symlink(s.worktree.join("src"), shut.join("back")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let unreadable = std::fs::read_dir(&locked).is_err();
+        let refused = ["l*/*/*", "*/*/*", "**/inner/*", "s*/i*/*", "s*/b*/*"].map(|pattern| {
+            let globbed = decided(&s, &call("Glob", json!({"pattern": pattern})));
+            let grepped = decided(&s, &call("Grep", json!({"pattern": "x", "glob": pattern})));
+            (pattern, globbed, grepped)
+        });
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            unreadable,
+            "a folder of mode 000 can be read: the test is run as root"
+        );
+        for (pattern, globbed, grepped) in refused {
+            for reason in [globbed, grepped] {
+                let reason = reason.expect_err(pattern);
+                assert!(reason.contains(pattern), "{reason}");
+                assert!(reason.contains("could not be checked"), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wildcard_matches_a_name_whose_case_folds_to_another_length() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("İnkdir")).unwrap();
+        for pattern in [
+            "?nkdir/*",
+            "[İ]nkdir/*",
+            "[i]nkdir/*",
+            "İ*/*",
+            "i?kdir/*",
+            "?NKDIR/*",
+        ] {
+            refused_both_ways(&s, pattern);
+        }
+        allowed_both_ways(&s, "?x/*");
+    }
+
+    #[test]
+    fn a_part_with_an_extglob_or_a_posix_class_is_taken_to_match_any_name() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("linkdir")).unwrap();
+        for pattern in [
+            "@(linkdir)/*",
+            "+(l)inkdir/*",
+            "!(src)/*",
+            "[[:alpha:]]inkdir/*",
+        ] {
+            refused_both_ways(&s, pattern);
+        }
+    }
+
+    #[test]
     fn a_pattern_with_too_many_braces_or_bytes_is_refused_without_recursing() {
         let s = seat();
         let nested = format!("{}a{}", "{".repeat(20_000), "}".repeat(20_000));
