@@ -1934,7 +1934,7 @@ fn a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_a
 
 async fn restart_with_vims(h: &mut Harness, i: usize) {
     let (data, home) = {
-        let old = &mut h._machines[i];
+        let old = &mut h.machines[i];
         for server in old.servers.drain(..) {
             server.abort();
         }
@@ -1957,7 +1957,7 @@ async fn restart_with_vims(h: &mut Harness, i: usize) {
             .map(|vims| vims as std::sync::Arc<dyn foundryd::factory::vims::Vims>),
     )
     .await;
-    h._machines[i] = machine;
+    h.machines[i] = machine;
 }
 
 fn vims_resume_workspace(fake: &FakeVims) {
