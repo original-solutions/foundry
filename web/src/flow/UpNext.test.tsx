@@ -588,6 +588,7 @@ describe("Up next queue", () => {
 
       it("sends a change only to the selected entries it applies to and leaves once all are answered", async () => {
         const first = answer();
+        const second = answer();
         live([issue(1, { high_priority: true }), issue(2), issue(3), issue(4)]);
         await choose("p1#1", "Select…");
         fireEvent.click(box("p1#2"));
@@ -599,8 +600,11 @@ describe("Up next queue", () => {
         ]);
         expect(screen.getAllByRole("checkbox")).toHaveLength(4);
         await act(async () => first().ok());
+        expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+        await act(async () => second().ok());
         await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
         expect(screen.queryByText(/selected$/)).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
       });
 
       it("releases only the postponed entries it holds", async () => {
