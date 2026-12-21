@@ -9,6 +9,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use foundry_proto::factory::AtLimit;
 use foundry_proto::ids::SessionId;
+use foundry_proto::state::SessionState;
 use tokio::time::Instant;
 
 use super::brief::acts_on;
@@ -227,7 +228,12 @@ async fn apply(
 ) -> StatusCode {
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let mut stepped = None;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
+    let captured = match &said.prompted {
+        Some(prompted) if factory && live.body.lock().await.run.is_some() => Some(prompted),
+        _ => None,
+    };
     loop {
         let kept = match at_rest {
             Some(at_rest) => inner.mark_at_rest(live, at_rest).await,
@@ -236,15 +242,16 @@ async fn apply(
         let tried = if let Err(error) = kept {
             Err(error)
         } else if factory {
-            inner
-                .hook_step(
-                    live,
-                    hook,
-                    &said.text,
-                    said.api_error.as_deref(),
-                    &mut prepared,
-                )
-                .await
+            step_and_capture(
+                inner,
+                live,
+                hook,
+                said,
+                captured,
+                &mut prepared,
+                &mut stepped,
+            )
+            .await
         } else if let Some(prompted) = &said.prompted {
             inner
                 .prompted(live, &prompted.conversation, prompted.transcript.as_deref())
@@ -260,6 +267,32 @@ async fn apply(
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
     }
+}
+
+async fn step_and_capture(
+    inner: &Inner,
+    live: &Arc<Live>,
+    hook: Hook,
+    said: &Said,
+    captured: Option<&Prompted>,
+    prepared: &mut bool,
+    stepped: &mut Option<SessionState>,
+) -> Result<SessionState, super::SessionError> {
+    let state = match *stepped {
+        Some(state) => state,
+        None => {
+            inner
+                .hook_step(live, hook, &said.text, said.api_error.as_deref(), prepared)
+                .await?
+        }
+    };
+    *stepped = Some(state);
+    if let Some(prompted) = captured {
+        inner
+            .capture(live, &prompted.conversation, prompted.transcript.as_deref())
+            .await?;
+    }
+    Ok(state)
 }
 
 async fn again(

@@ -771,14 +771,14 @@ impl Inner {
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
-                        .is_none()
+                        .is_none_or(|f| f.run.is_some())
                         .then(|| worktree.to_string_lossy().into_owned()),
                 },
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 transcript: resume.and_then(|resume| resume.transcript.clone()),
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
-                run: None,
+                run: factory.and_then(|f| f.run.clone()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -1411,6 +1411,28 @@ impl Inner {
             *body = kept;
         }
         answer
+    }
+
+    async fn capture(
+        &self,
+        live: &Arc<Live>,
+        conversation: &str,
+        transcript: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let mut body = live.body.lock().await;
+        if !self.is_live(live) {
+            return Ok(());
+        }
+        let changed = Session {
+            conversation: Some(conversation.to_owned()),
+            transcript: transcript.map(str::to_owned),
+            ..body.clone()
+        };
+        if changed != *body {
+            self.write(changed.clone()).await?;
+            *body = changed;
+        }
+        Ok(())
     }
 
     async fn workspace_folder(&self, workspace: WorkspaceId) -> Option<String> {
