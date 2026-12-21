@@ -1818,7 +1818,16 @@ fn build(
             &Cause::new(CauseStep::Start, "approval-rechecked"),
         )?;
     }
-    start_session(ctx, run, target, detail, at, &record, &base, resumed.as_ref())
+    start_session(
+        ctx,
+        run,
+        target,
+        detail,
+        at,
+        &record,
+        &base,
+        resumed.as_ref(),
+    )
 }
 
 /// Records what a launch was decided on, in the order the runner's launch steps are read, and

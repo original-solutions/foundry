@@ -1,6 +1,6 @@
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::messages::FACTORY_RUN_SINCE;
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::messages::FACTORY_RUN_SINCE;
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
