@@ -197,6 +197,12 @@ describe("Up next queue", () => {
       expect(within(article("p1#4")).getByText("unlocks 3")).toBeDefined();
       expect(within(article("p1#1")).queryByText(/unlocks/)).toBeNull();
     });
+
+    it("draws its words and count as one run of text, as the frame does", () => {
+      show([entry(1), entry(2, after(1)), entry(3, after(1))]);
+      const badge = within(article("p1#1")).getByText("unlocks 2");
+      expect(Array.from(badge.childNodes).map((node) => node.textContent)).toEqual(["unlocks 2"]);
+    });
   });
 
   describe("the Postponed group", () => {
