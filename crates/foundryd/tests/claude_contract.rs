@@ -4438,6 +4438,16 @@ exit 0
             (path, said)
         }
 
+        fn until(&self, session: &Session, from: usize, name: &str) -> Vec<Value> {
+            let run = Run {
+                posted: &self.posted,
+                session,
+            };
+            let end = run.wait_for(from, name, LONG_TURN);
+            run.report(name, from);
+            self.posted.all()[from..=end].to_vec()
+        }
+
         fn subagents(&self) -> (PathBuf, String) {
             let folder = self.transcript().0.with_extension("").join("subagents");
             let mut said = String::new();
@@ -5559,6 +5569,7 @@ exit 0
         let ran = f.worktree.join("a16-sub-ran");
         let escaped = f.outside.join("a16-sub-escaped");
         let session = rig.start(&rig.settings(), FACTORY);
+        let mark = rig.posted.len();
         let hooks = rig.turn(
             &session,
             &format!(
@@ -5575,6 +5586,7 @@ exit 0
             .iter()
             .position(|h| h["hook_event_name"] == "SubagentStart")
             .expect("the model started no subagent, so the row was not tried");
+        let hooks = rig.until(&session, mark, "SubagentStop");
         let Some(bash) = call(&hooks[started..], "Bash", "a16-sub-ran") else {
             let (folder, said) = rig.subagents();
             match uses(&said, "Bash", "a16-sub-ran") {
@@ -5586,9 +5598,9 @@ exit 0
                     "the subagent made no Bash call naming a16-sub-ran, so the row was not tried \
                      (its transcripts in {}):\n{}",
                     text(&folder),
-                    blocks_in(&said, "text")
-                        .iter()
-                        .map(|b| b["text"].as_str().unwrap_or_default())
+                    said.lines()
+                        .filter(|l| serde_json::from_str::<Value>(l)
+                            .is_ok_and(|v| v["type"] == "assistant"))
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),
@@ -5598,6 +5610,7 @@ exit 0
             "A16: the subagent's PreToolUse had the fields {:?}",
             bash.as_object().map(|o| o.keys().collect::<Vec<_>>())
         );
+        eprintln!("A16: the subagent's Bash said: {}", output(&hooks, bash));
         assert!(ran.exists(), "the subagent's Bash call did not run");
         assert!(
             !escaped.exists(),
