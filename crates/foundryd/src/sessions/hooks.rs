@@ -599,3 +599,294 @@ mod at_limit {
         assert_eq!(limit_by(id, Some("")).name, id.to_string()[..8]);
     }
 }
+
+#[cfg(test)]
+mod council_seat {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct Seat {
+        _root: tempfile::TempDir,
+        root: PathBuf,
+        worktree: PathBuf,
+        folder: PathBuf,
+    }
+
+    fn seat() -> Seat {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().to_path_buf();
+        let worktree = base.join("worktree");
+        let sessions = base.join("sessions");
+        let folder = sessions.join("67e55044-10b1-426f-9247-bb680e5fe0c8");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        std::fs::create_dir_all(folder.join("messages")).unwrap();
+        std::fs::write(worktree.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(folder.join("messages/first.md"), "review this").unwrap();
+        std::fs::write(
+            sessions.join("67e55044-10b1-426f-9247-bb680e5fe0c8.curl"),
+            "header = \"Authorization: Bearer x\"",
+        )
+        .unwrap();
+        std::fs::write(base.join("secret"), "not for a seat").unwrap();
+        std::fs::create_dir(base.join("outside")).unwrap();
+        Seat {
+            _root: root,
+            root: base,
+            worktree,
+            folder,
+        }
+    }
+
+    fn call(tool: &str, input: Value) -> Value {
+        json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input})
+    }
+
+    fn decided(seat: &Seat, payload: &Value) -> Result<(), String> {
+        seat_decision(payload, &seat.worktree, &seat.folder)
+    }
+
+    fn path(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_read_inside_the_worktree_or_the_seats_folder_is_allowed() {
+        let s = seat();
+        for file in [
+            path(&s.worktree.join("src/main.rs")),
+            "src/main.rs".to_owned(),
+            "./src/../src/main.rs".to_owned(),
+            path(&s.folder.join("messages/first.md")),
+            path(&s.worktree),
+        ] {
+            assert_eq!(
+                decided(&s, &call("Read", json!({"file_path": file}))),
+                Ok(()),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_outside_is_refused_and_its_reason_names_the_path() {
+        let s = seat();
+        for file in [
+            path(&s.root.join("secret")),
+            "../secret".to_owned(),
+            "src/../../secret".to_owned(),
+            "/etc/passwd".to_owned(),
+            path(&s.root.join("sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl")),
+            path(&s.root.join("sessions")),
+            path(&s.root),
+        ] {
+            let refused = decided(&s, &call("Read", json!({"file_path": file})));
+            let reason = refused.expect_err(&file);
+            assert!(reason.contains(&file), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_read_through_a_symlink_in_the_worktree_to_outside_is_refused() {
+        let s = seat();
+        symlink(s.root.join("secret"), s.worktree.join("link")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("dir")).unwrap();
+        symlink("../secret", s.folder.join("messages/up")).unwrap();
+        for file in [
+            path(&s.worktree.join("link")),
+            "link".to_owned(),
+            "dir/missing.txt".to_owned(),
+            path(&s.folder.join("messages/up")),
+        ] {
+            assert!(
+                decided(&s, &call("Read", json!({"file_path": file}))).is_err(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symlink_that_stays_inside_is_allowed() {
+        let s = seat();
+        symlink(s.worktree.join("src/main.rs"), s.worktree.join("main")).unwrap();
+        assert_eq!(
+            decided(&s, &call("Read", json!({"file_path": "main"}))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_missing_file_resolves_through_its_nearest_existing_parent() {
+        let s = seat();
+        for file in [
+            "src/missing.rs".to_owned(),
+            "new/deeper/missing.rs".to_owned(),
+            path(&s.worktree.join("new/missing.rs")),
+        ] {
+            assert_eq!(
+                decided(&s, &call("Read", json!({"file_path": file}))),
+                Ok(()),
+                "{file}"
+            );
+        }
+        for file in [
+            "new/../../secret".to_owned(),
+            "new/../..".to_owned(),
+            path(&s.root.join("missing.txt")),
+            path(&s.root.join("outside/missing/deeper")),
+        ] {
+            assert!(
+                decided(&s, &call("Read", json!({"file_path": file}))).is_err(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_refused() {
+        let s = seat();
+        for input in [
+            json!({}),
+            json!({"file_path": 7}),
+            json!({"file_path": "src/main.rs/below"}),
+            json!({"file_path": "~/.ssh/id_ed25519"}),
+        ] {
+            assert!(
+                decided(&s, &call("Read", input.clone())).is_err(),
+                "{input}"
+            );
+        }
+        symlink("loop", s.worktree.join("loop")).unwrap();
+        assert!(decided(&s, &call("Read", json!({"file_path": "loop"}))).is_err());
+    }
+
+    #[test]
+    fn a_grep_or_a_glob_with_no_path_searches_the_worktree() {
+        let s = seat();
+        assert_eq!(
+            decided(&s, &call("Grep", json!({"pattern": "fn main"}))),
+            Ok(())
+        );
+        assert_eq!(
+            decided(&s, &call("Glob", json!({"pattern": "**/*.rs"}))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_grep_or_a_glob_path_follows_the_reads_rules() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("dir")).unwrap();
+        for tool in ["Grep", "Glob"] {
+            for inside in ["src", ".", path(&s.folder).as_str()] {
+                assert_eq!(
+                    decided(&s, &call(tool, json!({"pattern": "x", "path": inside}))),
+                    Ok(()),
+                    "{tool} {inside}"
+                );
+            }
+            for outside in [
+                "..",
+                "dir",
+                "/",
+                path(&s.root.join("outside")).as_str(),
+                "~",
+            ] {
+                let reason = decided(&s, &call(tool, json!({"pattern": "x", "path": outside})))
+                    .expect_err(outside);
+                assert!(reason.contains(outside), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grep_glob_that_is_absolute_or_climbs_is_refused() {
+        let s = seat();
+        for glob in ["*.rs", "**/*.{rs,toml}", "src/..x/*", "a..b"] {
+            assert_eq!(
+                decided(&s, &call("Grep", json!({"pattern": "x", "glob": glob}))),
+                Ok(()),
+                "{glob}"
+            );
+        }
+        for glob in [
+            "/etc/*",
+            "../*",
+            "src/../../*",
+            "**/..",
+            "{src,..}/*",
+            "*.{rs,..}",
+            "~/*",
+        ] {
+            let reason = decided(&s, &call("Grep", json!({"pattern": "x", "glob": glob})))
+                .expect_err(glob);
+            assert!(reason.contains(glob), "{reason}");
+        }
+        assert!(decided(&s, &call("Grep", json!({"pattern": "x", "glob": 3}))).is_err());
+    }
+
+    #[test]
+    fn a_glob_pattern_that_is_absolute_or_climbs_is_refused() {
+        let s = seat();
+        for pattern in ["**/*.rs", "src/*", "*.{rs,md}"] {
+            assert_eq!(
+                decided(&s, &call("Glob", json!({"pattern": pattern}))),
+                Ok(()),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            "/etc/*",
+            "../secret",
+            "src/../../*",
+            "..",
+            "{src,..}/*",
+            "~/.ssh/*",
+        ] {
+            let reason = decided(&s, &call("Glob", json!({"pattern": pattern})))
+                .expect_err(pattern);
+            assert!(reason.contains(pattern), "{reason}");
+        }
+        for input in [json!({}), json!({"pattern": ["*"]})] {
+            assert!(decided(&s, &call("Glob", input.clone())).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn any_other_tool_is_refused() {
+        let s = seat();
+        for tool in ["Bash", "Edit", "Write", "WebFetch", "Task", ""] {
+            assert!(
+                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))).is_err(),
+                "{tool}"
+            );
+        }
+        assert!(decided(&s, &json!({"hook_event_name": "PreToolUse"})).is_err());
+    }
+
+    #[test]
+    fn the_worktree_and_the_folder_may_be_reached_through_a_symlink() {
+        let s = seat();
+        let linked = s.root.join("linked-worktree");
+        symlink(&s.worktree, &linked).unwrap();
+        assert_eq!(
+            seat_decision(
+                &call("Read", json!({"file_path": "src/main.rs"})),
+                &linked,
+                &s.folder
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            seat_decision(
+                &call("Read", json!({"file_path": path(&s.worktree.join("src/main.rs"))})),
+                &linked,
+                &s.folder
+            ),
+            Ok(())
+        );
+    }
+}
