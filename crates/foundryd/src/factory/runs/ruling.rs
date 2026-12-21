@@ -87,6 +87,7 @@ struct Ask {
     from: Source,
     ids: Vec<String>,
     login: Option<String>,
+    base: Option<String>,
     turn: Option<u64>,
 }
 
@@ -210,6 +211,7 @@ impl Log {
                         from: Source::read(machine),
                         ids,
                         login: None,
+                        base: None,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -263,6 +265,11 @@ impl Log {
                 Step::RulingLogin { k, login } => {
                     if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
                         ask.login = Some(login);
+                    }
+                }
+                Step::RulingBase { k, base } => {
+                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
+                        ask.base = Some(base);
                     }
                 }
                 Step::TurnRead { .. } => {
@@ -896,6 +903,7 @@ impl Arbiter<'_, '_> {
             }
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
+        let base = self.base_tip(seen)?;
         slots.gates_free -= 1;
         if let Some((comment, rulings)) = &earlier
             && reusing.is_none()
@@ -918,7 +926,14 @@ impl Arbiter<'_, '_> {
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
         }
-        self.launch(seen, None, k, target, &pull.head_sha, findings)
+        self.write(
+            &Step::RulingBase {
+                k,
+                base: base.clone(),
+            },
+            "ruling-base",
+        )?;
+        self.launch(seen, None, k, target, &pull.head_sha, Some(base), findings)
     }
 
     fn earlier(
@@ -973,6 +988,7 @@ impl Arbiter<'_, '_> {
             from: Source::Found,
             ids: rulings.iter().map(|ruling| ruling.id.clone()).collect(),
             login: None,
+            base: None,
             turn: Some(self.turn),
         };
         self.ctx.write_step(
@@ -1000,6 +1016,7 @@ impl Arbiter<'_, '_> {
         Ok(found)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &self,
         seen: &Seen,
@@ -1007,13 +1024,14 @@ impl Arbiter<'_, '_> {
         k: u32,
         target: Target,
         head: &str,
+        base: Option<String>,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
         let poster = match self.poster(waiting, k, GateStep::Running)? {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
-        let base = self.base_tip(seen)?;
+        let base = self.recorded_or_tip(seen, base)?;
         let request = CreateWorkspace {
             project: self.ctx.project.id,
             name: gate::arbiter_name(self.run, k),
@@ -1040,6 +1058,13 @@ impl Arbiter<'_, '_> {
             Err(error) => return Err(error),
         };
         self.start(k, target, workspace, head, base, findings, poster)
+    }
+
+    fn recorded_or_tip(&self, seen: &Seen, base: Option<String>) -> Result<String, RunError> {
+        match base {
+            Some(base) => Ok(base),
+            None => self.base_tip(seen),
+        }
     }
 
     fn base_tip(&self, seen: &Seen) -> Result<String, RunError> {
@@ -1288,7 +1313,15 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            return self.launch(seen, log.waiting, ask.k, target, &ask.head, findings);
+            return self.launch(
+                seen,
+                log.waiting,
+                ask.k,
+                target,
+                &ask.head,
+                ask.base.clone(),
+                findings,
+            );
         };
         let resends = self
             .ctx
@@ -1307,7 +1340,7 @@ impl Arbiter<'_, '_> {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };
-            let base = self.base_tip(seen)?;
+            let base = self.recorded_or_tip(seen, ask.base.clone())?;
             return self.start(ask.k, target, workspace, &ask.head, base, findings, poster);
         }
         self.read(log, ask, target, workspace, None)
