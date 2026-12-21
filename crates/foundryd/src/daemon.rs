@@ -489,13 +489,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     }
     let lessons = crate::lessons::Queue::new();
     let factory_lessons = lessons.sender();
+    let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
         terminals.clone(),
         &home,
         sessions::Config {
-            claude: seams.claude.unwrap_or_else(|| vec!["claude".into()]),
+            claude: claude.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -716,6 +717,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
+                claude,
             )),
         ),
         (

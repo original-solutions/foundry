@@ -36,6 +36,7 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
+use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
 /// later pick: those [`place_run`] and [`place_claim`] picked with this one.
@@ -642,7 +643,22 @@ fn not_held(
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::Run | Need::Gate => {}
     }
+    if matches!(need, Need::Run | Need::Gate | Need::GateSession) {
+        why.extend(claude_code_reason(held));
+    }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn claude_code_reason(held: &MachineHeld) -> Option<String> {
+    let claude = held.claude.as_ref()?;
+    let Some(found) = claude.version.as_deref().and_then(ClaudeVersion::parse) else {
+        return Some("Claude Code version unknown".to_owned());
+    };
+    (found < OLDEST_PASSING).then(|| {
+        format!(
+            "Claude Code {found} is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+        )
+    })
 }
 
 fn below(speaks: Option<u16>, since: u16, name: &str) -> Option<String> {
@@ -2445,6 +2461,197 @@ mod tests {
                 Ok(Target::Machine(mac))
             );
             assert_eq!(one.on(mac), 1);
+        }
+    }
+
+    mod claude_code_version {
+        use super::*;
+        use crate::sessions::claude::OLDEST_PASSING;
+        use foundry_proto::factory::ClaudeCode;
+        use foundry_proto::messages::PROTOCOL;
+
+        fn running(version: Option<&str>) -> MachineHeld {
+            MachineHeld {
+                review: true,
+                claude: Some(ClaudeCode {
+                    version: version.map(str::to_owned),
+                }),
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, held)
+                .online(mac)
+                .speaks(mac, PROTOCOL)
+                .build();
+            (mac, view, settings)
+        }
+
+        fn reasons_of(held: MachineHeld) -> [Result<Target, Vec<String>>; 3] {
+            let (_, view, settings) = one_machine(held);
+            [
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                place_gate(&view, &settings, LOGIN, false).map_err(|r| r.reasons),
+                place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
+            ]
+        }
+
+        #[test]
+        fn a_version_below_the_oldest_passing_refuses_a_run_a_gate_and_a_gate_session() {
+            let why = format!(
+                "mac: Claude Code 2.1.300 is older than {OLDEST_PASSING}, the version the contract tests last passed on"
+            );
+            for placed in reasons_of(running(Some("2.1.300"))) {
+                assert_eq!(placed, Err(vec![why.clone()]));
+            }
+        }
+
+        #[test]
+        fn the_reason_names_both_versions() {
+            let [run, ..] = reasons_of(running(Some("1.9.999")));
+            assert_eq!(
+                run,
+                Err(vec![
+                    "mac: Claude Code 1.9.999 is older than 2.1.322, the version the contract tests last passed on"
+                        .to_owned()
+                ])
+            );
+        }
+
+        #[test]
+        fn a_run_a_gate_and_a_gate_session_go_to_a_newer_machine_when_the_roomier_one_is_older() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.8))
+                .held(mac, running(Some("2.1.300")))
+                .held(vps, running(Some("2.1.400")))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn the_oldest_passing_version_and_newer_ones_are_placed() {
+            for version in ["2.1.322", "2.1.400", "2.2.0", "3.0.0", "2.1.1000"] {
+                let (mac, view, settings) = one_machine(running(Some(version)));
+                assert_eq!(
+                    place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, false),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+                assert_eq!(
+                    place_gate(&view, &settings, LOGIN, true),
+                    Ok(Target::Machine(mac)),
+                    "{version}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_unknown_version_is_refused_as_unknown() {
+            for placed in reasons_of(running(None)) {
+                assert_eq!(
+                    placed,
+                    Err(vec!["mac: Claude Code version unknown".to_owned()])
+                );
+            }
+        }
+
+        #[test]
+        fn a_version_that_does_not_parse_is_refused_as_unknown_and_not_as_old() {
+            for text in ["banana", "", "2.1", "v2.1.400"] {
+                for placed in reasons_of(running(Some(text))) {
+                    assert_eq!(
+                        placed,
+                        Err(vec!["mac: Claude Code version unknown".to_owned()]),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_machine_that_sent_no_version_is_judged_by_the_other_rules_only() {
+            let mut held = running(Some("2.1.300"));
+            held.claude = None;
+            for placed in reasons_of(held) {
+                assert!(placed.is_ok(), "{placed:?}");
+            }
+        }
+
+        #[test]
+        fn the_version_reason_comes_after_the_other_reasons() {
+            let mut held = running(Some("2.1.300"));
+            held.skill = false;
+            let [run, ..] = reasons_of(held);
+            assert_eq!(
+                run,
+                Err(vec![
+                    "mac: no factory-build skill, Claude Code 2.1.300 is older than 2.1.322, the version the contract tests last passed on"
+                        .to_owned()
+                ])
+            );
+        }
+
+        #[test]
+        fn an_arbiter_or_a_director_is_not_refused_for_the_version() {
+            let (mac, view, settings) = one_machine(running(Some("2.1.300")));
+            for need in [Need::Arbiter, Need::Director] {
+                assert_eq!(
+                    place_check(&view, &settings, LOGIN, need, &|_| 0, &ForGates::default()),
+                    Ok(mac)
+                );
+                assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
+            }
+            let (mac, view, settings) = one_machine(running(None));
+            assert_eq!(
+                place_check(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    Need::Arbiter,
+                    &|_| 0,
+                    &ForGates::default()
+                ),
+                Ok(mac)
+            );
+        }
+
+        #[test]
+        fn could_take_leaves_out_a_machine_below_the_oldest_passing_version() {
+            let (_, view, _) = one_machine(running(Some("2.1.300")));
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Run).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Gate).is_empty());
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::GateSession).is_empty());
+            let (mac, view, _) = one_machine(running(Some("2.1.322")));
+            assert_eq!(
+                could_take(&view, &BTreeSet::new(), LOGIN, Need::Run),
+                vec![mac]
+            );
         }
     }
 

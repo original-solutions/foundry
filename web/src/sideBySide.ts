@@ -2,7 +2,7 @@ import type { MachineHeld } from "./api";
 import { rankedMachines, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { gatewayKeys, loginSpot } from "./landing";
-import { isPaused } from "./machineApi";
+import { isPaused, sessionsPaused } from "./machineApi";
 import { limitFields } from "./machineLimits";
 
 export type Tone = "yes" | "no" | "warn" | "unknown" | "plain";
@@ -35,7 +35,7 @@ export interface Group {
 const unknown: Cell = { text: "unknown", tone: "unknown" };
 
 function marks(m: MachineView): Mark[] {
-  return [...(m.acting ? (["coordinator"] as const) : []), ...(m.status === "offline" ? (["offline"] as const) : []), ...(isPaused(m.limits) ? (["paused"] as const) : [])];
+  return [...(m.acting ? (["coordinator"] as const) : []), ...(m.status === "offline" ? (["offline"] as const) : []), ...(isPaused(m) ? (["paused"] as const) : [])];
 }
 
 function version(m: MachineView): Cell {
@@ -46,7 +46,7 @@ function version(m: MachineView): Cell {
 }
 
 function limit(m: MachineView, field: (typeof limitFields)[number]): Cell {
-  if (field.key === "max_sessions" && isPaused(m.limits)) return { text: "0 · paused", tone: "warn" };
+  if (field.key === "max_sessions" && sessionsPaused(m.limits)) return { text: "0 · paused", tone: "warn" };
   const text = m.limits ? field.read(m.limits) : "";
   return text === "" ? { text: "none", tone: "no" } : { text, tone: "plain" };
 }

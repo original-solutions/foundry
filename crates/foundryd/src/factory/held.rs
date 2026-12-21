@@ -13,19 +13,24 @@
 //! Vims token's name is listed, never its value) are `None` only when the list read for them
 //! alone cannot be read.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld};
+use foundry_proto::factory::{
+    ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld,
+};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
+use crate::file_stamp::FileStamp;
 use crate::process::{self, Ran};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
+use crate::sessions::claude::ClaudeVersion;
 use crate::store::{Applied, Store, StoreError};
 
 /// Why a check wrote nothing.
@@ -89,6 +94,8 @@ const PYTHON: &str = "python3";
 pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
+const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
+const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 
 const PROBE_OUTPUT: usize = 64 * 1024;
 
@@ -104,6 +111,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    claude: Vec<String>,
 ) {
     let home = std::env::var_os("HOME");
     let skill = crate::skills::hub::path(home.clone());
@@ -118,6 +126,7 @@ pub async fn run(
         install,
         skill,
         review,
+        claude,
         crate::clock::system(),
     )
     .await;
@@ -128,6 +137,7 @@ pub fn review_link(home: Option<OsString>) -> Option<PathBuf> {
 }
 
 /// [`run`] with the skill file and the clock given.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_with(
     store: Arc<Mutex<Store>>,
     me: MachineId,
@@ -135,6 +145,7 @@ pub(crate) async fn run_with(
     install: Option<String>,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
+    claude: Vec<String>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
@@ -150,8 +161,34 @@ pub(crate) async fn run_with(
     let mut written_at = Duration::ZERO;
     // What the last failed check said, while checks keep failing.
     let mut failing: Option<String> = None;
+    let mut claude_read = ClaudeRead::default();
+    let search = std::env::var_os("PATH");
+    let started = clock.now();
+    claude_read.begun({
+        let (claude, search) = (claude.clone(), search.clone());
+        tokio::task::spawn_blocking(move || claude_binary(&claude, search.as_deref()))
+            .await
+            .ok()
+            .flatten()
+    });
+    let mut reading = Some(read_in_background(&claude, &clock));
+    while let Some(first) = reading.as_mut()
+        && clock.now().saturating_sub(started) < CHECK_EVERY
+    {
+        let done = tokio::select! {
+            done = first => Some(done),
+            () = tokio::time::sleep(POLL) => None,
+        };
+        if let Some(done) = done {
+            claude_read.read(joined(done), clock.now());
+            reading = None;
+        }
+    }
     loop {
         let checked = clock.now();
+        if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
+            claude_read.read(joined(done.await), checked);
+        }
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
             probed = Some(done.await.unwrap_or_else(|error| {
@@ -172,7 +209,7 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, watch, link, probed, last) = (
+        let (store, secrets, install, watch, link, probed, last, claude_code, command, path) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
@@ -180,6 +217,9 @@ pub(crate) async fn run_with(
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
             written.clone().filter(|_| !rewrite),
+            claude_read.held(),
+            claude.clone(),
+            search.clone(),
         );
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -202,12 +242,17 @@ pub(crate) async fn run_with(
                 review_ok(&review),
                 install.as_deref(),
                 last,
+                Some(claude_code),
             );
-            (review, held)
+            (review, held, claude_binary(&command, path.as_deref()))
         })
         .await
-        .map(|(review, held)| {
+        .map(|(review, held, found)| {
             note_review(&mut unable, review);
+            if reading.is_none() && claude_read.due(checked, &found) {
+                claude_read.begun(found);
+                reading = Some(read_in_background(&claude, &clock));
+            }
             held
         }) {
             Ok(Ok(held)) => {
@@ -238,7 +283,22 @@ pub(crate) async fn run_with(
                 .as_ref()
                 .is_some_and(tokio::task::JoinHandle::is_finished)
         {
-            tokio::time::sleep(POLL).await;
+            let Some(read) = reading.as_mut() else {
+                tokio::time::sleep(POLL).await;
+                continue;
+            };
+            let done = tokio::select! {
+                done = read => Some(done),
+                () = tokio::time::sleep(POLL) => None,
+            };
+            if let Some(done) = done {
+                let before = claude_read.held();
+                claude_read.read(joined(done), clock.now());
+                reading = None;
+                if claude_read.held() != before {
+                    break;
+                }
+            }
         }
     }
 }
@@ -270,6 +330,7 @@ fn note_failure(failing: &mut Option<String>, error: String) {
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
 /// what the record holds.
+#[allow(clippy::too_many_arguments)]
 fn check(
     store: &Mutex<Store>,
     me: MachineId,
@@ -278,6 +339,7 @@ fn check(
     review: bool,
     install: Option<&str>,
     last: Option<MachineHeld>,
+    claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
@@ -328,6 +390,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        claude,
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -369,6 +432,131 @@ fn probe(review: &ReviewCheck, clock: &dyn Clock) -> Result<PathBuf, String> {
         Ok(checkout)
     } else {
         Err("review_gate pr-state --help does not name --poster".to_owned())
+    }
+}
+
+fn read_in_background(
+    claude: &[String],
+    clock: &Arc<dyn Clock>,
+) -> tokio::task::JoinHandle<Result<ClaudeVersion, String>> {
+    let (claude, clock) = (claude.to_vec(), clock.clone());
+    tokio::task::spawn_blocking(move || read_claude(&claude, &*clock))
+}
+
+fn joined(
+    done: Result<Result<ClaudeVersion, String>, tokio::task::JoinError>,
+) -> Result<ClaudeVersion, String> {
+    done.unwrap_or_else(|error| {
+        Err(if error.is_panic() {
+            "claude --version panicked"
+        } else {
+            "claude --version was cancelled"
+        }
+        .to_owned())
+    })
+}
+
+fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, String> {
+    let (program, args) = claude
+        .split_first()
+        .ok_or_else(|| "no claude command is set".to_owned())?;
+    let output = ran(
+        "claude --version",
+        Command::new(program).args(args).arg("--version"),
+        clock,
+    )?;
+    output
+        .split_whitespace()
+        .next()
+        .and_then(ClaudeVersion::parse)
+        .ok_or_else(|| {
+            let line: String = output
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(100)
+                .collect();
+            format!("claude --version printed {line:?}, which is no version")
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Binary {
+    path: PathBuf,
+    stamp: FileStamp,
+}
+
+fn claude_binary(claude: &[String], search: Option<&OsStr>) -> Option<Binary> {
+    let name = claude.first()?;
+    let candidate = if name.contains('/') {
+        PathBuf::from(name)
+    } else {
+        std::env::split_paths(search?)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(name))
+            .find(|path| executable(path))?
+    };
+    let path = std::fs::canonicalize(candidate).ok()?;
+    let metadata = std::fs::metadata(&path).ok()?;
+    Some(Binary {
+        stamp: FileStamp::of(&metadata),
+        path,
+    })
+}
+
+fn executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[derive(Debug, Default)]
+struct ClaudeRead {
+    known: Option<ClaudeVersion>,
+    failing_since: Option<Duration>,
+    unable: Option<String>,
+    next_at: Option<Duration>,
+    binary: Option<Binary>,
+}
+
+impl ClaudeRead {
+    fn begun(&mut self, binary: Option<Binary>) {
+        self.binary = binary;
+    }
+
+    fn due(&self, now: Duration, binary: &Option<Binary>) -> bool {
+        self.next_at.is_none_or(|next| now >= next) || self.binary != *binary
+    }
+
+    fn read(&mut self, result: Result<ClaudeVersion, String>, at: Duration) {
+        match result {
+            Ok(version) => {
+                if self.unable.take().is_some() {
+                    tracing::info!(%version, "Claude Code's version can be read again");
+                }
+                self.known = Some(version);
+                self.failing_since = None;
+                self.next_at = Some(at + CLAUDE_READ_EVERY);
+            }
+            Err(why) => {
+                if self.unable.as_ref() != Some(&why) {
+                    tracing::warn!(%why, "Claude Code's version cannot be read");
+                    self.unable = Some(why);
+                }
+                self.next_at = Some(at + UNKNOWN_AFTER);
+                let since = *self.failing_since.get_or_insert(at);
+                if at.saturating_sub(since) >= UNKNOWN_AFTER {
+                    self.known = None;
+                }
+            }
+        }
+    }
+
+    fn held(&self) -> ClaudeCode {
+        ClaudeCode {
+            version: self.known.map(|version| version.to_string()),
+        }
     }
 }
 
@@ -427,7 +615,9 @@ mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
-    use foundry_proto::factory::{FactoryRecord, GatewayKeys, GatewayUrlSource, MachineHeld};
+    use foundry_proto::factory::{
+        ClaudeCode, FactoryRecord, GatewayKeys, GatewayUrlSource, MachineHeld,
+    };
     use foundry_proto::ids::MachineId;
 
     use super::*;
@@ -483,6 +673,32 @@ mod tests {
     }
 
     fn rig_in(dir: tempfile::TempDir, review: Option<ReviewCheck>) -> (Rig, Arc<AtomicUsize>) {
+        let claude = fake_claude(dir.path());
+        rig_with(dir, review, vec![claude.display().to_string()])
+    }
+
+    fn fake_claude(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join("claude");
+        std::fs::write(dir.join("claude-version"), "2.1.322 (Claude Code)\n").unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncat '{}'\n",
+                dir.join("claude-version").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn rig_with(
+        dir: tempfile::TempDir,
+        review: Option<ReviewCheck>,
+        claude: Vec<String>,
+    ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
         ));
@@ -502,6 +718,7 @@ mod tests {
             None,
             Some(skill.clone()),
             review,
+            claude,
             clock.clone(),
         ));
         let rig = Rig {
@@ -567,6 +784,9 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                claude: Some(ClaudeCode {
+                    version: Some("2.1.322".into()),
+                }),
                 hub: None,
                 skipped: Vec::new(),
             })
@@ -851,7 +1071,17 @@ mod tests {
     #[test]
     fn check_writes_nothing_when_what_is_held_is_what_was_written() {
         let (_dir, store, secrets, me) = rig_without_a_task();
-        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let version = version_of(&store, me);
         assert!(version.is_some());
         let again = check(
@@ -862,6 +1092,7 @@ mod tests {
             false,
             None,
             Some(first.clone()),
+            None,
         )
         .unwrap();
         assert_eq!(again, first);
@@ -904,7 +1135,17 @@ mod tests {
         };
         secrets.set("github:octocat", "ghp_held_nine").unwrap();
 
-        let held = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
+        let held = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
@@ -943,7 +1184,17 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_ten").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
 
-        let held = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
+        let held = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(held.default, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
@@ -954,7 +1205,17 @@ mod tests {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
         secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
-        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
         let version = version_of(&store, me);
 
@@ -969,7 +1230,8 @@ mod tests {
                 &Mutex::default(),
                 false,
                 None,
-                Some(first.clone())
+                Some(first.clone()),
+                None
             )
             .is_err()
         );
@@ -985,7 +1247,19 @@ mod tests {
         secrets.set("github:octocat", "ghp_held_five").unwrap();
         let path = dir.path().join("secrets.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check(&store, me, &secrets, &Mutex::default(), false, None, None).is_err());
+        assert!(
+            check(
+                &store,
+                me,
+                &secrets,
+                &Mutex::default(),
+                false,
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
         assert_eq!(version_of(&store, me), None);
     }
 
@@ -993,7 +1267,17 @@ mod tests {
     fn check_writes_a_new_version_with_no_logins_when_the_last_login_is_gone() {
         let (dir, store, secrets, me) = rig_without_a_task();
         secrets.set("github:octocat", "ghp_held_six").unwrap();
-        let first = check(&store, me, &secrets, &Mutex::default(), false, None, None).unwrap();
+        let first = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(first.logins, ["octocat"]);
         let version = version_of(&store, me);
 
@@ -1007,6 +1291,7 @@ mod tests {
             false,
             None,
             Some(first),
+            None,
         )
         .unwrap();
         assert!(second.logins.is_empty());
@@ -1098,6 +1383,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
             clock.clone(),
         ));
         let rig = Rig {
@@ -1174,7 +1460,16 @@ mod tests {
             .unwrap();
         assert_eq!(applied, Applied::Stored);
 
-        let result = check(&store, me, &secrets, &Mutex::default(), false, None, None);
+        let result = check(
+            &store,
+            me,
+            &secrets,
+            &Mutex::default(),
+            false,
+            None,
+            None,
+            None,
+        );
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
@@ -1197,6 +1492,7 @@ mod tests {
                 &Mutex::default(),
                 false,
                 install,
+                None,
                 None,
             )
             .unwrap()
@@ -1244,6 +1540,7 @@ mod tests {
                     false,
                     install,
                     None,
+                    None,
                 )
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
@@ -1251,6 +1548,575 @@ mod tests {
             }
         }
     }
+    mod claude_code_version {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::*;
+
+        fn script(dir: &Path, body: &str) -> PathBuf {
+            let path = dir.join("claude-under-test");
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        async fn recorded(body: &str) -> Option<String> {
+            let dir = tempfile::tempdir().unwrap();
+            let path = script(dir.path(), body);
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            held(&rig).unwrap().claude.expect("a claude read").version
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_version_claude_prints_is_recorded() {
+            assert_eq!(
+                recorded("echo '2.1.330 (Claude Code)'").await.as_deref(),
+                Some("2.1.330")
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn output_that_is_no_version_is_recorded_as_unknown() {
+            assert_eq!(recorded("echo 'not a version'").await, None);
+            assert_eq!(recorded("echo 'v2.1.330'").await, None);
+            assert_eq!(recorded("true").await, None);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_claude_that_exits_non_zero_is_unknown() {
+            assert_eq!(recorded("echo '2.1.330 (Claude Code)'; exit 3").await, None);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_program_that_is_missing_is_unknown() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("no-such-claude");
+            let (rig, _lists) = rig_with(dir, None, vec![missing.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_empty_command_is_unknown() {
+            let (rig, _lists) = rig_with(tempfile::tempdir().unwrap(), None, Vec::new());
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_prefix_arguments_are_kept_and_version_is_appended() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("calls");
+            let path = script(
+                dir.path(),
+                &format!(
+                    "echo \"$*\" >> '{}'\necho '2.1.400 (Claude Code)'",
+                    log.display()
+                ),
+            );
+            let (rig, _lists) = rig_with(
+                dir,
+                None,
+                vec!["sh".into(), path.display().to_string(), "extra".into()],
+            );
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.400")
+            );
+            let calls = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(calls.lines().next(), Some("extra --version"), "{calls:?}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_claude_that_hangs_is_stopped_after_30_seconds_and_is_unknown() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid = dir.path().join("pid");
+            let path = script(
+                dir.path(),
+                &format!(
+                    "echo $$ > '{}'\nsleep 41\necho '2.1.400 (Claude Code)'",
+                    pid.display()
+                ),
+            );
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            wait_for(|| pid.exists() && !std::fs::read_to_string(&pid).unwrap().is_empty()).await;
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            let_a_check_run();
+            assert_eq!(
+                version(&rig),
+                None,
+                "no record in the first 5 s while the first read waits"
+            );
+
+            pass(&rig, CHECK_EVERY).await;
+            let first = version_after(&rig, None).await;
+            assert!(
+                first.is_some(),
+                "a record at 5 s while the read still waits"
+            );
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+            assert!(alive(), "the read still waits at 5 s");
+
+            set_from(
+                &*rig.secrets,
+                "github:octocat",
+                "ghp_held_hang\n".as_bytes(),
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(held(&rig).unwrap().logins, ["octocat"]);
+            assert!(alive(), "the login is written while the read still waits");
+
+            pass(&rig, Duration::from_millis(19_900)).await;
+            let_a_check_run();
+            assert!(alive(), "still running at 29.9 s");
+
+            pass(&rig, Duration::from_millis(100)).await;
+            wait_for(|| !alive()).await;
+            assert!(!alive(), "stopped at 30 s");
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+        }
+
+        fn calls(dir: &Path) -> usize {
+            std::fs::read_to_string(dir.join("calls")).map_or(0, |calls| calls.lines().count())
+        }
+
+        fn counted(dir: &Path, prints: &str) -> PathBuf {
+            script(
+                dir,
+                &format!(
+                    "echo x >> '{}'\necho '{prints}'",
+                    dir.join("calls").display()
+                ),
+            )
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_healthy_claude_is_started_again_only_after_five_minutes() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.330 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            for _ in 0..12 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            assert_eq!(calls(rig.dir.path()), 1, "one read in the first minute");
+
+            pass(&rig, Duration::from_secs(4 * 60)).await;
+            wait_for(|| calls(rig.dir.path()) == 2).await;
+            assert_eq!(calls(rig.dir.path()), 2, "read again after five minutes");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_version_switched_behind_an_unchanged_shim_is_read_within_five_minutes() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("target");
+            std::fs::write(&target, "#!/bin/sh\necho '2.1.322 (Claude Code)'\n").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let shim = script(dir.path(), &format!("exec '{}'", target.display()));
+            let (rig, _lists) = rig_with(dir, None, vec![shim.display().to_string()]);
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            std::fs::write(&target, "#!/bin/sh\necho '2.1.300 (Claude Code)'\n").unwrap();
+            let_a_check_run();
+            pass(&rig, Duration::from_secs(5 * 60)).await;
+            let_a_check_run();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.300")
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_new_claude_binary_is_read_at_the_next_check() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.322 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            counted(rig.dir.path(), "2.2.0 (Claude Code) upgraded");
+            for _ in 0..2 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.2.0")
+            );
+            assert_eq!(calls(rig.dir.path()), 2);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_read_keeps_the_version_and_is_tried_again_a_minute_later() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = counted(dir.path(), "2.1.322 (Claude Code)");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            let first = version_after(&rig, None).await;
+            counted(rig.dir.path(), "garbage");
+            for _ in 0..13 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            assert_eq!(
+                calls(rig.dir.path()),
+                2,
+                "the changed binary is read once and its failure is not retried within a minute"
+            );
+            assert_eq!(
+                version(&rig),
+                first,
+                "the version is kept after one failed read"
+            );
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+
+            pass(&rig, CHECK_EVERY).await;
+            wait_for(|| calls(rig.dir.path()) == 3).await;
+            let_a_check_run();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            assert_eq!(
+                held(&rig).unwrap().claude,
+                Some(ClaudeCode { version: None })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_read_is_logged_with_its_reason_once() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            let path = script(dir.path(), "echo 'not a version'");
+            let (rig, _lists) = rig_with(dir, None, vec![path.display().to_string()]);
+            version_after(&rig, None).await.expect("a record at once");
+            for _ in 0..3 {
+                let_a_check_run();
+                pass(&rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("Claude Code"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("not a version"), "{warnings:?}");
+        }
+
+        mod reading {
+            use super::*;
+
+            #[test]
+            fn an_empty_command_is_an_error_that_says_so() {
+                let error = read_claude(&[], &FakeClock::new()).unwrap_err();
+                assert!(error.contains("no claude command"), "{error}");
+            }
+
+            #[test]
+            fn output_that_is_no_version_is_an_error_naming_the_output() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo 'not a version'");
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert!(error.contains("not a version"), "{error}");
+            }
+
+            #[test]
+            fn a_long_output_is_cut_in_the_error() {
+                let dir = tempfile::tempdir().unwrap();
+                let long = "x".repeat(5_000);
+                let path = script(dir.path(), &format!("echo '{long}'"));
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert!(error.len() < 300, "{} bytes", error.len());
+            }
+
+            #[test]
+            fn a_non_zero_exit_is_an_error_naming_the_code() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo oops >&2; exit 3");
+                let error =
+                    read_claude(&[path.display().to_string()], &FakeClock::new()).unwrap_err();
+                assert_eq!(error, "claude --version exited with code 3: oops");
+            }
+
+            #[test]
+            fn a_version_is_read() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.330 (Claude Code)'");
+                assert_eq!(
+                    read_claude(&[path.display().to_string()], &FakeClock::new()),
+                    Ok(ClaudeVersion(2, 1, 330))
+                );
+            }
+        }
+
+        mod binary {
+            use std::ffi::OsStr;
+
+            use super::*;
+
+            fn executable(path: &Path, body: &str) {
+                std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            #[test]
+            fn a_path_names_its_own_file() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "true");
+                let found = claude_binary(&[path.display().to_string()], None).unwrap();
+                assert_eq!(found.path, std::fs::canonicalize(&path).unwrap());
+            }
+
+            #[test]
+            fn a_bare_name_is_found_on_the_path_skipping_files_that_are_not_executable() {
+                let dir = tempfile::tempdir().unwrap();
+                let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+                std::fs::create_dir_all(&first).unwrap();
+                std::fs::create_dir_all(&second).unwrap();
+                std::fs::write(first.join("claude"), "not executable").unwrap();
+                executable(&second.join("claude"), "true");
+                let path = std::env::join_paths([
+                    dir.path().join("missing"),
+                    first.clone(),
+                    second.clone(),
+                ])
+                .unwrap();
+                let found = claude_binary(&["claude".into()], Some(&path)).unwrap();
+                assert_eq!(
+                    found.path,
+                    std::fs::canonicalize(second.join("claude")).unwrap()
+                );
+            }
+
+            #[test]
+            fn rewriting_the_file_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.322 (Claude Code)'");
+                let command = [path.display().to_string()];
+                let before = claude_binary(&command, None);
+                assert_eq!(claude_binary(&command, None), before);
+                script(dir.path(), "echo '2.2.0 (Claude Code)' upgraded");
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_file_swapped_in_with_the_same_size_and_modification_time_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let path = script(dir.path(), "echo '2.1.322 (Claude Code)'");
+                let first = std::fs::metadata(&path).unwrap();
+                let modified = first.modified().unwrap();
+                let command = [path.display().to_string()];
+                let before = claude_binary(&command, None);
+                let staged = dir.path().join("staged");
+                executable(&staged, "echo '2.1.399 (Claude Code)'");
+                std::fs::File::options()
+                    .write(true)
+                    .open(&staged)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+                std::fs::rename(&staged, &path).unwrap();
+                let after = std::fs::metadata(&path).unwrap();
+                assert_eq!(after.modified().unwrap(), modified);
+                assert_eq!(after.len(), first.len());
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_link_pointed_at_another_version_changes_what_is_found() {
+                let dir = tempfile::tempdir().unwrap();
+                let (old, new) = (dir.path().join("2.1.322"), dir.path().join("2.2.000"));
+                executable(&old, "echo same");
+                executable(&new, "echo same");
+                let link = dir.path().join("claude");
+                std::os::unix::fs::symlink(&old, &link).unwrap();
+                let command = [link.display().to_string()];
+                let before = claude_binary(&command, None);
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&new, &link).unwrap();
+                assert_ne!(claude_binary(&command, None), before);
+            }
+
+            #[test]
+            fn a_missing_program_and_an_empty_command_find_nothing() {
+                let dir = tempfile::tempdir().unwrap();
+                assert_eq!(claude_binary(&[], None), None);
+                assert_eq!(
+                    claude_binary(
+                        &["no-such-claude".into()],
+                        Some(OsStr::new(dir.path().as_os_str()))
+                    ),
+                    None
+                );
+                assert_eq!(
+                    claude_binary(&[dir.path().join("gone").display().to_string()], None),
+                    None
+                );
+            }
+        }
+
+        mod known {
+            use super::*;
+
+            const SECOND: Duration = Duration::from_secs(1);
+
+            fn version_of(read: &ClaudeRead) -> Option<String> {
+                read.held().version
+            }
+
+            #[test]
+            fn nothing_read_yet_is_unknown() {
+                assert_eq!(version_of(&ClaudeRead::default()), None);
+            }
+
+            #[test]
+            fn a_failure_with_no_version_read_before_is_unknown_at_once() {
+                let mut read = ClaudeRead::default();
+                read.read(Err("claude --version did not start".into()), Duration::ZERO);
+                assert_eq!(version_of(&read), None);
+            }
+
+            #[test]
+            fn failures_keep_the_last_version_until_they_have_lasted_a_minute() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.322"));
+                read.read(Err("failed".into()), 5 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.322"));
+                read.read(Err("failed".into()), 64 * SECOND);
+                assert_eq!(
+                    version_of(&read).as_deref(),
+                    Some("2.1.322"),
+                    "59 s of failures"
+                );
+                read.read(Err("failed".into()), 65 * SECOND);
+                assert_eq!(version_of(&read), None, "a minute of failures");
+                read.read(Ok(ClaudeVersion(2, 1, 330)), 70 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.1.330"));
+            }
+
+            #[test]
+            fn a_good_read_starts_the_minute_again() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Err("failed".into()), 5 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 30 * SECOND);
+                read.read(Err("failed".into()), 40 * SECOND);
+                read.read(Err("failed".into()), 90 * SECOND);
+                assert_eq!(
+                    version_of(&read).as_deref(),
+                    Some("2.1.322"),
+                    "50 s since 40 s"
+                );
+                read.read(Err("failed".into()), 100 * SECOND);
+                assert_eq!(version_of(&read), None);
+            }
+
+            #[test]
+            fn a_new_version_replaces_the_old_at_once() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Ok(ClaudeVersion(2, 2, 0)), 5 * SECOND);
+                assert_eq!(version_of(&read).as_deref(), Some("2.2.0"));
+            }
+
+            #[test]
+            fn a_read_is_due_when_none_has_finished() {
+                assert!(ClaudeRead::default().due(Duration::ZERO, &None));
+            }
+
+            #[test]
+            fn after_a_good_read_the_next_is_due_five_minutes_later() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 10 * SECOND);
+                assert!(!read.due(10 * SECOND + CLAUDE_READ_EVERY - SECOND, &None));
+                assert!(read.due(10 * SECOND + CLAUDE_READ_EVERY, &None));
+            }
+
+            #[test]
+            fn after_a_failed_read_the_next_is_due_a_minute_later() {
+                let mut read = ClaudeRead::default();
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                read.read(Err("failed".into()), 10 * SECOND);
+                assert!(!read.due(69 * SECOND, &None));
+                assert!(read.due(70 * SECOND, &None));
+            }
+
+            #[test]
+            fn a_changed_binary_is_due_at_once() {
+                let dir = tempfile::tempdir().unwrap();
+                let found = |name: &str| {
+                    let file = dir.path().join(name);
+                    std::fs::write(&file, "claude").unwrap();
+                    Some(Binary {
+                        path: PathBuf::from("/usr/local/bin/claude"),
+                        stamp: FileStamp::of(&std::fs::metadata(&file).unwrap()),
+                    })
+                };
+                let (first, second) = (found("first"), found("second"));
+                let mut read = ClaudeRead::default();
+                read.begun(first.clone());
+                read.read(Ok(ClaudeVersion(2, 1, 322)), Duration::ZERO);
+                assert!(!read.due(5 * SECOND, &first));
+                assert!(read.due(5 * SECOND, &second));
+                assert!(read.due(5 * SECOND, &None));
+            }
+
+            #[test]
+            fn each_new_reason_is_warned_once_and_a_return_is_noted_once() {
+                let logged = crate::test_log::Logged::default();
+                let _capture = logged.capture();
+                let mut read = ClaudeRead::default();
+                read.read(Err("first reason".into()), Duration::ZERO);
+                read.read(Err("first reason".into()), 5 * SECOND);
+                read.read(Err("second reason".into()), 10 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 15 * SECOND);
+                read.read(Ok(ClaudeVersion(2, 1, 322)), 20 * SECOND);
+                let warnings = logged.warnings();
+                assert_eq!(warnings.len(), 2, "{warnings:?}");
+                assert!(warnings[0].contains("first reason"), "{warnings:?}");
+                assert!(warnings[1].contains("second reason"), "{warnings:?}");
+                let text = logged.text();
+                assert_eq!(text.matches("can be read again").count(), 1, "{text}");
+            }
+        }
+    }
+
     mod clearing_gateway_keys {
         use super::*;
         use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
@@ -1264,6 +2130,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
+                None,
                 None,
                 None,
             )
@@ -1335,6 +2202,7 @@ mod tests {
                     &secrets,
                     &Mutex::default(),
                     false,
+                    None,
                     None,
                     None,
                 )
