@@ -3802,6 +3802,123 @@ mod tests {
             }
         }
 
+        mod sweeping_a_resumed_run {
+            use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+            use foundry_proto::ids::SessionId;
+
+            use super::*;
+            use crate::factory::ledger::events::ResumedFrom;
+            use crate::factory::ledger::testing::put_resume_ask;
+
+            fn stuck_run() -> (Rig, RunId) {
+                let (rig, run) = building_run();
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                (rig, run)
+            }
+
+            fn archives(rig: &Rig) -> usize {
+                calls(rig)
+                    .iter()
+                    .filter(|call| matches!(call, Call::Archive { .. }))
+                    .count()
+            }
+
+            fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+                put_resume_ask(
+                    &rig.ledger,
+                    rig.machine,
+                    1,
+                    ResumeAsk {
+                        run: run.clone(),
+                        generation: 1,
+                        session: SessionId::random(),
+                        asked_by: ResumeAsker::Card {
+                            machine: rig.machine,
+                        },
+                        message: None,
+                        state,
+                    },
+                );
+            }
+
+            fn resume_in_place(rig: &Rig, from: &RunId, next: &RunId) {
+                rig.write(
+                    next,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.write(
+                    next,
+                    Event::SessionLaunched {
+                        thread_id: SESSION.into(),
+                        worktree: Some(WS.into()),
+                        branch: Some(BRANCH.into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: Some(ResumedFrom {
+                            run: from.to_string(),
+                            branch: BRANCH.into(),
+                        }),
+                        base: None,
+                        title: None,
+                    },
+                );
+            }
+
+            #[test]
+            fn sweep_keeps_n_workspace_while_ask_starting() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                ask_for(&rig, &run, ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn sweep_archives_once_the_ask_is_deleted() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                ask_for(&rig, &run, ResumeState::Deleted);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn sweep_keeps_n_workspace_while_n_plus_one_unfinished() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn sweep_archives_once_n_plus_one_has_finished() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                let next = run_id(2);
+                resume_in_place(&rig, &run, &next);
+                finish(&rig, &next);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn end_kept_session_spares_resumed_session() {
+                let (rig, run) = stuck_run();
+                ask_for(&rig, &run, ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(
+                    !calls(&rig)
+                        .iter()
+                        .any(|call| matches!(call, Call::EndSessions { .. }))
+                );
+            }
+        }
+
         // ----- a stuck run's workspace is kept until the issue leaves `stuck` -----
 
         mod a_stuck_runs_workspace {

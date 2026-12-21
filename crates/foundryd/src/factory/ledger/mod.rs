@@ -620,6 +620,25 @@ pub(crate) mod testing {
         store.lock().unwrap().apply_factory(&record, owner).unwrap();
     }
 
+    pub fn put_resume_ask(
+        ledger: &Ledger,
+        owner: MachineId,
+        version: u64,
+        ask: foundry_proto::factory::ResumeAsk,
+    ) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ResumeAsk(ask),
+        };
+        ledger
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, owner)
+            .unwrap();
+    }
+
     /// Copies every factory record `from` holds of its owner `owner` into `to`, as a link does.
     pub fn sync(from: &Arc<Mutex<Store>>, owner: MachineId, to: &Arc<Mutex<Store>>) {
         let records = from
