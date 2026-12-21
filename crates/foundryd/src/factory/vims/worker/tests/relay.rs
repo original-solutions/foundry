@@ -1094,6 +1094,73 @@ mod hub_in_launch {
         assert_eq!(relayed.relay_execs("launch"), 2);
     }
 
+    fn delivered_at(relayed: &Relayed, keys: &[u32]) {
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(DELIVERED.to_owned()),
+        );
+        for key in 1..=3 {
+            let listed = if keys.contains(&key) {
+                format!("[{DELIVERED}]")
+            } else {
+                "[]".to_owned()
+            };
+            relayed.rig.fake.when(
+                "operation list",
+                &format!(":build:skills:{key}"),
+                Reply::ok(listed),
+            );
+        }
+    }
+
+    fn takeover_after_a_finished_delivery(delivered: &[u32]) {
+        let relayed = Relayed::new();
+        relayed
+            .worker()
+            .write(&run(), |v| {
+                for entry in &mut v.workspaces {
+                    entry.attempts.remove("skills");
+                }
+            })
+            .unwrap();
+        placed_elsewhere(&relayed);
+        delivered_at(&relayed, delivered);
+        let taker = taker(&relayed);
+        let sent_before = skills_execs(&relayed);
+        let mut started = None;
+        for _ in 0..4 {
+            match taker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => panic!("the start failed: {why}"),
+                Err(_) => relayed.ticks(1),
+                Ok(id) => {
+                    started = Some(id);
+                    break;
+                }
+            }
+        }
+        relayed.ticks(4);
+        assert!(started.is_some(), "the session started");
+        assert_eq!(skills_execs(&relayed), sent_before);
+        assert_eq!(relayed.relay_execs("launch"), 1);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let argv = super::launch_ends::launch_argv(&relayed, 1);
+        assert!(
+            argv.contains(&format!("--add-dir {folder}/skills")),
+            "{argv}"
+        );
+    }
+
+    #[test]
+    fn a_relay_takeover_reuses_the_delivery_the_placing_machine_sent() {
+        takeover_after_a_finished_delivery(&[1]);
+    }
+
+    #[test]
+    fn a_relay_takeover_reuses_a_delivery_the_placing_machine_sent_at_its_second_key() {
+        takeover_after_a_finished_delivery(&[2]);
+    }
+
     #[test]
     fn a_session_of_a_run_not_yet_launched_that_another_machine_starts_fails_and_sends_nothing() {
         let relayed = Relayed::new();
