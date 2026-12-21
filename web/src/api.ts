@@ -259,7 +259,7 @@ export type Placing = { on: "here" } | { on: "machine"; machine: string } | { on
 
 export type Where =
   | Exclude<Placing, { on: "choose" } | { on: "vims" }>
-  | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string })
+  | (Extract<Placing, { on: "choose" }> & { model: string; prompt?: string; effort?: string })
   | (Extract<Placing, { on: "vims" }> & { model: string; prompt?: string });
 
 function placement(where: Where): Record<string, string | undefined> {
@@ -269,7 +269,7 @@ function placement(where: Where): Record<string, string | undefined> {
     case "machine":
       return { machine: where.machine };
     case "choose":
-      return { machine: "choose", model: where.model, prompt: where.prompt };
+      return { machine: "choose", model: where.model, prompt: where.prompt, effort: where.effort };
     case "vims":
       return { machine: "vims", model: where.model, prompt: where.prompt };
   }

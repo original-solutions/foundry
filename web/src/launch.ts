@@ -17,6 +17,14 @@ export interface CreateInput {
   files?: File[];
   then?: string[];
   pr?: number;
+  effort?: string;
+  takesEffort?: (machine: string) => boolean;
+}
+
+function effortOn(input: CreateInput, chosen: string | undefined): string | undefined {
+  if (input.effort === undefined || input.where.on === "here") return input.effort;
+  const machine = input.where.on === "machine" ? input.where.machine : chosen;
+  return machine !== undefined && input.takesEffort?.(machine) ? input.effort : undefined;
 }
 
 export function whereOf(machine: string | undefined): Placing {
@@ -111,7 +119,12 @@ export async function makeWorkspace(
   client: QueryClient,
   { onName = () => {}, onSession = () => {} }: { onName?: (name: string) => void; onSession?: () => void } = {},
 ): Promise<{ session: string | null; warning: string | null }> {
-  const where: Where = input.where.on === "choose" || input.where.on === "vims" ? { on: input.where.on, model: input.model, prompt: input.prompt } : input.where;
+  const where: Where =
+    input.where.on === "choose"
+      ? { on: "choose", model: input.model, prompt: input.prompt, effort: input.effort }
+      : input.where.on === "vims"
+        ? { on: "vims", model: input.model, prompt: input.prompt }
+        : input.where;
   const names = input.pr !== undefined ? [input.name] : [input.name, ...(input.then ?? [])];
   let made = input.name;
   const workspace = await firstFree(names, (name) => {
@@ -129,7 +142,8 @@ export async function makeWorkspace(
   const after = `${reachIt(made)}${alsoSaid(said)}`;
   let started: string;
   try {
-    started = await sendThenStart(workspace.id, { model: input.model }, input.prompt, input.files ?? []);
+    const effort = effortOn(input, "machine" in workspace ? workspace.machine : undefined);
+    started = await sendThenStart(workspace.id, { model: input.model, ...(effort === undefined ? {} : { effort }) }, input.prompt, input.files ?? []);
   } catch (error) {
     if (error instanceof FileNotSent) throw new SessionNotStarted(`The workspace was made, but ${error.message}. Its session did not start.${after}`);
     throw new SessionNotStarted(`The workspace was made, but its session did not start: ${reasonOf(error)}.${after}`);

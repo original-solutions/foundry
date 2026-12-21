@@ -94,6 +94,7 @@ export function scheduleOf({
   prompt,
   when,
   zone,
+  effort,
 }: {
   project: Project | undefined;
   base: string;
@@ -102,8 +103,10 @@ export function scheduleOf({
   prompt: string | undefined;
   when: When | undefined;
   zone: string;
+  effort?: string;
 }): NewSchedule | undefined {
-  return project && prompt && name && model.trim() && when ? { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone } : undefined;
+  if (!(project && prompt && name && model.trim() && when)) return undefined;
+  return { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone, ...(effort === undefined ? {} : { effort }) };
 }
 
 export interface PlanInput {

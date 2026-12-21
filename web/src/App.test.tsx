@@ -2786,12 +2786,13 @@ describe("App", () => {
       expect(within(dialog).getByText("Workspace").parentElement!.textContent).toBe("Workspacefix login");
     });
 
-    it("starts a fresh New task draft on the stored default model", async () => {
+    it("starts a fresh New task draft on the stored default model and effort", async () => {
       mockActions();
-      await open("/", { ...live, settings: stored });
+      await open("/", { ...live, settings: settings({ accounts: { providers: {}, defaults: { provider: "claude", model: "sonnet", effort: "low" } } }) });
       fireEvent.click(screen.getByRole("button", { name: "New task" }));
       const dialog = await screen.findByRole("dialog", { name: "New task" });
-      expect((within(dialog).getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
+      expect(within(dialog).getByRole("button", { name: "Model sonnet" })).toBeDefined();
+      expect((within(dialog).getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value).toBe("low");
     });
 
     it("shows the stored default model and effort on New session's trigger for a workspace on the serving machine", async () => {

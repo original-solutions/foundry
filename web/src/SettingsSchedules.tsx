@@ -1,9 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { sessionDefaults, startEffort } from "./accounts";
 import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
+import type { Capabilities } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
+import { takesStartChoices } from "./machineAccess";
 import { button, dangerButton, inlineField } from "./Modal";
 import type { ScheduleChange } from "./generated/rest";
 import { changeSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText, type ListedSchedule } from "./scheduleApi";
@@ -22,6 +25,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
   const [lit, setLit] = useState<string[]>([]);
+  const defaultEffort = startEffort(sessionDefaults(state.settings.accounts).effort);
 
   return (
     <Page
@@ -47,7 +51,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
           <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />
           <ul className="mt-3">
             {list.data.map((s) => (
-              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} />
+              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} here={here} capabilities={state.capabilities} defaultEffort={defaultEffort} />
             ))}
           </ul>
         </>
@@ -77,6 +81,9 @@ function Row({
   lit,
   onLight,
   reason,
+  here,
+  capabilities,
+  defaultEffort,
 }: {
   schedule: ListedSchedule;
   project: string | undefined;
@@ -84,6 +91,9 @@ function Row({
   lit: boolean;
   onLight: (ids: string[]) => void;
   reason: string | undefined;
+  here: string | undefined;
+  capabilities: Record<string, Capabilities>;
+  defaultEffort: string;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -96,7 +106,7 @@ function Row({
   const others = machines.data ? machines.data.machines.filter((m) => m.id !== machines.data.me) : [];
   const run = useMutation({
     mutationFn: (where: Placing) =>
-      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, prompt: s.prompt }, client),
+      makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, effort: s.effort, takesEffort: (machine) => takesStartChoices({ id: machine }, capabilities, here), prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
   const [editing, setEditing] = useState(false);
@@ -133,6 +143,7 @@ function Row({
           schedule={s}
           pending={change.isPending}
           locked={reason !== undefined}
+          defaultEffort={defaultEffort}
           onSave={(c) => {
             if (reason === undefined) change.mutate(c);
           }}
@@ -148,7 +159,8 @@ function Row({
               {name}
             </p>
             <p className="text-xs text-neutral-400">
-              {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone}
+              {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone} · {s.model}
+              {s.effort ? ` · ${s.effort}` : ""}
             </p>
             <p className="text-xs text-neutral-500">
               <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}

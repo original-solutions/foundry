@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { Schedule, When } from "./api";
 import type { ScheduleChange } from "./generated/rest";
+import { EffortPicker } from "./EffortPicker";
 import { button, inlineField } from "./Modal";
+import { ModelPicker } from "./ModelPicker";
 import { clockOf, days, whenOf, type Day } from "./scheduleApi";
 
 function sameWhen(a: When, b: When): boolean {
@@ -13,12 +15,14 @@ export function ScheduleEdit({
   schedule: s,
   pending,
   locked = false,
+  defaultEffort,
   onSave,
   onCancel,
 }: {
   schedule: Schedule;
   pending: boolean;
   locked?: boolean;
+  defaultEffort: string;
   onSave: (change: ScheduleChange) => void;
   onCancel: () => void;
 }) {
@@ -27,19 +31,20 @@ export function ScheduleEdit({
   const [day, setDay] = useState<Day>(s.when.every === "week" ? s.when.day : "mon");
   const [time, setTime] = useState(clockOf(s.when.hour, s.when.minute));
   const [model, setModel] = useState(s.model);
+  const [effort, setEffort] = useState(s.effort ?? defaultEffort);
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
-  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || !sameWhen(when, s.when));
+  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== (s.effort ?? defaultEffort) || !sameWhen(when, s.when));
   const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && !pending && !locked && changed;
   return (
     <form
       className="space-y-2"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) onSave({ model: trimmed, prompt, when });
+        if (ready) onSave({ model: trimmed, prompt, when, effort });
       }}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || pending) return;
+        if (event.key !== "Escape" || pending || !event.currentTarget.contains(event.target as Node)) return;
         event.stopPropagation();
         onCancel();
       }}
@@ -77,10 +82,23 @@ export function ScheduleEdit({
           <input type="time" name="time" aria-label="Time" required value={time} disabled={pending} onChange={(e) => setTime(e.target.value)} className={inlineField} />
           <span>{s.zone}</span>
         </label>
-        <label className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5">
           Model
-          <input type="text" name="model" aria-label="Model" value={model} disabled={pending} onChange={(e) => setModel(e.target.value)} className={`${inlineField} w-28`} />
-        </label>
+          <ModelPicker
+            model={model}
+            onModel={setModel}
+            disabled={pending}
+            trigger={() => (
+              <button type="button" aria-label={`Model ${model}`} disabled={pending} className={`${inlineField} flex items-center gap-1`}>
+                {model}
+              </button>
+            )}
+          />
+        </span>
+        <span className="flex items-center gap-1.5">
+          Effort
+          <EffortPicker aria-label="Effort" value={effort} disabled={pending} onChange={setEffort} className={`${inlineField} font-sans`} />
+        </span>
         <span className="ml-auto flex gap-2">
           <button type="button" onClick={onCancel} disabled={pending} className={button}>
             Cancel

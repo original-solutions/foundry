@@ -793,7 +793,7 @@ describe("Composer effort", () => {
     fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: value }));
   };
   const daemon = (routes: Record<string, () => Response> = {}) =>
-    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }), "/api/workspaces": () => json(201, { id: "w9" }), "/api/workspaces/w9/sessions": () => json(201, { id: "s9" }), ...routes });
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }), "/api/workspaces": () => json(201, { id: "w9" }), "/api/workspaces/w9/sessions": () => json(201, { id: "s9" }), ...routes }).reads;
   const sessionBody = (calls: { url: string; body?: unknown }[]) => calls.find((c) => c.url.endsWith("/sessions"))?.body;
 
   it("chooses the model with the model picker and starts the effort at AI accounts' default effort", async () => {

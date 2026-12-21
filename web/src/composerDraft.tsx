@@ -7,6 +7,7 @@ export interface Draft {
   name: string;
   base: string;
   model: string;
+  effort?: string;
   projectId?: string;
   machine?: string;
   pr?: number;

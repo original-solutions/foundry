@@ -819,7 +819,7 @@ describe("SettingsSchedules edit", () => {
     expect(on.textContent).not.toContain("Next run");
     expect(on.textContent).not.toContain("Last fired");
     expect(on.textContent).not.toContain("Weekdays at 09:00");
-    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Save"]);
+    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "Cancel", "Save"]);
     expect(task(on).value).toBe("Bump the deps\nand run the tests");
     expect(repeat(on).value).toBe("weekday");
     expect([...repeat(on).options].map((o) => o.textContent)).toEqual(["Every day", "Weekdays", "Every week"]);

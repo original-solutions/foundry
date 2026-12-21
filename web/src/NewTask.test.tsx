@@ -10,6 +10,11 @@ import { fakeDaemon, json, mockFetch, renderApp, withFleet, type Call } from "./
 
 afterEach(() => vi.unstubAllGlobals());
 
+function pickModel(model: string) {
+  fireEvent.click(screen.getByRole("button", { name: /^Model / }));
+  fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: model }));
+}
+
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 const open = fleet(
   [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1", "running"), session(ME, "s1", "w1", "t1", "idle", { model: "haiku-test" })],
@@ -145,7 +150,7 @@ describe("NewTask", () => {
     expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-auth");
   });
 
-  it("says why Start is off: there is no task or name yet, then a model is blank; a blank base starts from the default branch", async () => {
+  it("says why Start is off while there is no task or name yet; a blank base starts from the default branch", async () => {
     mockFetch();
     await renderApp(<Harness />);
     const dialog = await show();
@@ -156,8 +161,6 @@ describe("NewTask", () => {
     fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " " } });
     expect(start.hasAttribute("title")).toBe(false);
     expect((start as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "" } });
-    expect(start.getAttribute("title")).toBe("Name the model to run");
   });
 
   it("makes a workspace with Claude idle in it when no task is written and a name is", async () => {
@@ -168,20 +171,21 @@ describe("NewTask", () => {
     const start = within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "e2e work" } });
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "sonnet" } });
+    pickModel("sonnet");
     fireEvent.click(start);
 
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[0].body).toEqual({ project: "p1", base: "", name: "e2e work" });
-    expect(calls[1].body).toEqual({ model: "sonnet" });
+    expect(calls[1].body).toEqual({ model: "sonnet", effort: "high" });
   });
 
-  it("offers the models the fleet already runs beside opus and sonnet", async () => {
+  it("offers the known models and a custom one in the model picker", async () => {
     await renderApp(<Harness />);
 
     const dialog = await show();
-    const list = dialog.querySelector(`#${within(dialog).getByLabelText("Model").getAttribute("list")}`)!;
-    expect(Array.from(list.querySelectorAll("option")).map((o) => o.getAttribute("value"))).toEqual(["opus", "sonnet", "haiku-test"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Model opus" }));
+    const popover = screen.getByTestId("model-picker-popover");
+    expect(within(within(popover).getByRole("group", { name: "Models" }).parentElement!).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable", "Custom model…"]);
   });
 
   it("names no machine picker it cannot honour, and says where the task runs", async () => {
@@ -273,7 +277,7 @@ describe("NewTask", () => {
     ["the machine picked", "m2"],
     ["Foundry choosing, with each item's own prompt", "choose"],
   ])("starts each item of a split list on %s", async (_, picked) => {
-    const placement = (prompt: string) => (picked === "choose" ? { machine: "choose", model: "opus", prompt } : { machine: picked });
+    const placement = (prompt: string) => (picked === "choose" ? { machine: "choose", model: "opus", effort: "high", prompt } : { machine: picked });
     const calls = fleetOf(json(201, { id: "w7", machine: "m2" }), json(201, { id: "s7" }), json(201, { id: "w8", machine: "m2" }), json(201, { id: "s8" }));
     await renderApp(<Harness />);
 
@@ -317,7 +321,7 @@ describe("NewTask", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toHaveLength(1);
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "later work", machine: "choose", model: "opus", prompt: "Later work" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "later work", machine: "choose", model: "opus", effort: "high", prompt: "Later work" });
     expect(created).not.toHaveBeenCalled();
     expect(refreshed).toHaveBeenCalledWith({ queryKey: ["placements"] });
   });
@@ -580,7 +584,7 @@ describe("NewTask repeat", () => {
     fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps\nthen run the tests" } });
     fireEvent.click(within(dialog).getByRole("radio", { name: "other" }));
     fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " main " } });
-    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "sonnet" } });
+    pickModel("sonnet");
     choose(dialog, "week");
     fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "wed" } });
     fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "07:45" } });
@@ -590,7 +594,7 @@ describe("NewTask repeat", () => {
     expect(calls[0]).toEqual({
       url: "/api/schedules",
       method: "POST",
-      body: { project: "p2", base: "main", name: "bump the deps", model: "sonnet", prompt: "Bump the deps\nthen run the tests", when: { every: "week", day: "wed", hour: 7, minute: 45 }, zone: "Australia/Brisbane" },
+      body: { project: "p2", base: "main", name: "bump the deps", model: "sonnet", effort: "high", prompt: "Bump the deps\nthen run the tests", when: { every: "week", day: "wed", hour: 7, minute: 45 }, zone: "Australia/Brisbane" },
     });
   });
 
@@ -606,7 +610,7 @@ describe("NewTask repeat", () => {
     fireEvent.click(button(dialog, "Schedule"));
 
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "nightly deps", model: "opus", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "nightly deps", model: "opus", effort: "high", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
   });
 
   it("keeps Schedule off while the task is empty, even with a name typed, and while the time is blank", async () => {
@@ -1089,7 +1093,7 @@ describe("NewTask attachments", () => {
     await waitFor(() => expect(calls).toHaveLength(4));
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=shot.png", "/api/workspaces/w9/files?name=notes.txt", "/api/workspaces/w9/sessions"]);
     expect(calls[0].body).toMatchObject({ name: "fix this screen" });
-    expect(calls[3].body).toEqual({ model: "opus", prompt: "Fix this screen\n\n/kept/shot.png /kept/notes.txt" });
+    expect(calls[3].body).toEqual({ model: "opus", effort: "high", prompt: "Fix this screen\n\n/kept/shot.png /kept/notes.txt" });
   });
 
   it("says the workspace was made and a file could not be sent, and starts no session", async () => {
