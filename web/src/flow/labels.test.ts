@@ -327,27 +327,7 @@ describe("held asks", () => {
       expect(result.current.alert).toBe(BUSY);
     });
 
-    it("frees the issue once a status shows the dropped write's change", async () => {
-      const pending = answers();
-      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
-      await act(async () => {
-        pending[0].lost();
-        await first;
-      });
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
-      await act(() => changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]));
-      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
-      const next = changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]);
-      await act(async () => {});
-      expect(vi.mocked(setIssueLabels).mock.calls[1]).toEqual(["p1", 3, { postponed: true }]);
-      await act(async () => {
-        pending[1].ok();
-        await next;
-      });
-    });
-
-    it("keeps the issue locked while statuses show the dropped write's change before any has shown otherwise", async () => {
+    it("keeps the issue locked whatever statuses show, as none can say whether the dropped write has landed", async () => {
       const pending = answers();
       const { result } = renderHook(() => useLabels());
       const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
@@ -355,42 +335,16 @@ describe("held asks", () => {
         pending[0].lost();
         await first;
       });
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
-      void changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
-      await act(async () => {});
-      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
-      expect(result.current.alert).toBe(BUSY);
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
-      void changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
-      await act(async () => {});
-      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
-      const next = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
-      await act(async () => {});
-      expect(vi.mocked(setIssueLabels).mock.calls[1]).toEqual(["p1", 3, { priority: "normal" }]);
-      await act(async () => {
-        pending[1].ok();
-        await next;
-      });
+      for (const ready of [[issue(3)], [issue(3, { high_priority: true })], [], [issue(3)], [issue(3, { high_priority: true })]]) {
+        act(() => settleLabels({ p1: statusOf("p1", ready) }));
+        void changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+        await act(async () => {});
+        expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+        expect(result.current.alert).toBe(BUSY);
+      }
     });
 
-    it("does not count a status that leaves the issue out as showing it without the change", async () => {
-      const pending = answers();
-      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
-      await act(async () => {
-        pending[0].lost();
-        await first;
-      });
-      act(() => settleLabels(undefined));
-      act(() => settleLabels({ p1: statusOf("p1", []) }));
-      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
-      void changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
-      await act(async () => {});
-      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
-    });
-
-    it("frees the issue 5 minutes after the change was made when no status shows it", async () => {
+    it("frees the issue 5 minutes after the change was made whatever statuses showed meanwhile", async () => {
       vi.useFakeTimers();
       const pending = answers();
       const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
@@ -399,8 +353,11 @@ describe("held asks", () => {
         pending[0].lost();
         await first;
       });
+      act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
+      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
       await act(async () => vi.advanceTimersByTime(199_999));
-      await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]));
+      void changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {});
       expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
       await act(async () => vi.advanceTimersByTime(1));
       const next = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
