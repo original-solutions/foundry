@@ -590,12 +590,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .unwrap_or_else(|| Arc::new(KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone())));
     let peers = peers(me, store.clone(), dialer, port);
     peers.serve_terminals(terminals.clone());
-    let fetcher = Arc::new(crate::skills::fetch::Fetcher::new(
-        me,
-        home.clone(),
-        store.clone(),
-        Arc::new(peers.clone()),
-    ));
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::wall::WallClock> = Arc::new(crate::wall::SystemWall);
     let coordinator = Arc::new(
@@ -674,7 +668,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         }),
         trackers.clone(),
         secrets.clone(),
-        fetcher.clone(),
         leases.clone(),
     );
     let placing = api.clone();
@@ -701,7 +694,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         clock.clone(),
     ));
     let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
-    let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone());
+    let skill_routes = api::skills::router(coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
     let lister = Lister::new(coordinator.clone(), store.clone());
@@ -809,7 +802,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             "the Claude Code login check",
             Box::pin(sessions.login().run()),
         ),
-        ("skill bundle fetches", Box::pin(fetcher.clone().run())),
         ("placement", Box::pin(placing.place_waiting())),
         (
             "schedules",
@@ -909,7 +901,6 @@ fn attention(
     marks: Arc<dyn Marks>,
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
-    fetcher: Arc<crate::skills::fetch::Fetcher>,
     leases: Arc<crate::factory::Leases>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
@@ -926,8 +917,7 @@ fn attention(
             .with_desk(Arc::new(desk))
             .with_source(gateway)
             .with_source(login)
-            .with_source(placements.clone())
-            .with_source(fetcher),
+            .with_source(placements.clone()),
     )
 }
 
@@ -1349,12 +1339,6 @@ mod tests {
                 clock,
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
-            Arc::new(crate::skills::fetch::Fetcher::new(
-                me,
-                data.path().to_owned(),
-                store.clone(),
-                Arc::new(peers.clone()),
-            )),
             Arc::new(crate::factory::Leases::default()),
         );
         placements.wait(
@@ -1372,83 +1356,6 @@ mod tests {
         let items = attention.items().await.unwrap();
         assert!(
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
-            "{items:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_attention_list_holds_a_skill_a_launch_gave_up_on() {
-        use crate::raise::Kind;
-        use crate::skills::fetch::Fetcher;
-        use foundry_proto::settings::{SharedSettings, Skill};
-
-        let data = tempfile::tempdir().unwrap();
-        let me = foundry_proto::ids::MachineId::random();
-        let skill = Skill {
-            id: foundry_proto::ids::SkillId::random(),
-            name: "weekly-deps".into(),
-            description: "Updates the dependencies.".into(),
-            digest: "a".repeat(64),
-            size: 10,
-            files: 1,
-        };
-        let mut held = Store::open(data.path().join("foundry.db")).unwrap();
-        assert!(
-            held.apply_settings(SharedSettings {
-                seq: 1,
-                skills: [(skill.id, skill.clone())].into(),
-                ..SharedSettings::default()
-            })
-            .unwrap()
-        );
-        let store = Arc::new(Mutex::new(held));
-        let peers = Peers::new(me, store.clone(), Arc::new(WsDialer { port: 9 }));
-        let coordinator = Arc::new(crate::coordinator::Coordinator::new(
-            me,
-            store.clone(),
-            peers.clone(),
-        ));
-        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
-        let fetcher = Arc::new(Fetcher::new(
-            me,
-            data.path().to_owned(),
-            store.clone(),
-            Arc::new(peers.clone()),
-        ));
-        let attention = attention(
-            me,
-            &store,
-            &peers,
-            coordinator,
-            Arc::new(gateway::Reader::new(
-                None,
-                Arc::new(crate::secrets::MemorySecrets::default()),
-            )),
-            Arc::new(crate::sessions::claude::Login::new(Vec::new(), None)),
-            &Arc::new(crate::placement::Queue::new(me)),
-            clock.clone(),
-            Arc::new(Freshness::new(clock.clone())),
-            Arc::new(MarksNothing),
-            crate::factory::Trackers::new(
-                Arc::new(crate::secrets::MemorySecrets::default()),
-                clock,
-            ),
-            Arc::new(crate::secrets::MemorySecrets::default()),
-            fetcher.clone(),
-            Arc::new(crate::factory::Leases::default()),
-        );
-
-        fetcher.want(std::slice::from_ref(&skill.digest));
-
-        let items = attention.items().await.unwrap();
-        let missing: Vec<&str> = items
-            .iter()
-            .filter(|item| item.kind == Kind::SkillMissing)
-            .map(|item| item.id.as_str())
-            .collect();
-        assert_eq!(
-            missing,
-            [format!("skill_missing:{}", skill.id)],
             "{items:?}"
         );
     }
@@ -2194,7 +2101,6 @@ mod tests {
                     "updates",
                     "gateway health",
                     "the Claude Code login check",
-                    "skill bundle fetches",
                     "placement",
                     "schedules",
                     "the factory",

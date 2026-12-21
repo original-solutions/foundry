@@ -30,10 +30,10 @@ use foundry_proto::factory::{
     ClaudeCode, FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
 use foundry_proto::hex::Hex;
-use foundry_proto::ids::{MachineId, ProjectId, SkillId, TerminalId};
+use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
-use foundry_proto::settings::{Machine, Project, SharedSettings, Skill};
+use foundry_proto::settings::{Machine, Project, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 use foundry_proto::units::Bytes;
 use foundryd::join::{KeyedDialer, Keys};
@@ -840,49 +840,6 @@ fn the_daemon_records_the_version_its_claude_command_prints_in_its_held_record()
             version: Some("2.1.401".into())
         }
     );
-}
-
-#[test]
-fn the_daemon_runs_the_skill_fetch_loop_which_cleans_up_its_bundle_folder() {
-    let mut fixture = Fixture::new();
-    let named = "a".repeat(64);
-    fixture.seed(|settings| {
-        let skill = Skill {
-            id: SkillId::random(),
-            name: "weekly-deps".into(),
-            description: "Updates the dependencies.".into(),
-            digest: named.clone(),
-            size: 10,
-            files: 1,
-        };
-        settings.skills.insert(skill.id, skill);
-    });
-    let folder = fixture.home.path().join("skills");
-    fs::create_dir_all(&folder).unwrap();
-    let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
-    let [kept, unnamed, part] = [
-        format!("{named}.tar"),
-        format!("{}.tar", "b".repeat(64)),
-        format!("{}.0123.part", "c".repeat(64)),
-    ]
-    .map(|name| {
-        let path = folder.join(name);
-        fs::write(&path, b"old").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(two_hours_ago)
-            .unwrap();
-        path
-    });
-
-    fixture.start();
-
-    wait_for("the fetch loop to clean up the bundle folder", || {
-        (!unnamed.exists() && !part.exists()).then_some(())
-    });
-    assert!(kept.exists(), "{}", fixture.log());
 }
 
 #[test]
