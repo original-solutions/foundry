@@ -4712,6 +4712,49 @@ exit 0
     }
 
     #[test]
+    fn a_call_is_the_subagents_only_when_it_carries_the_agent_id_its_subagent_start_named() {
+        let bash = |agent: Option<&str>, id: &str| {
+            let mut hook = json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_use_id": id,
+                "tool_input": {"command": "touch /w/a16-sub-ran"}
+            });
+            if let Some(agent) = agent {
+                hook["agent_id"] = json!(agent);
+            }
+            hook
+        };
+        let start = json!({"hook_event_name": "SubagentStart", "agent_id": "a1"});
+        let parent = bash(None, "toolu_parent");
+        let other = bash(Some("a2"), "toolu_other");
+        let own = bash(Some("a1"), "toolu_own");
+        let hooks = [
+            parent.clone(),
+            start.clone(),
+            parent.clone(),
+            other.clone(),
+            own.clone(),
+        ];
+        assert_eq!(by_subagent(&hooks, "Bash", "a16-sub-ran"), Some(&own));
+        assert_eq!(by_subagent(&hooks, "Bash", "a16-other"), None);
+        assert_eq!(by_subagent(&hooks, "Read", "a16-sub-ran"), None);
+        assert_eq!(
+            by_subagent(
+                &[start.clone(), parent.clone(), other],
+                "Bash",
+                "a16-sub-ran"
+            ),
+            None
+        );
+        assert_eq!(
+            by_subagent(&[own.clone(), start], "Bash", "a16-sub-ran"),
+            None
+        );
+        assert_eq!(by_subagent(&[parent, own], "Bash", "a16-sub-ran"), None);
+    }
+
+    #[test]
     fn a_debug_line_is_about_the_sandbox_only_when_it_says_so_beside_the_fixtures_path() {
         let base = "/h/foundry-contract-sandbox-x1";
         let debug = format!(
