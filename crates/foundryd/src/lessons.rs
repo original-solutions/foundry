@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::ids::{LessonId, ProjectId, SessionId};
+use foundry_proto::factory::MachineHeld;
+use foundry_proto::ids::{LessonId, MachineId, ProjectId, SessionId};
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, Lesson, SettingKey, SharedSettings, Stamp, StampKey, skill_name_ok,
 };
@@ -755,6 +756,351 @@ impl Queue {
                 Err(error @ (NotAdded::Again(_) | NotAdded::Failed(_))) => {
                     sender.settled(id);
                     tracing::warn!(%skill, %error, tries = queued.tries + 1, "lessons: a lesson was not added and is given up");
+                }
+            }
+        }
+    }
+}
+
+pub const WRITE_HERE: &str = "lessons-write-here";
+pub const APPEND_BESIDE: &str = ".field-lessons.md.foundry";
+pub const APPEND_EVERY: Duration = Duration::from_secs(30);
+pub const APPEND_TRIES: u32 = 3;
+
+pub fn writes_here(data: &Path) -> bool {
+    fs::symlink_metadata(data.join(WRITE_HERE)).is_ok_and(|meta| meta.is_file())
+}
+
+pub fn set_write_here(data: &Path, on: bool) -> io::Result<()> {
+    let switch = data.join(WRITE_HERE);
+    if on {
+        return fs::write(switch, "on\n");
+    }
+    match fs::remove_file(switch) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+pub fn write_here_command(on: bool) -> std::process::ExitCode {
+    let Some(data) = crate::home::home() else {
+        eprintln!("foundryd lessons write-here: set FOUNDRY_HOME or HOME");
+        return std::process::ExitCode::FAILURE;
+    };
+    match make_dir(&data).and_then(|()| set_write_here(&data, on)) {
+        Ok(()) if on => {
+            println!(
+                "foundryd lessons write-here: this machine writes the fleet's lessons to its skills source folders"
+            );
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(()) => {
+            println!("foundryd lessons write-here: this machine no longer writes lessons");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("foundryd lessons write-here: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
+type Between = Option<Hook>;
+
+pub struct Appender {
+    hub: PathBuf,
+    edits: Arc<dyn Edits>,
+    appended: HashMap<LessonId, bool>,
+    logged: HashSet<LessonId>,
+    #[cfg(test)]
+    pub between: Between,
+}
+
+enum Appended {
+    Done,
+    NoGit,
+    Changing,
+}
+
+impl Appender {
+    pub fn new(hub: PathBuf, edits: Arc<dyn Edits>) -> Self {
+        Self {
+            hub,
+            edits,
+            appended: HashMap::new(),
+            logged: HashSet::new(),
+            #[cfg(test)]
+            between: None,
+        }
+    }
+
+    fn between(&self) -> Between {
+        #[cfg(test)]
+        return self.between.clone();
+        #[cfg(not(test))]
+        None
+    }
+
+    async fn remove(&self, id: LessonId) -> bool {
+        match self.edits.edit(Edit::RemoveLesson { id }).await {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::debug!(lesson = %id, %error, "lessons: a lesson's removal did not land; it is sent again on the next pass");
+                false
+            }
+        }
+    }
+
+    pub async fn pass(
+        &mut self,
+        settings: &SharedSettings,
+        held: &std::collections::BTreeMap<MachineId, MachineHeld>,
+    ) {
+        self.appended
+            .retain(|id, _| settings.lessons.contains_key(id));
+        self.logged.retain(|id| settings.lessons.contains_key(id));
+        for lesson in settings.lessons.values().filter(|lesson| lesson.exported) {
+            self.remove(lesson.id).await;
+        }
+        let unlanded: Vec<LessonId> = self
+            .appended
+            .iter()
+            .filter(|(_, landed)| !**landed)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in unlanded {
+            let landed = self.remove(id).await;
+            self.appended.insert(id, landed);
+        }
+
+        let hub = self.hub.clone();
+        let Ok(Some(listing)) =
+            tokio::task::spawn_blocking(move || crate::skills::hub::list(&hub)).await
+        else {
+            return;
+        };
+        let sources: HashMap<&str, &Path> = listing
+            .skills
+            .iter()
+            .map(|found| (found.skill.name.as_str(), found.source.as_path()))
+            .collect();
+        let mut aliases: HashMap<&str, &str> = HashMap::new();
+        let reported = held
+            .values()
+            .flat_map(|machine| machine.hub.iter().flatten());
+        for skill in listing
+            .skills
+            .iter()
+            .map(|found| &found.skill)
+            .chain(reported)
+        {
+            if let Some(alias) = skill.alias.as_deref()
+                && sources.contains_key(skill.name.as_str())
+            {
+                aliases.entry(alias).or_insert(skill.name.as_str());
+            }
+        }
+
+        let mut by_skill: std::collections::BTreeMap<&str, Vec<&Lesson>> =
+            std::collections::BTreeMap::new();
+        for lesson in settings.lessons.values() {
+            if lesson.exported || self.appended.contains_key(&lesson.id) {
+                continue;
+            }
+            let skill = lesson.skill.as_str();
+            let name = if sources.contains_key(skill) {
+                Some(skill)
+            } else {
+                aliases.get(skill).copied()
+            };
+            if let Some(name) = name {
+                by_skill.entry(name).or_default().push(lesson);
+            }
+        }
+
+        for (name, mut lessons) in by_skill {
+            lessons.sort_by_key(|lesson| {
+                let seq = settings
+                    .stamps
+                    .get(&StampKey::Setting(SettingKey::Lesson(lesson.id)))
+                    .map_or(0, |stamp| stamp.seq);
+                (seq, lesson.id)
+            });
+            let source = sources[name].to_path_buf();
+            let skill = name.to_owned();
+            let texts: Vec<String> = lessons.iter().map(|lesson| lesson.text.clone()).collect();
+            let between = self.between();
+            let done = tokio::task::spawn_blocking(move || {
+                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+                append_to(&source, &skill, &texts, between.as_ref())
+            })
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("the append stopped")));
+            match done {
+                Ok(Appended::Done) => {
+                    for lesson in lessons {
+                        let landed = self.remove(lesson.id).await;
+                        self.appended.insert(lesson.id, landed);
+                    }
+                }
+                Ok(Appended::NoGit) => {}
+                Ok(Appended::Changing) => {
+                    tracing::debug!(
+                        skill = name,
+                        "lessons: the lessons file kept changing; its lessons stay held"
+                    );
+                }
+                Err(error) => {
+                    for lesson in lessons {
+                        if self.logged.insert(lesson.id) {
+                            tracing::warn!(skill = name, lesson = %lesson.id, %error, "lessons: a lesson could not be appended to its skill; it stays held and is tried again");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn in_git(source: &Path) -> bool {
+    source
+        .ancestors()
+        .any(|dir| fs::symlink_metadata(dir.join(".git")).is_ok())
+}
+
+fn append_to(
+    source: &Path,
+    name: &str,
+    lessons: &[&str],
+    between: Option<&Hook>,
+) -> io::Result<Appended> {
+    if !in_git(source) {
+        return Ok(Appended::NoGit);
+    }
+    let file = source.join(LESSONS_FILE);
+    let references = file.parent().unwrap_or(source).to_path_buf();
+    match fs::symlink_metadata(&references) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::other("references is a symlink"));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::other("references is not a folder"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => make_dir(&references)?,
+        Err(error) => return Err(error),
+    }
+    if !fs::canonicalize(&references)?.starts_with(fs::canonicalize(source)?) {
+        return Err(io::Error::other(
+            "references resolves outside the skill's folder",
+        ));
+    }
+    match fs::symlink_metadata(&file) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::other("the lessons file is a symlink"));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::other("the lessons file is not a file"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+            {
+                Ok(mut stub) => {
+                    io::Write::write_all(&mut stub, format!("# {name} field lessons\n").as_bytes())?
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    let beside = references.join(APPEND_BESIDE);
+    for _ in 0..APPEND_TRIES {
+        let before = fs::read(&file)?;
+        let text = std::str::from_utf8(&before)
+            .map_err(|_| io::Error::other("the lessons file is not UTF-8"))?;
+        if lessons.iter().all(|lesson| holds(text, lesson)) {
+            return Ok(Appended::Done);
+        }
+        let mut after = delivered(name, Some(&before), lessons);
+        if text.contains("\r\n") {
+            let added = after.split_off(text.len());
+            after.push_str(&added.replace("\r\n", "\n").replace('\n', "\r\n"));
+        }
+        let _ = fs::remove_file(&beside);
+        if let Err(error) = write_beside(&beside, &file, after.as_bytes()) {
+            let _ = fs::remove_file(&beside);
+            return Err(error);
+        }
+        if let Some(between) = between {
+            between(&file);
+        }
+        if fs::read(&file)? == before {
+            if let Err(error) = fs::rename(&beside, &file) {
+                let _ = fs::remove_file(&beside);
+                return Err(error);
+            }
+            fs::File::open(&references)?.sync_all()?;
+            return Ok(Appended::Done);
+        }
+        let _ = fs::remove_file(&beside);
+    }
+    Ok(Appended::Changing)
+}
+
+fn write_beside(beside: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(beside)?;
+    io::Write::write_all(&mut out, bytes)?;
+    out.set_permissions(fs::metadata(file)?.permissions())?;
+    out.sync_all()
+}
+
+pub async fn append(
+    store: Arc<Mutex<crate::store::Store>>,
+    data: PathBuf,
+    hub: Option<PathBuf>,
+    edits: Arc<dyn Edits>,
+) {
+    let Some(hub) = hub else {
+        return std::future::pending().await;
+    };
+    let mut changes = lock(&store).changes();
+    let mut appender = Appender::new(hub, edits);
+    loop {
+        let seen = lock(&store).settings_seq().ok();
+        let switch = data.clone();
+        if tokio::task::spawn_blocking(move || writes_here(&switch))
+            .await
+            .unwrap_or(false)
+        {
+            let read = {
+                let store = lock(&store);
+                store.settings().ok().zip(store.helds().ok())
+            };
+            if let Some((settings, held)) = read {
+                appender.pass(&settings, &held).await;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + APPEND_EVERY;
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => break,
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        tokio::time::sleep_until(deadline).await;
+                        break;
+                    }
+                    if lock(&store).settings_seq().ok() != seen {
+                        break;
+                    }
                 }
             }
         }
@@ -2393,6 +2739,590 @@ mod tests {
             let text = bundle_prompt(Path::new("/d/sessions/x/skills"));
 
             assert!(text.contains("`/d/sessions/x/skills/foundry`"));
+        }
+    }
+
+    mod appending {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use foundry_proto::factory::{HubSkill, MachineHeld};
+
+        use super::*;
+
+        const ID: LessonId = LessonId([1; 16]);
+
+        #[derive(Default)]
+        struct Removals {
+            sent: Mutex<Vec<LessonId>>,
+            fail: AtomicBool,
+        }
+
+        impl Removals {
+            fn sent(&self) -> Vec<LessonId> {
+                self.sent.lock().unwrap().clone()
+            }
+        }
+
+        impl Edits for Removals {
+            fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<Stamp, NotAdded>> {
+                let Edit::RemoveLesson { id } = edit else {
+                    panic!("only removals are sent: {edit:?}");
+                };
+                self.sent.lock().unwrap().push(id);
+                let fail = self.fail.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if fail {
+                        return Err(NotAdded::Failed("the coordinator is away".into()));
+                    }
+                    Ok(Stamp {
+                        seq: 2,
+                        by: MachineId(uuid::Uuid::nil()),
+                    })
+                })
+            }
+        }
+
+        struct Source {
+            root: tempfile::TempDir,
+        }
+
+        impl Source {
+            fn new(git: bool) -> Self {
+                let root = tempfile::tempdir().unwrap();
+                if git {
+                    std::fs::create_dir(root.path().join(".git")).unwrap();
+                }
+                std::fs::create_dir_all(root.path().join("hub")).unwrap();
+                Self { root }
+            }
+
+            fn hub(&self) -> PathBuf {
+                self.root.path().join("hub")
+            }
+
+            fn skill(&self, name: &str, lessons: Option<&str>) -> PathBuf {
+                let dir = self.hub().join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("SKILL.md"), format!("# {name}\n")).unwrap();
+                if let Some(text) = lessons {
+                    std::fs::create_dir_all(dir.join("references")).unwrap();
+                    std::fs::write(dir.join(LESSONS_FILE), text).unwrap();
+                }
+                dir
+            }
+
+            fn file(&self, name: &str) -> Option<String> {
+                std::fs::read_to_string(self.hub().join(name).join(LESSONS_FILE)).ok()
+            }
+        }
+
+        fn appender(source: &Source) -> (Appender, Arc<Removals>) {
+            let removals = Arc::new(Removals::default());
+            (Appender::new(source.hub(), removals.clone()), removals)
+        }
+
+        fn no_held() -> BTreeMap<MachineId, MachineHeld> {
+            BTreeMap::new()
+        }
+
+        #[tokio::test]
+        async fn a_lesson_the_file_does_not_hold_is_appended_then_removed() {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n- old\n"));
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "# triage field lessons\n- old\n\n- new\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn a_windows_file_keeps_its_bom_and_crlf_lines_when_a_lesson_is_appended() {
+            let source = Source::new(true);
+            source.skill(
+                "triage",
+                Some("\u{feff}# triage field lessons\r\n- old\r\n"),
+            );
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(
+                    &held(&[], &[("triage", "- new\n  more", 1, false)]),
+                    &no_held(),
+                )
+                .await;
+
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "\u{feff}# triage field lessons\r\n- old\r\n\r\n- new\r\n  more\r\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn lessons_are_appended_in_the_order_they_were_added() {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n"));
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(
+                    &held(
+                        &[],
+                        &[
+                            ("triage", "- second", 5, false),
+                            ("triage", "- first", 2, false),
+                        ],
+                    ),
+                    &no_held(),
+                )
+                .await;
+
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "# triage field lessons\n\n- first\n\n- second\n"
+            );
+            let mut sent = removals.sent();
+            sent.sort();
+            assert_eq!(sent, [LessonId([1; 16]), LessonId([2; 16])]);
+        }
+
+        #[tokio::test]
+        async fn one_the_file_already_holds_is_removed_without_appending() {
+            let source = Source::new(true);
+            let text = "# triage field lessons\n\n- new\n\n- other\n";
+            source.skill("triage", Some(text));
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(source.file("triage").unwrap(), text);
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn a_missing_references_folder_is_made_with_the_stub() {
+            let source = Source::new(true);
+            let dir = source.skill("triage", None);
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert!(dir.join("references").is_dir());
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "# triage field lessons\n\n- new\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn a_file_changed_between_read_and_rename_is_redone() {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n"));
+            let (mut appender, removals) = appender(&source);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            appender.between = Some(Arc::new(move |file: &Path| {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    std::fs::write(file, "# triage field lessons\n- drained\n").unwrap();
+                }
+            }));
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "# triage field lessons\n- drained\n\n- new\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn one_that_keeps_changing_leaves_the_lesson_held() {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n"));
+            let (mut appender, removals) = appender(&source);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            appender.between = Some(Arc::new(move |file: &Path| {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                std::fs::write(file, format!("# triage field lessons\n- change {n}\n")).unwrap();
+            }));
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert!(!source.file("triage").unwrap().contains("- new"));
+            assert!(removals.sent().is_empty());
+            let names: Vec<String> = std::fs::read_dir(source.hub().join("triage/references"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, ["field-lessons.md"]);
+        }
+
+        #[tokio::test]
+        async fn a_failed_write_sends_no_removal_and_is_logged_once_without_the_text() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let source = Source::new(true);
+            let dir = source.skill("triage", Some("# triage field lessons\n"));
+            std::fs::create_dir_all(dir.join("references").join(APPEND_BESIDE)).unwrap();
+            std::fs::write(
+                dir.join("references")
+                    .join(APPEND_BESIDE)
+                    .join("in-the-way"),
+                "x",
+            )
+            .unwrap();
+            let (mut appender, removals) = appender(&source);
+            let settings = held(&[], &[("triage", "- secret lesson text", 1, false)]);
+
+            appender.pass(&settings, &no_held()).await;
+            appender.pass(&settings, &no_held()).await;
+
+            assert_eq!(source.file("triage").unwrap(), "# triage field lessons\n");
+            assert!(removals.sent().is_empty());
+            let text = logged.text();
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains(&ID.to_string()))
+                .collect();
+            assert_eq!(lines.len(), 1, "{text}");
+            assert!(lines[0].contains("triage"), "{text}");
+            assert!(!text.contains("secret lesson text"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn an_appended_lesson_whose_removal_fails_is_not_appended_again_and_its_removal_is_sent_again()
+         {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n"));
+            let (mut appender, removals) = appender(&source);
+            removals.fail.store(true, Ordering::SeqCst);
+            let settings = held(&[], &[("triage", "- new", 1, false)]);
+
+            appender.pass(&settings, &no_held()).await;
+            assert_eq!(
+                source.file("triage").unwrap(),
+                "# triage field lessons\n\n- new\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+
+            std::fs::write(
+                source.hub().join("triage").join(LESSONS_FILE),
+                "# triage field lessons\n",
+            )
+            .unwrap();
+            removals.fail.store(false, Ordering::SeqCst);
+            appender.pass(&settings, &no_held()).await;
+
+            assert_eq!(source.file("triage").unwrap(), "# triage field lessons\n");
+            assert_eq!(removals.sent(), [ID, ID]);
+        }
+
+        #[tokio::test]
+        async fn a_source_folder_outside_a_git_work_tree_leaves_the_lesson_held() {
+            let source = Source::new(false);
+            let dir = source.skill("triage", None);
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert!(!dir.join("references").exists());
+            assert!(removals.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_symlinked_references_leaves_the_lesson_held() {
+            let source = Source::new(true);
+            let dir = source.skill("triage", None);
+            let elsewhere = source.root.path().join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join("references")).unwrap();
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+            assert!(removals.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_symlinked_lessons_file_leaves_the_lesson_held() {
+            let source = Source::new(true);
+            let dir = source.skill("triage", None);
+            std::fs::create_dir_all(dir.join("references")).unwrap();
+            let elsewhere = source.root.path().join("elsewhere.md");
+            std::fs::write(&elsewhere, "# elsewhere\n").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join(LESSONS_FILE)).unwrap();
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert_eq!(
+                std::fs::read_to_string(&elsewhere).unwrap(),
+                "# elsewhere\n"
+            );
+            assert!(removals.sent().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_lesson_for_build_matches_factory_build_through_the_alias_another_machine_reports()
+         {
+            let source = Source::new(true);
+            source.skill("factory-build", None);
+            let (mut appender, removals) = appender(&source);
+            let other = MachineHeld {
+                hub: Some(vec![HubSkill {
+                    name: "factory-build".into(),
+                    description: String::new(),
+                    alias: Some("build".into()),
+                }]),
+                ..MachineHeld::default()
+            };
+            let held_by = BTreeMap::from([(MachineId::random(), other)]);
+
+            appender
+                .pass(&held(&[], &[("build", "- new", 1, false)]), &held_by)
+                .await;
+
+            assert_eq!(
+                source.file("factory-build").unwrap(),
+                "# factory-build field lessons\n\n- new\n"
+            );
+            assert_eq!(removals.sent(), [ID]);
+        }
+
+        #[tokio::test]
+        async fn a_folder_name_wins_over_an_alias() {
+            let source = Source::new(true);
+            source.skill("factory-build", None);
+            source.skill("build", None);
+            let (mut appender, _) = appender(&source);
+            let other = MachineHeld {
+                hub: Some(vec![HubSkill {
+                    name: "factory-build".into(),
+                    description: String::new(),
+                    alias: Some("build".into()),
+                }]),
+                ..MachineHeld::default()
+            };
+            let held_by = BTreeMap::from([(MachineId::random(), other)]);
+
+            appender
+                .pass(&held(&[], &[("build", "- new", 1, false)]), &held_by)
+                .await;
+
+            assert_eq!(
+                source.file("build").unwrap(),
+                "# build field lessons\n\n- new\n"
+            );
+            assert_eq!(source.file("factory-build"), None);
+        }
+
+        #[tokio::test]
+        async fn a_lesson_for_a_skill_this_hub_does_not_hold_stays_held() {
+            let source = Source::new(true);
+            source.skill("triage", None);
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("elsewhere", "- new", 1, false)]), &no_held())
+                .await;
+
+            assert!(removals.sent().is_empty());
+            assert_eq!(source.file("triage"), None);
+        }
+
+        #[tokio::test]
+        async fn every_pass_removes_exported_lessons_without_appending_including_one_that_arrives_later()
+         {
+            let source = Source::new(true);
+            source.skill("triage", Some("# triage field lessons\n"));
+            let (mut appender, removals) = appender(&source);
+
+            appender
+                .pass(&held(&[], &[("triage", "- drained", 1, true)]), &no_held())
+                .await;
+            assert_eq!(removals.sent(), [ID]);
+
+            appender
+                .pass(
+                    &held(
+                        &[],
+                        &[
+                            ("triage", "- drained", 1, true),
+                            ("triage", "- late", 2, true),
+                        ],
+                    ),
+                    &no_held(),
+                )
+                .await;
+
+            assert_eq!(source.file("triage").unwrap(), "# triage field lessons\n");
+            assert_eq!(removals.sent(), [ID, ID, LessonId([2; 16])]);
+        }
+
+        #[derive(serde::Deserialize)]
+        struct HoldsCases {
+            cases: Vec<HoldsCase>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct HoldsCase {
+            file: String,
+            lesson: String,
+            holds: bool,
+        }
+
+        #[tokio::test]
+        async fn every_shared_holds_case_is_appended_only_when_the_file_does_not_hold_it() {
+            let HoldsCases { cases } =
+                serde_json::from_str(include_str!("../../../web/src/lesson_holds_cases.json"))
+                    .unwrap();
+            assert!(!cases.is_empty());
+            for HoldsCase {
+                file,
+                lesson: text,
+                holds: held_already,
+            } in cases
+            {
+                let source = Source::new(true);
+                source.skill("triage", Some(&file));
+                let (mut appender, removals) = appender(&source);
+
+                appender
+                    .pass(&held(&[], &[("triage", &text, 1, false)]), &no_held())
+                    .await;
+
+                assert_eq!(removals.sent(), [ID], "{text:?} in {file:?}");
+                let after = source.file("triage").unwrap();
+                assert_eq!(
+                    after == file,
+                    held_already,
+                    "{text:?} in {file:?}: {after:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_switch_is_kept_in_the_data_dir() {
+            let data = tempfile::tempdir().unwrap();
+            assert!(!writes_here(data.path()));
+
+            set_write_here(data.path(), true).unwrap();
+            assert!(writes_here(data.path()));
+            set_write_here(data.path(), true).unwrap();
+            assert!(writes_here(data.path()));
+
+            set_write_here(data.path(), false).unwrap();
+            assert!(!writes_here(data.path()));
+            set_write_here(data.path(), false).unwrap();
+            assert!(!writes_here(data.path()));
+        }
+
+        mod the_loop {
+            use std::sync::Mutex as StdMutex;
+
+            use super::*;
+            use crate::store::Store;
+
+            async fn until(what: &str, done: impl Fn() -> bool) {
+                for _ in 0..100 {
+                    if done() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                panic!("{what} within 5 s");
+            }
+
+            fn store(dir: &Path) -> Arc<StdMutex<Store>> {
+                Arc::new(StdMutex::new(
+                    Store::open(dir.join("store.sqlite")).unwrap(),
+                ))
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn with_the_switch_on_a_lesson_that_arrives_is_appended_and_removed() {
+                let source = Source::new(true);
+                source.skill("triage", Some("# triage field lessons\n"));
+                let data = tempfile::tempdir().unwrap();
+                set_write_here(data.path(), true).unwrap();
+                let store = store(data.path());
+                let removals = Arc::new(Removals::default());
+                let task = tokio::spawn(append(
+                    store.clone(),
+                    data.path().to_owned(),
+                    Some(source.hub()),
+                    removals.clone(),
+                ));
+                tokio::time::sleep(Duration::from_millis(200)).await;
+
+                let mut settings = held(&[], &[("triage", "- new", 1, false)]);
+                settings.seq = 5;
+                assert!(lock(&store).apply_settings(settings).unwrap());
+
+                until("the lesson is appended and removed", || {
+                    removals.sent() == [ID]
+                })
+                .await;
+                assert_eq!(
+                    source.file("triage").unwrap(),
+                    "# triage field lessons\n\n- new\n"
+                );
+                task.abort();
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn with_the_switch_off_nothing_is_appended_or_removed() {
+                let source = Source::new(true);
+                source.skill("triage", Some("# triage field lessons\n"));
+                let data = tempfile::tempdir().unwrap();
+                let store = store(data.path());
+                let removals = Arc::new(Removals::default());
+                let mut settings = held(
+                    &[],
+                    &[("triage", "- new", 1, false), ("triage", "- old", 2, true)],
+                );
+                settings.seq = 5;
+                assert!(lock(&store).apply_settings(settings).unwrap());
+                let task = tokio::spawn(append(
+                    store.clone(),
+                    data.path().to_owned(),
+                    Some(source.hub()),
+                    removals.clone(),
+                ));
+                tokio::time::sleep(Duration::from_millis(500)).await;
+
+                assert!(removals.sent().is_empty());
+                assert_eq!(source.file("triage").unwrap(), "# triage field lessons\n");
+                task.abort();
+            }
         }
     }
 }

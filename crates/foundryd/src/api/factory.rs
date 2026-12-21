@@ -7477,6 +7477,7 @@ mod view_tests {
                         owner: coordinator.me,
                         version,
                         body: FactoryBody::Held(MachineHeld {
+                            writes_lessons: false,
                             vims: None,
                             logins: vec!["fleet-bot".to_owned()],
                             skill: false,

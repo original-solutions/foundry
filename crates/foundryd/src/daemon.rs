@@ -540,6 +540,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         None => {}
     }
     let lessons = crate::lessons::Queue::new();
+    let lessons_hub = crate::skills::hub::path(match &seams.user_home {
+        Some(home) => Some(home.clone().into()),
+        None => std::env::var_os("HOME"),
+    });
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
@@ -773,6 +777,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_url,
                 gateway_keys,
                 claude,
+                home.clone(),
             )),
         ),
         (
@@ -856,6 +861,15 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         (
             "the lessons queue",
             Box::pin(lessons.run(coordinator.clone())),
+        ),
+        (
+            "the lessons appender",
+            Box::pin(crate::lessons::append(
+                store.clone(),
+                home.clone(),
+                lessons_hub,
+                coordinator.clone(),
+            )),
         ),
         ("the sign-in reconcile", Box::pin(sign_in_reconcile)),
     ];
@@ -2184,6 +2198,7 @@ mod tests {
                     "background fetches",
                     "workspace tidying",
                     "the lessons queue",
+                    "the lessons appender",
                     "the sign-in reconcile",
                 ]
             );

@@ -1327,3 +1327,45 @@ mod factory_check {
         );
     }
 }
+
+mod lessons_switch {
+    use super::*;
+
+    #[test]
+    fn lessons_write_here_on_then_off_stores_the_choice_in_the_data_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("data");
+        let run = |choice: &str| {
+            isolated(&["lessons", "write-here", choice], &home)
+                .env("FOUNDRY_HOME", &data)
+                .output()
+                .expect("foundryd runs")
+        };
+
+        let out = run("on");
+        assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+        assert!(foundryd::lessons::writes_here(&data));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("writes"), "stdout: {stdout}");
+
+        let again = run("on");
+        assert_eq!(again.status.code(), Some(0), "exit: {:?}", again.status);
+        assert!(foundryd::lessons::writes_here(&data));
+
+        let out = run("off");
+        assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+        assert!(!foundryd::lessons::writes_here(&data));
+    }
+
+    #[test]
+    fn lessons_write_here_with_neither_on_nor_off_exits_2_and_stores_nothing() {
+        let home = tempfile::tempdir().unwrap();
+
+        let out = isolated(&["lessons", "write-here", "maybe"], &home)
+            .output()
+            .expect("foundryd runs");
+
+        assert_eq!(out.status.code(), Some(2), "exit: {:?}", out.status);
+        assert!(!foundryd::lessons::writes_here(home.path()));
+    }
+}

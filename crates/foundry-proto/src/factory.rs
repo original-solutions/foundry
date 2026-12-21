@@ -1841,6 +1841,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub claude: Option<ClaudeCode>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub writes_lessons: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2839,6 +2842,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            writes_lessons: false,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3310,6 +3314,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                writes_lessons: false,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,
@@ -3484,6 +3489,28 @@ pub(crate) mod tests {
                 serde_json::json!([])
             );
             assert_round_trip(&held);
+        }
+    }
+
+    mod writes_lessons {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_writes_lessons_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.writes_lessons);
+        }
+
+        #[test]
+        fn writes_lessons_false_is_left_out_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("writes_lessons").is_none(), "{json}");
+            let held = MachineHeld {
+                writes_lessons: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
         }
     }
 
