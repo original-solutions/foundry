@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "./test-utils";
-import { FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, ShellNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
+import { effortTaken, FileNotSent, makeWorkspace, sendThenStart, SessionNotStarted, shellFrom, ShellNotStarted, vimsOffered, whereOf, withPaths } from "./launch";
 import { settings } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -391,8 +391,8 @@ describe("makeWorkspace effort", () => {
     );
     return calls;
   }
-  const takes = (machine: string) => machine === "m2";
-  const base = { project: "p1", base: "main", model: "sonnet", prompt: "go", effort: "max", takesEffort: takes };
+  const room = { capabilities: { m2: { machine_settings: true, hosts: true, start_choices: true }, m3: { machine_settings: true, hosts: true } }, here: "m1" };
+  const base = { project: "p1", base: "main", model: "sonnet", prompt: "go", effort: "max", ...room };
 
   it("starts a session on this machine with the effort", async () => {
     const calls = daemon(() => json(201, { id: "w1" }));
@@ -440,10 +440,37 @@ describe("makeWorkspace effort", () => {
 
   it("sends no effort when none is given", async () => {
     const calls = daemon(() => json(201, { id: "w1", machine: "m2" }));
-    await makeWorkspace({ project: "p1", base: "main", model: "sonnet", prompt: "go", name: "a", where: { on: "choose" }, takesEffort: takes }, new QueryClient());
+    await makeWorkspace({ project: "p1", base: "main", model: "sonnet", prompt: "go", name: "a", where: { on: "choose" }, ...room }, new QueryClient());
     expect(calls).toEqual([
       { url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "choose", model: "sonnet", prompt: "go" } },
       { url: "/api/workspaces/w1/sessions", body: { model: "sonnet", prompt: "go" } },
     ]);
+  });
+
+  it("leaves out an effort it does not know, on a choice and on a session start", async () => {
+    const chose = daemon(() => json(201, { id: "w1", machine: "m2" }));
+    await makeWorkspace({ ...base, effort: "hihg", name: "a", where: { on: "choose" } }, new QueryClient());
+    expect(chose).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "choose", model: "sonnet", prompt: "go" } },
+      { url: "/api/workspaces/w1/sessions", body: { model: "sonnet", prompt: "go" } },
+    ]);
+    const here = daemon(() => json(201, { id: "w2" }));
+    await makeWorkspace({ ...base, effort: "hihg", name: "b", where: { on: "here" } }, new QueryClient());
+    expect(here[1]).toEqual({ url: "/api/workspaces/w2/sessions", body: { model: "sonnet", prompt: "go" } });
+  });
+});
+
+describe("effortTaken", () => {
+  const capabilities = { m2: { machine_settings: true, hosts: true, start_choices: true }, m3: { machine_settings: true, hosts: true } };
+
+  it("takes an effort on this machine, on a choice and on a machine that takes start choices, and never on Vims", () => {
+    expect(effortTaken(undefined, { capabilities, here: "m1" })).toBe(true);
+    expect(effortTaken("m1", { capabilities, here: "m1" })).toBe(true);
+    expect(effortTaken("choose", { capabilities, here: "m1" })).toBe(true);
+    expect(effortTaken("m2", { capabilities, here: "m1" })).toBe(true);
+    expect(effortTaken("m3", { capabilities, here: "m1" })).toBe(false);
+    expect(effortTaken("m4", { capabilities, here: "m1" })).toBe(false);
+    expect(effortTaken("vims", { capabilities: { vims: { machine_settings: true, hosts: true, start_choices: true } }, here: "m1" })).toBe(false);
+    expect(effortTaken("m2", {})).toBe(false);
   });
 });

@@ -1124,12 +1124,20 @@ describe("SettingsSchedules effort", () => {
     expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 }, effort: "xhigh" });
   });
 
-  it("sends the default effort with a change to a schedule that had none", async () => {
+  it("sends no effort with a change that leaves a schedule's effort alone, so a schedule with none keeps none", async () => {
     const { calls, on } = await editing(active, defaults("medium"), noContent(), listed(active));
     fireEvent.change(time(on), { target: { value: "10:15" } });
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 }, effort: "medium" });
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 } });
+  });
+
+  it("sends the effort picked for a schedule that had none", async () => {
+    const { calls, on } = await editing(active, defaults("medium"), noContent(), listed(active));
+    fireEvent.change(effortBox(on), { target: { value: "low" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect((changes(calls)[0]!.body as { effort?: string }).effort).toBe("low");
   });
 
   it("keeps a stored effort it does not know, and says so", async () => {
@@ -1139,7 +1147,7 @@ describe("SettingsSchedules effort", () => {
     fireEvent.change(time(on), { target: { value: "10:15" } });
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect((changes(calls)[0]!.body as { effort: string }).effort).toBe("turbo");
+    expect(changes(calls)[0]!.body).not.toHaveProperty("effort");
   });
 
   it("keeps Effort off while a save is pending", async () => {
@@ -1176,6 +1184,19 @@ describe("SettingsSchedules effort", () => {
       { model: "opus", effort: "max", prompt: "Bump the deps\nand run the tests" },
     ]);
     expect(calls.filter((c) => c.url === "/api/workspaces").map((c) => (c.body as { machine?: string }).machine)).toEqual([undefined, "m2"]);
+  });
+
+  it("runs now with no effort when the schedule's stored effort is not a known effort", async () => {
+    const calls = withFleet(listed({ ...active, effort: "hihg" }), json(202, { request: "r1", reasons: [] }), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+    await within(row("Bump the deps")).findByText("Waiting for a machine with room");
+    expect(calls[1]!.body).toEqual({ project: "p1", base: "", name: expect.any(String), machine: "choose", model: "opus", prompt: "Bump the deps\nand run the tests" });
+    await runOn(row("Bump the deps"), "");
+    await within(row("Bump the deps")).findByText("Started");
+    expect(calls.find((c) => c.url.endsWith("/sessions"))!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests" });
   });
 
   it("runs now with no effort on a machine that does not take start choices", async () => {
