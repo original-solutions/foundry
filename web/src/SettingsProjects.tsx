@@ -1080,7 +1080,7 @@ function RenameForm({ project, renaming }: { project: Project; renaming: Renamin
   };
   return (
     <form onSubmit={save} className="flex gap-1.5">
-      <input aria-label={`Name for ${project.name}`} value={name} onChange={(event) => setName(event.target.value)} autoFocus className={`${inlineField} w-48 text-xs`} />
+      <input aria-label={`Name for ${project.name}`} value={name} onChange={(event) => setName(event.target.value)} autoFocus className={`${inlineField} w-48 font-sans text-xs`} />
       <button type="button" onClick={() => setRenaming(null)} disabled={rename.isPending} className={button}>
         Cancel
       </button>

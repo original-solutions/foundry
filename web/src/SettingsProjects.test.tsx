@@ -989,6 +989,7 @@ describe("SettingsProjects", () => {
       flip("demo");
       const box = startRename("foundry");
       expect(box.value).toBe("foundry");
+      expect(box.className.split(" ")).toContain("font-sans");
       fireEvent.change(box, { target: { value: "forge" } });
       fireEvent.click(inMenu("foundry").getByRole("button", { name: "Save" }));
       await waitFor(() => expect(calls).toEqual([{ url: "/api/projects/p2/rename", method: "POST", body: { name: "forge" } }]));
