@@ -746,13 +746,13 @@ mod tests {
     }
 
     #[test]
-    fn the_field_table_names_the_33_events_once_each() {
-        assert_eq!(FIELDS.len(), 33);
+    fn the_field_table_names_the_34_events_once_each() {
+        assert_eq!(FIELDS.len(), 34);
         let mut names: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 33);
-        assert_eq!(fields("finished").unwrap(), FIELDS[32].1);
+        assert_eq!(names.len(), 34);
+        assert_eq!(fields("finished").unwrap(), FIELDS[33].1);
         assert_eq!(fields("merged"), None);
         assert_eq!(
             CAUSE_FIELDS,
@@ -1033,6 +1033,7 @@ mod tests {
                 names::ANSWER_RECEIVED,
                 names::SESSION_LAUNCHED,
                 names::COMMENT_FORWARDED,
+                names::COMMENT_FLOOR,
                 names::SESSION_INTERRUPTED,
                 names::SESSION_RATE_LIMITED,
                 names::SESSION_PAUSED,
@@ -1063,6 +1064,26 @@ mod tests {
             ];
             let written: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
             assert_eq!(constants.to_vec(), written);
+        }
+    }
+
+    mod comment_floor {
+        use serde_json::json;
+
+        use super::super::{Event, fields, names};
+
+        #[test]
+        fn a_comment_floor_is_written_as_its_name_and_the_second_it_holds() {
+            let floor = Event::CommentFloor {
+                at: "2026-12-21T09:59:59Z".into(),
+            };
+            assert_eq!(floor.name(), names::COMMENT_FLOOR);
+            assert_eq!(names::COMMENT_FLOOR, "comment_floor");
+            assert_eq!(
+                serde_json::to_value(&floor).unwrap(),
+                json!({"event": "comment_floor", "data": {"at": "2026-12-21T09:59:59Z"}})
+            );
+            assert_eq!(fields("comment_floor"), Some(&["at"][..]));
         }
     }
 }

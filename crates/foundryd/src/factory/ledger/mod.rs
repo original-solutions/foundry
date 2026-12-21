@@ -716,6 +716,12 @@ pub(crate) mod testing {
                 },
                 r#"{"comment_id":"42"}"#.into(),
             ),
+            (
+                Event::CommentFloor {
+                    at: "2026-12-21T09:59:59Z".into(),
+                },
+                r#"{"at":"2026-12-21T09:59:59Z"}"#.into(),
+            ),
             (step("review"), r#"{"step":"review"}"#.into()),
             (
                 Event::PrOpened {
@@ -1157,10 +1163,10 @@ mod tests {
             assert_eq!(read::runner_line(&held(&store, &id)[0]), line, "{name}");
             seen.insert(name);
         }
-        // Every one of the 33 event types has at least one exact line.
+        // Every one of the 34 event types has at least one exact line.
         let all: BTreeSet<String> = FIELDS.iter().map(|(name, _)| (*name).to_owned()).collect();
         assert_eq!(seen, all);
-        assert_eq!(seen.len(), 33);
+        assert_eq!(seen.len(), 34);
     }
 
     #[test]

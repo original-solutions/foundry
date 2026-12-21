@@ -746,4 +746,47 @@ mod tests {
             assert_eq!(ledger.issue_events("rawphp/softfac", 9).unwrap(), []);
         }
     }
+
+    mod comment_floor {
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::ledger::events::FIELDS;
+
+        #[test]
+        fn a_ledger_holding_a_comment_floor_reads_and_exports_with_the_previous_builds_event_list()
+        {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+            let floor = Event::CommentFloor {
+                at: "2026-12-21T09:59:59Z".into(),
+            };
+            ledger.write(&run(8), &floor, &test_cause()).unwrap();
+            let read = ledger.read(&run(8)).unwrap();
+            assert_eq!(
+                read,
+                [at(0, "comment_floor", json!({"at": "2026-12-21T09:59:59Z"}))]
+            );
+            assert_eq!(
+                Event::from_parts(&read[0].event, &read[0].data),
+                Some(floor)
+            );
+            assert!(FIELDS.iter().any(|(name, _)| *name == "comment_floor"));
+            let line = runner_line(&read[0]);
+            assert!(
+                line.contains(r#""event":"comment_floor","data":{"at":"2026-12-21T09:59:59Z"}"#),
+                "{line}"
+            );
+            let previous: Vec<&str> = FIELDS
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| *name != "comment_floor")
+                .collect();
+            assert_eq!(previous.len(), 33);
+            assert!(!previous.contains(&read[0].event.as_str()));
+            let mut kept = String::new();
+            kept.push_str(&read[0].data.to_string());
+            assert!(line.contains(&kept), "{line}");
+        }
+    }
 }
