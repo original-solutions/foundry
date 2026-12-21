@@ -317,6 +317,28 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     )
 }
 
+pub fn resume_first(message: Option<&str>) -> Message {
+    let _ = message;
+    Message {
+        line: String::new(),
+        body: None,
+    }
+}
+
+pub fn resumed_status(
+    machine: &str,
+    session: Option<&str>,
+    pr: Option<u64>,
+    by: &str,
+) -> String {
+    let _ = by;
+    status(State::Building, machine, session, pr)
+}
+
+pub fn resume_failed(cause: &str, reason: &str) -> String {
+    format!("{cause}: {reason}")
+}
+
 pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";
 
 pub fn director_token_waiting(machine: &str) -> String {
@@ -4163,6 +4185,64 @@ mod tests {
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
                 ),
                 "{body}"
+            );
+        }
+    }
+
+    mod a_resumed_stuck_run {
+        use super::*;
+        use crate::sessions::factory::BODY_PATH;
+
+        #[test]
+        fn with_a_message_the_first_prompt_names_its_body() {
+            let first = resume_first(Some("Try the other branch."));
+            assert_eq!(
+                first.line,
+                "A person resumed this stuck run. Their message is in {body}. Read it, then carry on to a result line."
+            );
+            assert!(first.line.contains(BODY_PATH));
+            assert_eq!(first.body.as_deref(), Some("Try the other branch."));
+        }
+
+        #[test]
+        fn with_no_message_the_first_prompt_is_a_line_alone() {
+            let first = resume_first(None);
+            assert_eq!(
+                first.line,
+                "You were stopped as stuck. A person has resumed you. Re-read your last result, decide whether it still stands, and carry on to a result line."
+            );
+            assert_eq!(first.body, None);
+        }
+
+        #[test]
+        fn an_empty_message_is_no_message() {
+            assert_eq!(resume_first(Some("  \n")), resume_first(None));
+        }
+
+        #[test]
+        fn neither_first_prompt_starts_with_the_skill() {
+            for first in [resume_first(Some("go")), resume_first(None)] {
+                assert!(!first.line.starts_with("/factory-build"), "{}", first.line);
+            }
+        }
+
+        #[test]
+        fn the_status_comment_names_who_resumed_it() {
+            let text = resumed_status("foundry-w1", Some("abc"), Some(12), "foundry-w2");
+            assert_eq!(
+                text,
+                format!(
+                    "{}\n- Resumed by: foundry-w2",
+                    status(State::Building, "foundry-w1", Some("abc"), Some(12))
+                )
+            );
+        }
+
+        #[test]
+        fn a_failed_resume_says_how_to_start_fresh() {
+            assert_eq!(
+                resume_failed("gone", "The conversation is gone"),
+                "Resume failed (gone): The conversation is gone. Set `factory:ready` to start a fresh run."
             );
         }
     }
