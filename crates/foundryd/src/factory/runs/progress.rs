@@ -1957,9 +1957,17 @@ pub(crate) fn build_name(run: &RunId) -> String {
     format!("fac/{}-{}", run.issue(), run.attempt())
 }
 
+pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
+    if seen.worktree.is_none() || seen.workspace.is_some() || seen.workspace_requested.is_some() {
+        return None;
+    }
+    let from = seen.resumed_from_run.as_deref()?.parse::<RunId>().ok()?;
+    (from.repo() == run.repo() && from.issue() == run.issue() && from.attempt() < run.attempt())
+        .then_some(from)
+}
+
 pub(crate) fn own_build_name(run: &RunId, seen: &Seen) -> String {
-    let _ = seen;
-    build_name(run)
+    build_name(&resumed_in_place(run, seen).unwrap_or_else(|| run.clone()))
 }
 
 /// The k-th resume workspace's name: `fac/<N>-<attempt>-r<k>`.
@@ -2000,6 +2008,7 @@ impl Live {
 }
 
 pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent]) -> Vec<Live> {
+    let own = own_build_name(run, &read_progress(events));
     let gates = events
         .iter()
         .filter_map(step_text)
@@ -2021,7 +2030,7 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         })
         .max()
         .unwrap_or(0);
-    let mut named = vec![(build_name(run), false)];
+    let mut named = vec![(own, false)];
     named.extend(
         (1..=highest_resumes(events).saturating_add(1)).map(|k| (resume_name(run, k), false)),
     );

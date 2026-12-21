@@ -33,7 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::progress::{Seen, build_name, read_progress, step_text};
+use super::progress::{Seen, own_build_name, read_progress, step_text};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
     start_first, stuck_step, untouched,
@@ -1024,7 +1024,7 @@ fn finish_begun_path(
                 .and_then(|machine| machine.parse::<Target>().ok())
             && let Some(record) = find_workspace(
                 ctx,
-                &build_name(run),
+                &own_build_name(run, seen),
                 target,
                 seen.workspace.as_deref().map(workspace_id).transpose()?,
             )
@@ -1643,7 +1643,7 @@ fn build(
         .ok_or_else(|| {
             RunError::Invalid(format!("run {run} has no machine its build is asked of"))
         })?;
-    let name = build_name(run);
+    let name = own_build_name(run, seen);
     let wanted = seen.workspace.as_deref().map(workspace_id).transpose()?;
     let found = find_workspace(ctx, &name, target, wanted);
     let cause = Cause::new(CauseStep::Start, "launch-decided");

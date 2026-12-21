@@ -296,8 +296,8 @@ use foundry_proto::state::SessionState;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, Current, Seen, UNREACHABLE_FOR, build_name, feedback_name, highest_feedback_round,
-    highest_resumes, parse_machine, pending_relaunch, read_progress, resume_interrupted,
+    self, Current, Seen, UNREACHABLE_FOR, feedback_name, highest_feedback_round, highest_resumes,
+    own_build_name, parse_machine, pending_relaunch, read_progress, resume_interrupted,
     resume_name, step_text,
 };
 use super::round::{
@@ -504,7 +504,7 @@ pub fn orphans(
         }
     }
     let scan = scan_of(events);
-    let named = named_workspaces(view, project, run, scan);
+    let named = named_workspaces(view, project, run, &seen, scan);
     let newest_feedback = named
         .iter()
         .filter_map(|(kind, _)| match kind {
@@ -545,11 +545,12 @@ fn named_workspaces<'a>(
     view: &'a dyn FleetView,
     project: ProjectId,
     run: &RunId,
+    seen: &Seen,
     scan: Scan,
 ) -> Vec<(Kind, &'a Record<Workspace>)> {
     let mut found = Vec::new();
     found.extend(
-        view.workspaces_named(project, &build_name(run))
+        view.workspaces_named(project, &own_build_name(run, seen))
             .into_iter()
             .map(|record| (Kind::Build, record)),
     );
@@ -575,10 +576,11 @@ fn find_workspace<'a>(
     view: &'a dyn FleetView,
     project: ProjectId,
     run: &RunId,
+    seen: &Seen,
     scan: Scan,
     id: WorkspaceId,
 ) -> Option<&'a Record<Workspace>> {
-    named_workspaces(view, project, run, scan)
+    named_workspaces(view, project, run, seen, scan)
         .into_iter()
         .map(|(_, record)| record)
         .find(|record| record.body.id == id)
@@ -1341,7 +1343,7 @@ fn old_owner(
         .or(seen.workspace.as_deref())
         .and_then(|id| workspace_id(id).ok());
     workspace
-        .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id))
+        .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, seen, scan_of(events), id))
         .map(|record| record.owner)
         .or_else(|| match workspace {
             Some(workspace) => progress::workspace_machine(seen, workspace),
@@ -1494,7 +1496,9 @@ fn ended(
             .worktree
             .as_deref()
             .and_then(|id| workspace_id(id).ok())
-            .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id));
+            .and_then(|id| {
+                find_workspace(ctx.view, ctx.project.id, run, seen, scan_of(events), id)
+            });
         return Ok(match shown {
             None => Some(Ended::Gone),
             Some(record) => unreachable_long(ctx, record.owner).then_some(Ended::Unreachable),
@@ -2127,7 +2131,7 @@ fn owed_resume(
     // is heard from, the archive is asked again: an answer of unreachable may have been a
     // timeout, and the archive is safe to repeat.
     if let Some(old) = old
-        && let Some(record) = find_workspace(ctx.view, ctx.project.id, run, scan, old)
+        && let Some(record) = find_workspace(ctx.view, ctx.project.id, run, seen, scan, old)
         && !unreachable_long(ctx, record.owner)
     {
         if placed.is_some() {
