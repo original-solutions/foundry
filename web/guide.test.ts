@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = join(import.meta.dirname, "..");
@@ -112,6 +112,33 @@ describe("the onboarding runbooks", () => {
     expect(checks, journey).toEqual(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"]);
     expect(headings.at(-1), journey).toBe("Record");
     expect(text.match(/^Passes when: /gm)?.length, journey).toBe(9);
+  });
+
+  const SPEC = "docs/specs/onboarding-personas.md";
+  const fromSpec = posix.relative(RUNBOOKS, posix.dirname(SPEC));
+  const specChecks: Record<string, string> = Object.fromEntries(
+    (pages[SPEC] ?? "")
+      .split("\n")
+      .map((line) => /^\|\s*(C\d)\s*\|[^|]*\|(.*)\|\s*$/.exec(line))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => [m[1], m[2].trim().replace(/\]\((?![a-z]+:|#)([^)\s]+)\)/g, `](${fromSpec}/$1)`)]),
+  );
+
+  it("the spec names C1 to C9", () => {
+    expect(Object.keys(specChecks)).toEqual(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"]);
+  });
+
+  it.each(journeys)("%s: each check's Passes when line is the spec's, word for word", (journey) => {
+    const sections = (pages[journey] ?? "").split(/^## /m).slice(1);
+    for (const [id, passes] of Object.entries(specChecks)) {
+      const section = sections.find((s) => s.startsWith(`${id} `)) ?? "";
+      const lines = section.split("\n").filter((line) => line.startsWith("Passes when: "));
+      expect(lines, `${journey} ${id}`).toEqual([`Passes when: ${passes}`]);
+    }
+  });
+
+  it.each(runbookPages)("%s: names no part of the private setup", (page) => {
+    expect(pages[page]).not.toMatch(/cliproxyapi|vims|review-gate/i);
   });
 });
 
