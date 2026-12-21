@@ -1099,13 +1099,14 @@ mod tests {
             store.apply_settings(copy).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(acting.coordinator.clone(), Arc::new(Mutex::new(store)));
+            let store = Arc::new(Mutex::new(store));
+            let app = router(acting.coordinator.clone(), Arc::clone(&store));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
             let local = Served {
                 _data: data,
-                store: acting.store.clone(),
+                store,
                 peers: acting.peers.clone(),
                 coordinator: acting.coordinator.clone(),
                 addr,
@@ -1124,6 +1125,19 @@ mod tests {
             let stored = acting.settings().schedules[&id].clone();
             assert_eq!(stored.prompt, "bump the lockfile");
             assert_eq!(stored.effort.as_deref(), Some("max"));
+        }
+
+        #[tokio::test]
+        async fn the_machine_whose_copy_is_behind_reads_its_own_copy() {
+            let (acting, behind, id) = behind("max", "high").await;
+            assert_eq!(
+                behind.settings().schedules[&id].effort.as_deref(),
+                Some("high")
+            );
+            assert_eq!(
+                acting.settings().schedules[&id].effort.as_deref(),
+                Some("max")
+            );
         }
 
         #[tokio::test]
