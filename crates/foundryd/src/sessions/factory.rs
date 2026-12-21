@@ -40,6 +40,7 @@ const WORKSPACE: &str = "workspace";
 const GATE: &str = "gate";
 const COUNCIL: &str = "council";
 const SEAT_REFUSALS: &str = "council-refused";
+pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
@@ -187,7 +188,7 @@ fn note_refusal(path: &Path) -> std::io::Result<()> {
         .append(true)
         .mode(0o600)
         .open(path)?
-        .write_all(b"x\n")
+        .write_all(SEAT_REFUSAL.as_bytes())
 }
 
 fn refusals_in(path: &Path) -> u32 {
@@ -222,6 +223,7 @@ pub(super) fn write_files(
 }
 
 pub(super) fn write_seat(folder: &Path, worktree: &Path) -> Result<(), SessionError> {
+    claude::write_new_private(&seat_refusals(folder), b"")?;
     claude::write_new_private(&folder.join(COUNCIL), worktree.as_os_str().as_bytes())
 }
 
@@ -7643,7 +7645,9 @@ exec "$agent" "$@""#;
             f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
             assert_eq!(f.sessions.seat_reads_refused(id), 0);
 
-            std::fs::create_dir(seat_refusals(&folder(&f.sessions_dir(), id))).unwrap();
+            let refusals = seat_refusals(&folder(&f.sessions_dir(), id));
+            std::fs::remove_file(&refusals).unwrap();
+            std::fs::create_dir(&refusals).unwrap();
 
             assert_eq!(f.sessions.seat_reads_refused(id), u32::MAX);
         }
