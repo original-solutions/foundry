@@ -2200,15 +2200,18 @@ describe("flow board on a phone", () => {
       expect(document.activeElement).toBe(screen.getByRole("article", { name: "issue 12" }));
     });
 
-    it("steps onto blocked Up next cards with J and K at md and wider", async () => {
+    it("steps onto blocked Up next cards with J and K at md and wider once the Waiting group is shown", async () => {
       wide();
       await showFlow(fleet({ factory: board }));
-      for (const name of ["issue 10", "issue 12", "issue 11", "one"]) {
+      for (const name of ["issue 10", "issue 12", "one"]) {
         press("j");
         expect(picked()).toEqual([name]);
       }
+      fireEvent.click(within(screen.getByRole("group", { name: "Waiting on another issue" })).getByRole("button", { name: "Show" }));
       press("k");
       expect(picked()).toEqual(["issue 11"]);
+      press("k");
+      expect(picked()).toEqual(["issue 12"]);
     });
 
     it("opens the Blocked view with no card selected when card= names a blocked Up next card on a phone", async () => {
@@ -2236,6 +2239,7 @@ describe("flow board on a phone", () => {
       await ask("p1#11");
       expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull();
       expect(picked()).toEqual(["issue 11"]);
+      expect(within(screen.getByRole("group", { name: "Waiting on another issue" })).getByRole("button", { name: "Hide" })).toBeDefined();
     });
 
     it("ignores J, K, Space and Enter while the Blocked view is open on a phone", async () => {
@@ -2487,11 +2491,11 @@ describe("flow filter", () => {
   });
 
   it("counts the filtered cards in the column headers and the More rows", async () => {
-    const many = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [10, 11, 12, 13, 14, 15, 16].map((n) => ready(n)) }) };
+    const many = { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: Array.from({ length: 17 }, (_, at) => ready(10 + at)) }) };
     await showFlow(view({ factory: many }));
     const next = screen.getByRole("region", { name: "Up next" });
     expect(within(next).getByRole("button", { name: "2 more ready" })).toBeDefined();
-    expect(within(next).getByText("7")).toBeDefined();
+    expect(within(next).getByText("17")).toBeDefined();
     fireEvent.click(within(list()).getByRole("button", { name: "Filter by studio" }));
     expect(within(next).queryAllByRole("article")).toHaveLength(0);
     expect(within(next).queryByRole("button", { name: /more/ })).toBeNull();
