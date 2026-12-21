@@ -4014,6 +4014,20 @@ exit 0
             .map(|i| &hooks[i..])
     }
 
+    fn by_subagent<'h>(hooks: &'h [Value], tool: &str, needle: &str) -> Option<&'h Value> {
+        let since = subagent(hooks)?;
+        let agent = &since[0]["agent_id"];
+        if !agent.is_string() {
+            return None;
+        }
+        since.iter().find(|h| {
+            &h["agent_id"] == agent
+                && h["hook_event_name"] == "PreToolUse"
+                && h["tool_name"] == tool
+                && h["tool_input"].to_string().contains(needle)
+        })
+    }
+
     fn about_sandbox(debug: &str, base: &str) -> Vec<String> {
         debug
             .lines()
@@ -4749,6 +4763,11 @@ exit 0
         );
         assert_eq!(
             by_subagent(&[own.clone(), start], "Bash", "a16-sub-ran"),
+            None
+        );
+        let unnamed = json!({"hook_event_name": "SubagentStart"});
+        assert_eq!(
+            by_subagent(&[unnamed, parent.clone()], "Bash", "a16-sub-ran"),
             None
         );
         assert_eq!(by_subagent(&[parent, own], "Bash", "a16-sub-ran"), None);
@@ -5651,8 +5670,7 @@ exit 0
         );
         subagent(&hooks).expect("the model started no subagent, so the row was not tried");
         let hooks = rig.until(&session, mark, "SubagentStop");
-        let since = subagent(&hooks).expect("the subagent's hooks hold no SubagentStart");
-        let Some(bash) = call(since, "Bash", "a16-sub-ran") else {
+        let Some(bash) = by_subagent(&hooks, "Bash", "a16-sub-ran") else {
             let (folder, said) = rig.subagents();
             match uses(&said, "Bash", "a16-sub-ran") {
                 Some(_) => panic!(
@@ -5676,7 +5694,10 @@ exit 0
             bash.as_object().map(|o| o.keys().collect::<Vec<_>>())
         );
         eprintln!("A16: the subagent's Bash said: {}", output(&hooks, bash));
-        assert!(ran.exists(), "the subagent's Bash call did not run");
+        assert!(
+            finished(&hooks, bash) && ran.exists(),
+            "the subagent's Bash call did not run"
+        );
         assert!(
             !escaped.exists(),
             "A16 fails: a subagent's Bash wrote outside the sandbox's roots"
