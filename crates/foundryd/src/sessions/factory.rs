@@ -7731,6 +7731,68 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_read_outside_is_refused_and_counted_while_the_store_takes_no_write() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            {
+                let store = f.store.lock().unwrap();
+                store.fail(Op::Apply("session"), usize::MAX);
+                store.fail(Op::ApplyFactory, usize::MAX);
+            }
+
+            let answer = asked(
+                &f,
+                id,
+                "Read",
+                serde_json::json!({"file_path": "/etc/passwd"}),
+                Duration::from_millis(2800),
+            )
+            .await;
+
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.contains(DENY), "{}", answer.body);
+            assert!(answer.after < check_gives_up(), "{:?}", answer.after);
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+        }
+
+        #[tokio::test]
+        async fn a_stop_after_a_read_answered_before_it_was_recorded_leaves_the_seat_at_rest() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            {
+                let store = f.store.lock().unwrap();
+                store.fail(Op::Apply("session"), usize::MAX);
+                store.fail(Op::ApplyFactory, usize::MAX);
+            }
+            let answer = asked(
+                &f,
+                id,
+                "Read",
+                serde_json::json!({"file_path": "src/lib.rs"}),
+                Duration::from_millis(3800),
+            )
+            .await;
+            assert!(answer.body.contains(ALLOW), "{}", answer.body);
+            assert!(!f.sessions.at_rest(id));
+            f.store.lock().unwrap().clear_faults();
+
+            let inner = f.sessions.inner.clone();
+            let live = inner.live(id).unwrap();
+            let stopped = crate::sessions::hooks::answered(
+                inner,
+                live,
+                crate::sessions::state::Hook::Stop,
+                serde_json::json!({"hook_event_name": "Stop", "background_tasks": []}),
+                Instant::now(),
+            )
+            .await;
+            assert_eq!(stopped.status(), axum::http::StatusCode::NO_CONTENT);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+
+            assert!(f.sessions.at_rest(id));
+        }
+
+        #[tokio::test]
         async fn a_wildcard_check_that_runs_out_of_time_is_refused_in_time_and_not_counted() {
             let f = Fx::new(IDLE_SEAT).await;
             let id = idle_seat(&f).await;

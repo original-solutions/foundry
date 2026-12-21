@@ -342,6 +342,7 @@ fn heads_inside(
         within,
         budget,
         deadline: answer_by,
+        now: &std::time::Instant::now,
     };
     for alternative in alternatives {
         let head = literal_head(&alternative);
@@ -419,6 +420,7 @@ struct Walk<'a> {
     within: &'a Within,
     budget: Budget,
     deadline: std::time::Instant,
+    now: &'a dyn Fn() -> std::time::Instant,
 }
 
 fn gone(error: &std::io::Error) -> Result<(), Stray> {
@@ -431,7 +433,7 @@ fn gone(error: &std::io::Error) -> Result<(), Stray> {
 
 impl Walk<'_> {
     fn in_time(&self) -> Result<(), Stray> {
-        if std::time::Instant::now() >= self.deadline {
+        if (self.now)() >= self.deadline {
             Err(Stray::TooSlow)
         } else {
             Ok(())
@@ -1623,6 +1625,36 @@ mod council_seat {
         }
         let check = Duration::from_secs(claude::SEAT_CHECK_SECONDS);
         assert!(SEAT_ANSWER_WITHIN + Duration::from_secs(1) <= check);
+    }
+
+    #[test]
+    fn a_walk_that_runs_out_of_time_inside_one_folder_of_files_is_refused() {
+        let s = seat();
+        let flat = s.worktree.join("flat");
+        std::fs::create_dir(&flat).unwrap();
+        for n in 0..8 {
+            std::fs::write(flat.join(format!("{n}.rs")), "").unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let asked = std::cell::Cell::new(0_u32);
+        let clock = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 {
+                deadline - Duration::from_secs(1)
+            } else {
+                deadline
+            }
+        };
+        let within = Within::of(&s.worktree, &s.folder);
+        let mut walk = Walk {
+            within: &within,
+            budget: SMALL,
+            deadline,
+            now: &clock,
+        };
+
+        assert!(matches!(walk.from(flat, &["*"]), Err(Stray::TooSlow)));
+        assert!(asked.get() > 1);
     }
 
     #[test]
