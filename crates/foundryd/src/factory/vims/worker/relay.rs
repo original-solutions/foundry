@@ -585,7 +585,9 @@ impl VimsWorker<'_> {
             entry.clone()
         } else {
             let attempt = self
-                .latest_delivery(vims, run, entry)?
+                .latest_delivery(vims, run, entry)
+                .ok()
+                .flatten()
                 .map_or(1, |(attempt, _)| attempt);
             self.write_entry(run, entry.role, |e| {
                 e.attempts.insert(Step::Skills.to_string(), attempt);

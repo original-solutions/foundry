@@ -991,7 +991,7 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
-    ) -> Result<Option<(u32, String)>, WorkerError> {
+    ) -> Result<Option<(u32, String)>, String> {
         let workspace = workspace_id(run, entry.role);
         let mut latest = None;
         for attempt in 1..=PRECONDITION_ATTEMPTS {
@@ -999,7 +999,7 @@ impl VimsWorker<'_> {
             match look_by_key(vims, &self.state, workspace, &key) {
                 Ok(Looked::Taken { id, .. }) => latest = Some((attempt, id)),
                 Ok(Looked::Never | Looked::Refused(_)) => {}
-                Err(error) => return Err(WorkerError::Unreachable(said(&error))),
+                Err(error) => return Err(said(&error)),
             }
         }
         Ok(latest)
@@ -1042,15 +1042,23 @@ impl VimsWorker<'_> {
                 .placed_by(run)
                 .is_some_and(|placed| placed != self.scope.me)
         {
-            if let Some((found, id)) = self.latest_delivery(vims, run, entry)? {
-                let entry = if found == attempt {
-                    entry.clone()
-                } else {
-                    self.write_entry(run, entry.role, |e| {
-                        e.attempts.insert(step.to_string(), found);
-                    })?
-                };
-                return self.skills_polled(vims, run, &entry, found, &id);
+            match self.latest_delivery(vims, run, entry) {
+                Err(why) => {
+                    let why = format!("its call could not be looked up: {why}");
+                    return self.skills_spent(run, entry, attempt, &why);
+                }
+                Ok(Some((found, id))) => {
+                    let counted = found.max(attempt);
+                    let entry = if found > attempt {
+                        self.write_entry(run, entry.role, |e| {
+                            e.attempts.insert(step.to_string(), found);
+                        })?
+                    } else {
+                        entry.clone()
+                    };
+                    return self.skills_polled(vims, run, &entry, counted, &id);
+                }
+                Ok(None) => {}
             }
             return Ok(self.hub_not_reached(
                 run,
