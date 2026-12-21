@@ -296,7 +296,10 @@ impl placing::GateRoom for Queueing<'_> {
 fn reviews(need: placing::Need) -> bool {
     matches!(
         need,
-        placing::Need::GateSession | placing::Need::Arbiter | placing::Need::Director
+        placing::Need::GateSession
+            | placing::Need::Arbiter
+            | placing::Need::Director
+            | placing::Need::Council
     )
 }
 
@@ -805,5 +808,18 @@ impl Book {
         }
         let epoch = state.epochs.entry(project).or_insert(0);
         *epoch = epoch.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod council_seat {
+    use super::*;
+
+    #[test]
+    fn a_council_seat_is_a_review_need() {
+        assert!(reviews(placing::Need::Council));
+        assert!(reviews(placing::Need::GateSession));
+        assert!(!reviews(placing::Need::Gate));
+        assert!(!reviews(placing::Need::Run));
     }
 }

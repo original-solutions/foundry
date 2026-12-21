@@ -8620,3 +8620,62 @@ mod schedule_effort {
         assert!(!reply.body.contains("effort"), "{}", reply.body);
     }
 }
+
+mod council_seat {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_gate_begin_where_a_seat_already_runs_starts_the_gate_session_and_never_answers_with_the_seat()
+     {
+        let daemon = Daemon::new("- hook: {event: Stop}\n- wait_input\n").await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "gate").await;
+        let sessions = daemon.sessions.clone();
+        let start = crate::sessions::factory::CouncilStart {
+            project,
+            lens: foundry_proto::settings::CouncilLens::Correctness,
+            model: MODEL.into(),
+            effort: "high".into(),
+        };
+        let first = crate::factory::messages::Message {
+            line: "Review the change.".into(),
+            body: None,
+        };
+        let seat = daemon
+            .workspaces
+            .start_in(workspace, move |worktree| async move {
+                Ok::<_, ApiError>(
+                    sessions
+                        .start_council_session(workspace, &worktree, start, first)
+                        .await?,
+                )
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.into_response().status()));
+        daemon.until_session(seat, SessionState::Idle).await;
+
+        let reply = carried(
+            &daemon,
+            &format!("/api/workspaces/{workspace}/factory/session"),
+            Some(serde_json::json!({
+                "project": project,
+                "model": MODEL,
+                "effort": "high",
+                "message": { "line": "Read the gate brief" },
+            })),
+        )
+        .await;
+
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let gate: SessionId = reply.id();
+        assert_ne!(gate, seat);
+        assert!(daemon.sessions.is_gate_session(gate));
+        assert_eq!(daemon.sessions.seat_reads_refused(seat), 0);
+        assert!(
+            daemon
+                .sessions
+                .factory_sessions_but_seats(project)
+                .contains(&gate)
+        );
+    }
+}

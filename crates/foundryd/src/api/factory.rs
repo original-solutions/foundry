@@ -544,7 +544,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             }
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
-            let running = sessions.factory_sessions(project);
+            let running = sessions.factory_sessions_but_seats(project);
             let found = on_store(&store, move |store| {
                 let mut found: Option<(u64, SessionId)> = None;
                 for session in running {

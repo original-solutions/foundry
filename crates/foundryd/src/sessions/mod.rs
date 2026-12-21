@@ -263,6 +263,7 @@ struct Live {
     tasks: Mutex<Vec<AbortHandle>>,
     harvesting: Arc<turns::Harvesting>,
     also_hide: Vec<String>,
+    hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl Sessions {
@@ -651,6 +652,8 @@ impl Inner {
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
+            let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
+            let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
             let worktree = worktree.to_path_buf();
@@ -664,7 +667,9 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let mut json = if marked.is_some() {
+                let mut json = if council {
+                    claude::council_settings_json(&curl, &refusals)
+                } else if marked.is_some() {
                     claude::factory_settings_json(&curl)
                 } else {
                     claude::settings_json(&curl)
@@ -710,6 +715,9 @@ impl Inner {
                             &hider,
                             gate,
                         )?;
+                        if council {
+                            factory::write_seat(&folder, &worktree)?;
+                        }
                         Ok((body_path, stage, lessons_prompt))
                     }
                     None => Ok((None, stage, lessons_prompt)),
@@ -790,6 +798,7 @@ impl Inner {
             tasks: Mutex::default(),
             harvesting: Arc::default(),
             also_hide: Vec::new(),
+            hook_applied: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -806,6 +815,11 @@ impl Inner {
                     state.marks.insert(id, factory.project);
                     if gate {
                         state.gate.insert(id);
+                    }
+                    if factory.args == factory::FactoryArgs::Council {
+                        state
+                            .seats
+                            .insert(id, factory::Seat::new(worktree.to_path_buf()));
                     }
                     state.workspaces.insert(id, workspace);
                     // A new session has no record yet, so its counts are zeros.
@@ -1232,6 +1246,7 @@ impl Inner {
             tasks: Mutex::default(),
             harvesting: Arc::default(),
             also_hide,
+            hook_applied: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -1345,6 +1360,7 @@ impl Inner {
                 factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
                 factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
                 factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
+                factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
             });
             env.extend(factory.env.iter().cloned());
         }
