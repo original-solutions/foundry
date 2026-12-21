@@ -4620,6 +4620,74 @@ exit 0
     }
 
     #[test]
+    fn a_transcripts_tool_call_is_found_only_in_a_tool_use_block_of_that_tool() {
+        let line = |content: Value| {
+            json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
+                .to_string()
+        };
+        let said = [
+            "not json".to_string(),
+            line(json!([{"type": "text", "text": "I will run touch /w/a16-sub-ran"}])),
+            line(json!([{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/w/a16-sub-ran"}}])),
+            line(json!([{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "touch /w/a16-sub-ran"}}])),
+        ]
+        .join("\n");
+        assert_eq!(
+            uses(&said, "Bash", "a16-sub-ran").map(|b| b["id"].clone()),
+            Some(json!("toolu_2"))
+        );
+        assert_eq!(
+            uses(&said, "Read", "a16-sub-ran").map(|b| b["id"].clone()),
+            Some(json!("toolu_1"))
+        );
+        assert!(uses(&said, "Bash", "a16-other").is_none());
+        assert!(uses(&said, "Grep", "a16-sub-ran").is_none());
+        assert_eq!(blocks_in(&said, "text").len(), 1);
+        assert_eq!(blocks_in(&said, "tool_use").len(), 2);
+    }
+
+    #[test]
+    fn a_debug_line_is_about_the_sandbox_only_when_it_says_so_beside_the_fixtures_path() {
+        let base = "/h/foundry-contract-sandbox-x1";
+        let debug = format!(
+            "[DEBUG] watching {base}/settings.json\n\
+             [DEBUG] [sandbox] rebuilt its configuration\n\
+             [DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude\n\
+             [DEBUG] loaded {base}/config/.claude.json"
+        );
+        assert_eq!(
+            about_sandbox(&debug, base),
+            vec![
+                "[DEBUG] [sandbox] rebuilt its configuration".to_string(),
+                format!("[DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rows_that_call_grep_and_glob_start_with_every_tool_their_steps_name() {
+        let args = tooled();
+        assert_eq!(&args[..FACTORY.len()], FACTORY);
+        assert_eq!(args[FACTORY.len()], "--tools");
+        let named: Vec<&str> = args[FACTORY.len() + 1].split(',').collect();
+        for tool in [
+            "Bash",
+            "Read",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "TodoWrite",
+            "TaskCreate",
+        ] {
+            assert!(named.contains(&tool), "the tool list leaves out {tool}");
+        }
+        assert_eq!(args.len(), FACTORY.len() + 2);
+    }
+
+    #[test]
     fn the_sandbox_settings_carry_every_key_the_contract_names_and_no_secret() {
         let rig = Rig::with(
             Fixture::new(offline()),
