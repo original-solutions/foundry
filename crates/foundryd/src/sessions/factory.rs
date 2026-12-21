@@ -1001,6 +1001,14 @@ impl Sessions {
         self.factory_sessions_of(|of| of == project)
     }
 
+    pub fn factory_sessions_but_seats(&self, project: ProjectId) -> Vec<SessionId> {
+        let seats: HashSet<SessionId> = lock(&self.inner.factory).seats.keys().copied().collect();
+        self.factory_sessions(project)
+            .into_iter()
+            .filter(|id| !seats.contains(id))
+            .collect()
+    }
+
     /// The factory sessions of every project that still run, sorted. A start names its project
     /// apart from its workspace, so a session in a workspace can be marked with another project
     /// than the workspace's: what must not miss a session in a workspace reads these.
