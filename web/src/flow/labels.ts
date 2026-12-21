@@ -12,12 +12,14 @@ export type Labels = { asks: readonly LabelAsk[]; alert: string | undefined };
 const HOLD_MS = 60_000;
 const SEND_MS = 20_000;
 const LATE = "No answer in 20 s; the label may still change";
+const LOCK_MS = 5 * 60_000;
 
 let held: Held[] = [];
 let snapshot: Labels = { asks: [], alert: undefined };
 let made = 0;
 let queues = new Map<string, Promise<void>>();
 let stalled = new Set<string>();
+let unsure = new Map<string, { ask: LabelAsk; timer: ReturnType<typeof setTimeout> }>();
 const listeners = new Set<() => void>();
 
 function publish(alert: string | undefined) {
@@ -68,9 +70,20 @@ function answered(id: number) {
   }, HOLD_MS);
 }
 
+function lock(key: string, ask: LabelAsk, made: number) {
+  const marks = unsure;
+  const timer = setTimeout(() => {
+    if (marks.get(key)?.timer === timer) marks.delete(key);
+  }, Math.max(0, made + LOCK_MS - Date.now()));
+  clearTimeout(marks.get(key)?.timer);
+  marks.set(key, { ask, timer });
+}
+
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
-  if (stalled.has(key)) return Promise.reject(new Error(`#${ask.issue} still has an earlier change with no answer; try again once it lands`));
+  const busy = () => new Error(`#${ask.issue} still has an earlier change with no answer; try again once it lands`);
+  if (stalled.has(key)) return Promise.reject(busy());
+  const made = Date.now();
   const before = queues.get(key);
   const marks = stalled;
   let ran = false;
@@ -83,10 +96,13 @@ function send(ask: LabelAsk): Promise<void> {
   }, SEND_MS);
   const go = () => {
     if (ran) return late;
+    if (unsure.has(key)) return Promise.reject(busy());
     return setIssueLabels(ask.project, ask.issue, ask.change);
   };
   const request = before === undefined ? go() : before.then(go);
-  const tail = request.catch(() => undefined);
+  const tail = request.catch((error: unknown) => {
+    if (error instanceof TypeError) lock(key, ask, made);
+  });
   const line = queues;
   line.set(key, tail);
   void tail.then(() => {
@@ -118,6 +134,12 @@ function shows(entry: FactoryWaiting, change: LabelChange): boolean {
 }
 
 export function settleLabels(statuses: Record<string, FactoryStatus> | undefined) {
+  for (const [key, { ask, timer }] of unsure) {
+    const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
+    if (entry === undefined || !shows(entry, ask.change)) continue;
+    clearTimeout(timer);
+    unsure.delete(key);
+  }
   const shown = held.filter((ask) => {
     const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
     return ask.answered && entry !== undefined && shows(entry, ask.change);
@@ -155,5 +177,7 @@ export function forgetLabels() {
   drop(new Set(held.map((ask) => ask.id)));
   queues = new Map();
   stalled = new Set();
+  for (const { timer } of unsure.values()) clearTimeout(timer);
+  unsure = new Map();
   publish(undefined);
 }
