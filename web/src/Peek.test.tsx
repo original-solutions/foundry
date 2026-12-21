@@ -621,6 +621,18 @@ describe("the jump palette's preview", () => {
       expect(within(peek).getByText("Opens its page.")).toBeDefined();
     });
 
+    it.each([
+      ["no factory status has arrived", undefined],
+      ["its project's status has not arrived", factoryStatus("p2", {})],
+    ])("lists a build session whose run's status is unknown without saying it is stuck: %s", async (_, statuses) => {
+      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), statuses));
+      fireEvent.change(input, { target: { value: "fac/12-1" } });
+      const peek = within(dialog).getByRole("region", { name: "Preview of fac/12-1" });
+      expect(within(peek).getByText("An opus session. Ended. It resumes through its run.")).toBeDefined();
+      expect(within(peek).queryByText(/Stuck|factory:ready/)).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Resume/ })).toBeNull();
+    });
+
     it("lists no build session of a run that is not stuck", async () => {
       const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", { [RUN]: [] })));
       fireEvent.change(input, { target: { value: "fac/12-1" } });

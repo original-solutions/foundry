@@ -1337,7 +1337,7 @@ describe("a factory build session", () => {
 
   it("lists a stuck run's ended build session whose terminal record is deleted, with its run", () => {
     expect(listed(factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] }))).toEqual([
-      { id: "s1", terminal: "t1", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000, run: RUN, project: "p1" },
+      { id: "s1", terminal: "t1", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000, run: RUN, project: "p1", stuck: true },
       { id: "s2", terminal: "t2", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000 },
     ]);
   });
@@ -1355,8 +1355,9 @@ describe("a factory build session", () => {
   it.each([
     ["no factory status has arrived at all", undefined],
     ["its project's status has not arrived yet", { p2: status("p2", 1) }],
-  ])("keeps the build session listed while its run's status is unknown, as its page stays open: %s", (_, statuses) => {
+  ])("keeps the build session listed while its run's status is unknown, as its page stays open, and does not call it stuck: %s", (_, statuses) => {
     expect(listed(statuses)?.map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(listed(statuses)?.find((s) => s.id === "s1")?.stuck).toBeUndefined();
   });
 
   it.each([
