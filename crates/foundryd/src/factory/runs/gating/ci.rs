@@ -117,6 +117,46 @@ impl Gate<'_, '_> {
         if let Some(step) = self.gate_session(log, &wait.into(), &pull, turn, slots)? {
             return Ok(step);
         }
+        let ci_decided = seen
+            .checks_failed
+            .as_ref()
+            .is_some_and(|failed| failed.attempt == Some(attempt))
+            || seen
+                .checks_timed_out
+                .as_ref()
+                .is_some_and(|timed| timed.attempt == Some(attempt));
+        if !ci_decided {
+            if log.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) {
+                if let Some(step) = self.drop_session(attempt, log)? {
+                    return Ok(step);
+                }
+                return self.send_back(attempt, Kind::Review, turn);
+            }
+            if self.ctx.config.review_gate
+                && let Some(req) = log
+                    .reviews
+                    .reqs
+                    .iter()
+                    .rev()
+                    .find(|req| {
+                        req.attempt == attempt
+                            && req.session
+                            && !req.cnr
+                            && !req.dropped
+                            && req.ended.is_some()
+                    })
+                    .filter(|req| {
+                        log.saved.iter().any(|round| {
+                            round.k == req.k
+                                && round.saved.status == "open"
+                                && round.saved.head.eq_ignore_ascii_case(&wait.sha)
+                        })
+                    })
+                    .cloned()
+            {
+                return self.settle_review(req, turn);
+            }
+        }
         let state = self.ctx.view.session_state(self.session);
         let required = &self.ctx.config.required_checks;
         let (checks, read) =
@@ -371,7 +411,11 @@ impl Gate<'_, '_> {
                 .checks_failed
                 .as_ref()
                 .is_some_and(|failed| failed.attempt == Some(attempt))
-            || log.reviews.reqs.iter().any(|req| req.attempt == attempt);
+            || log
+                .reviews
+                .reqs
+                .iter()
+                .any(|req| req.attempt == attempt && req.review_started);
         if log.free_moves.contains(&attempt) {
             return self.head_moved(attempt, pull, log, Move::Free);
         }

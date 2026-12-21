@@ -299,6 +299,9 @@ impl Gate<'_, '_> {
             .iter()
             .filter(|req| req.attempt == attempt && req.dropped && req.held())
         {
+            if dropped.session {
+                end_session_in(self.ctx, dropped)?;
+            }
             if self.archive_gate(ReqKind::Review, dropped, Mode::Place)? == Archive::Waiting {
                 return Ok(GateStep::NotReady);
             }
@@ -316,7 +319,9 @@ impl Gate<'_, '_> {
             }
             let (_, now) = self.fresh()?;
             let k = now.max_k + 1;
+            let held = now.session_req(attempt).map_or(gate_req.held(), Req::held);
             let created = match gate_req.created.clone() {
+                _ if !held => None,
                 None if now.ruled_from.contains_key(&attempt) => {
                     match self.create_ruled(gate_req)? {
                         Ok(workspace) => Some(workspace),
@@ -599,6 +604,47 @@ impl Gate<'_, '_> {
         self.drop_reviews_for(pass.attempt, log)
     }
 
+    fn save_posted_before_drop(&self, req: &Req, log: &Log) -> Result<(), RunError> {
+        if !req.session
+            || !req.review_started
+            || req.ended.is_some()
+            || log.saved.iter().any(|round| round.k == req.k)
+        {
+            return Ok(());
+        }
+        let Some(created) = req.created.as_deref() else {
+            return Ok(());
+        };
+        let workspace = workspace_id(created)?;
+        let Ok(ReviewRead {
+            state: ReviewState::Done,
+            ..
+        }) = self.ctx.worker()?.review_state(workspace, &req.sha)
+        else {
+            return Ok(());
+        };
+        let Ok(read) =
+            self.ctx
+                .worker()?
+                .factory_file(workspace, FactoryFile::ReviewResult, &req.sha)
+        else {
+            return Ok(());
+        };
+        let Some(text) = read.text else {
+            return Ok(());
+        };
+        let Some(file) = review::parse(text.as_bytes()) else {
+            return Ok(());
+        };
+        if let Some(saved) = file
+            .last
+            .filter(|saved| saved.head.eq_ignore_ascii_case(&req.sha))
+        {
+            self.save_round(log, req, &saved)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn drop_reviews_for(
         &self,
         attempt: u32,
@@ -611,6 +657,7 @@ impl Gate<'_, '_> {
             .filter(|req| req.attempt == attempt && req.held())
         {
             if !req.dropped {
+                self.save_posted_before_drop(req, log)?;
                 self.write(
                     &Step::ReviewDropped { k: req.k },
                     "review-dropped",
@@ -743,7 +790,11 @@ impl Gate<'_, '_> {
         }
         let text = self.review_text(&tail)?;
         let (seen, log) = self.fresh()?;
-        let pass = seen.pass.clone();
+        let pass = seen.pass.clone().filter(|pass| {
+            pass.attempt == req.attempt
+                && pass.sha.eq_ignore_ascii_case(&req.sha)
+                && !log.moved.contains(&pass.attempt)
+        });
         let last = log
             .saved
             .last()
@@ -838,6 +889,7 @@ impl Gate<'_, '_> {
                         self.review_stuck(spent_as(stuck), None, Some((&saved, &findings)))
                     }
                     None => {
+                        self.mark_failing(&log, req.attempt, Kind::Review)?;
                         if let Some(step) = self.drop_session(req.attempt, &self.fresh()?.1)? {
                             return Ok(step);
                         }

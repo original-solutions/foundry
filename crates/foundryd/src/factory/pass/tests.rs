@@ -20543,14 +20543,23 @@ mod which_step_acts {
         use super::*;
 
         fn review_session_open(rig: &mut Rig) -> RunId {
+            rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n");
             let run = gate_session_open(rig);
-            let sha = "1111111111111111111111111111111111111111";
             step(rig, &run, "gate-receipt-passed 1");
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("gate-passed {SHA} 1"),
+                    },
+                    &Cause::new(CauseStep::Gate, "gate-passed").attempt(1),
+                )
+                .unwrap();
             step(
                 rig,
                 &run,
                 &format!(
-                    "review-session-requested 1 2 {sha} {} {}",
+                    "review-session-requested 1 2 {SHA} {} {}",
                     me(),
                     WorkspaceId(uuid::Uuid::from_u128(0x6a7)).0
                 ),
