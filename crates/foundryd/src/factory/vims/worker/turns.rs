@@ -1076,6 +1076,9 @@ impl VimsWorker<'_> {
         let tar = match crate::lessons::vims_tar(&listing, &settings, &shown) {
             Ok(tar) => tar,
             Err(refusal) => {
+                for line in refusal.left_out() {
+                    tracing::warn!("factory: for session {session} of {run}: {line}");
+                }
                 return Ok(self.skills_stuck(run, entry, refusal.says()));
             }
         };

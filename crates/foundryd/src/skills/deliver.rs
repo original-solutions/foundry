@@ -278,7 +278,7 @@ pub const HUB_NOT_REACHED: &str = hub_not_reached!();
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRefusal {
     NoFactoryBuild,
-    FactoryBuildUnreadable,
+    FactoryBuildUnreadable { file: String, left_out: Vec<String> },
     FactoryBuildOutside,
     TooLarge { bytes: u64, files: u32 },
 }
@@ -293,7 +293,10 @@ fn size(bytes: u64) -> String {
 
 impl HubRefusal {
     pub fn left_out(&self) -> &[String] {
-        &[]
+        match self {
+            Self::FactoryBuildUnreadable { left_out, .. } => left_out,
+            _ => &[],
+        }
     }
 
     pub fn says(&self) -> String {
@@ -301,10 +304,9 @@ impl HubRefusal {
             Self::NoFactoryBuild => {
                 format!("{HUB_NOT_REACHED}: this machine's skills hub has no factory-build")
             }
-            Self::FactoryBuildUnreadable => format!(
-                "{HUB_NOT_REACHED}: {}/SKILL.md could not be read",
-                hub::FACTORY_BUILD
-            ),
+            Self::FactoryBuildUnreadable { file, .. } => {
+                format!("{HUB_NOT_REACHED}: {file} could not be read")
+            }
             Self::FactoryBuildOutside => format!(
                 "{HUB_NOT_REACHED}: {}/SKILL.md links outside the skills hub",
                 hub::FACTORY_BUILD
@@ -334,6 +336,7 @@ struct Gathered {
     bytes: u64,
     files: u32,
     lessons: Option<Vec<u8>>,
+    skill_file_outside: bool,
 }
 
 pub type HubSkillText<'a> = (&'a str, Option<&'a str>, Option<&'a [u8]>);
@@ -401,6 +404,9 @@ impl Walk<'_> {
                 return self.leave(rel, "the link points at nothing");
             };
             if !self.sources.iter().any(|source| target.starts_with(source)) {
+                if rel == "SKILL.md" {
+                    self.gathered.skill_file_outside = true;
+                }
                 return self.leave(rel, "the link points outside the hub skills");
             }
             if self.stack.iter().any(|folder| folder.starts_with(&target)) {
@@ -453,6 +459,7 @@ fn gather(found: &hub::Found, sources: &[PathBuf], lessons_file: &str) -> (Gathe
             bytes: 0,
             files: 0,
             lessons: None,
+            skill_file_outside: false,
         },
         left_out: Vec::new(),
     };
@@ -489,30 +496,41 @@ fn build(
     prompt: &str,
     carrier: &dyn TarLessons,
     issues: &mut Vec<String>,
-) -> (Vec<u8>, bool) {
+) -> (Vec<u8>, Option<String>) {
     let mut builder = tar::Builder::new(Vec::new());
-    let mut factory_dropped = false;
-    let mut put = |result: io::Result<()>, what: &str, factory: bool| {
+    let mut factory_failed: Option<String> = None;
+    let mut put = |result: io::Result<()>, what: &str, factory: Option<String>| {
         if let Err(e) = result {
             issues.push(format!("{what} is left out: {e}"));
-            factory_dropped |= factory;
+            if factory_failed.is_none() {
+                factory_failed = factory;
+            }
         }
     };
-    put(append_dir(&mut builder, ".claude"), ".claude", false);
+    put(append_dir(&mut builder, ".claude"), ".claude", None);
     put(
         append_dir(&mut builder, ".claude/skills"),
         ".claude/skills",
-        false,
+        None,
     );
     for skill in kept {
         let root = format!(".claude/skills/{}", skill.name);
         let factory = skill.name == hub::FACTORY_BUILD;
-        put(append_dir(&mut builder, &root), &root, factory);
+        let shown = |rel: &str| {
+            factory.then(|| {
+                if rel.is_empty() {
+                    skill.name.clone()
+                } else {
+                    format!("{}/{rel}", skill.name)
+                }
+            })
+        };
+        put(append_dir(&mut builder, &root), &root, shown(""));
         for item in &skill.items {
             match item {
                 Item::Dir(rel) => {
                     let path = format!("{root}/{rel}");
-                    put(append_dir(&mut builder, &path), &path, factory);
+                    put(append_dir(&mut builder, &path), &path, shown(rel));
                 }
                 Item::File {
                     rel,
@@ -528,20 +546,20 @@ fn build(
                             &data,
                         )
                     });
-                    put(result, &format!("{}/{rel}", skill.name), factory);
+                    put(result, &format!("{}/{rel}", skill.name), shown(rel));
                 }
             }
         }
     }
     for folder in carrier.folders() {
-        put(append_dir(&mut builder, folder), folder, false);
+        put(append_dir(&mut builder, folder), folder, None);
         for skill in kept {
             if let Some((_, text)) = lessons.iter().find(|(name, _)| *name == skill.name) {
                 let path = format!("{folder}/{}.md", skill.name);
                 put(
                     append_file(&mut builder, &path, 0o644, text.as_bytes()),
                     &path,
-                    false,
+                    None,
                 );
             }
         }
@@ -554,9 +572,9 @@ fn build(
             prompt.as_bytes(),
         ),
         carrier.prompt_file(),
-        false,
+        None,
     );
-    (builder.into_inner().unwrap_or_default(), factory_dropped)
+    (builder.into_inner().unwrap_or_default(), factory_failed)
 }
 
 pub fn hub_has_factory_build(listing: &Listing) -> Result<(), HubRefusal> {
@@ -578,9 +596,6 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
     let mut kept = Vec::new();
     for found in &listing.skills {
         let (gathered, lines) = gather(found, &sources, carrier.source_file());
-        let outside = lines.iter().any(|line| {
-            line.starts_with("factory-build/SKILL.md is left out: the link points outside")
-        });
         left_out.extend(lines);
         if gathered.name == hub::FACTORY_BUILD
             && !gathered
@@ -588,10 +603,13 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
                 .iter()
                 .any(|item| matches!(item, Item::File { rel, .. } if rel == "SKILL.md"))
         {
-            return Err(if outside {
+            return Err(if gathered.skill_file_outside {
                 HubRefusal::FactoryBuildOutside
             } else {
-                HubRefusal::FactoryBuildUnreadable
+                HubRefusal::FactoryBuildUnreadable {
+                    file: format!("{}/SKILL.md", hub::FACTORY_BUILD),
+                    left_out,
+                }
             });
         }
         if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
@@ -628,9 +646,10 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         let total: u64 = kept.iter().map(|skill| skill.bytes).sum();
         let mut issues = Vec::new();
         if total <= TAR_MAX_BYTES as u64 {
-            let (tar, factory_dropped) = build(&kept, &texts, &prompt, carrier, &mut issues);
-            if factory_dropped {
-                return Err(HubRefusal::FactoryBuildUnreadable);
+            let (tar, factory_failed) = build(&kept, &texts, &prompt, carrier, &mut issues);
+            if let Some(file) = factory_failed {
+                left_out.extend(issues);
+                return Err(HubRefusal::FactoryBuildUnreadable { file, left_out });
             }
             if tar.len() <= TAR_MAX_BYTES {
                 left_out.extend(issues);
