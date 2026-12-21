@@ -1374,7 +1374,8 @@ mod council_seat {
         }
         std::fs::create_dir_all(s.worktree.join("docs/far/away")).unwrap();
         symlink(s.root.join("outside"), s.worktree.join("docs/far/away/out")).unwrap();
-        refused_both_ways(&s, "**/x*/*");
+        refused_both_ways(&s, "**/ou*/*");
+        allowed_both_ways(&s, "**/x*/*");
     }
 
     #[test]
@@ -1383,10 +1384,67 @@ mod council_seat {
         let many = s.worktree.join("many");
         std::fs::create_dir(&many).unwrap();
         for n in 0..=MOST_WALKED {
-            std::fs::write(many.join(n.to_string()), "").unwrap();
+            std::fs::create_dir(many.join(n.to_string())).unwrap();
         }
         refused_both_ways(&s, "*/*/*");
+        refused_both_ways(&s, "**/tests/*.rs");
         allowed_both_ways(&s, "*/*");
+    }
+
+    #[test]
+    fn a_wildcard_walk_counts_only_the_folders_and_links_a_part_can_match() {
+        let s = seat();
+        std::fs::create_dir_all(s.worktree.join("crate/tests")).unwrap();
+        let files = s.worktree.join("target");
+        std::fs::create_dir(&files).unwrap();
+        for n in 0..=MOST_WALKED {
+            std::fs::write(files.join(n.to_string()), "").unwrap();
+        }
+        let folders = s.worktree.join("other");
+        std::fs::create_dir(&folders).unwrap();
+        for n in 0..=MOST_WALKED {
+            std::fs::create_dir(folders.join(n.to_string())).unwrap();
+        }
+        for pattern in [
+            "**/tests/*.rs",
+            "c*/*/*.rs",
+            "{crate,src}/*/*.rs",
+            "?rate/*/*",
+        ] {
+            allowed_both_ways(&s, pattern);
+        }
+        symlink(s.root.join("outside"), s.worktree.join("crate/link")).unwrap();
+        for pattern in ["c*/*/*.rs", "**/l*/*", "?rate/*/*"] {
+            refused_both_ways(&s, pattern);
+        }
+        allowed_both_ways(&s, "**/tests/*.rs");
+    }
+
+    #[test]
+    fn a_folder_or_link_the_walk_cannot_read_refuses_the_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let s = seat();
+        let locked = s.worktree.join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        symlink(locked.join("inner"), s.worktree.join("trap")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_dir(&locked).is_err();
+        let refused = ["*/*/*", "t*/*", "**/inner/*"].map(|pattern| {
+            let globbed = decided(&s, &call("Glob", json!({"pattern": pattern})));
+            let grepped = decided(&s, &call("Grep", json!({"pattern": "x", "glob": pattern})));
+            (pattern, globbed, grepped)
+        });
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            unreadable,
+            "a folder of mode 000 can be read: the test is run as root"
+        );
+        for (pattern, globbed, grepped) in refused {
+            for reason in [globbed, grepped] {
+                let reason = reason.expect_err(pattern);
+                assert!(reason.contains(pattern), "{reason}");
+            }
+        }
     }
 
     #[test]
