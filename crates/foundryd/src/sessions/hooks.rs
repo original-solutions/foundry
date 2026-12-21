@@ -694,7 +694,11 @@ mod council_seat {
         let s = seat();
         symlink(s.root.join("secret"), s.worktree.join("link")).unwrap();
         symlink(s.root.join("outside"), s.worktree.join("dir")).unwrap();
-        symlink("../secret", s.folder.join("messages/up")).unwrap();
+        symlink(
+            "../../67e55044-10b1-426f-9247-bb680e5fe0c8.curl",
+            s.folder.join("messages/up"),
+        )
+        .unwrap();
         for file in [
             path(&s.worktree.join("link")),
             "link".to_owned(),
