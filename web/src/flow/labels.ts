@@ -77,15 +77,15 @@ function inTime(request: Promise<void>): Promise<void> {
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
   const before = queues.get(key);
-  const go = () => inTime(setIssueLabels(ask.project, ask.issue, ask.change));
-  const mine = before === undefined ? go() : before.then(go);
-  const tail = mine.catch(() => undefined);
+  const go = () => setIssueLabels(ask.project, ask.issue, ask.change);
+  const request = before === undefined ? go() : before.then(go);
+  const tail = request.catch(() => undefined);
   const line = queues;
   line.set(key, tail);
   void tail.then(() => {
     if (line.get(key) === tail) line.delete(key);
   });
-  return mine;
+  return inTime(request);
 }
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
