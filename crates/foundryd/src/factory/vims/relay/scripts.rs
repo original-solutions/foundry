@@ -191,6 +191,7 @@ pub const LAUNCH_SCRIPT: &str = concat!(
     "# foundry:relay-launch\n",
     prelude!(),
     crate::factory::vims::stdin_take!(),
+    crate::factory::vims::trust!(),
     r#"len=$1
 checkout=$2
 shift 2
@@ -213,6 +214,9 @@ if [ -f "$journal" ]; then
   size=$(wc -c < "$journal") || { echo "the journal could not be read"; exit 1; }
 fi
 printf '%s\n' "$((size))" > "$dir/launch-offset" || { echo "the launch offset could not be written"; exit 1; }
+if [ -d "$dir/skills/.claude" ]; then
+  trust "$dir/skills" > /dev/null 2>&1 || { echo "the skills folder could not be marked trusted"; exit 1; }
+fi
 if ! t new-session -d -s "$name" -x 200 -y 50 -c "$checkout" claude --settings "$dir/hooks.json" "$@" 2>&1; then
   t kill-session -t "$name" > /dev/null 2>&1
   echo "tmux could not start the session"

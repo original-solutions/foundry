@@ -725,6 +725,8 @@ pub struct VimsRun {
     pub excused: Vec<(u64, u64)>,
     #[serde(default, skip_serializing_if = "TurnMode::is_headless")]
     pub turn_mode: TurnMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_by: Option<MachineId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2717,6 +2719,7 @@ pub(crate) mod tests {
                 ],
                 excused: Vec::new(),
                 turn_mode: TurnMode::Headless,
+                placed_by: None,
             }),
         }
     }
@@ -4474,6 +4477,7 @@ pub(crate) mod tests {
                         ],
                         excused: Vec::new(),
                         turn_mode: TurnMode::Headless,
+                        placed_by: None,
                     }),
                 }),
             }
@@ -5206,6 +5210,25 @@ pub(crate) mod tests {
             assert_eq!(TurnMode::default(), TurnMode::Headless);
             let json = serde_json::to_value(&read).unwrap();
             assert_eq!(json, serde_json::json!({"workspaces": []}));
+        }
+
+        #[test]
+        fn a_vims_run_written_before_placed_by_reads_as_none_and_none_is_not_written() {
+            let read: VimsRun = serde_json::from_str(r#"{"workspaces":[]}"#).unwrap();
+            assert_eq!(read.placed_by, None);
+            let json = serde_json::to_value(&read).unwrap();
+            assert!(json.get("placed_by").is_none(), "{json}");
+        }
+
+        #[test]
+        fn a_vims_run_placed_by_a_machine_reads_back_with_it() {
+            let run = VimsRun {
+                placed_by: Some(MachineId::random()),
+                ..VimsRun::default()
+            };
+            let json = serde_json::to_value(&run).unwrap();
+            assert!(json.get("placed_by").is_some(), "{json}");
+            assert_eq!(serde_json::from_value::<VimsRun>(json).unwrap(), run);
         }
 
         #[test]

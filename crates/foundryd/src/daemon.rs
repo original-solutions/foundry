@@ -821,7 +821,6 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 clock.clone(),
                 home.clone(),
                 leases,
-                fetcher.clone(),
                 gateway_reader.clone(),
                 factory_lessons,
                 relay.clone(),

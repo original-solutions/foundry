@@ -11,7 +11,7 @@
 
 use foundry_proto::factory::VimsOptions;
 
-use super::rules::{SkillProblem, TemplateProblem};
+use super::rules::TemplateProblem;
 use super::{GithubLinks, Vims, VimsError};
 use crate::factory::text;
 
@@ -100,16 +100,6 @@ pub fn ready(
         Some(gate) if gate != name => vcpu_of(vims, gate, ask.repo, "the gate template")?,
         _ => build,
     };
-    match super::rules::profile_skill(vims) {
-        Ok(()) => {}
-        Err(SkillProblem::Unread(VimsError::Refused { refusal, .. })) => {
-            return Err(NotReady::Refused(text::for_comment(&format!(
-                "Vims refused to show its profile: {refusal}"
-            ))));
-        }
-        Err(SkillProblem::Unread(error)) => return Err(unasked(&error)),
-        Err(missing) => return Err(NotReady::Refused(missing.says())),
-    }
     Ok(Sizes { build, gate })
 }
 
@@ -239,7 +229,7 @@ mod tests {
         let options = options("w", "");
         let sizes = ready(&fake, &ask(&options), &links("tomkaczocha")).unwrap();
         assert_eq!(sizes, Sizes { build: 4, gate: 4 });
-        assert_eq!(calls(&fake), ["templates show", "profile show"]);
+        assert_eq!(calls(&fake), ["templates show"]);
     }
 
     #[test]
@@ -413,46 +403,33 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_without_the_factory_build_skill_is_not_ready() {
-        let fake = FakeVims::new();
-        fake.on(
-            "templates show",
-            Reply::ok(template("w", 4, "acme/widgets")),
-        );
-        fake.on("profile show", Reply::ok(real::profile(&["other"])));
+    fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_is_ready() {
         let options = options("w", "");
-        let why = not_ready(ready(&fake, &ask(&options), &links("tomkaczocha")));
-        assert_eq!(
-            why,
-            NotReady::Refused("the Vims profile does not hold the factory-build skill".into())
-        );
-        let silent = FakeVims::new();
-        silent.on(
-            "templates show",
-            Reply::ok(template("w", 4, "acme/widgets")),
-        );
-        silent.on("profile show", Reply::timeout());
-        let why = not_ready(ready(&silent, &ask(&options), &links("tomkaczocha")));
-        assert!(matches!(why, NotReady::Unasked(_)), "{why:?}");
+        for profile in [
+            Some(Reply::ok(real::profile(&["other"]))),
+            Some(Reply::timeout()),
+            Some(Reply::refused("UNAUTHORIZED", "not signed in")),
+            None,
+        ] {
+            let fake = FakeVims::new();
+            fake.on(
+                "templates show",
+                Reply::ok(template("w", 4, "acme/widgets")),
+            );
+            if let Some(profile) = profile {
+                fake.on("profile show", profile);
+            }
+            assert!(
+                ready(&fake, &ask(&options), &links("tomkaczocha")).is_ok(),
+                "a profile is not read"
+            );
+            assert!(fake.calls().iter().all(|call| call.command() != "profile show"));
+        }
     }
 
     #[test]
-    fn a_refused_read_of_the_template_or_the_profile_is_refused_not_unasked() {
+    fn a_refused_read_of_the_build_template_is_refused_not_unasked() {
         let options = options("w", "");
-        let profile = FakeVims::new();
-        profile.on(
-            "templates show",
-            Reply::ok(template("w", 4, "acme/widgets")),
-        );
-        profile.on(
-            "profile show",
-            Reply::refused("UNAUTHORIZED", "not signed in"),
-        );
-        let why = not_ready(ready(&profile, &ask(&options), &links("tomkaczocha")));
-        assert!(
-            matches!(&why, NotReady::Refused(t) if t.starts_with("Vims refused to show its profile")),
-            "{why:?}"
-        );
         let build = FakeVims::new();
         build.on(
             "templates show",

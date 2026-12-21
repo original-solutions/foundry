@@ -272,10 +272,6 @@ pub async fn ask_vims(
                 )
             })
         });
-        let skill = ask.login.as_ref().map(|_| {
-            let (vims, ask) = (vims.clone(), ask.clone());
-            tokio::task::spawn_blocking(move || check_skill(&*vims, &ask))
-        });
         let mut answers = Vec::new();
         if let Some(login) = login {
             answers.push(login.await);
@@ -283,9 +279,6 @@ pub async fn ask_vims(
         answers.push(template.await);
         if let Some(gate) = gate {
             answers.push(gate.await);
-        }
-        if let Some(skill) = skill {
-            answers.push(skill.await);
         }
         for answer in answers {
             answer.unwrap_or_else(|_| Err(could_not_ask(&ask)))?;
@@ -310,18 +303,6 @@ fn check_login(vims: &dyn Vims, ask: &VimsAsk, login: &str) -> Result<(), Refusa
             ),
             Some(field::LOGIN),
         ))
-    }
-}
-
-/// Checks that the profile holds the factory-build skill.
-fn check_skill(vims: &dyn Vims, ask: &VimsAsk) -> Result<(), Refusal> {
-    match profile_skill(vims) {
-        Ok(()) => Ok(()),
-        Err(SkillProblem::Unread(_)) => Err(could_not_ask(ask)),
-        Err(problem) => Err(Refusal::of(
-            format!("{}: {}", ask.lead(), problem.says()),
-            Some(field::ON),
-        )),
     }
 }
 
@@ -399,37 +380,6 @@ pub(super) fn usable_template(
         return Err(TemplateProblem::NotSourced);
     }
     template.vcpu.ok_or(TemplateProblem::NoVcpu)
-}
-
-/// The skill the Vims profile must hold.
-pub const SKILL: &str = crate::skills::hub::FACTORY_BUILD;
-
-/// Why the profile does not serve a build: what a turn-on and every claim check alike.
-#[derive(Debug)]
-pub(super) enum SkillProblem {
-    /// The profile does not hold the skill.
-    Missing,
-    /// Vims refused to show the profile, or did not answer.
-    Unread(VimsError),
-}
-
-impl SkillProblem {
-    /// What is wrong with the profile, as a sentence of its own.
-    pub(super) fn says(&self) -> String {
-        match self {
-            Self::Missing => format!("the Vims profile does not hold the {SKILL} skill"),
-            Self::Unread(_) => "the Vims profile could not be read from Vims".to_owned(),
-        }
-    }
-}
-
-/// Whether the profile holds [`SKILL`].
-pub(super) fn profile_skill(vims: &dyn Vims) -> Result<(), SkillProblem> {
-    match vims.profile_has_skill(SKILL) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(SkillProblem::Missing),
-        Err(error) => Err(SkillProblem::Unread(error)),
-    }
 }
 
 /// The template's source for `repo`: the first whose repo, read by [`source_repo`], is `repo`
@@ -731,32 +681,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_profile_without_the_factory_build_skill_is_refused_as_a_pass_would() {
-        let fake = with_profile(Reply::ok(real::profile(&["other"])));
-        let (why, field) = refusal(fake, &ask()).await;
-        assert_eq!(
-            why,
-            "cannot turn vims on: the Vims profile does not hold the factory-build skill"
-        );
-        assert_eq!(field, Some("on"));
-        assert_eq!(
-            SkillProblem::Missing.says(),
-            "the Vims profile does not hold the factory-build skill"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_profile_that_cannot_be_asked_is_refused_as_vims_not_asked() {
+    async fn the_profile_is_not_read_so_one_without_the_factory_build_skill_or_one_that_cannot_be_asked_passes() {
+        let without = with_profile(Reply::ok(real::profile(&["other"])));
+        assert_eq!(check(without, &ask()).await, Ok(()));
         let silent = with_profile(Reply::timeout());
-        let (why, field) = refusal(silent, &ask()).await;
-        assert!(why.contains("Vims could not be asked"), "{why}");
-        assert_eq!(field, Some("on"));
+        assert_eq!(check(silent, &ask()).await, Ok(()));
         let none = FakeVims::new();
         none.on("github", Reply::ok(linked()));
         none.on("templates show", template("Trilogy-Care/portal"));
-        let (why, field) = refusal(none, &ask()).await;
-        assert!(why.contains("Vims could not be asked"), "{why}");
-        assert_eq!(field, Some("on"));
+        assert_eq!(check(none, &ask()).await, Ok(()));
     }
 
     fn by_template(gate: Reply) -> testing::ByTemplate {

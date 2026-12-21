@@ -69,7 +69,6 @@ use crate::factory::worker::{
 use crate::factory::{config, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
-use crate::skills::fetch::Fetcher;
 use crate::store::{Applied, Store, StoreError};
 use crate::wall::system_ms;
 use crate::workspaces::{Checkout, Setup};
@@ -124,7 +123,7 @@ enum Retry {
 ///
 /// Any other refusal ends the step. A setup command's ends the setup, and a body's or a turn's
 /// the launch, a refused launch, each with the refusal through P2's comment rule; a `skills` one
-/// is a failed delivery (P5): the step is dropped with a warning and turn 1 launches without it.
+/// is a failed delivery: the step stays and the run is stuck, so turn 1 never launches without it.
 /// A `provision` that ran and failed is a result, never run again, and so are two turn steps:
 ///
 /// - an `end-turn:<n>` that ran and failed, or that Vims refused, owes the workspace's one
@@ -1439,7 +1438,7 @@ pub struct VimsWorker<'a> {
     listed: OnceLock<Listings>,
     /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
     wall: WallClock,
-    skills: Option<(PathBuf, Option<Arc<Fetcher>>)>,
+    skills: Option<PathBuf>,
     lessons: Option<crate::lessons::Sender>,
     relay: Option<Arc<super::relay::Relay>>,
 }
@@ -1505,8 +1504,8 @@ impl<'a> VimsWorker<'a> {
     }
 
     #[must_use]
-    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Option<Arc<Fetcher>>) -> Self {
-        self.skills = Some((data_dir, fetcher));
+    pub fn with_skills(mut self, hub: PathBuf) -> Self {
+        self.skills = Some(hub);
         self
     }
 
@@ -1697,13 +1696,16 @@ impl<'a> VimsWorker<'a> {
         let generation = self.lease_held()?;
         self.memo().running.clear();
         let mut runs = self.snapshot();
-        let mut body =
-            runs.iter()
-                .find(|host| host.run == *run)
-                .map_or_else(VimsRun::default, |host| {
-                    let HostRunBody::Vims(vims) = &host.body;
-                    vims.clone()
-                });
+        let mut body = match runs.iter().find(|host| host.run == *run) {
+            Some(host) => {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.clone()
+            }
+            None => VimsRun {
+                placed_by: Some(self.scope.me),
+                ..VimsRun::default()
+            },
+        };
         change(&mut body);
         let host = HostRun {
             run: run.clone(),

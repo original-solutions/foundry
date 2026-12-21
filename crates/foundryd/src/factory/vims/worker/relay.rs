@@ -5,7 +5,7 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
-use super::turns::{Carried, Ready, UNREADABLE, hidden, turns_ending};
+use super::turns::{Ready, Skills, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps;
@@ -580,9 +580,6 @@ impl VimsWorker<'_> {
         entry: &VimsWorkspace,
         session: SessionId,
     ) -> Result<Vec<String>, WorkerError> {
-        if !self.has_live_skills() {
-            return Ok(Vec::new());
-        }
         let folder = relay_scripts::session_dir(session);
         let entry = if entry.attempts.contains_key(&Step::Skills.to_string()) {
             entry.clone()
@@ -593,18 +590,15 @@ impl VimsWorker<'_> {
         };
         let ready: Cell<Option<Ready>> = Cell::new(None);
         match self.carry_skills(vims, run, &entry, &folder, &ready)? {
-            Some(Carried {
-                delivered: false, ..
-            }) => Ok(Vec::new()),
-            Some(Carried {
-                delivered: true, ..
-            }) => Ok(vec![
-                "--plugin-dir".to_owned(),
-                format!("{folder}/skills/foundry"),
+            Skills::Carried(carried) if !carried.delivered => Ok(Vec::new()),
+            Skills::Carried(_) => Ok(vec![
+                "--add-dir".to_owned(),
+                format!("{folder}/skills"),
                 "--append-system-prompt".to_owned(),
-                crate::lessons::bundle_prompt(std::path::Path::new(&format!("{folder}/skills"))),
+                crate::lessons::lessons_prompt(std::path::Path::new(&format!("{folder}/skills"))),
             ]),
-            None => Err(WorkerError::Unreachable(
+            Skills::Failed(why) => Err(WorkerError::Failed(why)),
+            Skills::Waiting => Err(WorkerError::Unreachable(
                 "the skills are still being delivered".into(),
             )),
         }
