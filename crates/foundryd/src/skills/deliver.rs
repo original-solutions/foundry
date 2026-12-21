@@ -2397,7 +2397,7 @@ mod hub_tar {
         let skill_file = rig.source(FACTORY_BUILD).join("SKILL.md");
         fs::remove_file(&skill_file).unwrap();
         symlink(outside.join("SKILL.md"), &skill_file).unwrap();
-        let refused = rig.tar().err().expect("refused");
+        let refused = rig.tar().expect_err("refused");
         assert_eq!(refused, HubRefusal::FactoryBuildOutside);
         assert_eq!(
             refused.says(),
@@ -2417,7 +2417,7 @@ mod hub_tar {
         if fs::read(&helper).is_ok() {
             return;
         }
-        let refused = rig.tar().err().expect("refused");
+        let refused = rig.tar().expect_err("refused");
         assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
         assert_eq!(
             refused.says(),
@@ -2436,7 +2436,7 @@ mod hub_tar {
         if fs::read(&skill_file).is_ok() {
             return;
         }
-        let refused = rig.tar().err().expect("refused");
+        let refused = rig.tar().expect_err("refused");
         assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
         assert_eq!(
             refused.says(),

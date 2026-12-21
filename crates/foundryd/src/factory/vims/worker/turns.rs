@@ -33,7 +33,6 @@ pub(super) const UNREADABLE: &str =
 
 pub(super) struct Carried {
     pub entry: VimsWorkspace,
-    pub delivered: bool,
 }
 
 pub(super) enum Skills {
@@ -1004,7 +1003,6 @@ impl VimsWorker<'_> {
         let Some(&attempt) = entry.attempts.get(&step.to_string()) else {
             return Ok(Skills::Carried(Box::new(Carried {
                 entry: entry.clone(),
-                delivered: false,
             })));
         };
         let workspace = workspace_id(run, entry.role);
@@ -1136,9 +1134,7 @@ impl VimsWorker<'_> {
         };
         match shown.state {
             OpState::Running | OpState::Refused | OpState::Other(_) => Ok(Skills::Waiting),
-            OpState::Finished if shown.exit_code == Some(0) => {
-                self.skills_dropped(run, entry, true)
-            }
+            OpState::Finished if shown.exit_code == Some(0) => self.skills_dropped(run, entry),
             _ => {
                 let why = match shown.exit_code {
                     Some(code) => format!("its script exited with code {code}"),
@@ -1198,16 +1194,11 @@ impl VimsWorker<'_> {
         Skills::Failed(text::for_comment(&why))
     }
 
-    fn skills_dropped(
-        &self,
-        run: &RunId,
-        entry: &VimsWorkspace,
-        delivered: bool,
-    ) -> Result<Skills, WorkerError> {
+    fn skills_dropped(&self, run: &RunId, entry: &VimsWorkspace) -> Result<Skills, WorkerError> {
         let entry = self.write_entry(run, entry.role, |e| {
             e.attempts.remove(&Step::Skills.to_string());
         })?;
-        Ok(Skills::Carried(Box::new(Carried { entry, delivered })))
+        Ok(Skills::Carried(Box::new(Carried { entry })))
     }
 
     /// What follows a launch step of turn `n` that has no operation: a workspace asleep is
