@@ -691,7 +691,7 @@ impl StoreView {
         FleetViewBuilder::default()
     }
 
-    /// `record` put through the offline rule of [`as_seen`]; an offline build session is unreachable.
+    /// `record` put through the offline rule of [`as_seen`].
     fn seen_session(&self, record: &Record<Session>) -> Record<Session> {
         if record.body.run.is_some() && !self.online.contains(&record.owner) {
             let mut seen = record.clone();
