@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC } from "react";
 import { ChevronIcon } from "./accountIcons";
-import { providerLabel } from "./accounts";
 import { factoryOverview, post, refused, refusedField } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { factoryKey } from "./factory";
@@ -103,8 +102,6 @@ function Form({ saved, access, factoryModel, factoryEffort, onSaved }: { saved: 
     }
   };
 
-  const oneVendor = new Set(councilLenses.map(() => providerLabel("claude"))).size === 1;
-
   const mark = (key: CouncilKey) => {
     const note = refusals.find((r) => r.key === key);
     const isStale = stale.includes(key);
@@ -117,7 +114,7 @@ function Form({ saved, access, factoryModel, factoryEffort, onSaved }: { saved: 
 
   return (
     <>
-      {oneVendor && <p className="mb-4 text-[13px] text-amber-300">One vendor: these seats can share blind spots.</p>}
+      <p className="mb-4 text-[13px] text-amber-300">One vendor: these seats can share blind spots.</p>
       {councilLenses.map((lens) => {
         const modelKey = `${lens.lens}_model` as const;
         const effortKey = `${lens.lens}_effort` as const;
