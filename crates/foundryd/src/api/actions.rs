@@ -60,6 +60,8 @@ pub(super) struct Create {
     prompt: Option<String>,
     #[serde(default)]
     pr: Option<u64>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 pub(super) fn unprocessable(message: String) -> ApiError {
@@ -110,6 +112,15 @@ pub(super) async fn create_workspace(
             "only a create with \"machine\": \"choose\" or \"vims\" takes a model and a \
              prompt; the caller of any other starts its session itself"
                 .to_owned(),
+        ));
+    }
+    if !takes_session && create.effort.is_some() {
+        return Err(unprocessable_field(
+            "only a create with \"machine\": \"choose\" takes an effort, and a \"vims\" \
+             create checks it, ignores it and says so in its warning; the caller of any other \
+             starts its session itself"
+                .to_owned(),
+            "effort",
         ));
     }
     if create.machine == Some(Pick::Vims) {
@@ -277,6 +288,9 @@ pub(crate) struct Waiting {
     #[cfg_attr(test, ts(type = "string"))]
     request: uuid::Uuid,
     reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    warning: Option<String>,
 }
 
 async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
@@ -288,6 +302,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
         ));
     };
     check_prompt(create.prompt.as_deref())?;
+    check_effort(create.effort.as_deref())?;
     let Some(relay) = api.relay.clone() else {
         return Err(unprocessable(
             "this machine runs no relay, so it cannot start a task on Vims".to_owned(),
@@ -331,20 +346,36 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
             "the start on Vims ended without an answer".to_owned(),
         )
     })??;
-    Ok(match begun {
+    Ok(vims_answer(begun, create.effort.as_deref()))
+}
+
+fn vims_answer(
+    begun: crate::factory::vims::relay::manual::Begun,
+    effort: Option<&str>,
+) -> Response {
+    let warning = effort.map(|effort| {
+        format!("a start on Vims runs with no --effort, so it ignored effort \"{effort}\"")
+    });
+    match begun {
         crate::factory::vims::relay::manual::Begun::Going { workspace } => (
             StatusCode::CREATED,
             Json(Made {
                 id: workspace.to_string(),
                 error: None,
-                warning: None,
+                warning,
             }),
         )
             .into_response(),
-        crate::factory::vims::relay::manual::Begun::Waiting { request, reasons } => {
-            (StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response()
-        }
-    })
+        crate::factory::vims::relay::manual::Begun::Waiting { request, reasons } => (
+            StatusCode::ACCEPTED,
+            Json(Waiting {
+                request,
+                reasons,
+                warning,
+            }),
+        )
+            .into_response(),
+    }
 }
 
 async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
@@ -356,6 +387,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
         ));
     };
     check_prompt(create.prompt.as_deref())?;
+    check_effort(create.effort.as_deref())?;
     let settings = on_store(&api.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(WorkspaceError::UnknownProject(create.project).into());
@@ -396,9 +428,18 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
                 name: create.name,
                 model,
                 prompt: create.prompt,
+                effort: create.effort,
             };
             let request = api.placements.wait(want, reasons.clone());
-            Ok((StatusCode::ACCEPTED, Json(Waiting { request, reasons })).into_response())
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(Waiting {
+                    request,
+                    reasons,
+                    warning: None,
+                }),
+            )
+                .into_response())
         }
     }
 }
@@ -462,6 +503,7 @@ pub(crate) async fn start_on(
     workspace: WorkspaceId,
     model: &str,
     prompt: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<Started, CallError> {
     if machine == api.peers.me() {
         let started = start_here(
@@ -469,15 +511,16 @@ pub(crate) async fn start_on(
             workspace,
             model.to_owned(),
             prompt.map(str::to_owned),
-            StartChoice::default(),
+            StartChoice {
+                effort: effort.map(str::to_owned),
+                ..StartChoice::default()
+            },
         );
         return Ok(started.await.map(|_| ()).map_err(|e| e.refusal()));
     }
     let path = format!("/api/workspaces/{workspace}/sessions");
-    let body = match prompt {
-        Some(prompt) => serde_json::json!({"model": model, "prompt": prompt}),
-        None => serde_json::json!({"model": model}),
-    };
+    let speaks = api.peers.protocols().get(&machine).copied();
+    let body = carry::start_body(model, prompt, effort, speaks);
     let (status, answer) = call_on(api, machine, &path, &body).await?;
     Ok(read_started(status, &answer))
 }
@@ -656,16 +699,21 @@ pub(crate) struct Start {
     effort: Option<String>,
 }
 
+pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
+    if let Some(effort) = effort
+        && !foundry_proto::settings::is_effort(effort)
+    {
+        return Err(unprocessable_field(
+            super::factory::known_efforts(),
+            "effort",
+        ));
+    }
+    Ok(())
+}
+
 impl Start {
     fn choice(&self) -> Result<StartChoice, ApiError> {
-        if let Some(effort) = &self.effort
-            && !foundry_proto::settings::is_effort(effort)
-        {
-            return Err(unprocessable_field(
-                super::factory::known_efforts(),
-                "effort",
-            ));
-        }
+        check_effort(self.effort.as_deref())?;
         Ok(StartChoice {
             account: self.account.clone(),
             try_again: self.try_again,
@@ -1291,5 +1339,62 @@ mod typed_answers {
             create_body(project, "main", "fix", machine),
             json!({ "project": project, "base": "main", "name": "fix", "machine": machine })
         );
+    }
+}
+
+#[cfg(test)]
+mod vims_effort {
+    use crate::factory::vims::relay::manual::Begun;
+
+    use super::*;
+
+    async fn answered(begun: Begun, effort: Option<&str>) -> (StatusCode, serde_json::Value) {
+        let response = vims_answer(begun, effort);
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_vims_start_that_goes_with_an_effort_warns_that_it_ran_without_it() {
+        let workspace = WorkspaceId::random();
+        let (status, json) = answered(Begun::Going { workspace }, Some("max")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(json["id"], workspace.to_string());
+        let warning = json["warning"].as_str().unwrap_or_default();
+        assert!(warning.contains("\"max\""), "{json}");
+        assert!(warning.contains("--effort"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn a_vims_start_that_waits_with_an_effort_warns_that_it_will_run_without_it() {
+        let request = uuid::Uuid::new_v4();
+        let reasons = vec!["Vims is full".to_owned()];
+        let (status, json) = answered(Begun::Waiting { request, reasons }, Some("high")).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(json["request"], request.to_string());
+        assert_eq!(json["reasons"][0], "Vims is full");
+        let warning = json["warning"].as_str().unwrap_or_default();
+        assert!(warning.contains("\"high\""), "{json}");
+        assert!(warning.contains("--effort"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn a_vims_start_with_no_effort_has_no_warning() {
+        let workspace = WorkspaceId::random();
+        let (_, going) = answered(Begun::Going { workspace }, None).await;
+        assert!(going.get("warning").is_none(), "{going}");
+        let request = uuid::Uuid::new_v4();
+        let (_, waiting) = answered(
+            Begun::Waiting {
+                request,
+                reasons: Vec::new(),
+            },
+            None,
+        )
+        .await;
+        assert!(waiting.get("warning").is_none(), "{waiting}");
     }
 }

@@ -477,6 +477,16 @@ export async function mergeRun(run: string): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
+export async function resolveConflictsRun(run: string): Promise<void> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/resolve-conflicts`);
+  if (status !== 200) throw refused(status, json);
+}
+
+export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
+  const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change);
+  if (status !== 200) throw refused(status, json);
+}
+
 export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);

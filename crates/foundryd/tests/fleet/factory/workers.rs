@@ -300,7 +300,7 @@ async fn set_max_gates(h: &Harness, max_gates: u32) {
 async fn restart(h: &mut Harness, i: usize) {
     eprintln!("fleet: restarting machine {i}");
     let (data, home) = {
-        let old = &mut h._machines[i];
+        let old = &mut h.machines[i];
         for server in old.servers.drain(..) {
             server.abort();
         }
@@ -323,7 +323,7 @@ async fn restart(h: &mut Harness, i: usize) {
         None,
     )
     .await;
-    h._machines[i] = machine;
+    h.machines[i] = machine;
 }
 
 #[test]

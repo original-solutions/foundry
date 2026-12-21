@@ -1731,6 +1731,7 @@ impl Log {
             | Step::RulingStarted { .. }
             | Step::RulingRefused { .. }
             | Step::RulingLogin { .. }
+            | Step::RulingBase { .. }
             | Step::RulingSecretWaiting { .. }
             | Step::RulingSecretHeld { .. }
             | Step::RulingSecretCommenting { .. }
@@ -2298,16 +2299,13 @@ impl Gate<'_, '_> {
     // ----- ending the run's own workspaces -----
 
     /// The machine the build workspace is on: its session's owner as the view shows it, else
-    /// the machine the run was claimed on.
+    /// the machine the ledger places that workspace on.
     fn build_machine(&self, seen: &Seen, workspace: WorkspaceId) -> Option<MachineId> {
         self.ctx
             .view
             .session_of(workspace)
             .map(|record| record.owner)
-            .or_else(|| {
-                let claimed = seen.machine.as_deref()?;
-                uuid::Uuid::parse_str(claimed).ok().map(MachineId)
-            })
+            .or_else(|| super::progress::workspace_machine(seen, workspace))
     }
 
     /// Whether the view shows the build machine unreachable for `progress::UNREACHABLE_FOR`.

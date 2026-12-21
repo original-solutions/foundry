@@ -67,6 +67,7 @@ use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -103,8 +104,9 @@ mod merge;
 
 use edit_rules::{
     Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
-    held_pool, keep_director, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    changes_schedule_effort, held_back_for_director, held_back_for_pool, held_back_for_relay,
+    held_back_for_schedule_change, held_back_for_schedule_effort, held_pool, keep_director,
+    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -220,6 +222,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Director => "a Director setting",
         Family::Learning => "a learning",
         Family::Pause => "a machine pause",
+        Family::Council => "a council setting",
     }
 }
 
@@ -245,6 +248,7 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Skill
         | Family::Lesson
         | Family::Director
+        | Family::Council
         | Family::Learning
         | Family::Pause => "a",
     };
@@ -676,6 +680,7 @@ impl Coordinator {
             || held_back_for_pool(edit, speaks, held)
             || held_back_for_director(edit, speaks, held)
             || held_back_for_schedule_change(edit, speaks)
+            || held_back_for_schedule_effort(edit, speaks, held)
         {
             return self.refused(&said);
         }
@@ -808,6 +813,7 @@ impl Coordinator {
                 Ok(look) => {
                     read_logged = None;
                     let edit = self.pool_kept(from, &look.held, edit.clone());
+                    let edit = self.schedule_effort_kept(from, edit);
                     let (next, on) = match queued {
                         Some(queued) => queued.turn(look.next),
                         None => (look.next, None),
@@ -1260,6 +1266,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if changes_schedule_effort(edit, held) {
+            needs.max(SCHEDULE_EFFORT_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1274,6 +1285,13 @@ impl Coordinator {
         });
         if older && let Edit::SetFactory { settings } = &mut edit {
             settings.pool = held_pool(held);
+        }
+        edit
+    }
+
+    fn schedule_effort_kept(&self, from: Option<MachineId>, mut edit: Edit) -> Edit {
+        if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
+            keep_schedule_effort(&mut edit, speaks);
         }
         edit
     }
@@ -2681,97 +2699,115 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
-                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE,
+                MACHINE_PAUSE_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning or machine pause settings, so the edit was not sent; a host setting \
-                     can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, a \
-                     schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
-                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
-                     it speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                     learning, machine pause or council settings, so the edit was not sent; a \
+                     host setting can be edited once the acting coordinator speaks protocol \
+                     {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE}, a \
+                     skill once it speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
+                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director, learning \
-                     or machine pause settings, so the edit was not sent; a schedule can be \
-                     edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}, a \
-                     skill once it speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
-                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry schedule, skill, lesson, account, director, learning, \
+                     machine pause or council settings, so the edit was not sent; a schedule \
+                     can be edited once the acting coordinator speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
+                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill, lesson, account, director, learning or machine \
-                     pause settings, so the edit was not sent; a skill can be edited once the \
-                     acting coordinator speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
-                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry skill, lesson, account, director, learning, machine \
+                     pause or council settings, so the edit was not sent; a skill can be \
+                     edited once the acting coordinator speaks protocol {SKILLS_SINCE}, a \
+                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson, account, director, learning or machine pause \
-                     settings, so the edit was not sent; a lesson can be edited once the acting \
-                     coordinator speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry lesson, account, director, learning, machine pause or \
+                     council settings, so the edit was not sent; a lesson can be edited once \
+                     the acting coordinator speaks protocol {LESSONS_SINCE}, an account \
+                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once \
+                     it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks \
+                     protocol {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account, director, learning or machine pause \
-                     settings, so the edit was not sent; an account setting can be edited once \
-                     the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a Director setting \
-                     once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
-                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                    "which does not carry account, director, learning, machine pause or \
+                     council settings, so the edit was not sent; an account setting can be \
+                     edited once the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a \
+                     Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
+                     it speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director, learning or machine pause settings, so the \
-                     edit was not sent; a Director setting can be edited once the acting \
-                     coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
-                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                    "which does not carry director, learning, machine pause or council \
+                     settings, so the edit was not sent; a Director setting can be edited once \
+                     the acting coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
+                     it speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning or machine pause settings, so the edit was \
-                     not sent; a learning can be edited once the acting coordinator speaks \
-                     protocol {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry learning, machine pause or council settings, so the \
+                     edit was not sent; a learning can be edited once the acting coordinator \
+                     speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE} and a council setting once it speaks \
+                     protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause settings, so the edit was not sent; a \
-                     machine pause can be edited once the acting coordinator speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry machine pause or council settings, so the edit was \
+                     not sent; a machine pause can be edited once the acting coordinator \
+                     speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(MACHINE_PAUSE_SINCE),
+                format!(
+                    "which does not carry council settings, so the edit was not sent; a \
+                     council setting can be edited once the acting coordinator speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
         }
@@ -2804,6 +2840,7 @@ mod tests {
                     SettingKey::Learning(ProjectId::random(), 1),
                 ),
                 (Family::Pause, SettingKey::Paused(id(9))),
+                (Family::Council, SettingKey::Council),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -4297,6 +4334,7 @@ mod tests {
                         gateway: None,
                         review: false,
                         session_keys: None,
+                        claude: None,
                         hub: None,
                         skipped: Vec::new(),
                     }),
@@ -5757,6 +5795,7 @@ mod tests {
                 paused: false,
                 armed: EpochMs(100),
                 fired: Some(EpochMs(200)),
+                effort: None,
             }
         }
 
@@ -7085,6 +7124,7 @@ mod tests {
                 paused: false,
                 armed: EpochMs(100),
                 fired: Some(EpochMs(200)),
+                effort: None,
             }
         }
 
@@ -7094,6 +7134,7 @@ mod tests {
                 model: model.into(),
                 prompt: prompt.into(),
                 when,
+                effort: None,
             }
         }
 
@@ -7380,6 +7421,497 @@ mod tests {
 
             let older = with_copy(&holding(&[]), BEFORE_CHANGES, copy);
             assert_eq!(older.schedules[&sid(1)], changed);
+        }
+    }
+
+    mod schedule_effort {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::messages::{SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
+
+        use super::director_login_older::{acting_peer, factory, portal, sent_edits};
+        use super::*;
+
+        const BEFORE_EFFORT: u16 = SCHEDULE_EFFORT_SINCE - 1;
+
+        fn sid(n: u128) -> ScheduleId {
+            ScheduleId(uuid::Uuid::from_u128(n))
+        }
+
+        fn at(hour: u8) -> When {
+            When::Day {
+                hour: Hour::new(hour).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            }
+        }
+
+        fn sched(n: u128, effort: Option<&str>) -> Schedule {
+            Schedule {
+                id: sid(n),
+                project: project(1, "").id,
+                base: Some("main".into()),
+                name: "daily".into(),
+                model: "opus".into(),
+                prompt: "Triage the new issues.".into(),
+                when: at(9),
+                zone: "Australia/Brisbane".into(),
+                paused: false,
+                armed: EpochMs(100),
+                fired: Some(EpochMs(200)),
+                effort: effort.map(str::to_owned),
+            }
+        }
+
+        fn change(n: u128, effort: Option<&str>) -> Edit {
+            Edit::ChangeSchedule {
+                id: sid(n),
+                model: "sonnet".into(),
+                prompt: "Sweep the dependencies.".into(),
+                when: at(9),
+                effort: effort.map(str::to_owned),
+            }
+        }
+
+        fn holding(schedules: &[Schedule]) -> SharedSettings {
+            let mut held = base();
+            held.projects = vec![project(1, "portal")];
+            for schedule in schedules {
+                held.schedules.insert(schedule.id, schedule.clone());
+                held.stamps.insert(
+                    StampKey::Setting(SettingKey::Schedule(schedule.id)),
+                    Stamp { seq: 1, by: id(A) },
+                );
+            }
+            held
+        }
+
+        fn judged_from(held: &SharedSettings, edit: &Edit, sender: Option<u16>) -> Schedule {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            let facts = Facts {
+                me: id(A),
+                protocols: [(id(A), SCHEDULE_EFFORT_SINCE)].into_iter().collect(),
+                now: 1_000_000,
+                vims: None,
+                sender_speaks: sender,
+            };
+            match breaks(&store, held, edit, &facts).unwrap() {
+                Verdict::Holds(Edit::CreateSchedule { schedule }) => schedule,
+                Verdict::Holds(other) => panic!("not rewritten to a create: {other:?}"),
+                Verdict::Breaks(refusal) => panic!("{}", refusal.why),
+                Verdict::Ask(_) => panic!("asked Vims about a schedule change"),
+                Verdict::Removes { .. } => panic!("removed an account for a schedule change"),
+            }
+        }
+
+        fn refusal_text(acting: MachineId, speaks: u16) -> String {
+            format!(
+                "cannot pass a schedule's effort on to {acting}, the acting coordinator, which \
+                 speaks protocol {speaks}: a schedule's effort needs protocol \
+                 {SCHEDULE_EFFORT_SINCE}"
+            )
+        }
+
+        #[test]
+        fn only_an_edit_that_sets_an_effort_other_than_the_held_one_changes_it() {
+            let held = holding(&[sched(1, Some("high"))]);
+            let same = change(1, Some("high"));
+            let other = change(1, Some("max"));
+            let cleared = change(1, Some(""));
+            let kept = change(1, None);
+            assert!(!changes_schedule_effort(&same, Held::of(&held, &same)));
+            assert!(changes_schedule_effort(&other, Held::of(&held, &other)));
+            assert!(changes_schedule_effort(&cleared, Held::of(&held, &cleared)));
+            assert!(!changes_schedule_effort(&kept, Held::of(&held, &kept)));
+            let none = holding(&[sched(1, None)]);
+            assert!(!changes_schedule_effort(
+                &cleared,
+                Held::of(&none, &cleared)
+            ));
+            let create = Edit::CreateSchedule {
+                schedule: sched(2, Some("low")),
+            };
+            let plain = Edit::CreateSchedule {
+                schedule: sched(2, None),
+            };
+            assert!(changes_schedule_effort(&create, Held::of(&held, &create)));
+            assert!(!changes_schedule_effort(&plain, Held::of(&held, &plain)));
+            let pause = Edit::PauseSchedule {
+                id: sid(1),
+                paused: true,
+            };
+            assert!(!changes_schedule_effort(&pause, Held::of(&held, &pause)));
+        }
+
+        #[test]
+        fn only_a_machine_below_schedule_effort_since_holds_an_effort_change_back() {
+            let held = holding(&[sched(1, None)]);
+            let edit = change(1, Some("high"));
+            let at = Held::of(&held, &edit);
+            assert!(held_back_for_schedule_effort(&edit, BEFORE_EFFORT, at));
+            assert!(!held_back_for_schedule_effort(
+                &edit,
+                SCHEDULE_EFFORT_SINCE,
+                at
+            ));
+            let plain = change(1, None);
+            assert!(!held_back_for_schedule_effort(
+                &plain,
+                BEFORE_EFFORT,
+                Held::of(&held, &plain)
+            ));
+        }
+
+        #[test]
+        fn an_effort_change_is_not_sent_to_an_acting_machine_below_schedule_effort_since() {
+            let (_dir, coordinator) = alone();
+            let held = holding(&[sched(1, None)]);
+            let edit = change(1, Some("high"));
+            let plain = change(1, None);
+            let create = Edit::CreateSchedule {
+                schedule: sched(2, Some("max")),
+            };
+            lock(&coordinator.speaks).insert(id(B), BEFORE_EFFORT);
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
+                Some(BEFORE_EFFORT)
+            );
+            assert_eq!(
+                coordinator.uncarried(id(B), &create, Held::of(&held, &create)),
+                Some(BEFORE_EFFORT)
+            );
+            assert_eq!(
+                coordinator.uncarried(id(B), &plain, Held::of(&held, &plain)),
+                None
+            );
+            lock(&coordinator.speaks).insert(id(B), SCHEDULE_EFFORT_SINCE);
+            assert_eq!(
+                coordinator.uncarried(id(B), &edit, Held::of(&held, &edit)),
+                None
+            );
+        }
+
+        #[test]
+        fn an_effort_change_held_back_is_refused_naming_schedule_effort_since_forwarded_or_own() {
+            let (_dir, coordinator) = alone();
+            let held = holding(&[sched(1, None)]);
+            let edit = change(1, Some("high"));
+            for forwarded in [true, false] {
+                let error = coordinator.held_back(
+                    &edit,
+                    id(B),
+                    BEFORE_EFFORT,
+                    forwarded,
+                    Held::of(&held, &edit),
+                );
+                let CoordinatorError::Refused { reason, field } = error else {
+                    panic!("{error:?}");
+                };
+                assert!(reason.starts_with(&coordinator.me.to_string()), "{reason}");
+                assert!(
+                    reason.ends_with(&refusal_text(id(B), BEFORE_EFFORT)),
+                    "{reason}"
+                );
+                assert!(!reason.contains("Sweep"), "{reason}");
+                assert_eq!(field, None);
+            }
+            assert_eq!(
+                passed_on_refusal_of(&edit, id(B), BEFORE_EFFORT, Held::of(&held, &edit)),
+                refusal_text(id(B), BEFORE_EFFORT)
+            );
+            let changes = coordinator.held_back(
+                &edit,
+                id(B),
+                SCHEDULE_CHANGES_SINCE - 1,
+                false,
+                Held::of(&held, &edit),
+            );
+            let CoordinatorError::Refused { reason, .. } = changes else {
+                panic!("{changes:?}");
+            };
+            assert!(
+                reason.contains("a schedule change needs protocol"),
+                "{reason}"
+            );
+        }
+
+        #[test]
+        fn an_older_senders_change_keeps_the_stored_effort() {
+            let held = holding(&[sched(1, Some("max"))]);
+            for effort in [None, Some(""), Some("low")] {
+                let out = judged_from(&held, &change(1, effort), Some(BEFORE_EFFORT));
+                assert_eq!(out.effort.as_deref(), Some("max"), "{effort:?}");
+                assert_eq!(out.model, "sonnet");
+                assert_eq!(out.prompt, "Sweep the dependencies.");
+            }
+        }
+
+        #[test]
+        fn a_sender_that_speaks_schedule_effort_since_clears_or_sets_the_effort() {
+            let held = holding(&[sched(1, Some("max"))]);
+            for sender in [Some(SCHEDULE_EFFORT_SINCE), None] {
+                let cleared = judged_from(&held, &change(1, Some("")), sender);
+                assert_eq!(cleared.effort, None, "{sender:?}");
+                let set = judged_from(&held, &change(1, Some("low")), sender);
+                assert_eq!(set.effort.as_deref(), Some("low"), "{sender:?}");
+            }
+        }
+
+        #[test]
+        fn a_change_with_no_effort_keeps_the_effort_the_acting_coordinator_holds() {
+            for held in [None, Some("max")] {
+                let holds = holding(&[sched(1, held)]);
+                for sender in [Some(SCHEDULE_EFFORT_SINCE), None] {
+                    let out = judged_from(&holds, &change(1, None), sender);
+                    assert_eq!(out.effort.as_deref(), held, "{sender:?}");
+                    assert_eq!(out.model, "sonnet");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_with_no_effort_made_after_a_newer_effort_keeps_the_newer_effort() {
+            let (_dir, coordinator) = alone_with(&[project(1, "portal")]);
+            coordinator
+                .edit(Edit::CreateSchedule {
+                    schedule: sched(1, None),
+                })
+                .await
+                .unwrap();
+            coordinator.edit(change(1, Some("max"))).await.unwrap();
+            coordinator.edit(change(1, None)).await.unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort.as_deref(), Some("max"));
+            assert_eq!(stored.model, "sonnet");
+            coordinator.edit(change(1, Some(""))).await.unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_change_taken_from_a_peer_below_schedule_effort_since_keeps_the_stored_effort() {
+            let (_dir, coordinator) = alone_with(&[project(1, "portal")]);
+            coordinator
+                .edit(Edit::CreateSchedule {
+                    schedule: sched(1, Some("max")),
+                })
+                .await
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_EFFORT);
+            coordinator
+                .edit_from(
+                    Some(older),
+                    Instant::now(),
+                    EditId::random(),
+                    change(1, Some("low")),
+                )
+                .await
+                .unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort.as_deref(), Some("max"));
+            assert_eq!(stored.model, "sonnet");
+            let newer = MachineId::random();
+            lock(&coordinator.speaks).insert(newer, SCHEDULE_EFFORT_SINCE);
+            coordinator
+                .edit_from(
+                    Some(newer),
+                    Instant::now(),
+                    EditId::random(),
+                    change(1, Some("")),
+                )
+                .await
+                .unwrap();
+            let stored = coordinator.held().await.unwrap().schedules[&sid(1)].clone();
+            assert_eq!(stored.effort, None);
+        }
+
+        #[tokio::test]
+        async fn a_change_from_a_peer_below_schedule_effort_since_goes_on_with_the_effort_kept() {
+            let (_dir, coordinator, acting, mut there) = acting_peer(SCHEDULE_EFFORT_SINCE).await;
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 2,
+                    projects: vec![portal(), project(1, "")],
+                    priority: vec![acting, coordinator.me],
+                    project_factory: BTreeMap::from([(
+                        portal().id,
+                        factory(&["builder"], "", "boss"),
+                    )]),
+                    schedules: BTreeMap::from([(sid(1), sched(1, Some("max")))]),
+                    ..SharedSettings::default()
+                })
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE_EFFORT);
+            let running = Arc::clone(&coordinator);
+            let task = tokio::spawn(async move {
+                running
+                    .edit_from(
+                        Some(older),
+                        Instant::now(),
+                        EditId::random(),
+                        change(1, Some("low")),
+                    )
+                    .await
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let edit = loop {
+                if let Some(edit) = sent_edits(&mut there).pop() {
+                    break edit;
+                }
+                assert!(Instant::now() < until, "the edit was never sent on");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            task.abort();
+            let Edit::ChangeSchedule { effort, model, .. } = edit else {
+                panic!("{edit:?}");
+            };
+            assert_eq!(effort, None);
+            assert_eq!(model, "sonnet");
+        }
+
+        fn copy_changed(held: &SharedSettings, effort: Option<&str>) -> SharedSettings {
+            let mut copy = held.clone();
+            let mut changed = sched(1, effort);
+            changed.model = "sonnet".into();
+            copy.schedules.insert(sid(1), changed);
+            copy.seq = held.seq + 1;
+            copy.stamps.insert(
+                StampKey::Setting(SettingKey::Schedule(sid(1))),
+                Stamp {
+                    seq: copy.seq,
+                    by: id(B),
+                },
+            );
+            copy
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_schedule_effort_since_keeps_the_held_effort() {
+            let held = holding(&[sched(1, Some("max"))]);
+            let out = with_copy(&held, BEFORE_EFFORT, copy_changed(&held, None));
+            let merged = &out.schedules[&sid(1)];
+            assert_eq!(merged.model, "sonnet");
+            assert_eq!(merged.effort.as_deref(), Some("max"));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_schedule_effort_since_keeps_the_held_effort_in_what_it_overwrote()
+         {
+            let held = holding(&[sched(1, Some("max"))]);
+            let mut copy = copy_changed(&held, None);
+            copy.overwritten.insert(
+                SettingKey::Schedule(sid(1)),
+                Overwritten {
+                    kept: Some(SettingValue::Schedule(sched(1, None))),
+                    lost: Some(SettingValue::Schedule(sched(1, None))),
+                    lost_stamp: Stamp { seq: 1, by: id(A) },
+                },
+            );
+            copy.stamps.insert(
+                StampKey::Overwritten(SettingKey::Schedule(sid(1))),
+                Stamp {
+                    seq: copy.seq,
+                    by: id(B),
+                },
+            );
+            let out = with_copy(&held, BEFORE_EFFORT, copy);
+            let kept = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            for value in [&kept.kept, &kept.lost] {
+                let Some(SettingValue::Schedule(schedule)) = value else {
+                    panic!("{value:?}");
+                };
+                assert_eq!(schedule.effort.as_deref(), Some("max"));
+            }
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_below_schedule_effort_since_keeps_the_efforts_of_the_overwritten_item_already_held()
+         {
+            let lost_stamp = Stamp { seq: 1, by: id(A) };
+            let item = |kept: Option<&str>, lost: Option<&str>| Overwritten {
+                kept: Some(SettingValue::Schedule(sched(1, kept))),
+                lost: Some(SettingValue::Schedule(sched(1, lost))),
+                lost_stamp,
+            };
+            let mut held = holding(&[sched(1, Some("max"))]);
+            held.overwritten.insert(
+                SettingKey::Schedule(sid(1)),
+                item(Some("high"), Some("low")),
+            );
+            held.stamps.insert(
+                StampKey::Overwritten(SettingKey::Schedule(sid(1))),
+                Stamp { seq: 1, by: id(A) },
+            );
+            let mut copy = copy_changed(&held, None);
+            copy.overwritten
+                .insert(SettingKey::Schedule(sid(1)), item(None, None));
+            copy.stamps.insert(
+                StampKey::Overwritten(SettingKey::Schedule(sid(1))),
+                Stamp {
+                    seq: copy.seq,
+                    by: id(B),
+                },
+            );
+            let out = with_copy(&held, BEFORE_EFFORT, copy);
+            let merged = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            let efforts: Vec<_> = [&merged.kept, &merged.lost]
+                .into_iter()
+                .map(|value| match value {
+                    Some(SettingValue::Schedule(schedule)) => schedule.effort.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(efforts, [Some("high".to_owned()), Some("low".to_owned())]);
+            assert_eq!(out.schedules[&sid(1)].effort.as_deref(), Some("max"));
+        }
+
+        #[test]
+        fn a_copy_from_a_peer_that_speaks_schedule_effort_since_sets_the_effort_it_holds() {
+            let held = holding(&[sched(1, Some("max"))]);
+            let out = with_copy(&held, SCHEDULE_EFFORT_SINCE, copy_changed(&held, None));
+            assert_eq!(out.schedules[&sid(1)].effort, None);
+            let out = with_copy(
+                &held,
+                SCHEDULE_EFFORT_SINCE,
+                copy_changed(&held, Some("low")),
+            );
+            assert_eq!(out.schedules[&sid(1)].effort.as_deref(), Some("low"));
+        }
+
+        #[test]
+        fn two_sides_that_differ_only_in_effort_raise_an_overwritten_item() {
+            let start = holding(&[sched(1, None)]);
+            let a = numbered(
+                &start,
+                &Edit::CreateSchedule {
+                    schedule: sched(1, Some("high")),
+                },
+                id(A),
+            );
+            let b = numbered(
+                &start,
+                &Edit::CreateSchedule {
+                    schedule: sched(1, Some("low")),
+                },
+                id(B),
+            );
+            let out = merged(&a, &b);
+            let item = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            let efforts: Vec<_> = [&item.kept, &item.lost]
+                .into_iter()
+                .map(|value| match value {
+                    Some(SettingValue::Schedule(schedule)) => schedule.effort.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                efforts,
+                [Some("high".to_owned()), Some("low".to_owned())],
+                "{:?}",
+                out.overwritten
+            );
         }
     }
 
@@ -13592,6 +14124,170 @@ mod tests {
                     assert_eq!(returned.vouched, kept.vouched);
                 }
             }
+        }
+    }
+
+    mod council {
+        use foundry_proto::messages::COUNCIL_SETTINGS_SINCE;
+        use foundry_proto::settings::{CouncilSeat, CouncilSettings, Family};
+
+        use super::*;
+
+        const BEFORE_COUNCIL: u16 = COUNCIL_SETTINGS_SINCE - 1;
+
+        fn council(model: &str) -> CouncilSettings {
+            CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some(model.to_owned()),
+                    effort: Some("high".to_owned()),
+                },
+                ..CouncilSettings::default()
+            }
+        }
+
+        fn set(settings: CouncilSettings) -> Edit {
+            Edit::SetCouncil { settings }
+        }
+
+        fn held() -> SharedSettings {
+            numbered(&base(), &set(council("opus")), id(A))
+        }
+
+        #[test]
+        fn a_copy_from_before_the_council_leaves_the_council_held_here_as_it_is() {
+            let held = held();
+            assert_eq!(held.council, council("opus"));
+            let mut copy = held.for_protocol(BEFORE_COUNCIL);
+            assert_ne!(copy, held);
+            assert!(copy.council.is_default());
+            keep_family(&held, &mut copy, Family::Council);
+            assert_eq!(copy, held);
+            assert_eq!(
+                with_copy(&held, BEFORE_COUNCIL, held.for_protocol(BEFORE_COUNCIL)),
+                held
+            );
+
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_COUNCIL);
+            let out = with_copy(&held, BEFORE_COUNCIL, theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.council, held.council);
+            assert_eq!(out.council_seen, held.council_seen);
+            let key = StampKey::Setting(SettingKey::Council);
+            assert_eq!(out.stamps.get(&key), held.stamps.get(&key));
+        }
+
+        #[test]
+        fn put_carries_the_council_and_none_puts_back_the_default() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let key = StampKey::Setting(SettingKey::Council);
+            let mut settings = base();
+            crate::coordinator::put(
+                &mut settings,
+                &key,
+                Some(Value::Setting(SettingValue::Council(council("opus")))),
+                stamp,
+            );
+            assert_eq!(settings.council, council("opus"));
+            crate::coordinator::put(&mut settings, &key, None, stamp);
+            assert!(settings.council.is_default(), "{:?}", settings.council);
+        }
+
+        #[test]
+        fn a_council_with_no_stamp_is_kept_by_a_merge() {
+            let mut unstamped = base();
+            unstamped.council = council("opus");
+            let out = merged(&unstamped, &base());
+            assert_eq!(out.council, council("opus"));
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
+        fn a_merge_that_changes_only_the_council_takes_a_new_seq() {
+            for unseen_stamp in [false, true] {
+                let mut other = base();
+                other.seq = 7;
+                if unseen_stamp {
+                    other.stamps.insert(
+                        StampKey::Setting(SettingKey::Director),
+                        Stamp { seq: 3, by: id(A) },
+                    );
+                    assert_ne!(
+                        &family_seen(&other, Family::Director),
+                        other.seen_of(Family::Director)
+                    );
+                }
+                let mut unstamped = other.clone();
+                unstamped.council = council("opus");
+                let out = merged(&unstamped, &other);
+                assert_eq!(out.council, council("opus"), "{unseen_stamp}");
+                assert_eq!(out.seq, 8, "{unseen_stamp}");
+            }
+        }
+
+        #[test]
+        fn copies_that_differ_only_in_the_council_or_its_seen_are_not_the_same_settings() {
+            let held = base();
+            let mut other_council = held.clone();
+            other_council.council = council("opus");
+            assert!(!same_settings(&held, &other_council));
+            assert!(!same_settings(&other_council, &held));
+            let mut other_seen = held.clone();
+            other_seen.council_seen.insert(id(A), 3);
+            assert!(!same_settings(&held, &other_seen));
+            assert!(!same_settings(&other_seen, &held));
+            assert!(same_settings(&held, &held.clone()));
+        }
+
+        #[test]
+        fn a_split_that_sets_the_council_on_both_sides_keeps_the_later_and_leaves_an_overwritten_item()
+         {
+            let start = base();
+            let a = numbered(&start, &set(council("opus")), id(A));
+            let b = numbered(
+                &numbered(&start, &set_project(1, "one"), id(B)),
+                &set(council("sonnet")),
+                id(B),
+            );
+            let out = merged(&a, &b);
+            assert_eq!(out.council, council("sonnet"));
+            assert_eq!(project_named(&out, 1).as_deref(), Some("one"));
+            assert_eq!(
+                out.overwritten[&SettingKey::Council],
+                Overwritten {
+                    kept: Some(SettingValue::Council(council("sonnet"))),
+                    lost: Some(SettingValue::Council(council("opus"))),
+                    lost_stamp: Stamp { seq: 2, by: id(A) },
+                }
+            );
+        }
+
+        #[test]
+        fn the_family_names_council_and_the_constant_when_the_acting_machine_is_older() {
+            let text = older(BEFORE_COUNCIL);
+            assert!(text.contains("council"), "{text}");
+            assert!(text.contains("a council setting"), "{text}");
+            assert!(
+                text.contains(&format!("protocol {COUNCIL_SETTINGS_SINCE}")),
+                "{text}"
+            );
+            assert_eq!(
+                older(foundry_proto::messages::PROTOCOL),
+                older(BEFORE_COUNCIL)
+            );
+        }
+
+        #[test]
+        fn a_forwarded_council_edit_is_refused_with_its_name_and_protocol() {
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Council, acting, BEFORE_COUNCIL),
+                format!(
+                    "cannot pass a council setting on to {acting}, the acting coordinator, \
+                     which speaks protocol {BEFORE_COUNCIL}: council settings need protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
+                )
+            );
         }
     }
 

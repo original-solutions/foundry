@@ -417,7 +417,7 @@ impl Rig {
             let token = options.tokens.contains(&i);
             let (machine, part) = rig_machine(&h, i, token, vims.clone()).await;
             // The harness's own start of the machine stops as it is dropped.
-            h._machines[i] = machine;
+            h.machines[i] = machine;
             write_held(
                 &h.fleet.daemons[i],
                 token,
@@ -464,7 +464,7 @@ impl Rig {
     async fn kill(&mut self, i: usize) {
         eprintln!("fleet: killing machine {i}");
         self.h.fleet.cut(i);
-        for server in &self.h._machines[i].servers {
+        for server in &self.h.machines[i].servers {
             server.abort();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -795,6 +795,7 @@ async fn rig_machine(
         data,
         servers,
         _home: home,
+        api: api.clone(),
     };
     let part = Part {
         trap,

@@ -974,6 +974,102 @@ describe("flow refused action forgotten once its card is gone", () => {
   });
 });
 
+describe("a Ready for merge peek whose pull request conflicts", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const CHANGES = { "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) };
+  const RESOLVE = "/api/factory/runs/o__r__42__1/resolve-conflicts";
+  const conflicted = () => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR, conflict: true }, "merge", { prUrl: PR });
+  const resolveIn = (scope: HTMLElement, name = "Resolve conflicts") => within(scope).getByRole("button", { name }) as HTMLButtonElement;
+
+  function Board({ card }: { card: Placed }) {
+    const [shown, setShown] = useState({ card: true, peek: true });
+    return (
+      <Shell.Provider value={noShell}>
+        <button type="button" onClick={() => setShown((s) => ({ ...s, peek: false }))}>
+          Hide peek
+        </button>
+        <button type="button" onClick={() => setShown({ card: false, peek: false })}>
+          Leave
+        </button>
+        <button type="button" onClick={() => setShown({ card: true, peek: false })}>
+          Come back
+        </button>
+        {shown.card && <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />}
+        {shown.peek && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+      </Shell.Provider>
+    );
+  }
+
+  async function board() {
+    await renderApp(withFleet(<Board card={conflicted()} />, { connected: true }), "/");
+    return { card: () => screen.getByRole("article"), drawer: () => screen.getByRole("complementary") };
+  }
+
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("shows Resolve conflicts in place of Merge in the peek, and posts it with no dialog", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }));
+    const { drawer } = await peek(conflicted());
+    expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(drawer).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+    fireEvent.click(resolveIn(drawer));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(resolveIn(drawer, "Session asked").disabled).toBe(true));
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", RESOLVE]]);
+  });
+
+  it("reads Resolving… in the peek and is disabled while the post is unanswered, then Session asked", async () => {
+    let answer: (reply: Response) => void = () => {};
+    fakeDaemon(CHANGES, new Promise<Response>((resolve) => (answer = resolve)));
+    const { drawer } = await peek(conflicted());
+    fireEvent.click(resolveIn(drawer));
+    await waitFor(() => expect(resolveIn(drawer, "Resolving…").disabled).toBe(true));
+    act(() => answer(json(200, { asked: true })));
+    await waitFor(() => expect(resolveIn(drawer, "Session asked").disabled).toBe(true));
+  });
+
+  it("shows a refusal in err in the peek's alert line, and Resolve conflicts can be pressed again", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "this run is not waiting for merge" }));
+    const { drawer } = await peek(conflicted());
+    fireEvent.click(resolveIn(drawer));
+    const alert = await within(drawer).findByRole("alert");
+    expect(alert.textContent).toBe("this run is not waiting for merge");
+    expect(alert.className).toContain("text-(--flow-err)");
+    expect(resolveIn(drawer).disabled).toBe(false);
+  });
+
+  it("reads Session asked and is disabled on the card once the peek has asked, so the card cannot post it again", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    fireEvent.click(resolveIn(card(), "Session asked"));
+    expect(daemon.calls.map((c) => [c.method, c.url])).toEqual([["POST", RESOLVE]]);
+  });
+
+  it("shows a refusal the peek was given on the card as well", async () => {
+    fakeDaemon(CHANGES, json(409, { error: "this run is not waiting for merge" }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    expect((await within(card()).findByRole("alert")).textContent).toBe("this run is not waiting for merge");
+  });
+
+  it("offers Resolve conflicts again once the card has left the column and comes back still conflicted", async () => {
+    const daemon = fakeDaemon(CHANGES, json(200, { asked: true }), json(200, { asked: true }));
+    const { card, drawer } = await board();
+    fireEvent.click(resolveIn(drawer()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    press("Hide peek");
+    expect(resolveIn(card(), "Session asked").disabled).toBe(true);
+    press("Leave");
+    press("Come back");
+    expect(resolveIn(card()).disabled).toBe(false);
+    fireEvent.click(resolveIn(card()));
+    await waitFor(() => expect(resolveIn(card(), "Session asked").disabled).toBe(true));
+    expect(daemon.calls.map((c) => c.url)).toEqual([RESOLVE, RESOLVE]);
+  });
+});
+
 describe("flow peek v2 links, workspace actions and terminal controls", () => {
   const ISSUE = "https://github.com/o/r/issues/42";
   const PR = "https://github.com/o/r/pull/7";

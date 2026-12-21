@@ -258,6 +258,19 @@ pub const POSTPONED: &str = "postponed";
 /// any case, as the whole name.
 pub const PRIORITY_HIGH: &str = "priority:high";
 
+pub const BOARD_LABELS: [(&str, &str, &str); 2] = [
+    (
+        PRIORITY_HIGH,
+        "e99695",
+        "The factory claims it before the project's other ready issues",
+    ),
+    (
+        POSTPONED,
+        "bfd4f2",
+        "The factory leaves it unclaimed until this label is removed",
+    ),
+];
+
 /// What a ready issue whose older run is gating waits for.
 pub const GATE_RUNNING: &str = "the gate of an earlier run of the issue is running";
 
@@ -2025,6 +2038,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 reason: reason.clone(),
                 run: Some(run.clone()),
                 high_priority: false,
+                postponed: false,
                 blocked_by: vec![],
                 blockers_read: false,
                 director: None,
@@ -2122,6 +2136,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     reason,
                     run: None,
                     high_priority: high_priority(&issue),
+                    postponed: postponed(&issue),
                     blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
                     blockers_read: blockers.is_some(),
                     director,
@@ -2168,11 +2183,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
             }
-            if issue
-                .labels
-                .iter()
-                .any(|l| l.eq_ignore_ascii_case(POSTPONED))
-            {
+            if postponed(&issue) {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
@@ -3152,6 +3163,13 @@ fn high_priority(issue: &IssueSummary) -> bool {
         .labels
         .iter()
         .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
+}
+
+fn postponed(issue: &IssueSummary) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
 }
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else

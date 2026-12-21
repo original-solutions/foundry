@@ -346,11 +346,11 @@ fn the_coordinator_killed_mid_build_on_a_relay_session_is_carried_on_by_the_next
 
             eprintln!("fleet: killing machine 0");
             h.fleet.cut(0);
-            for server in &h._machines[0].servers {
+            for server in &h.machines[0].servers {
                 server.abort();
             }
             until(WAIT, "machine 0's servers end and its links close", || {
-                h._machines[0].servers.iter().all(JoinHandle::is_finished)
+                h.machines[0].servers.iter().all(JoinHandle::is_finished)
                     && unlinked(&h.fleet, first)
             })
             .await;

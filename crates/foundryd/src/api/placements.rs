@@ -46,8 +46,9 @@ impl Makes for Api {
         workspace: WorkspaceId,
         model: &'a str,
         prompt: Option<&'a str>,
+        effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Started, CallError>> {
-        start_on(self, machine, workspace, model, prompt).boxed()
+        start_on(self, machine, workspace, model, prompt, effort).boxed()
     }
 }
 

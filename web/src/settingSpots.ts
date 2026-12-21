@@ -1,10 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { factoryOverview, type FactorySettings, type SharedSettings } from "./api";
+import { sessionDefaults, startEffort } from "./accounts";
 import type { DesktopStatus } from "./AlertsBell";
+import { directorDefaults } from "./directorApi";
 import { factoryKey } from "./factory";
 import { factoryFields, factoryTexts } from "./factoryFields";
 import type { MachineView } from "./fleet";
+import type { AccountSettings, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
@@ -31,6 +34,9 @@ export interface FindInput {
   factory?: FactorySettings;
   machines: MachineView[];
   host?: SharedSettings["host"];
+  director?: DirectorSettings;
+  council?: CouncilSettings;
+  accounts?: AccountSettings;
   notify: Notify;
   desktop: DesktopStatus;
   theme: ThemeChoice;
@@ -40,10 +46,66 @@ const notifyKeys = ["cards", "desktop", "away"] as const;
 
 const themeLabels: Record<ThemeChoice, string> = { dark: "Dark", light: "Light", system: "System" };
 
+export type DirectorMode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
+
+export const directorModeText: Record<DirectorMode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
+
+export const directorCopy = {
+  paused: { label: "Pause Director", help: "Drafts stay. Nothing is sent, and no ruling is asked." },
+  needs_info: { label: "Run needs info", help: "The run asked questions before building." },
+  stuck_retry: { label: "Stuck on a fault that is not the run's", help: "A server error from the model, or a required check that is red on main too. The factory writes the retry itself." },
+  disputed_finding: { label: "Disputed finding", help: "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." },
+  answers_per_issue: { label: "Answers per issue", help: "A run that stops again after the Director answered goes to you." },
+} as const;
+
+export const defaultsCopy = {
+  model: { label: "Model", help: "The model a new session starts with." },
+  effort: { label: "Effort", help: "The effort a new session starts with." },
+} as const;
+
+export const effortHelp = (effort: string) => (startEffort(effort) === effort ? defaultsCopy.effort.help : "Not a known effort, so a new session starts at high.");
+
+export const machinePauseCopy = {
+  label: "Pause this machine",
+  help: (name: string) =>
+    `A paused ${name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`,
+};
+
+export const FACTORYS = "Factory's";
+
+export const councilLenses = [
+  { lens: "correctness", label: "Correctness", help: "Does the change work, and is it tested?" },
+  { lens: "shipping_risk", label: "Shipping risk", help: "What breaks if it is wrong, and how hard is it to undo?" },
+  { lens: "intent", label: "Intent", help: "Does the change do what the issue asked, and nothing else?" },
+] as const;
+
+export type CouncilLens = (typeof councilLenses)[number]["lens"];
+
+export type CouncilPart = "model" | "effort";
+
+export type CouncilKey = `${CouncilLens}_${CouncilPart}`;
+
+export const councilParts: { part: CouncilPart; label: string }[] = [
+  { part: "model", label: "model" },
+  { part: "effort", label: "effort" },
+];
+
+export const councilFields = councilLenses.flatMap((l) =>
+  councilParts.map((p) => ({ key: `${l.lens}_${p.part}` as CouncilKey, lens: l.lens, part: p.part, label: `${l.label} ${p.label}`, help: l.help })),
+);
+
+const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
+
+const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
+
 const spots = {
   factory: factoryFields.map((f) => f.key),
   notifications: [...notifyKeys],
   vims: vimsFields.map((f) => f.key),
+  director: directorKeys,
+  accounts: defaultsKeys,
+  council: councilFields.map((f) => f.key),
+  machine: ["pause"],
 } satisfies Record<string, readonly string[]>;
 
 export type SpotPage = keyof typeof spots;
@@ -71,11 +133,28 @@ export function settingsToFind(input: FindInput): Setting[] {
   const vims = vimsTexts(vimsSettings(input.host));
   const desktop = input.desktop === "unsupported" ? "Not supported" : input.desktop === "blocked" ? "Blocked" : input.notify.desktop && input.desktop === "allowed" ? "On" : "Off";
   const notifyValue = { cards: input.notify.cards ? "On" : "Off", desktop, away: input.notify.away ? "On" : "Off" };
+  const director = input.director ?? directorDefaults;
+  const mode = (m: DirectorMode) => directorModeText[m] ?? String(m);
+  const directorValue = {
+    paused: director.paused ? "On" : "Off",
+    needs_info: mode(director.needs_info),
+    stuck_retry: mode(director.stuck_retry),
+    disputed_finding: mode(director.disputed_finding ?? "off"),
+    answers_per_issue: String(director.answers_per_issue),
+  };
+  const defaults = sessionDefaults(input.accounts);
   return [
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
+    ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], key === "paused" || key === "answers_per_issue" ? "director drafts" : "director mode drafts")),
+    ...councilFields.map((f) => setting("/settings/council", "Council", f, input.council?.[f.lens]?.[f.part] || FACTORYS, "council seat")),
+    setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
+    setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
     ...input.machines
       .filter((m) => m.listed)
-      .flatMap((m) => limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, (m.limits && l.read(m.limits)) || "No limit", "limit placement"))),
+      .flatMap((m) => [
+        setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, { key: "pause", label: machinePauseCopy.label, help: machinePauseCopy.help(m.name) }, m.paused ? "Paused" : "Taking work", "paused stop"),
+        ...limitFields.map((l) => setting(`/settings/machines/${m.id}`, `Machines › ${m.name}`, l, (m.limits && l.read(m.limits)) || "No limit", "limit placement")),
+      ]),
     ...vimsFields.map((f) => {
       const raw = vims[f.key];
       const shown = f.show ? f.show(raw) : String(raw);
@@ -97,6 +176,9 @@ export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme">): 
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false, retry: false });
   const theme = useThemeChoice();
   const factory = data?.settings;
-  const { machines, host, notify, desktop } = input;
-  return useMemo(() => settingsToFind({ factory, machines, host, notify, desktop, theme }), [factory, machines, host, notify, desktop, theme]);
+  const { machines, host, director, council, accounts, notify, desktop } = input;
+  return useMemo(
+    () => settingsToFind({ factory, machines, host, director, council, accounts, notify, desktop, theme }),
+    [factory, machines, host, director, council, accounts, notify, desktop, theme],
+  );
 }

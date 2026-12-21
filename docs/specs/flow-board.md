@@ -10,10 +10,10 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
-| Pipeline | `Flow · Pipeline v3 (dark)` | `flow-board/pipeline-v3.png` | `flow-board/pipeline-v3.html` |
-| Card peek | `Flow · Card peek v4 (dark)` | `flow-board/peek-v4.png` | `flow-board/peek-v4.html` |
+| Pipeline, Up next queue | `Flow · Pipeline v4 (dark)` | `flow-board/pipeline-v4.png` | `flow-board/pipeline-v4.html` |
+| Card peek, Up next queue | `Flow · Card peek v5 (dark)` | `flow-board/peek-v5.png` | `flow-board/peek-v5.html` |
 
-Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -39,7 +39,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Done when
 
-1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v3.html`. The same page with the `#2406` card's peek open matches the render of `peek-v4.html`. "Matches" is defined under Pixel test.
+1. `/` renders the pipeline. Under the pixel test's fixture, a 1440 × 1420 viewport screenshot of `/` matches the Chrome render of `pipeline-v4.html`. The same page with the `#2406` card's peek open matches the render of `peek-v5.html`. "Matches" is defined under Pixel test.
 2. Each card lands in the column the rules below give it. Unit tests on the placement function prove this, and they cover every boundary named under Columns.
 3. Every card that has terminals shows one row per terminal.
 4. Selecting a card opens its peek, and the peek shows that workspace's live terminal.
@@ -80,7 +80,7 @@ Other frames in the .pen are out of scope: Machines view, issue and task workspa
 
 ## Layout
 
-From top to bottom, as in `pipeline-v3.png`:
+From top to bottom, as in `pipeline-v4.png`:
 
 1. **Top bar** (56 px).
    - Left: the `Foundry` mark, then the links `Flow` (`/`), `Machines` (`/machines`) and `Settings` (`/settings`). On the Flow page, `Flow` draws no badge and is named `Flow, N need you` (`Flow, 1 needs you` for one) through `aria-label` when something needs you, where N is the Need you column's card count. Off the Flow page it carries today's attention badge. The reference shows the state with nothing extra, since its count is drawn on the board.
@@ -101,7 +101,7 @@ From top to bottom, as in `pipeline-v3.png`:
 3. **Board**. Five columns of equal width, 14 px apart.
    - Each column has a header: a dot and a label in spaced capitals, then a large count and one qualifier, then a rule.
    - Cards stack under the header, 8 px apart.
-   - A column shows at most its list limit: Need you all, Up next 5, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more ready · {m} blocked`, `{n} more building`) that expands the column in place.
+   - A column shows at most its list limit: Need you all, Building 6, Gate all, Ready for merge all. After that comes a dashed `More` row (`{n} more building`) that expands the column in place. Up next's limit and its `More` row are `## Up next queue`'s, rule 4.
 
 **Empty and error states.**
 - With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
@@ -156,7 +156,7 @@ Nothing uses wall-clock time.
 | Column | Count | Qualifier |
 |--------|-------|-----------|
 | Need you | cards | `oldest {age}`: the oldest wait among `held_since` of held runs and the `since` of waiting sessions. Left out when neither exists. |
-| Up next | unblocked entries | `+{n} blocked` |
+| Up next | as `## Up next queue` rule 2 states | as `## Up next queue` rule 2 states |
 | Building | cards | `avg {n} min`: mean `minutes_used` of the column's runs. Left out when there are none. |
 | Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
 | Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
@@ -205,14 +205,15 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    | `building`, `unknown` | no row |
 
 6. **Meta** (left out on Need you cards).
-   - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`.
+   - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`. A run card in the Ready for merge column whose live run has `conflict: true` shows ` · conflicts` in `flow-err` after ` · gate passed`. A card without `conflict` keeps its meta as it is.
    - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`. While a feedback round waits for a slot it reads the same, then ` · waiting for a feedback slot`.
    - Right: `minutes_used` as an age. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
-   - Ready-entry cards show `high priority` or `normal` on the left. Blocked ones show `after #{n} lands`, or `after #{a}, #{b} land` for several blockers. A blocker in another repo is written `owner/repo#n`.
+   - Ready entries are drawn as `## Up next queue` states: the Next card's meta is its rule 3.
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time. A run that waits for a gate slot has no bar.
 8. **Actions** (Need you and Ready for merge). Styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`. They are 26 px tall at `md` and wider, and 40 px below `md`, where the primary grows to fill the row.
    - Need you: per the Need you table.
    - Ready for merge: a factory run card whose live run is at step `pr-open` shows button `Merge`, with a `flow-ok` fill, `flow-on-accent` text and the `git-merge` icon, and link `Open PR` in the secondary look, which opens the run's `pr_url` in a new tab. A manual card shows neither. Pressing `Merge` opens dialog `Merge PR #{n}?` with the run's title and buttons `Merge` and `Cancel`. Nothing is sent until the dialog's `Merge` is pressed, which posts `/api/factory/runs/{run}/merge`. While it is sent the button reads `Merging…` and is disabled. The project's lease holder squash-merges the pull request pinned to the commit the gate passed on, and refuses a run that is not at `pr-open` or has no gate pass. A refusal shows in a `role="alert"` line in `flow-err` on the card, and `Merge` can be pressed again. After a merge the button reads `Merged` and is disabled until the card leaves the column. A page loaded again before the card leaves shows `Merge`; pressing it again asks the holder, which answers a pull request GitHub reports merged as merged, and the button reads `Merged`. This is a person merging: the factory never merges unasked (`unattended-work.md` B1). Pending amendment: [council.md](council.md) (approved) CN8 changes this; see its Amends.
+     On a card whose live run has `conflict: true`, `MergeActions` shows button `Resolve conflicts` in place of `Merge`, with the `flow-accent` fill, `flow-on-accent` text and Lucide's `GitPullRequestArrow` icon. `Open PR` stays. Pressing it posts `/api/factory/runs/{run}/resolve-conflicts` with no confirm dialog. While the post is sent the button reads `Resolving…` and is disabled. After a 200 it reads `Session asked` and stays disabled until the card leaves the column. A refusal shows its message in the card's existing `role="alert"` line in `flow-err`, and the button can be pressed again. A card with `conflict` false or absent shows `Merge` and its dialog as above. After the round starts the run's label moves to `building`, and the card moves to Building by the placement rules.
 
 The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke. An alert card keeps the `flow-border` stroke.
 
@@ -278,7 +279,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 3. **Need and merge**. First in the body, above `Workspace`:
    - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp.
    - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone.
-   - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line.
+   - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line. A card that draws `Resolve conflicts` in place of `Merge` shows it in the peek too, with the same `Resolving…` and `Session asked` states and the same error line.
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.
    - The peek of a card in any other column shows neither.
 4. **Workspace**. `Workspace`, then `{n} sessions · {machine} · {branch}` (`1 session` for one), where `{n}` counts every terminal row, shells included, then `live` with a `flow-ok` dot while the event stream is connected.
@@ -318,7 +319,7 @@ The board can be narrowed to one project, one machine, or both. Two selects are 
    - **Where, phone.** Below `md` it is a row directly under navigation `Stages` (`## Phone`, rule 12).
    - **What it holds.** It holds two native `<select>`s and, while either half is on, button `Clear`, directly after the second select, which turns both halves off. No `Showing …` text is rendered.
    - **The selects.** `Filter by project` offers `All projects`, then every project in Settings order by name. `Filter by machine` offers `All machines`, then every machine in the Slots strip's order by full name, with no `vims` option. Choosing an option sets that half through the helpers in `web/src/flow/filter.ts`, and choosing `All …` turns that half off. Each select shows the stored choice, so a change made from a chip, the Slots strip, the palette or another tab shows in it at once, and a choice made in it shows in those at once.
-   - **Looks, desktop.** At `md` and wider the Slots strip and its closed selects match `pipeline-v3.html`: the strip stays 48 px tall, and the selects have the frame's position and gap from the machine groups. Each select is 160 px wide whatever its options, with the frame's fill, border, radius, font and colour and lucide `chevron-down` at its right. A select has `appearance: none` and takes the page theme's `color-scheme`. `All …` is `flow-muted`; a chosen name is `flow-text` and truncates with an ellipsis, as `pipeline-filter-on-v3.html` draws it. `Clear` is 12 px `flow-muted` text with an underline on hover, as drawn there. Keyboard focus shows the board's usual focus ring.
+   - **Looks, desktop.** At `md` and wider the Slots strip and its closed selects match `pipeline-v4.html`: the strip stays 48 px tall, and the selects have the frame's position and gap from the machine groups. Each select is 160 px wide whatever its options, with the frame's fill, border, radius, font and colour and lucide `chevron-down` at its right. A select has `appearance: none` and takes the page theme's `color-scheme`. `All …` is `flow-muted`; a chosen name is `flow-text` and truncates with an ellipsis, as `pipeline-filter-on-v3.html` draws it. `Clear` is 12 px `flow-muted` text with an underline on hover, as drawn there. Keyboard focus shows the board's usual focus ring.
    - **Looks, phone.** Below `md` the row follows `## Phone`, rule 12.
 10. **Palette**. `useCommands` adds, in group `Do`, one command `Filter Flow: <project name>` per project in Settings order and one `Filter Flow: <machine name>` per machine in the Slots strip's order. Running one sets that half and navigates to `/`. Running the one that is already chosen turns that half off. While either half is on there is also `Clear Flow filter`, which turns both off. The command for the chosen project or machine shows the hint `On`.
 11. **A card opened from the palette**. A `card` search param naming a card the filter hides turns both halves off and then selects that card.
@@ -338,10 +339,13 @@ Every field is additive: `#[serde(default)]` on the Rust side, skipped when empt
 | `HeldUp` | `title: Option<String>` | the issue's title, as `LiveRun.title` reads it for a live run, or the finished run's recorded title; `None` when it is empty |
 | `Waiting` | `high_priority: bool` | the issue has `priority:high`, as `high_priority()` in `pass.rs` reads it |
 | `Waiting` | `blocked_by: Vec<IssueRef>` | the blockers from the last read of this issue's blockers, fresh or not, on every wait, including `NO_SLOT` and the pause, host, stale-snapshot and no-machine waits. Display may be stale; claiming still reads live, as today. An entry stays blocked until the issue leaves the ready list or a later read finds it clear. Each is `{ repo: Option<String>, number: u64 }`, with `repo` set only when it is not the project's own. The memo keeps `Vec<Blocker>`, not the formatted text, and `blocked_by()` formats from it. Its text for the runner, including the `FROM_TEXT` suffix for `## Depends on` blockers, is unchanged. `IssueRef` drops that distinction, which display does not need. |
+| `Waiting` | `postponed: bool` | true when the entry waits because its issue is labelled `postponed` (`POSTPONED`). Serialised only when true. The `reason` text stays as it is. |
 | `Waiting` | `blockers_read: bool` | true once the pass has read this issue's blockers at least once. The memo keeps every read, including a read that found the issue clear (stored with no blockers), so this has a source. An entry with `false` counts as unblocked and shows its priority. |
 | `FactoryStatus` | `typical_minutes: Option<u32>` | median of `total_ms / 60000` (rounded) over the project's last 20 finished runs whose outcome reads `pr-open`, which `read_finished` gives every run whose last state is neither `stuck` nor `needs-info`, and whose `total_ms` is set. "Last" means newest by where each run's `finished` event stands in the ledger (lease generation, then record version, then writer), the order the finished list uses, so the issue number plays no part. It counts runs from every machine in the synced ledger. `None` with fewer than 3. |
 
 A pass test advances the clock past `BLOCKERS_EVERY` with no free run slot and checks that a blocked entry still carries its `blocked_by`.
+
+**Setting labels from the board.** `POST /api/projects/{project}/issues/{issue}/labels` takes `{ "priority"?: "high" | "normal", "postponed"?: bool }` with at least one field. The project's lease holder answers it, and another machine forwards it there, as `POST /api/factory/runs/{run}/merge` is forwarded. `"priority": "high"` adds `priority:high` and `"normal"` removes it; `"postponed": true` adds `postponed` and `false` removes it; each goes through the project's tracker. Adding a label the issue already has, or removing one it lacks, succeeds and changes nothing. It answers 200 on success, as the merge does, 400 for a body with neither field or another value, and 404 for a project that is not in Settings. A tracker refusal is answered as the merge's refusal is, with the tracker's reason in the body. The next status the holder writes carries the change (`high_priority`, `postponed`).
 
 The holder computes each value from the run's ledger events, which every holder reads in generation order. A coordinator handover or a restart therefore gives the same value. That holds for the ledger fields only. The blocker memo is dropped on handover, so after a coordinator change the entries read unblocked until the new coordinator reads them again, which is accepted. A record or broadcast from before this change reads as `None` or empty, and the qualifier, time or label it feeds is left out.
 
@@ -401,6 +405,23 @@ A workspace with a finished or idle session is never archived by this rule. It s
    9. Settings · Factory `Status` section.
 3. The page now lives at `/`, and the `Board` link is renamed `Flow` (#1268). #1269 and #1270 finish the step. #1269 renames `docs/feature-map/board.md` to `flow.md` and rewrites it from its own drive, removes `factory.md`'s page sections and moves the `Status` lines to `settings-factory.md`. #1270 deletes everything the table above drops, with its tests.
 
+## Up next queue
+
+Up next answers "what goes next?" instead of listing whatever waits. `pipeline-v4` and `peek-v5` draw it under the pixel test's fixture. `## Layout` (Up next's limit and its More row), `### Header counts` (Up next's count and qualifier) and `### Card anatomy` (Up next card meta) point here. At `md` and wider all of it applies; below `md`, rule 9 says what changes.
+
+1. **Three groups.** The Up next entries split into three groups. *Claimable*: not blocked and not postponed. *Postponed*: `Waiting.postponed` is true (`## Daemon changes`). *Waiting*: blocked, as `### Header counts` defines it, and not postponed. A postponed entry that is also blocked counts as postponed. Within each group the order is `### Order`'s, so the first claimable entry is the next to start.
+2. **Header.** The count is the claimable entries. The qualifier is `+` then the non-empty parts of `{p} postponed` and `{b} blocked`, joined by ` · `: `+34 blocked`, `+2 postponed · 34 blocked`, `+2 postponed`. No part is shown for 0, and a column with neither shows no qualifier.
+3. **Next card.** The first claimable entry is an article like any card, with a 1 px `flow-accent` border. Its head reads `NEXT` (JetBrains Mono 10, weight 600, 1.5 letter spacing, `flow-accent-text`), then, at the right, the project chip and `#{issue}`. Its title is 14 px, weight 600, line height 1.35. Its meta is `high priority` or `normal`, as ready cards show it today.
+4. **Then list.** Under the Next card, label `THEN` (JetBrains Mono 10, 1.5 letter spacing, `flow-muted`) and a list of the other claimable entries in one bordered box, each row an article that selects, peeks and has the card menu as a ready card does. A row's head is its place in the queue counted from 2 (`flow-dim`, JetBrains Mono 11), the project chip and `#{issue}`; a `priority:high` row adds `high` in `flow-dim` at the right. Its title is 12 px with line height 1.35 and wraps; it is never cut short. The list shows places 2 to 15. Beyond that comes the dashed `More` row, reading `{n} more ready`, which expands the list in place.
+5. **Unlocks.** An entry whose issue is named in the `blocked_by` of at least one other Up next entry of the same project shows `unlocks {n}` at the right of its head (the Next card, a Then row): 11 px, weight 500, `flow-accent-text`, in a pill with a 1 px `flow-accent-line` border, radius 10, padding 1 × 7. `{n}` counts the entries that name it: an `IssueRef` with no `repo`, or with the project's own repo. Only direct blockers count.
+6. **Postponed group.** With at least one postponed entry, a dashed button row follows the Then list: `Postponed` and its count, `Show` at the right, and under them `Labelled postponed, so the factory skips them` in `flow-dim`. `Show` lists the postponed entries as Then rows without a place number, and then reads `Hide`.
+7. **Waiting group.** With at least one waiting entry, a dashed button row follows: `Waiting on another issue` and its count, `Show` at the right, and under them `{blocker} holds back {k}` in `flow-dim`, where `{blocker}` is the blocker most waiting entries name (the lower number on a tie), written as the meta writes blockers (`#73`, `owner/repo#73`). `Show` lists the waiting entries grouped by first blocker, as the phone's Blocked view groups them (`## Phone`, rule 8), and then reads `Hide`. Waiting entries are not drawn as cards otherwise.
+8. **Shown or hidden.** Each group remembers `Show` and `Hide` in this browser across reloads. Both start hidden.
+9. **Phone.** Below `md` the Next card, the Then list and the Postponed group show, and the Then list stops at place 5 before its More row. The Waiting group is not drawn: the blocked row and the Blocked view (`## Phone`, rules 7 and 8) stay as they are.
+10. **Keys.** J and K move through the Next card, the Then rows and any listed rows of a shown group, in that order, and skip what a hidden group holds.
+11. **Priority and postponing.** A ready entry's card menu (right-click or long-press on the Next card or a row) adds a group with `High priority` and `Normal priority`, the current one checked, and `Postpone`, or `Release` for a postponed entry. On the Next card, clicking its meta (`high priority`, `normal`) opens the same group. Each item posts `/api/projects/{project}/issues/{issue}/labels` (`## Daemon changes`). The entry moves at once to where the change puts it, and stays there until a factory status shows the change or 60 s pass. A refusal moves it back and shows the daemon's reason in a `role="alert"` line in `flow-err` under the column header, as a refused merge shows on its card; the line goes with the column's next label change.
+12. **Several at once.** The same menu has `Select…`. It turns on select mode for the column: a checkbox before the Next card and each row, and a bar at the top of the column with the selected count and buttons `High`, `Normal`, `Postpone`, `Release` and `Done`. A button sends one request per selected entry for which the change applies (`High` to those without `priority:high`, `Release` to postponed ones, and so on) and leaves select mode when all are answered. When any is refused, the alert line reads `{k} of {n} were refused: {first reason}`. Esc and `Done` leave select mode without sending. Nothing of select mode shows until `Select…` is chosen.
+
 ## Phone
 
 A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md` and wider nothing here applies: the layout, the copy and the pixel test stay as the sections above state them. The looks are in `mobile-quiet-v1.png`, `mobile-needs-you-v1.png` and `mobile-blocked-v1.png` in `docs/specs/flow-board/`, each with an `.html` export beside it that holds every size, colour, gap and radius. Where this section and a reference disagree on looks, the reference wins; on behaviour, this section wins. The references' status bar, bottom bar icons, simplified card insides, action names and sample content are not built (the `Merge` and `Open PR` buttons are, per Actions in `## Cards`): the bottom bar stays as `PhoneNav` draws it and reads `Flow`, `Machines`, `Settings`, cards keep the anatomy `## Cards` states apart from the Need you actions below, and the top bar stays above the blocked view. Only 1440 wide is pixel-checked; no test compares the app with the phone references.
@@ -433,7 +454,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - Scrollbars are hidden by a test-only stylesheet.
 - The terminal renders through xterm's DOM renderer. `--disable-webgl` is already set.
   - The fixture's terminal bytes are exactly the reference's 4 lines, joined with `\r\n` and with no trailing newline.
-  - The bytes follow `peek-v4.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
+  - The bytes follow `peek-v5.html`'s `Live Tail`, line for line and colour for colour. A change to that tail changes the bytes in the same pull request, and a test in the spec reads the reference's `Tail Line` rows and fails when the bytes draw other text or another colour.
   - They start with `ESC[?25l` to hide the cursor, because xterm's inactive-cursor outline is not covered by `caret: "hide"`.
   - The dim and ok lines use 24-bit SGR for `#6B717B` and `#6FD39B`.
   - The test asserts that a `.xterm-rows > div` is 18 px tall.
@@ -452,7 +473,7 @@ A phone is a viewport narrower than Tailwind's `md` breakpoint (768 px). At `md`
 - The references' bar fills and ages are drawn from the fixture by this spec's rules: each Progress fill is `minutes_used / typical_minutes` of its 243.2 px track, to the nearest 0.1 %, and each meta age is the run's `minutes_used`.
 - The terminal bytes for `#2406`'s claude session, as Determinism sets them out.
 
-**Reference render.** In the same browser and context, the test loads `pipeline-v3.html` and `peek-v4.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
+**Reference render.** In the same browser and context, the test loads `pipeline-v4.html` and `peek-v5.html` from `docs/specs/flow-board/`. It removes their Google Fonts `link` and `preconnect` tags, adds `@font-face` rules for the bundled woff2 files, and screenshots each the same way. The reference page has the same catch-all as the app, so any request other than the bundled fonts fails the test. These renders are the baselines. Nothing is committed from them.
 
 **References agree.** Before comparing the app, the test checks that the two reference renders draw the same board. Left of the drawer (x < 900), with the `#2406` card's box grown by 2 px on every side masked (its 1.5 px outline reaches outside the box), the peek render matches the pipeline render under the same thresholds. The `Peek Drawer`'s `box-shadow` is removed for these two shots only, since it darkens the board left of the drawer. At most N pixels may differ, the same N as Match below, so every comparison in the spec holds one bound. The two references agree with 0 differing pixels today.
 

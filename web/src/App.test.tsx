@@ -608,6 +608,28 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Poll seconds" })));
   });
 
+  it("finds the Director's modes and AI accounts' defaults from the jump palette with the values the fleet holds", async () => {
+    daemonActions();
+    const director = { paused: false, needs_info: "draft" as const, stuck_retry: "off" as const, disputed_finding: "rule" as const, answers_per_issue: 2 };
+    const accounts = { defaults: { provider: "claude", model: "sonnet", effort: "medium" } };
+    await open("/settings/factory", { ...live, settings: settings({ director, accounts }) });
+    await screen.findByRole("spinbutton", { name: "Poll seconds" });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
+
+    fireEvent.change(input, { target: { value: "disputed finding" } });
+    const disputed = options().find((o) => o.textContent?.includes("Disputed finding"));
+    expect(disputed?.textContent).toContain("Director");
+    expect(disputed?.textContent).toContain("Rule");
+
+    fireEvent.change(input, { target: { value: "effort" } });
+    const effort = options().find((o) => o.textContent?.includes("AI accounts"));
+    expect(effort?.textContent).toContain("medium");
+  });
+
   describe("a new task from the jump palette", () => {
     const projects = [
       { id: "p1", name: "demo", repo: "/tmp/demo.git" },
@@ -1588,6 +1610,38 @@ describe("App", () => {
         expect(within(within(palette).getByRole("listbox")).getAllByRole("option")[0].textContent).toMatch(/^Settings: Director/);
         fireEvent.keyDown(within(palette).getByRole("combobox", { name: "Jump to" }), { key: "Enter" });
         await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
+      });
+    });
+
+    describe("council", () => {
+      it("opens the Council page at /settings/council from its nav entry, directly after Director, which reads each seat's model", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const r = await open("/settings", { ...live, settings: settings({ council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }) });
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
+        expect(links.findIndex((t) => t.startsWith("Council"))).toBe(links.findIndex((t) => t.startsWith("Director")) + 1);
+        const council = within(nav).getByRole("link", { name: /^Council/ });
+        expect(council.textContent).toContain("opus · Factory's · sonnet");
+        fireEvent.click(council);
+        await waitFor(() => expect(pathname(r)).toBe("/settings/council"));
+        expect(await screen.findByRole("heading", { name: "Council" })).toBeDefined();
+        expect(screen.getByRole("region", { name: "Shipping risk" })).toBeDefined();
+      });
+
+      it("finds a seat's model from the jump palette with the value the fleet holds, and opens the Council page at its row", async () => {
+        daemonActions(factoryIs(fleetFactory));
+        const router = await open("/", { ...live, settings: settings({ council: { intent: { model: "haiku" } } }) });
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+        const palette = await screen.findByRole("dialog", { name: "Jump to" });
+        const input = within(palette).getByRole("combobox");
+        fireEvent.change(input, { target: { value: "intent model" } });
+        const found = within(within(palette).getByRole("listbox")).getAllByRole("option")[0];
+        expect(found.textContent).toContain("Intent model");
+        expect(found.textContent).toContain("Council");
+        expect(found.textContent).toContain("haiku");
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(router.state.location.hash).toBe("intent_model"));
+        expect(router.state.location.pathname).toBe("/settings/council");
       });
     });
   });

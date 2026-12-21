@@ -31,7 +31,7 @@ Out:
 
 - Removing a token, token expiry and token scopes.
 - One action that applies a value to every machine at once.
-- Search across settings, and an overlay mode for Settings.
+- Search across settings beyond the jump palette's entries (`settings-clarity.md`, SC15), and an overlay mode for Settings.
 - Install-time configuration (`FOUNDRY_PORT`, `FOUNDRY_HOME`, `FOUNDRY_GATEWAY_URL`) and a repo's `.dw/config.yml`. They stay where they are.
 
 ## Decisions
@@ -158,6 +158,8 @@ Save sends today's requests, one per changed item: `POST /api/factory/settings` 
 The daemon checks the ranges: the page sends the values, and a refusal shows beside the field it names. A changed row is marked until it is saved or discarded. Leaving a page with unsaved changes asks first. Fields follow incoming settings while they are untouched, as `FleetSettings` does now. When an incoming change touches a field being edited, the row says so and the bar asks for a fresh look before Save.
 
 Browser settings (notifications, appearance) save the moment they change, in this browser's storage, as today.
+
+Two shared settings save the moment they change and never join the review bar, because a pause is wanted now: Pause Director, and a machine's pause, which sends `POST /api/machines/{id}/pause` with `{"paused": true}` or `false` ([settings-clarity.md](settings-clarity.md), SC11). A refusal shows beside the switch, and the switch goes back to the saved value.
 
 Values kept on one machine, and one-off actions (store a token, make a login the default, replace a key, install an update, add or remove a machine, add or remove a project, move a machine in the priority order), send right away from their own button. They never join the review bar, because a secret has no old value to show and an action has no undo.
 

@@ -83,8 +83,8 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    Day, DirectorSettings, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp,
-    StampKey, When,
+    CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -568,6 +568,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             }
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
             SettingKey::Director => "the Director setting".to_owned(),
+            SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Learning(id, _) => {
                 match fleet.settings.projects.iter().find(|p| p.id == *id) {
                     Some(project) => format!("a learning of the project {}", project.name),
@@ -1120,8 +1121,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             defaults.provider, defaults.model, defaults.effort
         ),
         Some(SettingValue::Director(director)) => director_line(director),
+        Some(SettingValue::Council(council)) => council_line(council),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
+}
+
+fn council_line(council: &CouncilSettings) -> String {
+    CouncilLens::ALL
+        .iter()
+        .map(|lens| {
+            let seat = council.seat(*lens);
+            format!(
+                "{}: {} at {}",
+                lens.as_str().replace('_', " "),
+                seat.model.as_deref().unwrap_or("Factory's model"),
+                seat.effort.as_deref().unwrap_or("Factory's effort")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 fn director_line(director: &DirectorSettings) -> String {
@@ -2690,6 +2708,7 @@ mod tests {
             paused,
             armed: EpochMs(1),
             fired: None,
+            effort: None,
         };
         // Held: the label is the name of the schedule the copy holds.
         let held = schedule(
@@ -3358,6 +3377,51 @@ mod tests {
                 let what = find(key);
                 assert!(what.contains(text), "{what}");
             }
+        }
+    }
+
+    mod council {
+        use super::*;
+        use foundry_proto::settings::CouncilSeat;
+
+        #[test]
+        fn an_overwritten_council_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let by = world.peer;
+            let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+            };
+            world.settings.overwritten.insert(
+                SettingKey::Council,
+                Overwritten {
+                    kept: Some(SettingValue::Council(CouncilSettings {
+                        correctness: seat(Some("opus"), Some("high")),
+                        shipping_risk: seat(None, None),
+                        intent: seat(None, Some("low")),
+                    })),
+                    lost: Some(SettingValue::Council(CouncilSettings {
+                        correctness: seat(None, None),
+                        shipping_risk: seat(Some("sonnet"), None),
+                        intent: seat(None, None),
+                    })),
+                    lost_stamp: Stamp { seq: 2, by },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(items[0].id.ends_with("council"), "{items:?}");
+            let what = &items[0].what;
+            assert!(
+                what.contains(
+                    "edited the council setting: kept correctness: opus at high \u{b7} \
+                     shipping risk: Factory's model at Factory's effort \u{b7} intent: \
+                     Factory's model at low; replaced correctness: Factory's model at \
+                     Factory's effort \u{b7} shipping risk: sonnet at Factory's effort \u{b7} \
+                     intent: Factory's model at Factory's effort"
+                ),
+                "{what}"
+            );
         }
     }
 
@@ -4190,6 +4254,7 @@ mod tests {
             paused: false,
             armed: EpochMs(0),
             fired: None,
+            effort: None,
         };
         world
             .settings

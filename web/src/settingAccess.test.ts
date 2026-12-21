@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
 import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
 
 const PEER = "machine-2";
@@ -15,6 +15,8 @@ const since: Record<Family, number> = {
   account: ACCOUNTS_SINCE,
   director: DIRECTOR_SETTINGS_SINCE,
   learning: LEARNINGS_SINCE,
+  pause: MACHINE_PAUSE_SINCE,
+  council: COUNCIL_SETTINGS_SINCE,
 };
 
 const reason: Record<Family, string> = {
@@ -26,13 +28,15 @@ const reason: Record<Family, string> = {
   account: `An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`,
   director: `A Director setting can be edited once the acting coordinator speaks protocol ${DIRECTOR_SETTINGS_SINCE}`,
   learning: `A learning can be edited once the acting coordinator speaks protocol ${LEARNINGS_SINCE}`,
+  pause: `A machine pause can be edited once the acting coordinator speaks protocol ${MACHINE_PAUSE_SINCE}`,
+  council: `A council setting can be edited once the acting coordinator speaks protocol ${COUNCIL_SETTINGS_SINCE}`,
 };
 
 const peer = { machine: PEER, here: false };
 
 describe("settingAccess", () => {
   it("lists each family the daemon gates", () => {
-    expect([...FAMILIES].sort()).toEqual(["account", "director", "factory", "host", "learning", "lesson", "schedule", "skill"]);
+    expect([...FAMILIES].sort()).toEqual(["account", "council", "director", "factory", "host", "learning", "lesson", "pause", "schedule", "skill"]);
   });
 
   describe.each(FAMILIES)("the %s family", (family) => {

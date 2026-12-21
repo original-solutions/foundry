@@ -23,7 +23,14 @@ export const limitsText = (l: Limits) => {
   return text[0].toUpperCase() + text.slice(1);
 };
 
-export const isPaused = (l: Limits | undefined) => l?.max_sessions === 0;
+export const sessionsPaused = (l: Limits | undefined) => l?.max_sessions === 0;
+
+export const isPaused = (m: { paused?: boolean; limits?: Limits }) => m.paused === true || sessionsPaused(m.limits);
+
+export async function pauseMachine({ id, paused }: { id: string; paused: boolean }): Promise<void> {
+  const { status, json } = await post(`/api/machines/${id}/pause`, { paused });
+  if (status !== 204) throw refused(status, json);
+}
 
 export type LimitsAction = { fields: { max_sessions: number | null; max_load_per_core: number | null; min_free_disk_gb: number | null } } | "clear";
 

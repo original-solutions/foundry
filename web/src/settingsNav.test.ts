@@ -87,14 +87,34 @@ describe("director", () => {
   });
 });
 
+describe("council", () => {
+  it("follows Director in the Fleet group, labelled Council", () => {
+    const fleet = navEntries(input())[0].entries;
+    const at = fleet.findIndex((e) => e.category === "council");
+    expect(fleet[at - 1].category).toBe("director");
+    expect(fleet[at].label).toBe("Council");
+  });
+
+  it("summarises Council as each seat's own model in lens order, with Factory's for a seat with none", () => {
+    expect(entry("council", { council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }).summary).toBe("opus · Factory's · sonnet");
+    expect(entry("council", { council: { correctness: { effort: "low" }, shipping_risk: { model: "fable", effort: "max" }, intent: {} } }).summary).toBe("Factory's · fable · Factory's");
+  });
+
+  it("reads Factory's model when no seat has a model of its own", () => {
+    expect(entry("council").summary).toBe("Factory's model");
+    expect(entry("council", { council: {} }).summary).toBe("Factory's model");
+    expect(entry("council", { council: { correctness: { effort: "high" }, shipping_risk: {} } }).summary).toBe("Factory's model");
+  });
+});
+
 describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "director", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
+      ["Fleet", ["factory", "director", "council", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Council", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -194,6 +214,22 @@ describe("navEntries", () => {
     expect(entry("machines", { machines: [both] }).machines?.[0].chip).toBe("offline");
     const ready = machine("m2", { acting: true, sample: sample({ update_ready: "v0.11.2" }) });
     expect(entry("machines", { machines: [ready] }).machines?.[0].chip).toBe("update ready");
+  });
+
+  describe("machine pause", () => {
+    it("chips a paused machine paused, and one whose Max sessions is 0", () => {
+      const machines = [machine("m1", { paused: true }), machine("m2", { limits: { max_sessions: 0, max_load_per_core: 2, min_free_disk: 1 } })];
+      expect(entry("machines", { machines }).machines?.map((m) => m.chip)).toEqual(["paused", "paused"]);
+    });
+
+    it("orders the chips offline, paused, update ready, coordinator", () => {
+      const ready = sample({ update_ready: "v0.11.2" });
+      const pick = (m: MachineView) => entry("machines", { machines: [m] }).machines?.[0].chip;
+      expect(pick(machine("m1", { status: "offline", paused: true, acting: true, sample: ready }))).toBe("offline");
+      expect(pick(machine("m1", { paused: true, acting: true, sample: ready }))).toBe("paused");
+      expect(pick(machine("m1", { acting: true, sample: ready }))).toBe("update ready");
+      expect(pick(machine("m1", { acting: true }))).toBe("coordinator");
+    });
   });
 
   it("lists machines only under Machines", () => {

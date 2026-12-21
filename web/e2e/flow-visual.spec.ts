@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v3", peek: "v4" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v4", peek: "v5" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v4.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v5.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();

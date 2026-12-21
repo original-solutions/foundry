@@ -4,13 +4,32 @@
 
 Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonnet` model through the gateway.
 
+`OLDEST_PASSING` in `crates/foundryd/src/sessions/claude.rs` is 2.1.322. It is the oldest version on which `claude_code_posts_the_hooks_sessions_reads` ("The hooks as they arrived"), the factory tests ("The MCP server prompt") and `a_long_skill_prompt_loads_the_skill_and_its_body_is_read_unasked` ("The first prompt") passed. Not every test on this page has run on 2.1.322:
+
+- the failed turn (`StopFailure`, "A failed turn") and `claude_resume_reopens` ("Resuming a conversation") ran only on 2.1.332;
+- `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
+- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt") and the account tests ("Account directories") have not run against a model.
+
+So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule and a refused permission request is unproven.
+
+A machine takes no factory run, gate or gate session, and shows as held with the reason, when its `claude --version` is older than `OLDEST_PASSING` or its version is unknown. Each held check looks at the `claude` binary's path and file stamp (device, inode, size, mode, and modification and change times), and runs `claude --version` only when that binary has changed, five minutes after the last good read, or a minute after a failed one. A version switched behind a shim or wrapper whose own file does not change is read within five minutes, the same interval as the login check. The version is unknown when it has never been read, or when reads have failed for a minute, which is two failed reads in a row. A machine that read a version before keeps it until then. Manual sessions start on any version.
+
+**Moving it.** Whoever records a contract run on this page also edits `OLDEST_PASSING` in the same pull request:
+
+1. Run the contract tests on the version being recorded, and record which passed and which failed.
+2. If a test that passed on the current `OLDEST_PASSING` fails on an older version, the constant stays where it is.
+3. If a test fails on the current `OLDEST_PASSING` and passes on a newer version, the test needs a later Claude Code: raise the constant to the oldest version on which it passed. This is the only step that raises it.
+4. If a test fails on a version newer than one it passed on, that is a regression in the newer Claude Code, and the constant stays where it is. A minimum version cannot keep a newer release off the factory, and raising it above every release would stop every factory machine. Record the failure here, then change the test or `sessions` to handle the new behaviour, or open an issue for that change.
+5. If the tests pass on a version older than the constant, lower the constant to that version.
+6. Update the list above: drop a test once it has passed on the constant's version, and add any new test that has not.
+
 ## Running it
 
 ```text
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -150,7 +169,7 @@ What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-1
 
 ## The skills hub
 
-Every host session reads the machine's skills hub, `<service home>/.claude/skills`, live (`docs/specs/machine-skills.md`, MS1 and MS2). Foundry never writes into it. A session whose Claude Code does not already read that folder gets the hub through the hub stage, `<data dir>/hub-stage`, whose `.claude/skills` is a link to the hub, passed as `--add-dir <data dir>/hub-stage` and marked trusted in the account's `.claude.json`. A factory start on a machine (`local_factory_args`) always passes it. A plain start passes it only on another account's `CLAUDE_CONFIG_DIR`. A plain start on the default account passes none: Claude Code reads the service user's own `~/.claude/skills`. A review session that is watching (`watching_factory_args`) and the arbiter get no hub. Vims is unchanged until its own issue (see "The MCP server prompt").
+Every host session reads the machine's skills hub, `<service home>/.claude/skills`, live (`docs/specs/machine-skills.md`, MS1 and MS2). Foundry never writes into it. A session whose Claude Code does not already read that folder gets the hub through the hub stage, `<data dir>/hub-stage`, whose `.claude/skills` is a link to the hub, passed as `--add-dir <data dir>/hub-stage` and marked trusted in the account's `.claude.json`. A factory start on a machine (`local_factory_args`) always passes it. A plain start passes it only on another account's `CLAUDE_CONFIG_DIR`. A plain start on the default account passes none: Claude Code reads the service user's own `~/.claude/skills`. A review session that is watching (`watching_factory_args`) and the arbiter (`arbiter_factory_args`) get no hub, nor does the director, which starts as the arbiter does. Vims is unchanged until its own issue (see "The MCP server prompt").
 
 `mod hub` in `claude_contract.rs` builds a fixture home in a temporary folder: 160 links in its `.claude/skills` to skill folders elsewhere, each a small `SKILL.md` with its own description, among them `factory-build` and `x`, whose folder holds `references/field-lessons.md`. Each test then runs again as a child of itself with that folder as its `HOME`, because `Sessions` reads the hub from `HOME` outside its own unit tests. The rows:
 
@@ -325,6 +344,20 @@ FOUNDRY_CONTRACT=1 ANTHROPIC_BASE_URL=<endpoint> ANTHROPIC_AUTH_TOKEN=<key> FOUN
 ```
 
 The run spends model calls on the provider's account, not on the fleet's gateway. Keep the key out of anything you paste from the run.
+
+## No gateway
+
+`docs/specs/optional-gateway.md` lets a machine with no gateway run Claude Code on its own login. The three tests in `mod optional_gateway` of `crates/foundryd/tests/claude_contract.rs` remove `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` from their child:
+
+- `auth_status_with_an_empty_config_folder_says_logged_out_and_exits_1`: `claude auth status --json` with `CLAUDE_CONFIG_DIR` set to an empty folder reports `loggedIn: false` and exits 1.
+- `auth_status_with_the_machines_logged_in_config_says_logged_in`: the same command with the runner's own config reports `loggedIn: true` and exits 0.
+- `claude_code_on_its_own_login_with_no_gateway_variables_sends_session_start`: a session started with the daemon's settings file and none of the three variables posts `SessionStart` within 60 seconds.
+
+```text
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract optional_gateway -- --ignored --nocapture
+```
+
+No run of them is recorded here.
 
 ## Sandbox (session-permissions)
 

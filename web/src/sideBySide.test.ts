@@ -159,4 +159,17 @@ describe("sideBySide", () => {
       expect(spots(line(result, "Integration tokens", "Vims token"))).toEqual(["vims", "vims"]);
     });
   });
+
+  describe("machine pause", () => {
+    it("marks a paused machine paused and leaves its Max sessions as it is", () => {
+      const result = sideBySide([machine("studio", { rank: 0, paused: true, limits: { max_sessions: 6, max_load_per_core: 2, min_free_disk: 10e9 } }), machine("mini", { rank: 1 })], {});
+      expect(result.columns.map((c) => c.marks)).toEqual([["paused"], []]);
+      expect(texts(line(result, "Machine", "Max sessions"))).toEqual(["6", "none"]);
+    });
+
+    it("marks a machine paused once whether it is paused, at Max sessions 0, or both", () => {
+      const result = sideBySide([machine("studio", { rank: 0, acting: true, paused: true, limits: { max_sessions: 0, max_load_per_core: 2, min_free_disk: 10e9 } })], {});
+      expect(result.columns.map((c) => c.marks)).toEqual([["coordinator", "paused"]]);
+    });
+  });
 });

@@ -153,6 +153,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub pause_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "CouncilSettings::is_default")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<CouncilSettings>")
+    )]
+    pub council: CouncilSettings,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub council_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +278,90 @@ impl<'de> Deserialize<'de> for AnswersPerIssue {
 impl From<AnswersPerIssue> for u8 {
     fn from(value: AnswersPerIssue) -> u8 {
         value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CouncilLens {
+    Correctness,
+    ShippingRisk,
+    Intent,
+}
+
+impl CouncilLens {
+    pub const ALL: [CouncilLens; 3] = [
+        CouncilLens::Correctness,
+        CouncilLens::ShippingRisk,
+        CouncilLens::Intent,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CouncilLens::Correctness => "correctness",
+            CouncilLens::ShippingRisk => "shipping_risk",
+            CouncilLens::Intent => "intent",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilSeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    pub effort: Option<String>,
+}
+
+impl CouncilSeat {
+    fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilSettings {
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub correctness: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub shipping_risk: CouncilSeat,
+    #[serde(default, skip_serializing_if = "CouncilSeat::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CouncilSeat>"))]
+    pub intent: CouncilSeat,
+}
+
+impl CouncilSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn seat(&self, lens: CouncilLens) -> &CouncilSeat {
+        match lens {
+            CouncilLens::Correctness => &self.correctness,
+            CouncilLens::ShippingRisk => &self.shipping_risk,
+            CouncilLens::Intent => &self.intent,
+        }
+    }
+
+    pub fn model_and_effort(
+        &self,
+        lens: CouncilLens,
+        factory: &FactorySettings,
+    ) -> (String, String) {
+        let seat = self.seat(lens);
+        (
+            seat.model.clone().unwrap_or_else(|| factory.model.clone()),
+            seat.effort
+                .clone()
+                .unwrap_or_else(|| factory.effort.clone()),
+        )
     }
 }
 
@@ -706,6 +802,7 @@ impl SharedSettings {
             Family::Director => &self.director_seen,
             Family::Learning => &self.learning_seen,
             Family::Pause => &self.pause_seen,
+            Family::Council => &self.council_seen,
         }
     }
 
@@ -720,6 +817,7 @@ impl SharedSettings {
             Family::Director => &mut self.director_seen,
             Family::Learning => &mut self.learning_seen,
             Family::Pause => &mut self.pause_seen,
+            Family::Council => &mut self.council_seen,
         }
     }
 
@@ -741,6 +839,7 @@ impl SharedSettings {
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
+            Family::Council => self.council = CouncilSettings::default(),
         }
         self.seen_mut(family).clear();
     }
@@ -856,6 +955,7 @@ pub enum SettingKey {
     Director,
     Learning(ProjectId, u64),
     Paused(MachineId),
+    Council,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -869,10 +969,11 @@ pub enum Family {
     Director,
     Learning,
     Pause,
+    Council,
 }
 
 impl Family {
-    pub const ALL: [Family; 9] = [
+    pub const ALL: [Family; 10] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -882,6 +983,7 @@ impl Family {
         Family::Director,
         Family::Learning,
         Family::Pause,
+        Family::Council,
     ];
 
     pub fn since(self) -> u16 {
@@ -895,6 +997,7 @@ impl Family {
             Family::Director => crate::messages::DIRECTOR_SETTINGS_SINCE,
             Family::Learning => crate::messages::LEARNINGS_SINCE,
             Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
+            Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
         }
     }
 
@@ -909,6 +1012,7 @@ impl Family {
             Family::Director => "director",
             Family::Learning => "learning",
             Family::Pause => "machine pause",
+            Family::Council => "council",
         }
     }
 }
@@ -929,6 +1033,7 @@ impl SettingKey {
             Self::Director => Some(Family::Director),
             Self::Learning(..) => Some(Family::Learning),
             Self::Paused(_) => Some(Family::Pause),
+            Self::Council => Some(Family::Council),
         }
     }
 
@@ -958,6 +1063,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_council(&self) -> bool {
+        self.family() == Some(Family::Council)
     }
 
     pub fn is_learning(&self) -> bool {
@@ -1016,6 +1125,7 @@ impl fmt::Display for SettingKey {
             Self::Director => f.write_str("director"),
             Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
             Self::Paused(id) => write!(f, "paused:{id}"),
+            Self::Council => f.write_str("council"),
         }
     }
 }
@@ -1031,6 +1141,7 @@ impl FromStr for SettingKey {
             "factory" => return Ok(Self::Factory),
             "account_defaults" => return Ok(Self::AccountDefaults),
             "director" => return Ok(Self::Director),
+            "council" => return Ok(Self::Council),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1181,6 +1292,7 @@ pub enum SettingValue {
     Director(DirectorSettings),
     Learning(Learning),
     Paused,
+    Council(CouncilSettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1254,6 +1366,8 @@ pub enum Edit {
         model: String,
         prompt: String,
         when: When,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     PutSkill {
         skill: Skill,
@@ -1323,6 +1437,9 @@ pub enum Edit {
         machine: MachineId,
         paused: bool,
     },
+    SetCouncil {
+        settings: CouncilSettings,
+    },
 }
 
 impl Edit {
@@ -1380,6 +1497,7 @@ impl Edit {
             }
             | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
+            Self::SetCouncil { .. } => SettingKey::Council,
         };
         StampKey::Setting(setting)
     }
@@ -1426,6 +1544,9 @@ impl Edit {
                 EditValue::Sets(SettingValue::Learning(Learning { text: text.clone() }))
             }
             Self::SetPaused { paused: true, .. } => EditValue::Sets(SettingValue::Paused),
+            Self::SetCouncil { settings } => {
+                EditValue::Sets(SettingValue::Council(settings.clone()))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1448,6 +1569,7 @@ impl Edit {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum EditValue {
     Sets(SettingValue),
     Removes,
@@ -1566,6 +1688,9 @@ pub struct Schedule {
     pub paused: bool,
     pub armed: EpochMs,
     pub fired: Option<EpochMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1726,6 +1851,83 @@ pub(crate) mod tests {
         }
     }
 
+    mod schedule_effort {
+        use super::*;
+
+        #[test]
+        fn a_schedule_with_an_effort_writes_it_and_reads_it_back() {
+            let mut held = schedule(ProjectId::random());
+            held.effort = Some("high".into());
+            let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["effort"], "high", "{written}");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_with_no_effort_writes_no_effort_key() {
+            let held = schedule(ProjectId::random());
+            assert_eq!(held.effort, None);
+            let written = serde_json::to_value(&held).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
+        }
+
+        #[test]
+        fn a_schedule_written_before_the_effort_reads_with_none() {
+            let held = schedule(ProjectId::random());
+            let mut written = serde_json::to_value(&held).unwrap();
+            written.as_object_mut().unwrap().remove("effort");
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read.effort, None);
+            assert_eq!(read, held);
+        }
+
+        #[test]
+        fn a_schedule_change_carries_its_effort_and_one_without_reads_with_none() {
+            let change = Edit::ChangeSchedule {
+                id: ScheduleId::random(),
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                effort: Some("max".into()),
+            };
+            let written = serde_json::to_value(&change).unwrap();
+            assert_eq!(written["effort"], "max", "{written}");
+            assert_eq!(
+                serde_json::from_value::<Edit>(written.clone()).unwrap(),
+                change
+            );
+            let mut older = written;
+            older.as_object_mut().unwrap().remove("effort");
+            let Edit::ChangeSchedule { effort, .. } = serde_json::from_value(older).unwrap() else {
+                panic!("not a schedule change");
+            };
+            assert_eq!(effort, None);
+            let Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                ..
+            } = change
+            else {
+                unreachable!()
+            };
+            let none = Edit::ChangeSchedule {
+                id,
+                model,
+                prompt,
+                when,
+                effort: None,
+            };
+            let written = serde_json::to_value(&none).unwrap();
+            assert!(written.get("effort").is_none(), "{written}");
+        }
+    }
+
     mod removed_machines {
         use super::*;
 
@@ -1875,6 +2077,7 @@ pub(crate) mod tests {
             SettingKey::Director,
             SettingKey::Learning(ProjectId::random(), 1),
             SettingKey::Paused(MachineId::random()),
+            SettingKey::Council,
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -1885,8 +2088,9 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
-            MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE,
+            LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL,
+            SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -1909,10 +2113,11 @@ pub(crate) mod tests {
                 SettingKey::Director => ("director", Some(Family::Director)),
                 SettingKey::Learning(..) => ("learning", Some(Family::Learning)),
                 SettingKey::Paused(_) => ("paused", Some(Family::Pause)),
+                SettingKey::Council => ("council", Some(Family::Council)),
             }
         }
 
-        const VARIANTS: usize = 18;
+        const VARIANTS: usize = 19;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -1950,12 +2155,16 @@ pub(crate) mod tests {
                     &settings.learning_seen,
                 ),
                 Family::Pause => (settings.paused.len(), &settings.pause_seen),
+                Family::Council => (
+                    usize::from(!settings.council.is_default()),
+                    &settings.council_seen,
+                ),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = super::machine_pause::settings_with_pause();
+            let mut settings = super::council::settings_with_council();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2033,6 +2242,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_director(), family == Some(Family::Director), "{key}");
                 assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(key.is_pause(), family == Some(Family::Pause), "{key}");
+                assert_eq!(key.is_council(), family == Some(Family::Council), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -2055,6 +2265,7 @@ pub(crate) mod tests {
                     Family::Director,
                     Family::Learning,
                     Family::Pause,
+                    Family::Council,
                 ]
             );
             assert_eq!(
@@ -2069,6 +2280,7 @@ pub(crate) mod tests {
                     DIRECTOR_SETTINGS_SINCE,
                     LEARNINGS_SINCE,
                     MACHINE_PAUSE_SINCE,
+                    COUNCIL_SETTINGS_SINCE,
                 ]
             );
             assert_eq!(
@@ -2082,7 +2294,8 @@ pub(crate) mod tests {
                     "account",
                     "director",
                     "learning",
-                    "machine pause"
+                    "machine pause",
+                    "council"
                 ]
             );
             for family in Family::ALL {
@@ -2170,6 +2383,7 @@ pub(crate) mod tests {
             assert_eq!(settings.account_seen.get(&mac), Some(&105));
             assert_eq!(settings.director_seen.get(&mac), Some(&106));
             assert_eq!(settings.learning_seen.get(&mac), Some(&107));
+            assert_eq!(settings.council_seen.get(&mac), Some(&109));
         }
     }
 
@@ -2331,6 +2545,8 @@ pub(crate) mod tests {
             learning_seen: Box::default(),
             paused: BTreeSet::new(),
             pause_seen: Box::default(),
+            council: CouncilSettings::default(),
+            council_seen: Box::default(),
         }
     }
 
@@ -3545,6 +3761,7 @@ pub(crate) mod tests {
             paused: false,
             armed: EpochMs(1_700_000_000_000),
             fired: Some(EpochMs(1_700_086_400_000)),
+            effort: None,
         }
     }
 
@@ -3754,6 +3971,7 @@ pub(crate) mod tests {
                 hour: Hour::new(15).unwrap(),
                 minute: Minute::new(0).unwrap(),
             },
+            effort: None,
         }
         .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
@@ -3799,6 +4017,7 @@ pub(crate) mod tests {
                         hour: Hour::new(15).unwrap(),
                         minute: Minute::new(0).unwrap(),
                     },
+                    effort: None,
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -3843,6 +4062,7 @@ pub(crate) mod tests {
                     hour: Hour::new(15).unwrap(),
                     minute: Minute::new(0).unwrap(),
                 },
+                effort: None,
             }
         );
         assert_eq!(
@@ -6993,9 +7213,9 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_last() {
-            assert_eq!(Family::ALL.last(), Some(&Family::Pause));
-            assert_eq!(Family::ALL.len(), 9);
+        fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
+            assert_eq!(Family::ALL[8], Family::Pause);
+            assert_eq!(Family::ALL.len(), 10);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());
@@ -7102,6 +7322,266 @@ pub(crate) mod tests {
             assert_eq!(copy.limits, settings.limits);
             assert_eq!(copy.learnings, settings.learnings);
             assert_eq!(settings.for_protocol(MACHINE_PAUSE_SINCE), settings);
+        }
+    }
+
+    pub(crate) mod council {
+        use super::*;
+        use crate::messages::{COUNCIL_SETTINGS_SINCE, MACHINE_PAUSE_SINCE, PROTOCOL};
+
+        fn factory(model: &str, effort: &str) -> FactorySettings {
+            FactorySettings {
+                model: model.into(),
+                effort: effort.into(),
+                ..FactorySettings::default()
+            }
+        }
+
+        pub(crate) fn council_set() -> CouncilSettings {
+            CouncilSettings {
+                correctness: CouncilSeat {
+                    model: Some("opus".into()),
+                    effort: None,
+                },
+                shipping_risk: CouncilSeat {
+                    model: None,
+                    effort: Some("high".into()),
+                },
+                intent: CouncilSeat::default(),
+            }
+        }
+
+        pub(crate) fn settings_with_council() -> SharedSettings {
+            let mut settings = super::machine_pause::settings_with_pause();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            settings.council = council_set();
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Council),
+                Stamp { seq: 72, by: mac },
+            );
+            settings.stamps.insert(
+                StampKey::Overwritten(SettingKey::Council),
+                Stamp { seq: 73, by: mac },
+            );
+            settings.overwritten.insert(
+                SettingKey::Council,
+                Overwritten {
+                    kept: Some(SettingValue::Council(council_set())),
+                    lost: Some(SettingValue::Council(CouncilSettings::default())),
+                    lost_stamp: Stamp { seq: 71, by: vps },
+                },
+            );
+            *settings.council_seen = [(mac, 73), (vps, 71)].into();
+            settings.seq = 73;
+            settings
+        }
+
+        #[test]
+        fn a_fleet_that_never_saved_the_council_reads_three_unset_seats() {
+            let read: SharedSettings = serde_json::from_value(serde_json::json!({
+                "seq": 1,
+                "machines": [],
+                "priority": [],
+                "projects": [],
+                "limits": {},
+            }))
+            .unwrap();
+            assert_eq!(read.council, CouncilSettings::default());
+            assert!(read.council.is_default());
+            assert!(read.council_seen.is_empty());
+            for lens in CouncilLens::ALL {
+                assert_eq!(read.council.seat(lens), &CouncilSeat::default());
+            }
+        }
+
+        #[test]
+        fn settings_without_the_council_are_written_with_no_council_or_council_seen_key() {
+            let settings = super::machine_pause::settings_with_pause();
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["council", "council_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn shared_settings_hold_the_council_and_read_it_back() {
+            let settings = settings_with_council();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["council"],
+                serde_json::json!({
+                    "correctness": { "model": "opus" },
+                    "shipping_risk": { "effort": "high" },
+                }),
+                "{json}"
+            );
+            assert_eq!(json["stamps"]["council"]["seq"], 72);
+            assert_eq!(json["council_seen"][mac.to_string()], 73, "{json}");
+            assert_eq!(json["council_seen"][vps.to_string()], 71, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn a_value_with_one_seat_s_model_only_reads_back_as_sent() {
+            let sent = serde_json::json!({ "intent": { "model": "sonnet" } });
+            let read: CouncilSettings = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(
+                read.intent,
+                CouncilSeat {
+                    model: Some("sonnet".into()),
+                    effort: None,
+                }
+            );
+            assert_eq!(read.correctness, CouncilSeat::default());
+            assert_eq!(read.shipping_risk, CouncilSeat::default());
+            assert!(!read.is_default());
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+
+        #[test]
+        fn an_unknown_key_in_the_value_or_in_a_seat_is_ignored() {
+            let read: CouncilSettings = serde_json::from_value(serde_json::json!({
+                "correctness": { "model": "opus", "temperature": 3 },
+                "fourth": { "model": "x" },
+            }))
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(read.correctness.model.as_deref(), Some("opus"));
+            assert_eq!(read.correctness.effort, None);
+            assert_eq!(read.shipping_risk, CouncilSeat::default());
+            assert_eq!(
+                serde_json::to_value(&read).unwrap(),
+                serde_json::json!({ "correctness": { "model": "opus" } })
+            );
+        }
+
+        #[test]
+        fn the_lenses_are_listed_in_order_and_named_the_same_in_serde() {
+            assert_eq!(
+                CouncilLens::ALL,
+                [
+                    CouncilLens::Correctness,
+                    CouncilLens::ShippingRisk,
+                    CouncilLens::Intent
+                ]
+            );
+            assert_eq!(
+                CouncilLens::ALL.map(CouncilLens::as_str),
+                ["correctness", "shipping_risk", "intent"]
+            );
+            for lens in CouncilLens::ALL {
+                assert_eq!(
+                    serde_json::to_value(lens).unwrap(),
+                    serde_json::json!(lens.as_str())
+                );
+                assert_round_trip(&lens);
+            }
+        }
+
+        #[test]
+        fn the_council_key_is_written_as_text_and_belongs_to_the_council_family() {
+            let key = SettingKey::Council;
+            assert_eq!(key.to_string(), "council");
+            assert_eq!("council".parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Council));
+            assert!(key.is_council() && !key.is_plain() && !key.is_director());
+            assert_eq!(key.since(), COUNCIL_SETTINGS_SINCE);
+            assert_eq!(Family::Council.since(), COUNCIL_SETTINGS_SINCE);
+            assert_eq!(Family::Council.name(), "council");
+            assert_eq!(Family::ALL.last(), Some(&Family::Council));
+            assert_eq!(
+                "overwritten:council".parse::<StampKey>().unwrap(),
+                StampKey::Overwritten(key)
+            );
+            for bad in ["council:", "council:x", "councils", "Council"] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+            assert!(!SettingKey::Factory.is_council());
+        }
+
+        #[test]
+        fn the_council_edit_sets_the_whole_value() {
+            let edit = Edit::SetCouncil {
+                settings: council_set(),
+            };
+            assert_eq!(edit.key(), StampKey::Setting(SettingKey::Council));
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Council(council_set()))
+            );
+            assert_round_trip(&edit);
+            assert_eq!(
+                serde_json::to_value(&edit).unwrap(),
+                serde_json::json!({
+                    "kind": "set_council",
+                    "settings": {
+                        "correctness": { "model": "opus" },
+                        "shipping_risk": { "effort": "high" },
+                    },
+                })
+            );
+            let value = SettingValue::Council(council_set());
+            assert_eq!(serde_json::to_value(&value).unwrap()["setting"], "council");
+            assert_round_trip(&value);
+        }
+
+        #[test]
+        fn a_copy_below_the_constant_holds_nothing_of_the_council_and_leaves_the_rest_whole() {
+            let settings = settings_with_council();
+            let mut bare = settings.clone();
+            bare.council = CouncilSettings::default();
+            bare.council_seen.clear();
+            bare.stamps.retain(|key, _| !key.setting().is_council());
+            bare.overwritten.retain(|key, _| !key.is_council());
+            assert_eq!(settings.for_protocol(COUNCIL_SETTINGS_SINCE - 1), bare);
+            let json = serde_json::to_value(settings.for_protocol(MACHINE_PAUSE_SINCE)).unwrap();
+            for field in ["council", "council_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            assert!(json["stamps"].get("council").is_none(), "{json}");
+            assert!(json["overwritten"].get("council").is_none(), "{json}");
+            assert_eq!(settings.for_protocol(COUNCIL_SETTINGS_SINCE), settings);
+            assert_eq!(settings.for_protocol(PROTOCOL), settings);
+        }
+
+        #[test]
+        fn a_seat_reads_its_own_model_and_effort_and_each_falls_back_on_its_own() {
+            let base = factory("sonnet", "medium");
+            let none = CouncilSettings::default();
+            for lens in CouncilLens::ALL {
+                assert_eq!(
+                    none.model_and_effort(lens, &base),
+                    ("sonnet".to_owned(), "medium".to_owned())
+                );
+            }
+            let council = council_set();
+            assert_eq!(
+                council.model_and_effort(CouncilLens::Correctness, &base),
+                ("opus".to_owned(), "medium".to_owned())
+            );
+            assert_eq!(
+                council.model_and_effort(CouncilLens::ShippingRisk, &base),
+                ("sonnet".to_owned(), "high".to_owned())
+            );
+            assert_eq!(
+                council.model_and_effort(CouncilLens::Intent, &base),
+                ("sonnet".to_owned(), "medium".to_owned())
+            );
+            let both = CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some("haiku".into()),
+                    effort: Some("low".into()),
+                },
+                ..CouncilSettings::default()
+            };
+            assert_eq!(
+                both.model_and_effort(CouncilLens::Intent, &base),
+                ("haiku".to_owned(), "low".to_owned())
+            );
         }
     }
 

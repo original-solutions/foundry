@@ -292,6 +292,11 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
+        ["projects", id, "issues", issue, "labels"] => {
+            id.parse::<uuid::Uuid>().ok()?;
+            issue.parse::<u64>().ok()?;
+            Some(Target::View)
+        }
         ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
@@ -395,6 +400,25 @@ fn chooses(path: &str, body: &[u8]) -> bool {
     set("account")
         || set("effort")
         || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
+}
+
+pub(super) fn start_body(
+    model: &str,
+    prompt: Option<&str>,
+    effort: Option<&str>,
+    speaks: Option<u16>,
+) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    body.insert("model".to_owned(), model.into());
+    if let Some(prompt) = prompt {
+        body.insert("prompt".to_owned(), prompt.into());
+    }
+    if let Some(effort) = effort
+        && !older(speaks)
+    {
+        body.insert("effort".to_owned(), effort.into());
+    }
+    serde_json::Value::Object(body)
 }
 
 fn older(speaks: Option<u16>) -> bool {
@@ -1221,6 +1245,37 @@ mod tests {
         }
     }
 
+    mod schedule_effort {
+        use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL};
+
+        use super::*;
+
+        #[test]
+        fn a_placed_start_carries_its_effort_only_to_a_peer_that_takes_one() {
+            assert_eq!(
+                start_body("sonnet", Some("Fix it."), Some("high"), Some(PROTOCOL)),
+                serde_json::json!({"model": "sonnet", "prompt": "Fix it.", "effort": "high"})
+            );
+            assert_eq!(
+                start_body("sonnet", None, Some("high"), None),
+                serde_json::json!({"model": "sonnet", "effort": "high"})
+            );
+            assert_eq!(
+                start_body(
+                    "sonnet",
+                    Some("Fix it."),
+                    Some("high"),
+                    Some(ACCOUNTS_SINCE - 1)
+                ),
+                serde_json::json!({"model": "sonnet", "prompt": "Fix it."})
+            );
+            assert_eq!(
+                start_body("sonnet", None, None, Some(PROTOCOL)),
+                serde_json::json!({"model": "sonnet"})
+            );
+        }
+    }
+
     mod relay {
         use std::collections::BTreeMap;
         use std::net::SocketAddr;
@@ -1280,6 +1335,7 @@ mod tests {
 
         struct Machine1 {
             me: MachineId,
+            api: Api,
             store: Arc<Mutex<Store>>,
             peers: Peers,
             ran: Arc<AtomicUsize>,
@@ -1357,7 +1413,7 @@ mod tests {
                 .route("/api/sessions/{id}/hand-back", post(answer.clone()))
                 .route("/api/workspaces/{id}/sessions", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
-                .layer(axum::middleware::from_fn_with_state(api, carry));
+                .layer(axum::middleware::from_fn_with_state(api.clone(), carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
@@ -1373,6 +1429,7 @@ mod tests {
             net.0.lock().unwrap().insert(me, peers.clone());
             Machine1 {
                 me,
+                api,
                 store,
                 peers,
                 ran,
@@ -1629,10 +1686,11 @@ mod tests {
 
             use super::*;
 
-            fn older_owner(
+            fn owner_speaking(
                 net: &Arc<Net>,
                 owner: MachineId,
                 settings: SharedSettings,
+                protocol: u16,
             ) -> Arc<Mutex<Vec<serde_json::Value>>> {
                 let (dialed, mut conns) = tokio::sync::mpsc::unbounded_channel::<Conn>();
                 net.1.lock().unwrap().insert(owner, dialed);
@@ -1640,24 +1698,25 @@ mod tests {
                 let hearing = heard.clone();
                 tokio::spawn(async move {
                     while let Some(conn) = conns.recv().await {
-                        tokio::spawn(answer_as_older(
+                        tokio::spawn(answer_as(
                             conn,
                             owner,
                             settings.clone(),
                             hearing.clone(),
+                            protocol,
                         ));
                     }
                 });
                 heard
             }
 
-            async fn answer_as_older(
+            async fn answer_as(
                 conn: Conn,
                 owner: MachineId,
                 settings: SharedSettings,
                 heard: Arc<Mutex<Vec<serde_json::Value>>>,
+                protocol: u16,
             ) {
-                let protocol = ACCOUNTS_SINCE - 1;
                 let Conn { send, mut recv } = conn;
                 let Some(first) = recv.recv().await else {
                     return;
@@ -1686,9 +1745,10 @@ mod tests {
                         let body: serde_json::Value =
                             serde_json::from_slice(&call.body.bytes()).unwrap_or_default();
                         heard.lock().unwrap().push(body.clone());
-                        let known = body.as_object().is_some_and(|fields| {
-                            fields.keys().all(|key| key == "model" || key == "prompt")
-                        });
+                        let known = protocol >= ACCOUNTS_SINCE
+                            || body.as_object().is_some_and(|fields| {
+                                fields.keys().all(|key| key == "model" || key == "prompt")
+                            });
                         let (status, answer) = if known {
                             (202, serde_json::json!({ "ran_on": owner }))
                         } else {
@@ -1715,6 +1775,12 @@ mod tests {
             }
 
             async fn older_pair() -> (Machine1, MachineId, Arc<Mutex<Vec<serde_json::Value>>>) {
+                pair_speaking(ACCOUNTS_SINCE - 1).await
+            }
+
+            async fn pair_speaking(
+                protocol: u16,
+            ) -> (Machine1, MachineId, Arc<Mutex<Vec<serde_json::Value>>>) {
                 let (caller, owner) = (MachineId::random(), MachineId::random());
                 let settings = SharedSettings {
                     seq: 1,
@@ -1731,10 +1797,10 @@ mod tests {
                     ..SharedSettings::default()
                 };
                 let net = Arc::new(Net::default());
-                let heard = older_owner(&net, owner, settings.clone());
+                let heard = owner_speaking(&net, owner, settings.clone(), protocol);
                 let calling = machine(caller, &settings, &net).await;
                 let deadline = tokio::time::Instant::now() + WAIT;
-                while calling.peers.protocols().get(&owner) != Some(&(ACCOUNTS_SINCE - 1)) {
+                while calling.peers.protocols().get(&owner) != Some(&protocol) {
                     assert!(tokio::time::Instant::now() < deadline, "not linked");
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -1833,6 +1899,50 @@ mod tests {
                 }
                 assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            mod schedule_effort {
+                use foundry_proto::ids::WorkspaceId;
+                use foundry_proto::messages::PROTOCOL;
+
+                use super::*;
+
+                async fn heard_from_a_placed_start(protocol: u16) -> Vec<serde_json::Value> {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let _ = tokio::time::timeout(
+                        WAIT,
+                        crate::api::actions::start_on(
+                            &calling.api,
+                            owner,
+                            WorkspaceId::random(),
+                            "sonnet",
+                            Some("go"),
+                            Some("high"),
+                        ),
+                    )
+                    .await
+                    .expect("answered in time");
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    heard.lock().unwrap().clone()
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_placed_start_on_a_peer_below_accounts_since_sends_no_effort() {
+                    assert_eq!(
+                        heard_from_a_placed_start(ACCOUNTS_SINCE - 1).await,
+                        vec![serde_json::json!({ "model": "sonnet", "prompt": "go" })]
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_placed_start_on_a_peer_that_speaks_this_protocol_sends_its_effort() {
+                    assert_eq!(
+                        heard_from_a_placed_start(PROTOCOL).await,
+                        vec![
+                            serde_json::json!({ "model": "sonnet", "prompt": "go", "effort": "high" })
+                        ]
+                    );
+                }
             }
         }
 
@@ -2042,6 +2152,31 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/director/state/more"),
                 format!("/api/workspaces/{id}/factory/director/more"),
                 format!("/api/workspaces/{id}/factory/director?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod issue_labels_from_the_board {
+        use super::*;
+
+        #[test]
+        fn a_project_issue_label_call_is_a_view_target() {
+            let project = uuid::Uuid::new_v4();
+            let path = format!("/api/projects/{project}/issues/12/labels");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::View)), "{path}");
+            assert!(worker(&path).is_none(), "{path}");
+        }
+
+        #[test]
+        fn a_bad_project_a_bad_issue_or_an_extra_segment_is_not() {
+            let project = uuid::Uuid::new_v4();
+            for path in [
+                "/api/projects/not-an-id/issues/12/labels".to_owned(),
+                format!("/api/projects/{project}/issues/twelve/labels"),
+                format!("/api/projects/{project}/issues/12/labels/more"),
             ] {
                 assert!(!carries(&path), "{path}");
             }

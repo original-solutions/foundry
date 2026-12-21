@@ -134,7 +134,7 @@ function Layout() {
     onKeys: () => setKeysOpen(true),
     changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
-  const settingsFound = useSettingsToFind({ machines, host: state.settings.host, notify: notifyPrefs, desktop: notifyDesktop });
+  const settingsFound = useSettingsToFind({ machines, host: state.settings.host, director: state.settings.director, council: state.settings.council, accounts: state.settings.accounts, notify: notifyPrefs, desktop: notifyDesktop });
 
   if (!state.synced && link.lostAt !== undefined) return <Unreachable link={link} />;
   const frozen = { "data-fleet": true, "data-stale": stale || undefined };

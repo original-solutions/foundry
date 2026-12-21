@@ -541,13 +541,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     }
     let lessons = crate::lessons::Queue::new();
     let factory_lessons = lessons.sender();
+    let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
         terminals.clone(),
         &home,
         sessions::Config {
-            claude: seams.claude.unwrap_or_else(|| vec!["claude".into()]),
+            claude: claude.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -706,6 +707,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
@@ -748,6 +750,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_settings: machine_settings_routes,
             machine_priority: machine_priority_routes,
             director: director_routes,
+            council: council_routes,
             accounts: account_routes,
             factory: factory_routes,
             sign_ins: sign_in_routes,
@@ -769,6 +772,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 secrets.clone(),
                 gateway_url,
                 gateway_keys,
+                claude,
             )),
         ),
         (
@@ -1342,6 +1346,7 @@ mod tests {
                 name: "fix login".into(),
                 model: "opus".into(),
                 prompt: None,
+                effort: None,
             },
             Vec::new(),
         );

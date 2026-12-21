@@ -1,6 +1,6 @@
-import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { type Mutation, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import { type LiveRun, mergeRun, type Project, type SessionState, type TerminalState } from "../api";
+import { type LiveRun, mergeRun, type Project, resolveConflictsRun, type SessionState, type TerminalState } from "../api";
 import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
 import { gateWorkspace, inReview, prNumber } from "../factory";
@@ -10,7 +10,7 @@ import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
-import { GithubMark, LucideFactory, LucideGitMerge, LucideLoader } from "./icons";
+import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
@@ -165,7 +165,16 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
       left = [where, wait].filter(Boolean).join(" · ");
     } else {
       const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
-      left = [where, step].filter(Boolean).join(" · ");
+      const text = [where, step].filter(Boolean).join(" · ");
+      left =
+        card.column === "merge" && live.conflict === true ? (
+          <>
+            {text}
+            <span className={TONE.err}> · conflicts</span>
+          </>
+        ) : (
+          text
+        );
     }
     right = ageText(live.minutes_used * 60_000);
   } else {
@@ -268,6 +277,48 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
   );
 }
 
+const settled = (m: Mutation<unknown, Error, unknown>) => m.state.status === "error" || m.state.status === "success";
+
+function ResolveConflicts({ run, url }: { run: string; url: string }) {
+  const client = useQueryClient();
+  const mutationKey = ["flow-resolve-conflicts", run];
+  const resolve = useMutation({ mutationKey, mutationFn: resolveConflictsRun });
+  useForgetRefused(mutationKey, settled);
+  const states = useMutationState({ filters: { mutationKey }, select: (m) => m.state });
+  const last = states.at(-1);
+  const asked = states.some((s) => s.status === "success");
+  const resolving = last?.status === "pending";
+  const failed = last?.status === "error" ? last.error : null;
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
+        <button
+          type="button"
+          disabled={asked || resolving}
+          onClick={() => {
+            const cache = client.getMutationCache();
+            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+            resolve.reset();
+            resolve.mutate(run);
+          }}
+          className={`${look(true)} gap-1.5 disabled:opacity-60`}
+        >
+          <LucideGitPullRequestArrow className="size-3.5 shrink-0 max-md:size-4" />
+          {asked ? "Session asked" : resolving ? "Resolving…" : "Resolve conflicts"}
+        </button>
+        <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
+          Open PR
+        </a>
+      </div>
+      {failed && (
+        <p role="alert" className={`text-xs ${TONE.err}`}>
+          {failed.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function MergeActions({ card }: { card: Placed }) {
   const [asking, setAsking] = useState(false);
   const client = useQueryClient();
@@ -283,6 +334,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} />;
   const title = titleOf(card);
   const confirm = () => {
     setAsking(false);
@@ -330,7 +382,7 @@ export function MergeActions({ card }: { card: Placed }) {
 
 const WHOLE_REASON_AFTER = 160;
 
-const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
+export const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
 export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
   const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
