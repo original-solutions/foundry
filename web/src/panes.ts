@@ -1,7 +1,7 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { rows, settledSessions, type Located, type MachineView } from "./fleet";
-import type { AnyRecord } from "./generated/wire";
+import { rows, settledSessions, stuckRuns, type Located, type MachineView } from "./fleet";
+import type { AnyRecord, FactoryStatus } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
@@ -12,17 +12,29 @@ interface PanesIn {
   records: AnyRecord[];
   located: Located | undefined;
   now: number;
+  factory?: Record<string, FactoryStatus>;
 }
 
-export function usePanes({ terminalId, machines, records, located, now }: PanesIn) {
+function runLetGo(records: AnyRecord[], statuses: Record<string, FactoryStatus> | undefined): (s: { run?: string; workspaceId: string }) => boolean {
+  const stuck = stuckRuns(statuses);
+  const projectOf = new Map(records.flatMap((r) => (r.kind === "workspace" ? [[r.body.id, r.body.project] as const] : [])));
+  return ({ run, workspaceId }) => {
+    if (run === undefined || stuck.has(run)) return false;
+    const project = projectOf.get(workspaceId);
+    return project !== undefined && statuses?.[project] !== undefined;
+  };
+}
+
+export function usePanes({ terminalId, machines, records, located, now, factory }: PanesIn) {
   const navigate = useNavigate();
   const router = useRouter();
   const [split, setSplit] = useState<Split>();
   const [landing, setLanding] = useState<string>();
   const gone = useMemo(() => {
-    const kept = new Set(settledSessions(records, now).map((s) => s.terminal));
+    const letGo = runLetGo(records, factory);
+    const kept = new Set(settledSessions(records, now).flatMap((s) => (letGo(s) ? [] : [s.terminal])));
     return new Set(records.flatMap((r) => (r.kind === "terminal" && r.deleted && !kept.has(r.body.id) ? [r.body.id] : [])));
-  }, [records, now]);
+  }, [records, now, factory]);
   const [attached, setAttached] = useState<string[]>([]);
   const [seen, setSeen] = useState<Record<string, string>>({});
   const [opened, setOpened] = useState<string>();

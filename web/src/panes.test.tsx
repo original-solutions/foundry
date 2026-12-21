@@ -2,11 +2,12 @@ import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { AnyRecord } from "./generated/wire";
+import type { AnyRecord, FactoryStatus } from "./generated/wire";
 import { locate, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
 import { focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
+import { factoryStatus, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
 const IDS = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
@@ -260,15 +261,15 @@ describe("usePanes", () => {
 
 describe("usePanes and a settled session", () => {
   const DAY = 24 * 60 * 60 * 1000;
-  const talk = (id: string, terminal: string, state: "idle" | "failed" | "finished", since: number, extra: { version?: number; deleted?: boolean; conversation?: string } = {}): AnyRecord => ({
+  const talk = (id: string, terminal: string, state: "idle" | "failed" | "finished", since: number, extra: { version?: number; deleted?: boolean; conversation?: string; run?: string } = {}): AnyRecord => ({
     kind: "session",
     owner: "me",
     version: extra.version ?? 1,
     deleted: extra.deleted ?? false,
-    body: { id, workspace: "w1", terminal, model: "opus", state, name: null, since, conversation: extra.conversation ?? `c-${id}` },
+    body: { id, workspace: "w1", terminal, model: "opus", state, name: null, since, conversation: extra.conversation ?? `c-${id}`, ...(extra.run ? { run: extra.run } : {}) },
   });
 
-  function SettledProbe({ initial, at }: { initial: AnyRecord[]; at?: number }) {
+  function SettledProbe({ initial, at, factory }: { initial: AnyRecord[]; at?: number; factory?: Record<string, FactoryStatus> }) {
     const { terminalId } = useParams({ strict: false });
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const navigate = useNavigate();
@@ -290,7 +291,7 @@ describe("usePanes and a settled session", () => {
     );
     const located = terminalId ? locate(machines, terminalId) : undefined;
     const clock = useSettledNow(records);
-    const panes = usePanes({ terminalId, machines, records, located, now: at ?? clock });
+    const panes = usePanes({ terminalId, machines, records, located, now: at ?? clock, factory });
     const keyOf = (r: AnyRecord) => (r.kind === "machine_sample" ? r.owner : `${r.kind}:${r.body.id}`);
     const put = (next: AnyRecord) => setRecords((all) => [...all.filter((r) => keyOf(r) !== keyOf(next)), next]);
     return (
@@ -396,6 +397,67 @@ describe("usePanes and a settled session", () => {
     await waitFor(() => expect(read().pathname).toBe("/terminals/t3"));
     await settle();
     expect(read().attached).toEqual(["t3"]);
+  });
+
+  describe("a factory build session", () => {
+    const RUN = "o__r__12__1";
+    const built = () => [workspace("me", "w1", "fac/12-1", { project: "p1" }), talk("s1", "t1", "failed", Date.now() - DAY, { run: RUN }), terminalRecord("t1")];
+
+    it("stays on the terminal of a build session whose run is stuck", async () => {
+      await renderApp(<SettledProbe initial={built()} factory={factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } })} />, "/terminals/t1");
+      await settle();
+      expect(read().pathname).toBe("/terminals/t1");
+      expect(read().attached).toEqual(["t1"]);
+    });
+
+    it.each([
+      ["a building run", factoryStatus("p1", { [RUN]: ["w1"] })],
+      ["a needs-info run", factoryStatus("p1", {}, { [RUN]: { kind: "needs_info" } })],
+      ["a run its project's status no longer names", factoryStatus("p1", {})],
+      ["a run another project's status holds stuck", { ...factoryStatus("p1", {}), ...factoryStatus("p2", {}, { [RUN]: { kind: "stuck" } }) }],
+    ])("leaves the terminal of a build session of %s as it leaves a closed terminal", async (_, factory) => {
+      const stuckElsewhere = "p2" in factory;
+      await renderApp(<SettledProbe initial={built()} factory={factory} />, "/terminals/t1");
+      if (stuckElsewhere) {
+        await settle();
+        expect(read().pathname).toBe("/terminals/t1");
+        return;
+      }
+      await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+    });
+
+    it("keeps the terminal while its project's factory status is unknown, as after a full state", async () => {
+      await renderApp(<SettledProbe initial={built()} factory={factoryStatus("p2", {})} />, "/terminals/t1");
+      await settle();
+      expect(read().pathname).toBe("/terminals/t1");
+    });
+
+    it("keeps the terminal when no factory status has arrived at all", async () => {
+      await renderApp(<SettledProbe initial={built()} />, "/terminals/t1");
+      await settle();
+      expect(read().pathname).toBe("/terminals/t1");
+    });
+
+    it("leaves the build session's page, and clears its split, once its run is no longer stuck", async () => {
+      const initial = [...built(), talk("s2", "t2", "idle", Date.now())];
+      function Unstuck() {
+        const [factory, setFactory] = useState(factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } }));
+        return (
+          <div>
+            <button onClick={() => setFactory(factoryStatus("p1", {}))}>ready</button>
+            <SettledProbe initial={initial} factory={factory} />
+          </div>
+        );
+      }
+      await renderApp(<Unstuck />, "/terminals/t2");
+      click("beside t1");
+      await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+      await settle();
+      expect(read().split).toEqual({ left: "t2", right: "t1" });
+      click("ready");
+      await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
+      expect(read().split).toBeNull();
+    });
   });
 
   it("leaves a closed terminal whose session has no conversation, and clears its split", async () => {
