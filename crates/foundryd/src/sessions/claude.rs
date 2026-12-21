@@ -463,12 +463,14 @@ pub(super) fn seat_deny(reason: &str) -> Value {
     }})
 }
 
+pub(super) const SEAT_CHECK_SECONDS: u64 = 5;
+
 fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
     let allow = seat_allow().to_string();
     let empty_deny = seat_deny("").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
     format!(
-        "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m 5 -K {config} -X POST \
+        "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m {SEAT_CHECK_SECONDS} -K {config} -X POST \
          --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \

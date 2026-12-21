@@ -59,6 +59,7 @@ pub(super) async fn hook(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let started = std::time::Instant::now();
     let decided = seat_decided(&inner, &live, hook, &payload).await;
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
@@ -99,7 +100,7 @@ pub(super) async fn hook(
         tracing::warn!(session = %session, "council seat read refused");
         return status.into_response();
     }
-    if decided.is_err() {
+    if decided.is_err() && counts_refusal(started.elapsed()) {
         inner.seat_read_refused(live.id);
         tracing::warn!(session = %session, "council seat read refused");
     }
@@ -269,15 +270,21 @@ const MOST_ALTERNATIVES: usize = 64;
 const MOST_BRACES: usize = 16;
 const MOST_PATTERN_BYTES: usize = 1024;
 
+fn counts_refusal(elapsed: Duration) -> bool {
+    elapsed < Duration::from_secs(claude::SEAT_CHECK_SECONDS)
+}
+
 #[derive(Clone, Copy)]
 struct Budget {
     matched: usize,
     searched: usize,
+    time: Duration,
 }
 
 const BUDGET: Budget = Budget {
     matched: 50_000,
     searched: 1_000_000,
+    time: Duration::from_secs(3),
 };
 
 fn heads_inside(
@@ -312,7 +319,11 @@ fn heads_inside(
             "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
         ));
     }
-    let mut walk = Walk { within, budget };
+    let mut walk = Walk {
+        within,
+        budget,
+        deadline: std::time::Instant::now() + budget.time,
+    };
     for alternative in alternatives {
         let head = literal_head(&alternative);
         let joined = match (base.is_empty(), head.is_empty()) {
@@ -345,6 +356,10 @@ fn heads_inside(
             Stray::Unchecked => format!(
                 "The {key} {pattern} matches a folder or link that could not be checked, so this read was refused."
             ),
+            Stray::TooSlow => format!(
+                "The {key} {pattern} took more than {} seconds to check, so this read was refused.",
+                budget.time.as_secs()
+            ),
         })?;
     }
     Ok(())
@@ -370,11 +385,13 @@ enum Stray {
     TooMany,
     TooWide,
     Unchecked,
+    TooSlow,
 }
 
 struct Walk<'a> {
     within: &'a Within,
     budget: Budget,
+    deadline: std::time::Instant,
 }
 
 fn gone(error: &std::io::Error) -> Result<(), Stray> {
@@ -386,7 +403,16 @@ fn gone(error: &std::io::Error) -> Result<(), Stray> {
 }
 
 impl Walk<'_> {
+    fn in_time(&self) -> Result<(), Stray> {
+        if std::time::Instant::now() >= self.deadline {
+            Err(Stray::TooSlow)
+        } else {
+            Ok(())
+        }
+    }
+
     fn spend(&mut self, any_depth: bool) -> Result<(), Stray> {
+        self.in_time()?;
         let (left, empty) = if any_depth {
             (&mut self.budget.searched, Stray::TooWide)
         } else {
@@ -400,6 +426,7 @@ impl Walk<'_> {
         let mut seen = std::collections::HashSet::new();
         let mut folders = vec![(root, 0)];
         while let Some((folder, at)) = folders.pop() {
+            self.in_time()?;
             let Some(part) = parts.get(at).copied() else {
                 continue;
             };
