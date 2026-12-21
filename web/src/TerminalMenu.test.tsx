@@ -360,13 +360,13 @@ async function showCard(records: AnyRecord[], rows = ["t1"]) {
 }
 
 describe("the End dialog of a session with a conversation", () => {
-  const talked = (conversation: string) => {
+  const talked = (conversation: string, run?: string) => {
     const r = session(ME, "s1", "w1", "t1", "working", { model: "sonnet" });
-    return { ...r, body: { ...r.body, conversation } } as AnyRecord;
+    return { ...r, body: { ...r.body, conversation, ...(run && { run }) } } as AnyRecord;
   };
-  async function ending(conversation: string) {
+  async function ending(conversation: string, run?: string) {
     daemon();
-    const records = live.map((r) => (r.kind === "session" ? talked(conversation) : r));
+    const records = live.map((r) => (r.kind === "session" ? talked(conversation, run) : r));
     const machines = fleet(records, settings(), {}, [ME]);
     const state = { ...emptyState, synced: true, records };
     await renderApp(
@@ -391,5 +391,12 @@ describe("the End dialog of a session with a conversation", () => {
   it("says nothing of resuming when the session has no conversation", async () => {
     const dialog = await ending("");
     expect(dialog.textContent).not.toMatch(/resume/);
+  });
+
+  describe("factory build session", () => {
+    it("says nothing of resuming a session a factory run started", async () => {
+      const dialog = await ending("c1", "o__r__12__1");
+      expect(dialog.textContent).not.toMatch(/resume/);
+    });
   });
 });

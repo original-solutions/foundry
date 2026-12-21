@@ -1970,6 +1970,7 @@ fn host_run(run: &RunId) -> FactoryBody {
             }],
             excused: Vec::new(),
             turn_mode: Default::default(),
+            placed_by: None,
         }),
     })
 }

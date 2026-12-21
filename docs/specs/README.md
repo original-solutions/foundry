@@ -20,7 +20,7 @@ A status is one of:
 | [P3: Settings](P3-settings.md) | built | [P3-settings-plan.md](P3-settings-plan.md) | `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/join.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/SettingsPage.tsx` |
 | [P4: Scheduled tasks](P4-schedules.md) | built | none | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsSchedules.tsx` |
 | [P5: Skill library and delivery](P5-skills.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `web/src/SettingsSkills.tsx` |
-| [P6: Skill lessons](P6-skill-lessons.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/api/lessons.rs`, `web/src/lessonWrite.ts`, `web/src/lessonsApi.ts` |
+| [P6: Skill lessons](P6-skill-lessons.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/api/lessons.rs`, `crates/foundryd/src/lessons.rs`, `web/src/lessonsApi.ts` |
 | [P2b: The review stage](P2b-review-stage.md) | building | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/workspaces/` |
 | [CI as the gate](ci-gate.md) | built | none | `crates/foundryd/src/factory/gate.rs`, `crates/foundryd/src/factory/config.rs`, `.github/workflows/check.yml` |
 | [The gate session](gate-session.md) | built | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |

@@ -4,7 +4,7 @@ import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import { ageText, type FlowCard } from "./flow/place";
-import { branchOf, locate, rows, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { branchOf, locate, rows, RUN_ENDED, STUCK_BUILD, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
@@ -258,6 +258,7 @@ function TabLists({ acts }: { acts: Act[] }) {
 }
 
 function resumeText(at: Extract<Destination, { kind: "settled" }>, resuming = false): string {
+  if (at.ended.run !== undefined) return at.ended.stuck ? STUCK_BUILD : RUN_ENDED;
   if (resuming) return "Resuming it now.";
   return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
 }
@@ -293,7 +294,7 @@ function SettledPreview({ at, machines, read, below }: { at: Extract<Destination
       {s.archived && <p className="text-xs leading-5 text-neutral-400">Its workspace was archived. Its branch stays.</p>}
       {workspace && (rows(workspace).length > 0 ? <Terminals heading="Its workspace now" workspace={workspace} /> : <p className="text-xs text-neutral-500">Nothing is open in its workspace.</p>)}
       {workspace && owner && owner.status !== "offline" && <Changed workspace={workspace.id} glyphs={rows(workspace).map((r) => r.glyph)} read={read} />}
-      {!below && <p className="text-xs leading-5 text-neutral-500">Opens its page. Resume picks up its last conversation in a new terminal.</p>}
+      {!below && <p className="text-xs leading-5 text-neutral-500">{s.run === undefined ? "Opens its page. Resume picks up its last conversation in a new terminal." : "Opens its page."}</p>}
     </>
   );
 }

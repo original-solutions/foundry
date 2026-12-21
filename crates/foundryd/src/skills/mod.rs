@@ -3,4 +3,8 @@ pub mod deliver;
 pub mod fetch;
 pub mod hub;
 
-pub use deliver::{Delivery, deliver, deliver_now, end, folder, tar_folder, vims_exec};
+pub(crate) use deliver::hub_not_reached;
+pub use deliver::{
+    Delivery, HUB_NOT_REACHED, HubRefusal, HubSkillText, HubTar, TarLessons, deliver, deliver_now,
+    end, folder, hub_has_factory_build, hub_tar, tar_folder, vims_exec,
+};

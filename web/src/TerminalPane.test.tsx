@@ -1684,3 +1684,45 @@ describe("Resume beside Clear", () => {
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
   });
 });
+
+describe("factory build session", () => {
+  const built = (state: "working" | "failed" | "finished"): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: Date.now(), conversation: "c1", run: "o__r__12__1" },
+  });
+
+  it("shows its ended page with no Resume and no resume date once its terminal record is deleted", async () => {
+    vi.useRealTimers();
+    const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 }), built("failed")];
+    const state = { ...emptyState, synced: true, records };
+    await renderApp(withFleet(<TerminalPane id="t1" running={false} name="opus" here />, { state, sent: state, machines: fleet(records, settings(), {}, [ME]) }), "/terminals/t1");
+    const shown = screen.getByTestId("terminal-pane");
+    expect(within(shown).getByRole("heading", { name: "fac/12-1" })).toBeTruthy();
+    expect(within(shown).getByText("Ended. It resumes through its run.")).toBeTruthy();
+    expect(screen.queryByText(/resume it until/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Forget" })).toBeNull();
+  });
+
+  it("offers no Resume beside Clear on its ended terminal that is still there", async () => {
+    const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited"), built("finished")];
+    const state = { ...emptyState, synced: true, records };
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+});

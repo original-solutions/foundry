@@ -205,6 +205,7 @@ mod tests {
                             transcript: None,
                             resumed_from: None,
                             account: None,
+                            run: None,
                         },
                     })
                 })
@@ -269,6 +270,39 @@ mod tests {
             assert!(deleted.is_empty());
             assert!(failure.is_none());
             assert_eq!(held.kept(), vec![live]);
+        }
+    }
+
+    mod factory_build_session {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+
+        #[test]
+        fn a_settled_build_session_past_seven_days_is_still_expired_and_keeps_its_run() {
+            let mut held = Held::new();
+            let closed = held.closed_terminal();
+            let id = held.settled(closed);
+            let run = RunId::new("acme/widgets", 2056, 1).unwrap();
+            let mut record = held.store.session(id).unwrap().unwrap();
+            record.body.run = Some(run.clone());
+            held.store
+                .write_own(|version| {
+                    AnyRecord::Session(Record {
+                        version,
+                        ..record.clone()
+                    })
+                })
+                .unwrap();
+
+            let (deleted, failure) = held.expire(&HashSet::new());
+
+            assert_eq!(deleted, vec![id]);
+            assert!(failure.is_none());
+            let kept = held.store.session(id).unwrap().unwrap();
+            assert!(kept.deleted);
+            assert_eq!(kept.body.run, Some(run));
+            assert_eq!(kept.body.conversation, None);
         }
     }
 }

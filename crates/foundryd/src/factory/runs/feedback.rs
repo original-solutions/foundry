@@ -3998,6 +3998,51 @@ mod tests {
         }
     }
 
+    mod factory_build_session {
+        use super::*;
+        use foundry_proto::messages::FACTORY_RUN_SINCE;
+
+        fn round_view_speaking(protocol: u16) -> StoreView {
+            fleet()
+                .speaks(m1(), protocol)
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                    w.branch = BRANCH.into();
+                    w.setup = Some(setup_terminal());
+                }))
+                .terminal(terminal_record(TerminalState::Exited, Some(0)))
+                .build()
+        }
+
+        fn started_on(protocol: u16) -> World {
+            let mut world = World::reviewed();
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view_speaking(protocol);
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert_eq!(
+                world.go(),
+                FeedbackStep::Started {
+                    round: 1,
+                    session: round_session()
+                }
+            );
+            world
+        }
+
+        #[test]
+        fn a_feedback_rounds_session_names_its_run_on_a_machine_that_speaks_factory_run() {
+            let world = started_on(FACTORY_RUN_SINCE);
+            assert_eq!(world.rig.worker.started_runs(), [Some(world.run.clone())]);
+        }
+
+        #[test]
+        fn a_feedback_rounds_session_on_an_older_machine_names_no_run() {
+            let world = started_on(FACTORY_RUN_SINCE - 1);
+            assert_eq!(world.rig.worker.started_runs(), [None]);
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;

@@ -1,5 +1,6 @@
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::messages::FACTORY_RUN_SINCE;
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
@@ -362,7 +363,14 @@ pub(super) fn carry_on(
         )?;
     }
     let may_exist = sending.then(|| format!("foundry:{run}:{}-{k}", label(kind)));
-    match start_first(ctx, seen, workspace, first, may_exist.as_deref())? {
+    match start_first(
+        ctx,
+        seen,
+        (run, target),
+        workspace,
+        first,
+        may_exist.as_deref(),
+    )? {
         Ok(session) => launched.record(ctx, at, session),
         Err(stop) => Ok(RoundStep::Stuck {
             code: stuck::launch_failed(kind),
@@ -550,6 +558,7 @@ pub(super) fn factory_session(ctx: &RunContext<'_>, workspace: WorkspaceId) -> O
 pub(super) fn start_first(
     ctx: &RunContext<'_>,
     seen: &Seen,
+    (run, target): (&RunId, Target),
     workspace: WorkspaceId,
     message: Message,
     may_exist: Option<&str>,
@@ -559,6 +568,11 @@ pub(super) fn start_first(
         login: ctx.acting_login(seen).to_owned(),
         model: model_of(ctx, seen),
         effort: ctx.settings.fleet.effort.clone(),
+        run: ctx
+            .view
+            .protocol(target)
+            .is_some_and(|since| since >= FACTORY_RUN_SINCE)
+            .then(|| run.clone()),
     };
     match ctx.start_session(workspace, start, message) {
         Ok(session) => Ok(Ok(session)),

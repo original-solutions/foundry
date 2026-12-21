@@ -102,7 +102,6 @@ use crate::gateway::{Pool, PoolView};
 use crate::git_auth::{GITHUB_WEB, first_login_with_token};
 use crate::lock::lock;
 use crate::secrets::Secrets;
-use crate::skills::fetch::Fetcher;
 use crate::store::{Store, StoreError};
 pub use credential::Trackers;
 use credential::token_mark_in;
@@ -500,7 +499,7 @@ pub struct Factory<H: Host> {
     leases: Arc<Leases>,
     /// What the Vims projects' passes keep from one to the next, one for the daemon.
     vims: Arc<VimsState>,
-    skills: Option<(PathBuf, Arc<Fetcher>)>,
+    skills: Option<PathBuf>,
     pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
     relay: Option<Arc<vims::relay::Relay>>,
@@ -544,8 +543,8 @@ impl<H: Host> Factory<H> {
     }
 
     #[must_use]
-    pub fn with_skills(mut self, data_dir: PathBuf, fetcher: Arc<Fetcher>) -> Self {
-        self.skills = Some((data_dir, fetcher));
+    pub fn with_skills(mut self, hub: PathBuf) -> Self {
+        self.skills = Some(hub);
         self
     }
 
@@ -884,7 +883,7 @@ struct Shared<H: Host> {
     offline: Arc<Mutex<Offline>>,
     kept: Mutex<worker::KeptView>,
     vims: Arc<VimsState>,
-    skills: Option<(PathBuf, Arc<Fetcher>)>,
+    skills: Option<PathBuf>,
     pool: Arc<dyn PoolView>,
     lessons: Option<crate::lessons::Sender>,
     relay: Option<Arc<vims::relay::Relay>>,
@@ -1229,8 +1228,8 @@ fn one_pass<H: Host>(
         }
     });
     // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
-    // whether the sign-in works, then `templates show` for each template and `profile show`,
-    // which with it give the conditions of P2c's "Claiming".
+    // whether the sign-in works, then `templates show` for each template,
+    // which give the conditions of P2c's "Claiming".
     let vims_view = scope.as_ref().map(|scope| {
         let ask = Ask {
             login: &scope.login,
@@ -1272,9 +1271,7 @@ fn one_pass<H: Host>(
             runs,
         );
         let worker = match &shared.skills {
-            Some((data_dir, fetcher)) => {
-                worker.with_skills(data_dir.clone(), Some(fetcher.clone()))
-            }
+            Some(hub) => worker.with_skills(hub.clone()),
             None => worker,
         };
         let worker = match &shared.lessons {
@@ -1808,7 +1805,6 @@ impl Factory<Daemon> {
         clock: Arc<dyn Clock>,
         home: PathBuf,
         leases: Arc<Leases>,
-        fetcher: Arc<Fetcher>,
         pool: Arc<dyn PoolView>,
         lessons: crate::lessons::Sender,
         relay: Arc<vims::relay::Relay>,
@@ -1824,9 +1820,12 @@ impl Factory<Daemon> {
             home: home.clone(),
             runtime: tokio::runtime::Handle::current(),
         });
-        Factory::new(store, me, host, freshness, clock)
-            .with_leases(leases)
-            .with_skills(home, fetcher)
+        let factory = Factory::new(store, me, host, freshness, clock).with_leases(leases);
+        let factory = match crate::skills::hub::path(std::env::var_os("HOME")) {
+            Some(hub) => factory.with_skills(hub),
+            None => factory,
+        };
+        factory
             .with_pool(pool)
             .with_lessons(lessons)
             .with_relay(relay)
@@ -5528,8 +5527,6 @@ mod tests {
 
         use super::*;
         use crate::factory::vims::{FakeVims, Reply};
-        use crate::skills::deliver::fixture::{NoPeer, bundle, hold};
-        use crate::skills::fetch::Fetcher;
 
         const KEY: &str = "foundry:rawphp__softfac__8__1:build:skills:1";
 
@@ -5557,20 +5554,34 @@ mod tests {
                         workspaces: vec![entry],
                         excused: Vec::new(),
                         turn_mode: Default::default(),
+                        placed_by: None,
                     }),
                 }),
             };
             store.apply_factory(&record, me()).unwrap();
         }
 
+        fn refused_lines(logged: &crate::test_log::Logged) -> usize {
+            logged
+                .warnings()
+                .iter()
+                .filter(|line| line.contains("this machine has no skills hub"))
+                .count()
+        }
+
         async fn sent_skills(with_skills: bool) -> bool {
             let (_dir, store) = open_store();
             let data = tempfile::tempdir().unwrap();
-            let held = hold(data.path(), &bundle("review", "# Review", &[]));
+            let hub = data.path().join(".claude").join("skills");
+            std::fs::create_dir_all(hub.join("factory-build")).unwrap();
+            std::fs::write(
+                hub.join("factory-build").join("SKILL.md"),
+                "---\nname: factory-build\ndescription: Build one issue.\n---\nbody\n",
+            )
+            .unwrap();
             let mut settings = settings_with(&[(1, LOGIN)]);
             settings.project_factory.get_mut(&project(1)).unwrap().on = false;
             settings.project_host.insert(project(1), vims_host(LOGIN));
-            settings.skills.insert(held.id, held);
             store.lock().unwrap().apply_settings(settings).unwrap();
             launched_build(&store);
             let host = fake_host();
@@ -5592,14 +5603,9 @@ mod tests {
             let freshness = Arc::new(Freshness::new(clock.clone()));
             let mut service = Factory::new(store.clone(), me(), host, freshness, clock);
             if with_skills {
-                let fetcher = Arc::new(Fetcher::new(
-                    me(),
-                    data.path().to_owned(),
-                    store.clone(),
-                    Arc::new(NoPeer),
-                ));
-                service = service.with_skills(data.path().to_owned(), fetcher);
+                service = service.with_skills(hub);
             }
+            let logged = crate::test_log::Logged::everywhere();
             let running = tokio::spawn(service.serve());
             let watched = vims.clone();
             let sent = tokio::task::spawn_blocking(move || {
@@ -5618,10 +5624,17 @@ mod tests {
                                 .all(|w| !w.attempts.contains_key("skills"))
                         })
                 };
-                assert!(
-                    came(|| sent() || dropped()),
-                    "the pass carried the launch on"
-                );
+                if with_skills {
+                    assert!(
+                        came(|| sent() || dropped()),
+                        "the pass carried the launch on"
+                    );
+                } else {
+                    assert!(
+                        came(|| refused_lines(&logged) > 0),
+                        "the pass stopped at the missing skills hub"
+                    );
+                }
                 sent()
             })
             .await
@@ -5674,6 +5687,7 @@ mod tests {
                         workspaces: vec![entry],
                         excused: Vec::new(),
                         turn_mode: Default::default(),
+                        placed_by: None,
                     }),
                 }),
             };
@@ -5836,6 +5850,7 @@ mod tests {
                     workspaces,
                     excused: Vec::new(),
                     turn_mode: TurnMode::Headless,
+                    placed_by: None,
                 }),
             })
         }
@@ -6143,6 +6158,7 @@ mod tests {
                         workspaces: vec![entry],
                         excused: Vec::new(),
                         turn_mode: TurnMode::Relay,
+                        placed_by: None,
                     }),
                 }),
                 FactoryBody::HostSession(HostSession {

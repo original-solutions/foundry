@@ -687,15 +687,10 @@ fn lesson_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<V
                 },
             }))
         }
-        Edit::ExportLesson { id } => Some(match held.lessons.get(id) {
-            Some(lesson) => Verdict::Holds(Edit::AddLesson {
-                lesson: Lesson {
-                    exported: true,
-                    ..lesson.clone()
-                },
-            }),
-            None => Verdict::Breaks(Refusal::of("holds no lesson with that id", Some("lesson"))),
-        }),
+        Edit::ExportLesson { .. } => Some(Verdict::Breaks(Refusal::of(
+            "lessons are written by the machine with the lessons switch on",
+            Some("lesson"),
+        ))),
         Edit::RemoveLesson { id } => Some(if held.lessons.contains_key(id) {
             Verdict::Holds(edit.clone())
         } else {

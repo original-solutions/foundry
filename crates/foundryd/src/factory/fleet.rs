@@ -292,15 +292,19 @@ fn create_request(machine: MachineId, request: &CreateWorkspace) -> Request {
 }
 
 fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) -> Request {
+    let mut body = serde_json::json!({
+        "project": start.project,
+        "login": start.login,
+        "model": start.model,
+        "effort": start.effort,
+        "message": message_json(first),
+    });
+    if let Some(run) = &start.run {
+        body["run"] = Value::from(run.to_string());
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
-        body: Some(serde_json::json!({
-            "project": start.project,
-            "login": start.login,
-            "model": start.model,
-            "effort": start.effort,
-            "message": message_json(first),
-        })),
+        body: Some(body),
     }
 }
 
@@ -1393,6 +1397,7 @@ mod tests {
                 login: "bot".into(),
                 model: "opus".into(),
                 effort: "high".into(),
+                run: None,
             },
             &message,
         );
@@ -1433,6 +1438,45 @@ mod tests {
                 body: Some(serde_json::json!({"force": true}))
             }
         );
+    }
+
+    mod factory_build_session {
+        use super::*;
+        use foundry_proto::factory::RunId;
+
+        fn start_naming(run: Option<RunId>) -> serde_json::Value {
+            let id = uuid::Uuid::from_u128(0x56);
+            let message = Message {
+                line: "/factory-build o/r#5".into(),
+                body: None,
+            };
+            start_request(
+                WorkspaceId(id),
+                &FactoryStart {
+                    project: foundry_proto::ids::ProjectId(id),
+                    login: "bot".into(),
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    run,
+                },
+                &message,
+            )
+            .body
+            .unwrap()
+        }
+
+        #[test]
+        fn a_start_naming_its_run_sends_the_run_id() {
+            let run = RunId::new("acme/widgets", 2056, 1).unwrap();
+            let body = start_naming(Some(run.clone()));
+            assert_eq!(body["run"], run.to_string());
+        }
+
+        #[test]
+        fn a_start_naming_no_run_sends_no_run_key() {
+            let body = start_naming(None);
+            assert!(body.as_object().unwrap().get("run").is_none());
+        }
     }
 
     mod gate_session {

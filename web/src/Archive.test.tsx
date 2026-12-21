@@ -668,12 +668,12 @@ describe("ArchiveDialog", () => {
 describe("the Archive dialog of a workspace with a session that can be resumed", () => {
   const RESUMABLE = "Its sessions can be resumed for 7 days. Uncommitted files are still lost.";
 
-  async function showWith(conversation: string) {
+  async function showWith(conversation: string, run?: string) {
     stub(() => json(200, changes));
     const records = [
       workspace(ME, "w1", "fix login"),
       terminal(ME, "t1", "w1"),
-      { ...session(ME, "s1", "w1", "t1", "working"), body: { ...session(ME, "s1", "w1", "t1", "working").body, conversation } } as AnyRecord,
+      { ...session(ME, "s1", "w1", "t1", "working"), body: { ...session(ME, "s1", "w1", "t1", "working").body, conversation, ...(run && { run }) } } as AnyRecord,
     ];
     await renderApp(
       withFleet(<ArchiveDialog workspace={fixLogin()} machine={studio} onClose={vi.fn()} onArchive={vi.fn()} />, {
@@ -695,5 +695,12 @@ describe("the Archive dialog of a workspace with a session that can be resumed",
   it("says nothing of resuming when no session in it has a conversation", async () => {
     const dialog = await showWith("");
     expect(dialog.textContent).not.toMatch(/resumed/);
+  });
+
+  describe("factory build session", () => {
+    it("says nothing of resuming a session a factory run started", async () => {
+      const dialog = await showWith("c1", "o__r__12__1");
+      expect(dialog.textContent).not.toMatch(/resumed/);
+    });
   });
 });

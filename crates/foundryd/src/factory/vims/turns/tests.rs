@@ -132,7 +132,11 @@ fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_l
     );
     // The line is in no argument of either.
     assert!(two.argv.iter().all(|arg| !arg.contains("Read the file")));
-    assert!(one.argv.iter().all(|arg| !arg.contains("factory-build")));
+    assert!(
+        one.argv[3..]
+            .iter()
+            .all(|arg| !arg.contains("factory-build"))
+    );
 }
 
 #[test]
@@ -297,6 +301,7 @@ exec /bin/sleep "$1"
             fs::create_dir(root.path().join("bin")).unwrap();
             fs::create_dir(root.path().join("fake")).unwrap();
             fs::create_dir(root.path().join("counted")).unwrap();
+            fs::create_dir(root.path().join("home")).unwrap();
             for (file, text) in [
                 ("bin/claude", FAKE_CLAUDE),
                 ("counted/sleep", COUNTING_SLEEP),
@@ -353,6 +358,8 @@ exec /bin/sleep "$1"
                 .arg(name)
                 .args(args)
                 .env("PATH", path)
+                .env("HOME", self.root.path().join("home"))
+                .env_remove("CLAUDE_CONFIG_DIR")
                 .env("FAKE_OUT", self.root.path().join("fake"))
                 .env("FAKE_MODE", mode)
                 .stdin(Stdio::piped())
@@ -494,8 +501,6 @@ exec /bin/sleep "$1"
 
     mod plugin_dir {
         use super::*;
-        use crate::skills::deliver::fixture::{bundle, hold, settings};
-        use crate::skills::{deliver_now, tar_folder};
 
         fn publish(rig: &Rig) {
             fs::create_dir_all(rig.dir().join("skills/foundry/.claude-plugin")).unwrap();
@@ -578,15 +583,33 @@ exec /bin/sleep "$1"
             assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
         }
 
+        fn hub_tar() -> Vec<u8> {
+            let mut builder = tar::Builder::new(Vec::new());
+            let body = b"---\nname: review\ndescription: Review.\n---\n";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, ".claude/skills/review/SKILL.md", &body[..])
+                .unwrap();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(
+                    &mut header,
+                    ".claude/skills/factory-build/SKILL.md",
+                    &body[..],
+                )
+                .unwrap();
+            builder.into_inner().unwrap()
+        }
+
         fn delivered(rig: &Rig, key: &str) -> Output {
-            let data = rig.root.path().join("data");
-            let held = hold(&data, &bundle("review", "# Review", &[]));
-            let into = data.join(format!("skills/tmp/s.{}", uuid::Uuid::new_v4()));
-            deliver_now(&data, &into, &settings(&[(&held, 1)]), None)
-                .unwrap()
-                .expect("a delivery");
             let dir = format!("{}/skills", rig.dir_text());
-            let tar = tar_folder(&into).unwrap();
+            let tar = hub_tar();
             rig.run(
                 crate::skills::deliver::SCRIPT,
                 "foundry-skills",
@@ -596,36 +619,44 @@ exec /bin/sleep "$1"
             )
         }
 
+        fn has_dir_flag(rig: &Rig) -> bool {
+            argv(rig)
+                .windows(2)
+                .any(|pair| pair == ["--add-dir", &format!("{}/skills", rig.dir_text())])
+        }
+
         const LAST: &str = "foundry:acme__widgets__7__1:build:skills:3";
 
         #[test]
-        fn a_folder_published_by_the_last_attempt_before_turn_1_gives_every_turn_the_flag() {
+        fn a_hub_delivered_by_the_last_attempt_before_turn_1_gives_every_turn_the_add_dir_flag() {
             let rig = Rig::new();
             fs::create_dir_all(rig.dir().join("skills.part.stale")).unwrap();
             let out = delivered(&rig, LAST);
             assert!(out.status.success(), "{out:?}");
             assert!(rig.launch(1, &[], "line", "ok").status.success());
             rig.wait_gone(1);
-            assert!(has_flag(&rig));
+            assert!(has_dir_flag(&rig));
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
             turn_2(&rig);
-            assert!(has_flag(&rig));
+            assert!(has_dir_flag(&rig));
+            assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
         }
 
         #[test]
-        fn a_folder_published_after_the_attempts_are_used_up_and_turn_1_launched_gives_no_turn_the_flag()
-         {
+        fn a_hub_delivered_after_turn_1_launched_gives_no_turn_the_flag() {
             let rig = Rig::new();
             assert!(rig.launch(1, &[], "line", "ok").status.success());
             rig.wait_gone(1);
-            assert!(!has_flag(&rig));
+            assert!(!has_dir_flag(&rig));
             let out = delivered(&rig, LAST);
             assert!(out.status.success(), "{out:?}");
             assert!(
                 rig.dir()
-                    .join("skills/foundry/.claude-plugin/plugin.json")
+                    .join("skills/.claude/skills/review/SKILL.md")
                     .is_file()
             );
             turn_2(&rig);
+            assert!(!has_dir_flag(&rig));
             assert!(!argv(&rig).iter().any(|arg| arg == "--plugin-dir"));
         }
 
@@ -637,6 +668,205 @@ exec /bin/sleep "$1"
             fs::write(rig.turn(1).join("plugin"), "").unwrap();
             turn_2(&rig);
             assert!(has_flag(&rig));
+        }
+    }
+
+    mod hub_dir {
+        use super::*;
+
+        fn publish(rig: &Rig, prompt: Option<&str>) {
+            fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+            fs::write(
+                rig.dir()
+                    .join("skills/.claude/skills/factory-build/SKILL.md"),
+                "---\nname: factory-build\n---\n",
+            )
+            .unwrap();
+            if let Some(prompt) = prompt {
+                fs::write(rig.dir().join("skills/lessons-prompt.md"), prompt).unwrap();
+            }
+        }
+
+        fn argv(rig: &Rig) -> Vec<String> {
+            read(&rig.fake("argv")).lines().map(str::to_owned).collect()
+        }
+
+        fn claude_json(rig: &Rig) -> serde_json::Value {
+            serde_json::from_str(&read(&rig.root.path().join("home/.claude.json"))).unwrap()
+        }
+
+        fn turn_2(rig: &Rig) {
+            let out = rig.launch(2, &["--resume", "claude-1"], "next", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(2);
+        }
+
+        fn dir_flag(rig: &Rig) -> [String; 2] {
+            ["--add-dir".to_owned(), format!("{}/skills", rig.dir_text())]
+        }
+
+        #[test]
+        fn turn_1_adds_the_hub_folder_writes_the_hub_marker_and_never_the_plugin_flag() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            let out = rig.launch(1, &["--model", "opus"], "line", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+            let mut wanted: Vec<String> = [
+                "-p",
+                "--output-format",
+                "json",
+                "--dangerously-skip-permissions",
+                "--model",
+                "opus",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            wanted.extend(dir_flag(&rig));
+            assert_eq!(argv(&rig), wanted);
+            assert_eq!(read(&rig.turn(1).join("hub")), "");
+            assert!(!rig.turn(1).join("plugin").exists());
+        }
+
+        #[test]
+        fn turn_1_marks_the_hub_folder_trusted_and_keeps_what_the_file_held() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            fs::write(
+                rig.root.path().join("home/.claude.json"),
+                r#"{"theme":"dark","projects":{"/other":{"allowedTools":[]}}}"#,
+            )
+            .unwrap();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            let folder = fs::canonicalize(rig.dir().join("skills")).unwrap();
+            let state = claude_json(&rig);
+            assert_eq!(
+                state["projects"][folder.to_str().unwrap()]["hasTrustDialogAccepted"],
+                true
+            );
+            assert_eq!(state["theme"], "dark");
+            assert_eq!(
+                state["projects"]["/other"]["allowedTools"],
+                serde_json::json!([])
+            );
+        }
+
+        #[test]
+        fn turn_1_creates_the_claude_json_when_there_is_none() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            let folder = fs::canonicalize(rig.dir().join("skills")).unwrap();
+            assert_eq!(
+                claude_json(&rig)["projects"][folder.to_str().unwrap()]["hasTrustDialogAccepted"],
+                true
+            );
+        }
+
+        #[test]
+        fn turn_1_without_the_hub_folder_writes_no_claude_json_and_no_marker() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills")).unwrap();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(!rig.root.path().join("home/.claude.json").exists());
+            assert!(!rig.turn(1).join("hub").exists());
+            assert!(!argv(&rig).iter().any(|arg| arg == "--add-dir"));
+        }
+
+        #[test]
+        fn a_claude_json_that_cannot_be_read_does_not_stop_the_launch() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            fs::write(rig.root.path().join("home/.claude.json"), "[1]").unwrap();
+            let out = rig.launch(1, &[], "line", "ok");
+            assert!(out.status.success(), "{out:?}");
+            rig.wait_gone(1);
+            assert_eq!(read(&rig.root.path().join("home/.claude.json")), "[1]");
+        }
+
+        #[test]
+        fn a_later_turn_follows_turn_1_s_hub_marker_alone_with_the_prompt() {
+            let rig = Rig::new();
+            publish(&rig, Some("the lessons"));
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            turn_2(&rig);
+            let argv = argv(&rig);
+            assert!(argv.windows(2).any(|pair| pair == dir_flag(&rig)));
+            let at = argv
+                .iter()
+                .position(|arg| arg == "--append-system-prompt")
+                .unwrap();
+            assert_eq!(argv[at + 1..].join("\n"), "the lessons");
+            assert!(!rig.turn(2).join("hub").exists());
+        }
+
+        #[test]
+        fn a_hub_folder_that_appears_after_turn_1_gives_no_turn_the_flag() {
+            let rig = Rig::new();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            publish(&rig, Some("late"));
+            turn_2(&rig);
+            let argv = argv(&rig);
+            assert!(!argv.iter().any(|arg| arg == "--add-dir"));
+            assert!(!argv.iter().any(|arg| arg == "--append-system-prompt"));
+        }
+
+        #[test]
+        fn turn_1_with_a_hub_folder_that_has_no_factory_build_is_refused_and_makes_no_turn_folder()
+        {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills/.claude/skills/review")).unwrap();
+            fs::create_dir_all(rig.dir().join("skills/foundry")).unwrap();
+            let out = rig.launch(1, &[], "line", "ok");
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("the skills hub did not reach the Vims workspace"),
+                "{out:?}"
+            );
+            assert_ne!(out.status.code(), Some(3));
+            assert_ne!(out.status.code(), Some(4));
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("argv").exists());
+        }
+
+        #[test]
+        fn a_later_turn_is_not_refused_for_the_hub_turn_1_found() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            fs::remove_file(
+                rig.dir()
+                    .join("skills/.claude/skills/factory-build/SKILL.md"),
+            )
+            .unwrap();
+            turn_2(&rig);
+            assert!(has_dir_flag_of(&rig));
+        }
+
+        fn has_dir_flag_of(rig: &Rig) -> bool {
+            argv(rig).windows(2).any(|pair| pair == dir_flag(rig))
+        }
+
+        #[test]
+        fn a_session_that_began_with_the_plugin_keeps_the_plugin_flag() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills/foundry/.claude-plugin")).unwrap();
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            assert!(rig.turn(1).join("plugin").exists());
+            assert!(!rig.turn(1).join("hub").exists());
+            fs::create_dir_all(rig.dir().join("skills/.claude")).unwrap();
+            turn_2(&rig);
+            let argv = argv(&rig);
+            assert!(argv.iter().any(|arg| arg == "--plugin-dir"));
+            assert!(!argv.iter().any(|arg| arg == "--add-dir"));
         }
     }
 

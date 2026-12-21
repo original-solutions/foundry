@@ -1,6 +1,6 @@
 import { accountsSummary } from "./accounts";
 import { directorDefaults } from "./directorApi";
-import type { FactorySettings, Project, ProjectFactory, SharedSettings } from "./api";
+import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { offlineCount, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings } from "./generated/wire";
@@ -22,7 +22,7 @@ export interface NavInput {
   machines: MachineView[];
   host?: SharedSettings["host"];
   schedules?: SharedSettings["schedules"];
-  skills?: SharedSettings["skills"];
+  held?: Record<string, MachineHeld>;
   lessons?: SharedSettings["lessons"];
   accounts?: AccountRecord[];
   accountSettings?: AccountSettings;
@@ -77,27 +77,12 @@ function schedulesSummary(schedules: SharedSettings["schedules"]): string {
   return paused > 0 ? `${plural(all.length, "schedule")} · ${paused} paused` : plural(all.length, "schedule");
 }
 
-export interface HeldBy<L> {
-  fresh: L[];
-  written: L[];
-}
-
-export function heldBySkill<L extends { skill: string; exported: boolean }>(lessons: Iterable<L>): Map<string, HeldBy<L>> {
-  const by = new Map<string, HeldBy<L>>();
-  for (const lesson of lessons) {
-    const held = by.get(lesson.skill) ?? { fresh: [], written: [] };
-    (lesson.exported ? held.written : held.fresh).push(lesson);
-    by.set(lesson.skill, held);
-  }
-  return by;
-}
-
-function skillsSummary(skills: SharedSettings["skills"], lessons: SharedSettings["lessons"]): string {
-  const all = Object.values(skills ?? {});
-  if (all.length === 0) return "None";
-  const held = heldBySkill(Object.values(lessons ?? {}));
-  const fresh = [...held.values()].reduce((n, h) => n + h.fresh.length, 0);
-  return fresh > 0 ? `${plural(all.length, "skill")} · ${plural(fresh, "new lesson")}` : plural(all.length, "skill");
+function skillsSummary(held: Record<string, MachineHeld> | undefined, lessons: SharedSettings["lessons"]): string {
+  const hubs = Object.values(held ?? {}).flatMap((h) => (h.hub ? [h.hub] : []));
+  if (hubs.length === 0) return "None";
+  const count = new Set(hubs.flatMap((hub) => hub.map((s) => s.name))).size;
+  const fresh = Object.keys(lessons ?? {}).length;
+  return fresh > 0 ? `${plural(count, "skill")} · ${plural(fresh, "new lesson")}` : plural(count, "skill");
 }
 
 export function directorSummary(director: SharedSettings["director"]): string {
@@ -130,7 +115,7 @@ export function navEntries(input: NavInput): NavGroup[] {
         { category: "council", label: label("council"), summary: councilSummary(input.council) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
-        { category: "skills", label: label("skills"), summary: skillsSummary(input.skills, input.lessons) },
+        { category: "skills", label: label("skills"), summary: skillsSummary(input.held, input.lessons) },
         {
           category: "machines",
           label: label("machines"),

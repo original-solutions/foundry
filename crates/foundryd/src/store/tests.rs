@@ -68,6 +68,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             transcript: None,
             resumed_from: None,
             account: None,
+            run: None,
         },
     })
 }
@@ -1209,6 +1210,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             })
         };
@@ -3531,6 +3533,7 @@ fn vims_host_run(run: &RunId, generation: u64, roles: &[&str]) -> foundry_proto:
             workspaces,
             excused: Vec::new(),
             turn_mode: Default::default(),
+            placed_by: None,
         }),
     }
 }
@@ -4910,6 +4913,7 @@ mod perf_indexes {
                         transcript: None,
                         resumed_from: None,
                         account: None,
+                        run: None,
                     },
                 };
                 want += u32::from(record.is_live());

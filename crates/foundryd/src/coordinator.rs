@@ -4327,6 +4327,7 @@ mod tests {
                     owner: me,
                     version,
                     body: FactoryBody::Held(MachineHeld {
+                        writes_lessons: false,
                         vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                         skill: false,
@@ -4407,7 +4408,6 @@ mod tests {
             Reply::ok(real::github(&[("Trilogy-Care", login)])),
         );
         vims.on("templates show", good_template());
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     }
 
     fn good_template() -> Reply {
@@ -4580,7 +4580,7 @@ mod tests {
         let stored = stored_host(&h).await.unwrap();
         assert!(stored.on);
         assert_eq!(stored.login, "tomkaczocha");
-        assert_eq!(h.vims.calls().len(), 3);
+        assert_eq!(h.vims.calls().len(), 2);
     }
 
     #[tokio::test]
@@ -4750,8 +4750,6 @@ mod tests {
                 Some(4),
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         run_event(&h, 3, "finished");
         numbered_ok(&h, &host_edit(false, "portal", "")).await;
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4950,30 +4948,9 @@ mod tests {
                 None,
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template gives no vCPU"), "{why}");
-        assert!(stored_host(&h).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn turning_vims_on_is_refused_for_a_profile_without_the_factory_build_skill() {
-        let h = hosted(|_| {});
-        h.vims.on(
-            "github",
-            Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
-        );
-        h.vims.on("templates show", good_template());
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["other"])));
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert!(
-            why.contains("the Vims profile does not hold the factory-build skill"),
-            "{why}"
-        );
         assert!(stored_host(&h).await.is_none());
     }
 
@@ -5291,6 +5268,7 @@ mod tests {
                             workspaces: vec![workspace; workspaces],
                             excused: Vec::new(),
                             turn_mode: Default::default(),
+                            placed_by: None,
                         }),
                     }),
                 },
@@ -5451,8 +5429,8 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "the edit went on waiting");
-        // One ask is three calls: the logins, the template, and the profile.
-        assert_eq!(h.vims.calls().len(), 3, "{:?}", h.vims.calls());
+        // One ask is two calls: the logins and the template.
+        assert_eq!(h.vims.calls().len(), 2, "{:?}", h.vims.calls());
     }
 
     #[tokio::test]
@@ -12192,52 +12170,58 @@ mod tests {
             refused(&others, &add(of_skill(200, "other")));
         }
 
-        #[test]
-        fn an_export_is_refused_unless_the_lesson_is_held() {
-            let held = holding(&[]);
-            refused(&held, &export(1));
-            let mut gone = holding(&[lesson(1)]);
-            gone.lessons.clear();
-            refused(&gone, &export(1));
+        mod lessons_switch {
+            use super::*;
+
+            const WRITTEN_BY_THE_SWITCH: &str =
+                "lessons are written by the machine with the lessons switch on";
+
+            #[test]
+            fn an_export_is_refused_whether_or_not_the_lesson_is_held() {
+                for held in [
+                    holding(&[]),
+                    holding(&[lesson(1)]),
+                    holding(&[written(1)]),
+                    holding(&fifty(SKILL, 1)),
+                ] {
+                    assert_eq!(refused(&held, &export(1)).why, WRITTEN_BY_THE_SWITCH);
+                }
+            }
+
+            #[test]
+            fn an_export_is_refused_whatever_protocol_the_peers_speak() {
+                let held = holding(&[lesson(1)]);
+                for protocols in [
+                    facts(&[(A, LESSONS_SINCE), (B, BEFORE_LESSONS)]),
+                    facts(&[(A, LESSONS_SINCE)]),
+                    facts(&[]),
+                ] {
+                    let refusal = judged(&held, &export(1), &protocols).unwrap_err();
+                    assert_eq!(refusal.why, WRITTEN_BY_THE_SWITCH);
+                }
+            }
+
+            #[tokio::test]
+            async fn an_export_sent_to_the_coordinator_is_refused_and_the_lesson_stays_held() {
+                let (_dir, coordinator) = alone();
+                coordinator
+                    .edit(Edit::PutSkill {
+                        skill: skill(100, SKILL),
+                    })
+                    .await
+                    .unwrap();
+                coordinator.edit(add(lesson(1))).await.unwrap();
+                let why = lesson_refusal(coordinator.edit(export(1)).await).unwrap();
+                assert!(why.contains(WRITTEN_BY_THE_SWITCH), "{why}");
+                let held = coordinator.held().await.unwrap();
+                assert_eq!(held.lessons[&lid(1)], lesson(1));
+            }
         }
 
         #[test]
-        fn an_export_is_rewritten_to_an_add_of_the_held_value_with_exported_true() {
-            let held = holding(&[Lesson {
-                text: "- held text".into(),
-                project: Some(ProjectId(uuid::Uuid::from_u128(4))),
-                ..lesson(1)
-            }]);
-            let out = judged(&held, &export(1), &all_on_13()).unwrap();
-            assert_eq!(
-                out,
-                add(Lesson {
-                    text: "- held text".into(),
-                    project: Some(ProjectId(uuid::Uuid::from_u128(4))),
-                    exported: true,
-                    ..lesson(1)
-                })
-            );
-            let again = holding(&[written(1)]);
-            assert_eq!(
-                judged(&again, &export(1), &all_on_13()),
-                Ok(add(written(1)))
-            );
-        }
-
-        #[test]
-        fn the_export_rewrite_skips_the_held_id_and_the_cap_checks() {
-            let held = holding(&fifty(SKILL, 1));
-            assert_eq!(judged(&held, &export(7), &all_on_13()), Ok(add(written(7))));
-            refused(&held, &add(written(7)));
-            refused(&held, &add(lesson(200)));
-        }
-
-        #[test]
-        fn an_export_of_a_lesson_whose_skill_is_no_longer_held_still_holds() {
+        fn a_lesson_whose_skill_is_no_longer_held_can_still_be_removed() {
             let mut held = holding(&[lesson(1)]);
             held.skills.clear();
-            assert_eq!(judged(&held, &export(1), &all_on_13()), Ok(add(written(1))));
             assert_eq!(judged(&held, &remove(1), &all_on_13()), Ok(remove(1)));
         }
 
@@ -12275,7 +12259,7 @@ mod tests {
         }
 
         #[test]
-        fn an_export_and_a_remove_pass_with_a_listed_peer_behind_or_unknown() {
+        fn a_remove_passes_with_a_listed_peer_behind_or_unknown() {
             let held = holding(&[lesson(1)]);
             for protocols in [
                 facts(&[(A, LESSONS_SINCE), (B, BEFORE_LESSONS)]),
@@ -12283,17 +12267,8 @@ mod tests {
                 facts(&[(A, 4), (B, 4)]),
                 facts(&[]),
             ] {
-                assert_eq!(judged(&held, &export(1), &protocols), Ok(add(written(1))));
                 assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
             }
-        }
-
-        #[test]
-        fn the_rollout_rule_judges_the_add_as_sent_so_an_export_is_never_gated_by_it() {
-            let held = holding(&[lesson(1)]);
-            let behind = facts(&[(A, LESSONS_SINCE), (B, BEFORE_LESSONS)]);
-            assert!(judged(&held, &add(lesson(2)), &behind).is_err());
-            assert!(judged(&held, &export(1), &behind).is_ok());
         }
 
         #[test]
@@ -12460,7 +12435,6 @@ mod tests {
             let out = merged(&left, &right);
             assert_eq!(out.lessons.len(), 60);
             refused(&out, &add(lesson(200)));
-            assert_eq!(judged(&out, &export(5), &all_on_13()), Ok(add(written(5))));
             assert_eq!(judged(&out, &remove(5), &all_on_13()), Ok(remove(5)));
             let after = numbered(&out, &add(written(5)), id(A));
             assert_eq!(after.lessons.len(), 60);
@@ -12602,7 +12576,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_lesson_is_added_exported_and_removed_through_the_coordinator() {
+        async fn a_lesson_is_added_and_removed_through_the_coordinator() {
             let (_dir, coordinator) = alone();
             coordinator
                 .edit(Edit::PutSkill {
@@ -12613,12 +12587,6 @@ mod tests {
             coordinator.edit(add(written(1))).await.unwrap();
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.lessons[&lid(1)], lesson(1));
-            let before = held.stamps[&stamp_key(1)];
-
-            coordinator.edit(export(1)).await.unwrap();
-            let held = coordinator.held().await.unwrap();
-            assert_eq!(held.lessons[&lid(1)], written(1));
-            assert!(held.stamps[&stamp_key(1)] > before);
             lesson_refusal(coordinator.edit(add(lesson(1))).await);
 
             coordinator.edit(add(lesson(2))).await.unwrap();
@@ -12638,7 +12606,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_51st_lesson_is_refused_through_the_coordinator_and_an_export_still_holds() {
+        async fn the_51st_lesson_is_refused_through_the_coordinator() {
             let (_dir, coordinator) = alone();
             coordinator
                 .edit(Edit::PutSkill {
@@ -12650,10 +12618,8 @@ mod tests {
                 coordinator.edit(add(lesson(n))).await.unwrap();
             }
             lesson_refusal(coordinator.edit(add(lesson(51))).await);
-            coordinator.edit(export(50)).await.unwrap();
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.lessons.len(), 50);
-            assert!(held.lessons[&lid(50)].exported);
         }
 
         #[test]

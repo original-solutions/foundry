@@ -1565,7 +1565,8 @@ impl Machine {
             host,
             freshness.clone(),
             clock.clone(),
-        );
+        )
+        .with_skills(foundryd::skills::hub::path(std::env::var_os("HOME")).unwrap());
         let factory = match &relay {
             Some(relay) => factory.with_relay(relay.clone()),
             None => factory,

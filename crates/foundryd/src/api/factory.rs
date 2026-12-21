@@ -545,6 +545,8 @@ struct Start {
     model: String,
     effort: String,
     message: Sent,
+    #[serde(default)]
+    run: Option<RunId>,
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
@@ -559,6 +561,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             login,
             model: start.model,
             effort: start.effort,
+            run: start.run,
         }),
         None => Begin::Gate(GateStart {
             project,
@@ -2630,6 +2633,43 @@ async fn project_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod factory_build_session {
+        use super::*;
+
+        fn body(run: Option<&str>) -> Bytes {
+            let mut body = serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "login": "rawphp",
+                "model": "opus",
+                "effort": "high",
+                "message": {"line": "/factory-build o/r#5"},
+            });
+            if let Some(run) = run {
+                body["run"] = run.into();
+            }
+            Bytes::from(body.to_string())
+        }
+
+        #[test]
+        fn a_start_reads_the_run_it_names() {
+            let Ok(start) = read::<Start>(&body(Some("acme__widgets__2056__1"))) else {
+                panic!("a start naming its run is read");
+            };
+            assert_eq!(
+                start.run,
+                Some(foundry_proto::factory::RunId::new("acme/widgets", 2056, 1).unwrap())
+            );
+        }
+
+        #[test]
+        fn a_start_from_an_older_build_reads_with_no_run() {
+            let Ok(start) = read::<Start>(&body(None)) else {
+                panic!("a start naming no run is read");
+            };
+            assert_eq!(start.run, None);
+        }
+    }
 
     mod create_login {
         use super::*;
@@ -7470,7 +7510,6 @@ mod view_tests {
                 Some(4),
             )),
         );
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
@@ -7483,6 +7522,7 @@ mod view_tests {
                         owner: coordinator.me,
                         version,
                         body: FactoryBody::Held(MachineHeld {
+                            writes_lessons: false,
                             vims: None,
                             logins: vec!["fleet-bot".to_owned()],
                             skill: false,
@@ -9501,6 +9541,7 @@ mod refusal_log {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         });
         store.apply(&record, me).unwrap();
