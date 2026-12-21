@@ -4333,6 +4333,7 @@ mod tests {
                         default: None,
                         gateway: None,
                         review: false,
+                        session_keys: None,
                         claude: None,
                         hub: None,
                         skipped: Vec::new(),

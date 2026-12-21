@@ -23,9 +23,10 @@ const UNIT_NAME: &str = "foundryd.service";
 /// Where `sudo` puts the unit.
 const UNIT_PATH: &str = "/etc/systemd/system/foundryd.service";
 
-const FROM_SHELL: [&str; 4] = [
+const FROM_SHELL: [&str; 5] = [
     "PATH",
     "FOUNDRY_GATEWAY_URL",
+    "FOUNDRY_GATEWAY_KEYS",
     "FOUNDRY_PORT",
     crate::claude_auth::CONFIG_DIR_VAR,
 ];
@@ -1662,6 +1663,87 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
             place(home.path(), &src.path().join("foundryd"), version).unwrap();
 
             assert_eq!(update::state(home.path()).unwrap().ready, None, "{version}");
+        }
+    }
+
+    mod gateway_keys {
+        use super::*;
+
+        #[test]
+        fn an_install_copies_the_key_mode_from_the_shell_beside_the_gateway_url() {
+            let lookup = shell(&[
+                ("PATH", "/usr/bin"),
+                ("FOUNDRY_GATEWAY_URL", "https://gw"),
+                ("FOUNDRY_GATEWAY_KEYS", "issued"),
+            ]);
+
+            let (vars, kept) = environment(lookup, Path::new("/data"), &[]);
+
+            assert_eq!(
+                vars,
+                env(&[
+                    ("FOUNDRY_HOME", "/data"),
+                    ("PATH", "/usr/bin"),
+                    ("FOUNDRY_GATEWAY_URL", "https://gw"),
+                    ("FOUNDRY_GATEWAY_KEYS", "issued"),
+                ])
+            );
+            assert!(kept.is_empty(), "{kept:?}");
+        }
+
+        #[test]
+        fn an_install_keeps_the_key_mode_an_existing_service_file_has() {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, read, render) in kinds() {
+                let path = dir.path().join(name);
+                let old = env(&[
+                    ("FOUNDRY_HOME", "/old"),
+                    ("FOUNDRY_GATEWAY_URL", GATEWAY),
+                    ("FOUNDRY_GATEWAY_KEYS", "issued-or-static"),
+                ]);
+                fs::write(&path, render(&old).unwrap()).unwrap();
+
+                let (text, note) = from_file(&path, shell(&[("PATH", "/usr/bin")]), read, render);
+
+                let want = env(&[
+                    ("FOUNDRY_HOME", "/data"),
+                    ("PATH", "/usr/bin"),
+                    ("FOUNDRY_GATEWAY_URL", GATEWAY),
+                    ("FOUNDRY_GATEWAY_KEYS", "issued-or-static"),
+                ]);
+                assert_eq!(text, render(&want).unwrap(), "{name}");
+                let file = path.display();
+                assert_eq!(
+                    note,
+                    kept_line("FOUNDRY_GATEWAY_URL", &file)
+                        + &kept_line("FOUNDRY_GATEWAY_KEYS", &file),
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_key_mode_the_shell_sets_wins_over_the_existing_service_file() {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, read, render) in kinds() {
+                let path = dir.path().join(name);
+                let old = env(&[("FOUNDRY_HOME", "/old"), ("FOUNDRY_GATEWAY_KEYS", "static")]);
+                fs::write(&path, render(&old).unwrap()).unwrap();
+
+                let (text, note) = from_file(
+                    &path,
+                    shell(&[("FOUNDRY_GATEWAY_KEYS", "issued")]),
+                    read,
+                    render,
+                );
+
+                let want = env(&[
+                    ("FOUNDRY_HOME", "/data"),
+                    ("FOUNDRY_GATEWAY_KEYS", "issued"),
+                ]);
+                assert_eq!(text, render(&want).unwrap(), "{name}");
+                assert!(note.is_empty(), "{name}: {note}");
+            }
         }
     }
 

@@ -1264,6 +1264,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                session_keys: None,
                 claude: None,
                 hub: None,
                 skipped: Vec::new(),
