@@ -651,6 +651,7 @@ describe("Up next queue", () => {
         fireEvent.click(box("p1#2"));
         fireEvent.click(screen.getByRole("button", { name: "Postpone" }));
         expect(labels).toHaveBeenCalledTimes(2);
+        await act(async () => {});
         expect((screen.getByRole("button", { name: "High" }) as HTMLButtonElement).disabled).toBe(true);
         await act(async () => vi.advanceTimersByTime(20_000));
         expect(screen.queryAllByRole("checkbox")).toEqual([]);
