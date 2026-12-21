@@ -866,7 +866,7 @@ describe("SettingsSchedules edit", () => {
     fireEvent.change(day(weekly)!, { target: { value: "fri" } });
     fireEvent.click(save(weekly));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Triage the new issues", when: { every: "week", day: "fri", hour: 8, minute: 30 }, effort: "high" });
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Triage the new issues", when: { every: "week", day: "fri", hour: 8, minute: 30 } });
   });
 
   it("keeps Save off while nothing differs, the task is blank, or the time is not a time", async () => {
@@ -920,7 +920,7 @@ describe("SettingsSchedules edit", () => {
     expect(changes(calls)[0]).toEqual({
       url: "/api/schedules/s1/change",
       method: "POST",
-      body: { model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 }, effort: "high" },
+      body: { model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 } },
     });
   });
 
@@ -931,7 +931,7 @@ describe("SettingsSchedules edit", () => {
     fireEvent.change(day(on)!, { target: { value: "wed" } });
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "  Bump every dep\n\nthen test  \n", when: { every: "week", day: "wed", hour: 9, minute: 0 }, effort: "high" });
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "  Bump every dep\n\nthen test  \n", when: { every: "week", day: "wed", hour: 9, minute: 0 } });
   });
 
   it("sends a custom model trimmed", async () => {
@@ -939,7 +939,7 @@ describe("SettingsSchedules edit", () => {
     await pickModel(on, "  my-model  ");
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "my-model", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 }, effort: "high" });
+    expect(changes(calls)[0]!.body).toEqual({ model: "my-model", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 } });
   });
 
   it("closes the form once the change lands and reads the list again, so the same row shows the new task, time and next run", async () => {
