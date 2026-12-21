@@ -6,14 +6,16 @@ The home page becomes a pipeline of work. It has five columns that follow an iss
 
 ## Targets
 
-The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are the targets. They are exported into this folder so a factory machine can read them:
+The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are the targets, and two more replace them once `## Up next queue` is built. They are exported into this folder so a factory machine can read them:
 
 | View | Frame in the .pen | Look (PNG, pen.dev render) | Reference for the test (HTML) |
 |------|-------------------|----------------------------|-------------------------------|
-| Pipeline | `Flow · Pipeline v4 (dark)` | `flow-board/pipeline-v4.png` | `flow-board/pipeline-v4.html` |
-| Card peek | `Flow · Card peek v5 (dark)` | `flow-board/peek-v5.png` | `flow-board/peek-v5.html` |
+| Pipeline | `Flow · Pipeline v3 (dark)` | `flow-board/pipeline-v3.png` | `flow-board/pipeline-v3.html` |
+| Card peek | `Flow · Card peek v4 (dark)` | `flow-board/peek-v4.png` | `flow-board/peek-v4.html` |
+| Pipeline, Up next queue | `Flow · Pipeline v4 (dark)` | `flow-board/pipeline-v4.png` | `flow-board/pipeline-v4.html` |
+| Card peek, Up next queue | `Flow · Card peek v5 (dark)` | `flow-board/peek-v5.png` | `flow-board/peek-v5.html` |
 
-Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`, and the Up next queue of `## Up next queue`. Until that section is built, the pixel test keeps comparing against `pipeline-v3.html` and `peek-v4.html`, which draw Up next as five cards and a More row; the build that ships the queue moves the test to the v4 and v5 files. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+All four are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. The v3 pipeline and v4 peek draw Up next as five cards and a More row; the v4 pipeline and v5 peek draw it as `## Up next queue` states, and are otherwise the same frames. The pixel test compares against v3 and v4 until the build that ships the queue moves it to v4 and v5 and deletes the older pair. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -345,7 +347,7 @@ Every field is additive: `#[serde(default)]` on the Rust side, skipped when empt
 
 A pass test advances the clock past `BLOCKERS_EVERY` with no free run slot and checks that a blocked entry still carries its `blocked_by`.
 
-**Setting labels from the board.** `POST /api/projects/{project}/issues/{issue}/labels` takes `{ "priority"?: "high" | "normal", "postponed"?: bool }` with at least one field. The project's lease holder answers it, and another machine forwards it there, as `POST /api/factory/runs/{run}/merge` is forwarded. `"priority": "high"` adds `priority:high` and `"normal"` removes it; `"postponed": true` adds `postponed` and `false` removes it; each goes through the project's tracker. Adding a label the issue already has, or removing one it lacks, succeeds and changes nothing. It answers 204 on success, 400 for a body with neither field or another value, and 404 for a project that is not in Settings. A tracker refusal is answered as the merge's refusal is, with the tracker's reason in the body. The next status the holder writes carries the change (`high_priority`, `postponed`).
+**Setting labels from the board.** `POST /api/projects/{project}/issues/{issue}/labels` takes `{ "priority"?: "high" | "normal", "postponed"?: bool }` with at least one field. The project's lease holder answers it, and another machine forwards it there, as `POST /api/factory/runs/{run}/merge` is forwarded. `"priority": "high"` adds `priority:high` and `"normal"` removes it; `"postponed": true` adds `postponed` and `false` removes it; each goes through the project's tracker. Adding a label the issue already has, or removing one it lacks, succeeds and changes nothing. It answers 200 on success, as the merge does, 400 for a body with neither field or another value, and 404 for a project that is not in Settings. A tracker refusal is answered as the merge's refusal is, with the tracker's reason in the body. The next status the holder writes carries the change (`high_priority`, `postponed`).
 
 The holder computes each value from the run's ledger events, which every holder reads in generation order. A coordinator handover or a restart therefore gives the same value. That holds for the ledger fields only. The blocker memo is dropped on handover, so after a coordinator change the entries read unblocked until the new coordinator reads them again, which is accepted. A record or broadcast from before this change reads as `None` or empty, and the qualifier, time or label it feeds is left out.
 
