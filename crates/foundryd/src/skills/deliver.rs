@@ -2349,6 +2349,34 @@ mod hub_tar {
     }
 
     #[test]
+    fn content_just_under_twenty_five_mb_whose_tar_passes_it_leaves_the_largest_other_skill_out() {
+        let rig = Rig::new();
+        for name in ["a", "b", "c"] {
+            rig.skill(name, &[]);
+        }
+        rig.sparse("a", "blob.bin", 9 * MIB);
+        rig.sparse("b", "blob.bin", 9 * MIB);
+        let manuals: u64 = [FACTORY_BUILD, "a", "b", "c"]
+            .iter()
+            .map(|name| {
+                fs::metadata(rig.source(name).join("SKILL.md"))
+                    .unwrap()
+                    .len()
+            })
+            .sum();
+        let rest = TAR_MAX_BYTES as u64 - 18 * MIB - manuals;
+        rig.sparse("c", "blob.bin", rest);
+        assert!(rest < 9 * MIB);
+        let built = rig.tar().unwrap();
+        assert_eq!(built.skills, ["b", "c", "factory-build"]);
+        assert!(built.tar.len() <= TAR_MAX_BYTES);
+        assert_eq!(
+            built.left_out,
+            ["the skill a (9.4 MB) is left out: the tar passed 25 MB"]
+        );
+    }
+
+    #[test]
     fn a_link_into_another_hub_skill_is_followed() {
         let rig = Rig::new();
         rig.skill("alpha", &[]);
