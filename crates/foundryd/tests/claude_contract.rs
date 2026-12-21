@@ -4688,6 +4688,23 @@ exit 0
     }
 
     #[test]
+    fn the_subagents_hooks_start_at_its_subagent_start_in_the_hooks_they_are_read_from() {
+        let hook = |name: &str| json!({"hook_event_name": name});
+        let hooks = [
+            hook("SessionStart"),
+            hook("UserPromptSubmit"),
+            hook("PreToolUse"),
+            hook("SubagentStart"),
+            hook("Stop"),
+            hook("PreToolUse"),
+            hook("SubagentStop"),
+        ];
+        assert_eq!(subagent(&hooks), Some(&hooks[3..]));
+        assert_eq!(subagent(&hooks[1..]), Some(&hooks[3..]));
+        assert_eq!(subagent(&hooks[..3]), None);
+    }
+
+    #[test]
     fn a_debug_line_is_about_the_sandbox_only_when_it_says_so_beside_the_fixtures_path() {
         let base = "/h/foundry-contract-sandbox-x1";
         let debug = format!(
