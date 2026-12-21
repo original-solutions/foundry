@@ -19,7 +19,7 @@ let snapshot: Labels = { asks: [], alert: undefined };
 let made = 0;
 let queues = new Map<string, Promise<void>>();
 let stalled = new Set<string>();
-let unsure = new Map<string, { ask: LabelAsk; timer: ReturnType<typeof setTimeout>; differed: boolean }>();
+let unsure = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<() => void>();
 
 function publish(alert: string | undefined) {
@@ -70,13 +70,13 @@ function answered(id: number) {
   }, HOLD_MS);
 }
 
-function lock(key: string, ask: LabelAsk, madeAt: number) {
+function lock(key: string, madeAt: number) {
   const marks = unsure;
   const timer = setTimeout(() => {
-    if (marks.get(key)?.timer === timer) marks.delete(key);
+    if (marks.get(key) === timer) marks.delete(key);
   }, Math.max(0, madeAt + LOCK_MS - Date.now()));
-  clearTimeout(marks.get(key)?.timer);
-  marks.set(key, { ask, timer, differed: false });
+  clearTimeout(marks.get(key));
+  marks.set(key, timer);
 }
 
 function send(ask: LabelAsk): Promise<void> {
@@ -101,7 +101,7 @@ function send(ask: LabelAsk): Promise<void> {
   };
   const request = before === undefined ? go() : before.then(go);
   const tail = request.catch((error: unknown) => {
-    if (error instanceof TypeError) lock(key, ask, madeAt);
+    if (error instanceof TypeError) lock(key, madeAt);
   });
   const line = queues;
   line.set(key, tail);
@@ -134,17 +134,6 @@ function shows(entry: FactoryWaiting, change: LabelChange): boolean {
 }
 
 export function settleLabels(statuses: Record<string, FactoryStatus> | undefined) {
-  for (const [key, mark] of unsure) {
-    const entry = statuses?.[mark.ask.project]?.ready.find((one) => one.issue === mark.ask.issue);
-    if (entry === undefined) continue;
-    if (!shows(entry, mark.ask.change)) {
-      mark.differed = true;
-      continue;
-    }
-    if (!mark.differed) continue;
-    clearTimeout(mark.timer);
-    unsure.delete(key);
-  }
   const shown = held.filter((ask) => {
     const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
     return ask.answered && entry !== undefined && shows(entry, ask.change);
@@ -182,7 +171,7 @@ export function forgetLabels() {
   drop(new Set(held.map((ask) => ask.id)));
   queues = new Map();
   stalled = new Set();
-  for (const { timer } of unsure.values()) clearTimeout(timer);
+  for (const timer of unsure.values()) clearTimeout(timer);
   unsure = new Map();
   publish(undefined);
 }
