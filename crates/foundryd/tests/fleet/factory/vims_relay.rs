@@ -88,7 +88,7 @@ fn relay_vims(gate_one_fails: bool, log: &str) -> Arc<FakeVims> {
     };
     fake.when("new", ":build:create:", made(WS, "op_bnew", false));
     often("operation show", "op_bnew", made(WS, "op_bnew", true));
-    for step in ["fetch", "checkout"] {
+    for step in ["fetch", "checkout", "skills"] {
         let op = format!("op_b_{step}");
         fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op, 0));

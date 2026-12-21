@@ -3531,6 +3531,7 @@ fn vims_host_run(run: &RunId, generation: u64, roles: &[&str]) -> foundry_proto:
             workspaces,
             excused: Vec::new(),
             turn_mode: Default::default(),
+            placed_by: None,
         }),
     }
 }

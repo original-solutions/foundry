@@ -62,7 +62,10 @@ fn first() -> Message {
 
 impl Relayed {
     fn new() -> Self {
-        let rig = Rig::new();
+        Self::on(Rig::new())
+    }
+
+    fn on(rig: Rig) -> Self {
         rig.script_build(3);
         rig.worker()
             .create(
@@ -158,10 +161,15 @@ impl Relayed {
     }
 
     fn started(&self) -> SessionId {
-        let session = self
-            .worker()
-            .start_session(build_id(), start(), first())
-            .unwrap();
+        let mut session = None;
+        for _ in 0..8 {
+            if let Ok(id) = self.worker().start_session(build_id(), start(), first()) {
+                session = Some(id);
+                break;
+            }
+            self.ticks(1);
+        }
+        let session = session.expect("the session starts");
         self.ticks(4);
         self.append(START);
         self.ticks(7);
@@ -794,40 +802,13 @@ mod launch_ends {
     }
 }
 
-mod lessons_in_launch {
+mod hub_in_launch {
     use super::*;
-    use crate::skills::deliver::fixture::{bundle, hold, live};
 
+    const DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
+    const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
     const OP: &str = r#"{"id":"op_skills","status":"running"}"#;
-
-    fn skilled(finished: &str) -> (Relayed, tempfile::TempDir) {
-        let relayed = Relayed::new();
-        let data = tempfile::tempdir().unwrap();
-        let held = hold(data.path(), &bundle("review", "# Review", &[]));
-        live(&relayed.rig.store, &[&held]);
-        relayed
-            .rig
-            .fake
-            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
-        relayed.rig.fake.when(
-            "operation show",
-            "op_skills",
-            Reply::ok(finished.to_owned()),
-        );
-        (relayed, data)
-    }
-
-    fn started(relayed: &Relayed, data: &tempfile::TempDir) -> SessionId {
-        for _ in 0..8 {
-            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
-            if let Ok(id) = worker.start_session(build_id(), start(), first()) {
-                relayed.ticks(4);
-                return id;
-            }
-            relayed.ticks(1);
-        }
-        panic!("the session never started");
-    }
+    const REASON: &str = "the skills hub did not reach the Vims workspace";
 
     fn launch_args(relayed: &Relayed) -> Vec<String> {
         relayed
@@ -843,104 +824,91 @@ mod lessons_in_launch {
             .collect()
     }
 
-    #[test]
-    fn the_skills_are_delivered_before_the_launch_and_its_command_names_their_plugin_folder() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        let at = args
-            .iter()
-            .position(|arg| arg == "--plugin-dir")
-            .expect("--plugin-dir");
-        assert!(args[at + 1].ends_with("/skills/foundry"), "{args:?}");
-        assert_eq!(relayed.relay_execs("launch"), 1);
-    }
-
-    #[test]
-    fn the_launch_carries_the_lessons_prompt_a_headless_turn_gets_for_the_same_folder() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        let folder = crate::factory::vims::relay::scripts::session_dir(session());
-        let prompt =
-            crate::lessons::bundle_prompt(std::path::Path::new(&format!("{folder}/skills")));
-        let at = args
-            .iter()
-            .position(|arg| arg == "--append-system-prompt")
-            .expect("--append-system-prompt");
-        assert_eq!(args[at + 1], prompt);
-        let plugin = args.iter().position(|arg| arg == "--plugin-dir").unwrap();
-        assert_eq!(args[plugin + 1], format!("{folder}/skills/foundry"));
-    }
-
-    #[test]
-    fn skills_that_could_not_be_delivered_leave_the_lessons_prompt_out_too() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        assert!(
-            !args.iter().any(|arg| arg == "--append-system-prompt"),
-            "{args:?}"
-        );
-    }
-
-    #[test]
-    fn skills_that_could_not_be_delivered_are_left_out_of_the_launch() {
-        let (relayed, data) = skilled(r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#);
-        started(&relayed, &data);
-        let args = launch_args(&relayed);
-        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
-        assert_eq!(relayed.relay_execs("launch"), 1);
-    }
-
-    const DELIVERED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
-    const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
-
-    fn relaunched(relayed: &Relayed, data: &tempfile::TempDir, finished: &str) -> String {
-        super::launch_ends::gone(relayed);
+    fn failing(finished: &str) -> Relayed {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
         relayed.rig.fake.when(
             "operation show",
             "op_skills",
             Reply::ok(finished.to_owned()),
         );
+        relayed
+    }
+
+    fn failed_start(relayed: &Relayed, worker: &VimsWorker<'_>) -> String {
         for _ in 0..8 {
-            let worker = relayed.worker().with_skills(data.path().to_owned(), None);
-            if worker.start_session(build_id(), start(), first()).is_ok() {
-                relayed.ticks(4);
-                break;
+            match worker.start_session(build_id(), start(), first()) {
+                Err(WorkerError::Failed(why)) => return why,
+                Err(_) => relayed.ticks(1),
+                Ok(_) => panic!("the session started without the hub"),
             }
-            relayed.ticks(1);
         }
-        super::launch_ends::launch_argv(relayed, 2)
+        panic!("the start never failed");
     }
 
     #[test]
-    fn a_delivery_that_failed_writes_nothing_but_steps_into_the_workspace_record() {
-        let (relayed, data) = skilled(FAILED);
-        started(&relayed, &data);
-        let attempts = relayed.rig.entry().attempts;
-        assert!(
-            attempts.keys().all(|key| Step::parse(key).is_some()),
-            "{attempts:?}"
-        );
+    fn the_hub_is_delivered_before_the_launch_and_its_command_adds_the_skills_folder_and_the_prompt()
+     {
+        let relayed = Relayed::new();
+        relayed.started();
+        let args = launch_args(&relayed);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let at = args
+            .iter()
+            .position(|arg| arg == "--add-dir")
+            .expect("--add-dir");
+        assert_eq!(args[at + 1], format!("{folder}/skills"));
+        assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "{args:?}");
+        let prompt = crate::lessons::lessons_prompt(std::path::Path::new(&format!(
+            "{folder}/skills"
+        )));
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .expect("--append-system-prompt");
+        assert_eq!(args[at + 1], prompt);
+        assert_eq!(relayed.relay_execs("launch"), 1);
     }
 
     #[test]
-    fn a_relaunch_after_the_skills_were_delivered_carries_their_plugin_folder_again() {
-        let (relayed, data) = skilled(DELIVERED);
-        started(&relayed, &data);
-        let second = relaunched(&relayed, &data, DELIVERED);
-        assert!(second.contains("--plugin-dir"), "{second}");
-        assert!(second.contains("--append-system-prompt"), "{second}");
+    fn a_delivery_that_failed_launches_nothing_and_fails_the_start() {
+        let relayed = failing(FAILED);
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
+        assert!(relayed.rig.entry().attempts.contains_key("skills"));
     }
 
     #[test]
-    fn a_relaunch_whose_delivery_failed_leaves_the_plugin_folder_out() {
-        let (relayed, data) = skilled(DELIVERED);
-        started(&relayed, &data);
-        let second = relaunched(&relayed, &data, FAILED);
-        assert!(!second.is_empty());
-        assert!(!second.contains("--plugin-dir"), "{second}");
+    fn a_worker_with_no_hub_launches_nothing_and_fails_the_start() {
+        let relayed = failing(DELIVERED);
+        let rig = &relayed.rig;
+        let worker = VimsWorker::read(
+            Some(rig.spy.clone()),
+            rig.state.clone(),
+            &rig.store,
+            &AlwaysHeld(3),
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+        .with_wall(rig.wall())
+        .with_relay(relayed.relay.clone());
+        let why = failed_start(&relayed, &worker);
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
+    }
+
+    #[test]
+    fn a_hub_that_lost_factory_build_launches_nothing_and_fails_the_start() {
+        let relayed = failing(DELIVERED);
+        std::fs::remove_dir_all(relayed.rig.skills.join("factory-build")).unwrap();
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), 0);
     }
 }
 
@@ -1948,6 +1916,7 @@ mod secrets {
             },
         )
         .unwrap()
+        .with_skills(relayed.rig.skills.clone())
         .with_wall(relayed.rig.wall())
         .with_relay(relayed.relay.clone())
     }

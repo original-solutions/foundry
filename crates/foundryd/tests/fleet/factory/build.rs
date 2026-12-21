@@ -220,24 +220,6 @@ fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> 
 }
 
 #[test]
-fn a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
-    isolated(
-        module_path!(),
-        "a_vims_profile_without_the_skill_rules_vims_out_and_leaves_a_ready_issue_in_ready",
-        || async {
-            let fake = vims_conditions(Reply::ok(real::profile(&[])), Reply::ok(template()));
-            let h = issue_12_ready(Options {
-                vims: Some(fake),
-                config: config(&["make deps"], &["test -f feature.txt"], 2),
-                ..Options::default()
-            })
-            .await;
-            left_with_no_machine(&h, 12).await;
-        },
-    );
-}
-
-#[test]
 fn a_template_read_vims_never_answers_rules_vims_out_and_leaves_a_ready_issue_in_ready() {
     isolated(
         module_path!(),
@@ -332,7 +314,7 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 .filter(|c| c.command() == "new")
                 .collect();
             assert_eq!(news[0].argv()[1], "golden:abc123");
-            // The template and the profile are read before the first workspace is asked for.
+            // The template is read before the first workspace is asked for.
             let commands: Vec<String> = vims
                 .calls()
                 .iter()
@@ -340,7 +322,6 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 .collect();
             let first = |name: &str| commands.iter().position(|c| c == name).unwrap();
             assert!(first("templates show") < first("new"), "{commands:?}");
-            assert!(first("profile show") < first("new"), "{commands:?}");
             // Each changing call was sent after a record that holds its attempt.
             let changing = vims.changing();
             assert_eq!(changing.len(), 4);
@@ -864,6 +845,8 @@ fn vims_with_a_turn(result: &str) -> std::sync::Arc<FakeVims> {
     let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
     let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
     let fake = vims();
+    fake.when("exec", ":build:skills:", Reply::ok(running("op_skills1")));
+    fake.when("operation show", "op_skills1", Reply::ok(done("op_skills1")));
     fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
     fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
     fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));
@@ -1405,7 +1388,7 @@ fn vims_gated_core(
     };
     fake.when("new", ":build:create:", made("wsp_1", "op_bnew", false));
     often("operation show", "op_bnew", made("wsp_1", "op_bnew", true));
-    for step in ["fetch", "checkout"] {
+    for step in ["fetch", "checkout", "skills"] {
         let op = format!("op_b_{step}");
         fake.when("exec", &format!(":build:{step}:"), running(&op));
         often("operation show", &op, ended(&op, 0));
