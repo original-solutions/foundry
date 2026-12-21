@@ -184,9 +184,9 @@ export function FlowPage({
   const [took, setTook] = useState<string>();
   const [tookBlocked, setTookBlocked] = useState<boolean>();
   const [wasOpen, setWasOpen] = useState(() => blockedParam !== undefined && phone && anyBlocked);
-  const [reveal, setReveal] = useState<QueueGroup>();
+  const [reveal, setReveal] = useState<{ group: QueueGroup }>();
   useEffect(() => {
-    if (reveal !== undefined) showGroup(reveal, true);
+    if (reveal !== undefined) showGroup(reveal.group, true);
   }, [reveal]);
   if (asked !== took && !remembering) {
     setTook(asked);
@@ -204,7 +204,7 @@ export function FlowPage({
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
       const group = card.column !== "next" ? undefined : card.ready?.postponed === true ? "postponed" : card.blocked ? "waiting" : undefined;
-      if (group !== undefined && !shownGroups[group]) setReveal(group);
+      if (group !== undefined && !shownGroups[group]) setReveal({ group });
     } else {
       setTookBlocked(undefined);
     }
