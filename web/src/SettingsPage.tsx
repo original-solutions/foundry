@@ -38,7 +38,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     machines,
     host: state.settings.host,
     schedules: state.settings.schedules,
-    skills: state.settings.skills,
+    held: state.held,
     lessons: state.settings.lessons,
     accounts: state.accounts,
     accountSettings: state.settings.accounts,

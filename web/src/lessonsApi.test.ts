@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { exportLessons, EXPORT_BATCH, listLessons, removeLesson } from "./lessonsApi";
+import { listLessons, removeLesson } from "./lessonsApi";
 import { json } from "./test-utils";
 
 type Sent = { url: string; method: string; body: unknown };
@@ -32,29 +32,6 @@ describe("lessonsApi", () => {
   it("reads a list without lessons as none", async () => {
     answer(json(200, {}));
     expect(await listLessons()).toEqual([]);
-  });
-
-  it("exports in batches of at most 500", async () => {
-    expect(EXPORT_BATCH).toBe(500);
-    const ids = Array.from({ length: 1201 }, (_, n) => n.toString(16).padStart(32, "0"));
-    const sent = answer(new Response(null, { status: 204 }), new Response(null, { status: 204 }), new Response(null, { status: 204 }));
-    await exportLessons(ids);
-    expect(sent.map((s) => s.url)).toEqual(["/api/lessons/exported", "/api/lessons/exported", "/api/lessons/exported"]);
-    expect(sent.map((s) => s.method)).toEqual(["POST", "POST", "POST"]);
-    expect(sent.map((s) => (s.body as { ids: string[] }).ids)).toEqual([ids.slice(0, 500), ids.slice(500, 1000), ids.slice(1000)]);
-  });
-
-  it("sends nothing for no ids", async () => {
-    const sent = answer();
-    await exportLessons([]);
-    expect(sent).toEqual([]);
-  });
-
-  it("stops at a refused batch with the daemon's message", async () => {
-    const ids = Array.from({ length: 501 }, (_, n) => n.toString(16).padStart(32, "0"));
-    const sent = answer(json(409, { error: "the coordinator is away" }));
-    await expect(exportLessons(ids)).rejects.toThrow("the coordinator is away");
-    expect(sent).toHaveLength(1);
   });
 
   it("removes one lesson", async () => {

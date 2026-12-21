@@ -4,7 +4,7 @@ import type { MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
-import { heldBySkill, navEntries, type NavEntry, type NavInput } from "./settingsNav";
+import { navEntries, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
@@ -233,16 +233,5 @@ describe("navEntries", () => {
 
   it("lists machines only under Machines", () => {
     expect(entries().filter((e) => e.machines !== undefined).map((e) => e.category)).toEqual(["machines"]);
-  });
-});
-
-describe("heldBySkill", () => {
-  it("splits each held skill's lessons into new and written, in order, and keeps skills whatever they are", () => {
-    const of = (id: string, skill: string, exported: boolean) => ({ id, skill, exported });
-    const by = heldBySkill([of("1", "review", false), of("2", "review", true), of("3", "gone", false), of("4", "lint", true), of("5", "review", false)]);
-    expect([...by.keys()]).toEqual(["review", "gone", "lint"]);
-    expect(by.get("gone")).toEqual({ fresh: [of("3", "gone", false)], written: [] });
-    expect(by.get("review")).toEqual({ fresh: [of("1", "review", false), of("5", "review", false)], written: [of("2", "review", true)] });
-    expect(by.get("lint")).toEqual({ fresh: [], written: [of("4", "lint", true)] });
   });
 });

@@ -85,7 +85,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Archive | `web/src/Archive.tsx` |
 | Waiting placements | `web/src/placement/` |
 | Schedules | `web/src/SettingsSchedules.tsx`, `web/src/ScheduleEdit.tsx`, `web/src/ScheduleFields.tsx`, `web/src/ScheduleWeek.tsx`, `web/src/scheduleApi.ts` |
-| Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/skillApi.ts`, `web/src/lessonsApi.ts` |
+| Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/lessonsApi.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
 | End-to-end | `web/e2e/`, Playwright against a real daemon |
