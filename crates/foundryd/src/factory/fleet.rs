@@ -88,10 +88,10 @@ pub trait Carrier: Send + Sync {
 
 #[derive(Clone)]
 pub struct Reach {
-    pub store: Arc<Mutex<Store>>,
-    pub peers: Peers,
-    pub workspaces: Arc<Workspaces>,
-    pub carrier: Arc<dyn Carrier>,
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) peers: Peers,
+    pub(crate) workspaces: Arc<Workspaces>,
+    pub(crate) carrier: Arc<dyn Carrier>,
 }
 
 #[derive(Clone)]
