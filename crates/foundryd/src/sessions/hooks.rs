@@ -256,7 +256,7 @@ fn stays_inside(
 const MOST_ALTERNATIVES: usize = 64;
 const MOST_BRACES: usize = 16;
 const MOST_PATTERN_BYTES: usize = 1024;
-const MOST_WALKED: usize = 10_000;
+const MOST_WALKED: usize = 50_000;
 
 fn heads_inside(
     within: &Within,
@@ -292,7 +292,7 @@ fn heads_inside(
     let mut walk = Walk {
         within,
         left: MOST_WALKED,
-        seen: std::collections::HashMap::new(),
+        seen: std::collections::HashSet::new(),
     };
     for alternative in alternatives {
         let head = literal_head(&alternative);
@@ -304,8 +304,8 @@ fn heads_inside(
         if !head.is_empty() {
             within.check(&joined).map_err(|_| outside())?;
         }
-        let levels = levels_past(&alternative, &head);
-        if levels == 0 {
+        let parts = parts_past(&alternative, &head);
+        if parts.is_empty() {
             continue;
         }
         let root = within
@@ -313,17 +313,20 @@ fn heads_inside(
             .as_ref()
             .and_then(|worktree| resolve(&worktree.join(&joined)))
             .ok_or_else(outside)?;
-        walk.from(root, levels).map_err(|stray| match stray {
+        walk.from(root, &parts).map_err(|stray| match stray {
             Stray::Outside => outside(),
             Stray::TooMany => format!(
-                "The {key} {pattern} can match more than {MOST_WALKED} entries to check, so this read was refused."
+                "The {key} {pattern} can match more than {MOST_WALKED} folders to check, so this read was refused."
+            ),
+            Stray::Unchecked => format!(
+                "The {key} {pattern} matches a folder or link that could not be checked, so this read was refused."
             ),
         })?;
     }
     Ok(())
 }
 
-fn levels_past(alternative: &str, head: &str) -> usize {
+fn parts_past<'a>(alternative: &'a str, head: &str) -> Vec<&'a str> {
     let parts: Vec<&str> = alternative.split('/').collect();
     let headed = if head.is_empty() {
         0
@@ -333,57 +336,164 @@ fn levels_past(alternative: &str, head: &str) -> usize {
     let rest = parts.get(headed..).unwrap_or_default();
     let between = &rest[..rest.len().saturating_sub(1)];
     match between.iter().rposition(|part| *part != "**") {
-        None => 0,
-        Some(last) if between[..last].contains(&"**") => usize::MAX,
-        Some(last) => last + 1,
+        None => Vec::new(),
+        Some(last) => between[..=last].to_vec(),
     }
 }
 
 enum Stray {
     Outside,
     TooMany,
+    Unchecked,
 }
 
 struct Walk<'a> {
     within: &'a Within,
     left: usize,
-    seen: std::collections::HashMap<PathBuf, usize>,
+    seen: std::collections::HashSet<(PathBuf, usize)>,
+}
+
+fn gone(error: &std::io::Error) -> Result<(), Stray> {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Ok(())
+    } else {
+        Err(Stray::Unchecked)
+    }
 }
 
 impl Walk<'_> {
-    fn from(&mut self, root: PathBuf, levels: usize) -> Result<(), Stray> {
-        let mut folders = vec![(root, levels)];
-        while let Some((folder, levels)) = folders.pop() {
-            if levels == 0 || self.seen.get(&folder).is_some_and(|had| *had >= levels) {
-                continue;
-            }
-            self.seen.insert(folder.clone(), levels);
-            let Ok(entries) = std::fs::read_dir(&folder) else {
+    fn from(&mut self, root: PathBuf, parts: &[&str]) -> Result<(), Stray> {
+        let mut folders = vec![(root, 0)];
+        while let Some((folder, at)) = folders.pop() {
+            let Some(part) = parts.get(at).copied() else {
                 continue;
             };
-            for entry in entries.flatten() {
-                self.left = self.left.checked_sub(1).ok_or(Stray::TooMany)?;
-                let Ok(kind) = entry.file_type() else {
+            if !self.seen.insert((folder.clone(), at)) {
+                continue;
+            }
+            let entries = match std::fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    gone(&error)?;
                     continue;
+                }
+            };
+            let any_depth = part == "**";
+            if any_depth {
+                folders.push((folder.clone(), at + 1));
+            }
+            for entry in entries {
+                let entry = entry.map_err(|_| Stray::Unchecked)?;
+                if !any_depth && !part_matches(part, &entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                let kind = match entry.file_type() {
+                    Ok(kind) => kind,
+                    Err(error) => {
+                        gone(&error)?;
+                        continue;
+                    }
                 };
+                if !kind.is_dir() && !kind.is_symlink() {
+                    continue;
+                }
+                self.left = self.left.checked_sub(1).ok_or(Stray::TooMany)?;
                 let next = if kind.is_symlink() {
                     match std::fs::canonicalize(entry.path()) {
                         Ok(real) if self.within.inside(&real) => real,
+                        Ok(_) if any_depth => continue,
                         Ok(_) => return Err(Stray::Outside),
-                        Err(_) => continue,
+                        Err(error) => {
+                            gone(&error)?;
+                            continue;
+                        }
                     }
-                } else if kind.is_dir() {
-                    entry.path()
                 } else {
-                    continue;
+                    entry.path()
                 };
-                if next.is_dir() {
-                    folders.push((next, levels - 1));
+                match std::fs::metadata(&next) {
+                    Ok(found) if found.is_dir() => {
+                        folders.push((next, if any_depth { at } else { at + 1 }));
+                    }
+                    Ok(_) => {}
+                    Err(error) => gone(&error)?,
                 }
             }
         }
         Ok(())
     }
+}
+
+fn part_matches(part: &str, name: &str) -> bool {
+    let part: Vec<char> = part.to_lowercase().chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        let step = match part.get(p) {
+            Some('*') => {
+                star = Some((p + 1, n));
+                p += 1;
+                continue;
+            }
+            Some('?') => Some(p + 1),
+            Some('[') => match class_at(&part, p) {
+                Some((matched, after)) => matched(name[n]).then_some(after),
+                None => return true,
+            },
+            Some('\\') => part
+                .get(p + 1)
+                .filter(|escaped| **escaped == name[n])
+                .map(|_| p + 2),
+            Some(literal) => (*literal == name[n]).then_some(p + 1),
+            None => None,
+        };
+        match (step, star) {
+            (Some(after), _) => {
+                p = after;
+                n += 1;
+            }
+            (None, Some((after_star, from))) => {
+                p = after_star;
+                n = from + 1;
+                star = Some((after_star, from + 1));
+            }
+            (None, None) => return false,
+        }
+    }
+    part[p..].iter().all(|c| *c == '*')
+}
+
+fn class_at(part: &[char], open: usize) -> Option<(impl Fn(char) -> bool, usize)> {
+    let mut at = open + 1;
+    let negated = matches!(part.get(at), Some('!' | '^'));
+    if negated {
+        at += 1;
+    }
+    let first = at;
+    let mut ranges = Vec::new();
+    loop {
+        let c = *part.get(at)?;
+        if c == ']' && at > first {
+            break;
+        }
+        let low = if c == '\\' {
+            at += 1;
+            *part.get(at)?
+        } else {
+            c
+        };
+        if part.get(at + 1) == Some(&'-') && part.get(at + 2).is_some_and(|end| *end != ']') {
+            ranges.push((low, part[at + 2]));
+            at += 3;
+        } else {
+            ranges.push((low, low));
+            at += 1;
+        }
+    }
+    let matched =
+        move |c: char| ranges.iter().any(|(low, high)| (*low..=*high).contains(&c)) != negated;
+    Some((matched, at + 1))
 }
 
 fn literal_head(pattern: &str) -> String {
@@ -1400,24 +1510,23 @@ mod council_seat {
         for n in 0..=MOST_WALKED {
             std::fs::write(files.join(n.to_string()), "").unwrap();
         }
+        allowed_both_ways(&s, "**/tests/*.rs");
+        let link = s.worktree.join("crate/link");
+        symlink(s.root.join("outside"), &link).unwrap();
+        for pattern in ["c*/*/*.rs", "**/l*/*", "?rate/*/*"] {
+            refused_both_ways(&s, pattern);
+        }
+        allowed_both_ways(&s, "**/tests/*.rs");
+        std::fs::remove_file(&link).unwrap();
         let folders = s.worktree.join("other");
         std::fs::create_dir(&folders).unwrap();
         for n in 0..=MOST_WALKED {
             std::fs::create_dir(folders.join(n.to_string())).unwrap();
         }
-        for pattern in [
-            "**/tests/*.rs",
-            "c*/*/*.rs",
-            "{crate,src}/*/*.rs",
-            "?rate/*/*",
-        ] {
+        for pattern in ["c*/*/*.rs", "{crate,src}/*/*.rs", "?rate/*/*"] {
             allowed_both_ways(&s, pattern);
         }
-        symlink(s.root.join("outside"), s.worktree.join("crate/link")).unwrap();
-        for pattern in ["c*/*/*.rs", "**/l*/*", "?rate/*/*"] {
-            refused_both_ways(&s, pattern);
-        }
-        allowed_both_ways(&s, "**/tests/*.rs");
+        refused_both_ways(&s, "**/tests/*.rs");
     }
 
     #[test]
