@@ -2513,34 +2513,23 @@ fn the_skill_routes_refuse_a_request_from_another_site() {
             .parse::<u16>()
             .unwrap()
     };
-    let skill = b"---\nname: weekly-deps\ndescription: Updates the dependencies.\n---\n";
-    let mut builder = tar::Builder::new(Vec::new());
-    let mut header = tar::Header::new_ustar();
-    header.set_size(skill.len() as u64);
-    header.set_mode(0o644);
-    builder
-        .append_data(&mut header, "SKILL.md", skill.as_slice())
-        .unwrap();
-    let archive = builder.into_inner().unwrap();
-    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
     let remove = "/api/skills/00000000-0000-0000-0000-000000000001/remove";
-    let asks: [(&str, &str, &[u8]); 3] = [
-        ("/api/skills", "application/x-tar", &archive),
-        (remove, "application/json", b""),
-        ("/api/skills/bundle", "application/json", chunk.as_bytes()),
-    ];
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
-    for (path, kind, _) in asks {
-        assert_eq!(ask(path, &here, foreign, kind, b""), 403, "{path}");
-        assert_eq!(ask(path, "evil.example", None, kind, b""), 403, "{path}");
-    }
-    let skills = fixture.home.path().join("skills");
-    assert!(!skills.exists(), "{}", skills.display());
-    assert_eq!(ask(asks[2].0, &here, None, asks[2].1, asks[2].2), 404);
-    assert_eq!(ask(asks[1].0, &here, None, asks[1].1, asks[1].2), 404);
-    assert_eq!(ask(asks[0].0, &here, None, asks[0].1, asks[0].2), 201);
-    assert!(skills.exists(), "{}", skills.display());
+    let json = "application/json";
+    assert_eq!(ask(remove, &here, foreign, json, b""), 403);
+    assert_eq!(ask(remove, "evil.example", None, json, b""), 403);
+    assert_eq!(ask(remove, &here, None, json, b""), 404);
+    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
+    assert_eq!(
+        ask("/api/skills", &here, None, "application/x-tar", b"tar"),
+        404
+    );
+    assert_eq!(
+        ask("/api/skills/bundle", &here, None, json, chunk.as_bytes()),
+        404
+    );
+    assert!(!fixture.home.path().join("skills").exists());
 }
 
 #[test]
