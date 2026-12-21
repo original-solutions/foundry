@@ -87,14 +87,34 @@ describe("director", () => {
   });
 });
 
+describe("council", () => {
+  it("follows Director in the Fleet group, labelled Council", () => {
+    const fleet = navEntries(input())[0].entries;
+    const at = fleet.findIndex((e) => e.category === "council");
+    expect(fleet[at - 1].category).toBe("director");
+    expect(fleet[at].label).toBe("Council");
+  });
+
+  it("summarises Council as each seat's own model in lens order, with Factory's for a seat with none", () => {
+    expect(entry("council", { council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }).summary).toBe("opus · Factory's · sonnet");
+    expect(entry("council", { council: { correctness: { effort: "low" }, shipping_risk: { model: "fable", effort: "max" }, intent: {} } }).summary).toBe("Factory's · fable · Factory's");
+  });
+
+  it("reads Factory's model when no seat has a model of its own", () => {
+    expect(entry("council").summary).toBe("Factory's model");
+    expect(entry("council", { council: {} }).summary).toBe("Factory's model");
+    expect(entry("council", { council: { correctness: { effort: "high" }, shipping_risk: {} } }).summary).toBe("Factory's model");
+  });
+});
+
 describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "director", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
+      ["Fleet", ["factory", "director", "council", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Council", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
