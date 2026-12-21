@@ -537,6 +537,24 @@ describe("Up next queue", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    it("offers the group on a shown Waiting row and postpones it into the Postponed group", async () => {
+      labels.mockResolvedValue(undefined);
+      showGroup("waiting", true);
+      showGroup("postponed", true);
+      live([issue(1), issue(2), issue(3, { blocked_by: [{ number: 1 }] })]);
+      const waiting = screen.getByRole("group", { name: "After #1" });
+      expect(within(waiting).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#3"]);
+      fireEvent.contextMenu(article("p1#3"));
+      await waitFor(() => expect(items()).toEqual(["High priority", "Normal priority ✓", "Postpone", "Select…"]));
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await choose("p1#3", "Postpone");
+      expect(labels).toHaveBeenCalledWith("p1", 3, { postponed: true });
+      const postponed = screen.getByRole("group", { name: "Postponed entries" });
+      expect(within(postponed).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#3"]);
+      expect(screen.queryByRole("group", { name: "After #1" })).toBeNull();
+    });
+
     describe("the Next card's meta", () => {
       it("looks as it did at rest and opens the same group on a click", async () => {
         labels.mockResolvedValue(undefined);
@@ -608,6 +626,54 @@ describe("Up next queue", () => {
         expect(screen.queryAllByRole("checkbox")).toEqual([]);
         expect(nextKey()).toBe("p1#1");
         expect(thenKeys()).toEqual(["p1#3"]);
+      });
+
+      it("sends a bulk change to a ticked Waiting row", async () => {
+        labels.mockResolvedValue(undefined);
+        showGroup("waiting", true);
+        live([issue(1), issue(2), issue(3, { blocked_by: [{ number: 1 }] })]);
+        await choose("p1#2", "Select…");
+        fireEvent.click(box("p1#3"));
+        expect(screen.getByText("2 selected")).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "High" }));
+        expect(labels.mock.calls).toEqual([
+          ["p1", 2, { priority: "high" }],
+          ["p1", 3, { priority: "high" }],
+        ]);
+        await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
+      });
+
+      it("leaves and says so when a request gets no answer in 20 s", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        labels.mockImplementationOnce(() => new Promise<void>(() => {})).mockResolvedValueOnce(undefined);
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.click(screen.getByRole("button", { name: "Postpone" }));
+        expect(labels).toHaveBeenCalledTimes(2);
+        expect((screen.getByRole("button", { name: "High" }) as HTMLButtonElement).disabled).toBe(true);
+        await act(async () => vi.advanceTimersByTime(20_000));
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        expect(screen.getByRole("alert").textContent).toBe("1 of 2 were refused: No answer in 20 s; the label may still change");
+        expect(nextKey()).toBe("p1#1");
+      });
+
+      it("keeps the selection when Esc closes a card menu", async () => {
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.contextMenu(article("p1#3"));
+        await screen.findByRole("menu");
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+        expect(screen.getByText("2 selected")).toBeDefined();
+      });
+
+      it("ticks in the board's accent colour", async () => {
+        live([issue(1), issue(2)]);
+        await choose("p1#1", "Select…");
+        expect(box("p1#1").className).toContain("accent-(--flow-accent)");
       });
 
       it("leaves without sending on Esc and on Done", async () => {

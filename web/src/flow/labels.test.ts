@@ -68,11 +68,107 @@ describe("held asks", () => {
     await act(() => changeLabels([{ project: "p1", issue: 2, change: { priority: "high", postponed: true } }]));
     await act(() => changeLabels([{ project: "p1", issue: 2, change: { priority: "normal" } }]));
     expect(result.current.asks).toEqual([
-      { project: "p1", issue: 2, change: { postponed: true } },
+      { project: "p1", issue: 2, change: { priority: "high", postponed: true } },
       { project: "p1", issue: 2, change: { priority: "normal" } },
     ]);
     act(() => settleLabels({ p1: statusOf("p1", [issue(2), issue(3)]) }));
     expect(result.current.asks).toEqual([{ project: "p1", issue: 2, change: { postponed: true } }]);
     expect(order(labelled({ p1: statusOf("p1", [issue(2), issue(3)]) }, result.current.asks)?.p1)).toEqual(["2~", "3"]);
+  });
+
+  function answers() {
+    const pending: { ok: () => void; no: (reason: string) => void }[] = [];
+    vi.mocked(setIssueLabels).mockImplementation(() => new Promise<void>((resolve, reject) => pending.push({ ok: resolve, no: (reason) => reject(new Error(reason)) })));
+    return pending;
+  }
+
+  it("sends a later change for the same issue only once the earlier one is answered, and another issue's at once", async () => {
+    const pending = answers();
+    const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+    const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+    const other = changeLabels([{ project: "p1", issue: 4, change: { postponed: true } }]);
+    await act(async () => {});
+    expect(vi.mocked(setIssueLabels).mock.calls).toEqual([
+      ["p1", 3, { priority: "high" }],
+      ["p1", 4, { postponed: true }],
+    ]);
+    await act(async () => pending[0].ok());
+    expect(vi.mocked(setIssueLabels).mock.calls[2]).toEqual(["p1", 3, { priority: "normal" }]);
+    await act(async () => {
+      pending[1].ok();
+      pending[2].ok();
+      await Promise.all([first, second, other]);
+    });
+  });
+
+  it("sends a later change after an earlier one for the same issue was refused", async () => {
+    const pending = answers();
+    const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+    const second = changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]);
+    await act(async () => pending[0].no("refused"));
+    expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      pending[1].ok();
+      await Promise.all([first, second]);
+    });
+  });
+
+  it("keeps a change held until its own request is answered, though a status already shows it", async () => {
+    const pending = answers();
+    const { result } = renderHook(() => useLabels());
+    const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+    const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+    await act(async () => pending[0].ok());
+    act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
+    expect(result.current.asks).toEqual([
+      { project: "p1", issue: 3, change: { priority: "high" } },
+      { project: "p1", issue: 3, change: { priority: "normal" } },
+    ]);
+    expect(order(labelled({ p1: statusOf("p1", [issue(3)]) }, result.current.asks)?.p1)).toEqual(["3"]);
+    await act(async () => {
+      pending[1].ok();
+      await Promise.all([first, second]);
+    });
+    act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
+    expect(result.current.asks).toEqual([]);
+  });
+
+  it("shows the earlier answered change again when a later one for the same issue is refused", async () => {
+    const pending = answers();
+    const { result } = renderHook(() => useLabels());
+    const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+    await act(async () => pending[0].ok());
+    const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+    await act(async () => {
+      pending[1].no("only the lease holder may label issues");
+      await Promise.all([first, second]);
+    });
+    expect(result.current.asks).toEqual([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+    expect(result.current.alert).toBe("only the lease holder may label issues");
+    expect(order(labelled({ p1: statusOf("p1", [issue(1), issue(3)]) }, result.current.asks)?.p1)).toEqual(["3!", "1"]);
+  });
+
+  describe("a request with no answer", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("is refused after 20 s with a reason in the alert, and the next change for that issue is sent", async () => {
+      vi.useFakeTimers();
+      vi.mocked(setIssueLabels).mockImplementationOnce(() => new Promise<void>(() => {}));
+      const { result } = renderHook(() => useLabels());
+      let ended = false;
+      void changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]).then(() => (ended = true));
+      await act(async () => vi.advanceTimersByTime(19_999));
+      expect(ended).toBe(false);
+      expect(result.current.asks).toHaveLength(1);
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(ended).toBe(true);
+      expect(result.current.asks).toEqual([]);
+      expect(result.current.alert).toBe("No answer in 20 s; the label may still change");
+      vi.mocked(setIssueLabels).mockResolvedValueOnce();
+      await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]));
+      expect(vi.mocked(setIssueLabels)).toHaveBeenLastCalledWith("p1", 3, { priority: "normal" });
+    });
   });
 });
