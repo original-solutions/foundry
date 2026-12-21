@@ -1975,6 +1975,18 @@ mod tests {
         }
 
         #[test]
+        fn an_unchecked_deny_appends_the_line_the_daemon_writes_for_a_refusal() {
+            let dir = tempfile::tempdir().unwrap();
+            let refusals = dir.path().join("refused");
+            checked_noting("500 Internal Server Error", "", &refusals);
+            checked_noting("200 OK", "allow", &refusals);
+            assert_eq!(
+                std::fs::read_to_string(&refusals).unwrap(),
+                crate::sessions::factory::SEAT_REFUSAL.repeat(2)
+            );
+        }
+
+        #[test]
         fn a_refusals_file_that_cannot_be_written_still_leaves_the_deny_printed() {
             let dir = tempfile::tempdir().unwrap();
             let refusals = dir.path().join("missing").join("refused");

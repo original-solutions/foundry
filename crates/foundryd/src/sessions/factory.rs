@@ -7500,6 +7500,22 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_seats_refusals_file_is_made_empty_and_this_users_only_when_it_starts() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let f = Fx::new(SEAT_SCRIPT).await;
+
+            let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+
+            let path = seat_refusals(&folder(&f.sessions_dir(), id));
+            let made = std::fs::metadata(&path).unwrap();
+            assert_eq!(made.permissions().mode() & 0o777, 0o600);
+            assert_eq!(made.len(), 0);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+            note_refusal(&path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), SEAT_REFUSAL);
+        }
+
+        #[tokio::test]
         async fn a_seat_starts_read_only_on_its_own_model_with_no_github_token_hub_or_lessons() {
             let f = Fx::new(SEAT_SCRIPT).await;
             let project = ProjectId::random();
