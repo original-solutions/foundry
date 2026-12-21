@@ -5616,3 +5616,275 @@ exit 0
         );
     }
 }
+
+mod vims_hub {
+    use std::process::{Output, Stdio};
+
+    use foundry_proto::settings::SharedSettings;
+    use foundryd::factory::vims::{Exec, turns};
+
+    use super::*;
+
+    const MARKER: &str = "vimshub-5521";
+    const SKILL: &str = "factory-build";
+
+    struct Workspace {
+        root: tempfile::TempDir,
+        gateway: Vec<(String, String)>,
+    }
+
+    impl Workspace {
+        fn new() -> Option<Self> {
+            if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+                eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+                return None;
+            }
+            let gateway = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
+                .map(|name| {
+                    let value = std::env::var(name).unwrap_or_default();
+                    assert!(
+                        !value.is_empty(),
+                        "{name} must be set for the contract test"
+                    );
+                    (name.to_owned(), value)
+                })
+                .to_vec();
+            let version = Command::new("claude")
+                .arg("--version")
+                .output()
+                .expect("`claude` is on PATH");
+            eprintln!(
+                "claude --version: {}",
+                String::from_utf8_lossy(&version.stdout).trim()
+            );
+            let root = tempfile::tempdir().unwrap();
+            let workspace = Workspace { root, gateway };
+            for folder in [workspace.home(), workspace.dir(), workspace.checkout()] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(
+                workspace.claude_json(),
+                r#"{"hasCompletedOnboarding":true}"#,
+            )
+            .unwrap();
+            Some(workspace)
+        }
+
+        fn base(&self) -> PathBuf {
+            self.root.path().canonicalize().unwrap()
+        }
+
+        fn home(&self) -> PathBuf {
+            self.base().join("home")
+        }
+
+        fn claude_json(&self) -> PathBuf {
+            self.home().join(".claude.json")
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.base().join("session")
+        }
+
+        fn skills(&self) -> PathBuf {
+            self.dir().join("skills")
+        }
+
+        fn checkout(&self) -> PathBuf {
+            self.base().join("checkout")
+        }
+
+        fn hub(&self) -> PathBuf {
+            let hub = self.base().join("hub");
+            let folder = hub.join(SKILL);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("SKILL.md"),
+                format!(
+                    "---\nname: {SKILL}\ndescription: Foundry's Vims contract probe. Use it only \
+                     when someone types /{SKILL}.\n---\n\nReply with ran-{SKILL} and the marker \
+                     {MARKER}, and nothing else.\n"
+                ),
+            )
+            .unwrap();
+            hub
+        }
+
+        fn run(&self, exec: &Exec) -> Output {
+            let mut command = Command::new(&exec.argv[0]);
+            command
+                .args(&exec.argv[1..])
+                .current_dir(exec.cwd.as_deref().map_or(self.base(), PathBuf::from))
+                .env("HOME", self.home())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("CLAUDE") {
+                    command.env_remove(name);
+                }
+            }
+            for (name, value) in &self.gateway {
+                command.env(name, value);
+            }
+            let mut child = command.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&exec.stdin).unwrap();
+            child.wait_with_output().unwrap()
+        }
+
+        fn unpack(&self) {
+            let listing = foundryd::skills::hub::list(&self.hub()).expect("the hub lists");
+            let shown_as = self.skills().display().to_string();
+            let tar = foundryd::skills::hub_tar(&listing, &SharedSettings::default(), &shown_as)
+                .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
+            assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
+            let out = self.run(&foundryd::skills::vims_exec(
+                &shown_as, "contract", tar.tar,
+            ));
+            assert!(out.status.success(), "the unpack failed: {out:?}");
+            assert!(
+                self.skills()
+                    .join(".claude/skills")
+                    .join(SKILL)
+                    .join("SKILL.md")
+                    .is_file(),
+                "the unpack holds no {SKILL}"
+            );
+        }
+
+        fn trusted(&self, folder: &Path) -> bool {
+            let json: Value =
+                serde_json::from_str(&std::fs::read_to_string(self.claude_json()).unwrap())
+                    .unwrap();
+            json["projects"][folder.display().to_string()]["hasTrustDialogAccepted"] == true
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let Ok(pid) = std::fs::read_to_string(self.dir().join("turn-1/pid")) else {
+                return;
+            };
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                let group = nix::unistd::Pid::from_raw(pid);
+                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_headless_vims_turn_loads_factory_build_from_a_fresh_unpack_with_no_trust_prompt() {
+        let Some(workspace) = Workspace::new() else {
+            return;
+        };
+        workspace.unpack();
+        let exec = turns::launch_exec(
+            &workspace.dir().display().to_string(),
+            1,
+            &workspace.checkout().display().to_string(),
+            &model(),
+            EFFORT,
+            None,
+            &format!("/{SKILL}"),
+        );
+        let out = workspace.run(&exec);
+        assert!(out.status.success(), "turn 1 did not launch: {out:?}");
+        let turn = workspace.dir().join("turn-1");
+        assert!(turn.join("hub").exists(), "turn 1 wrote no hub marker");
+        assert!(!turn.join("plugin").exists(), "turn 1 wrote a plugin marker");
+        assert!(
+            workspace.trusted(&workspace.skills()),
+            "the skills folder is not marked trusted in {}",
+            workspace.claude_json().display()
+        );
+        let until = Instant::now() + TURN;
+        let result = loop {
+            if let Ok(text) = std::fs::read_to_string(turn.join("result.json")) {
+                break text;
+            }
+            assert!(
+                Instant::now() < until,
+                "turn 1 published no result within {TURN:?}: {}",
+                std::fs::read_to_string(turn.join("err")).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        let result: Value = serde_json::from_str(&result).unwrap();
+        let reply = result["result"].as_str().unwrap_or_default();
+        eprintln!("headless reply: {reply}");
+        assert!(
+            reply.contains(MARKER),
+            "the turn did not run {SKILL}: {result}"
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_relays_interactive_start_loads_factory_build_from_a_fresh_unpack_with_no_trust_prompt()
+    {
+        let Some(workspace) = Workspace::new() else {
+            return;
+        };
+        workspace.unpack();
+        claude::mark_trusted(&workspace.claude_json(), &workspace.skills()).unwrap();
+        claude::mark_trusted(&workspace.claude_json(), &workspace.checkout()).unwrap();
+        let settings = workspace.dir().join("hooks.json");
+        std::fs::write(
+            &settings,
+            claude::factory_settings_around("true").to_string(),
+        )
+        .unwrap();
+        let skills = workspace.skills().display().to_string();
+        let mut argv: Vec<OsString> = vec!["env".into()];
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("CLAUDE") {
+                argv.extend(["-u".into(), name]);
+            }
+        }
+        argv.push(format!("HOME={}", workspace.home().display()).into());
+        argv.extend(
+            [
+                "claude",
+                "--settings",
+                &settings.display().to_string(),
+                "--model",
+                &model(),
+            ]
+            .map(OsString::from),
+        );
+        argv.extend(claude::factory_args(EFFORT).into_iter().map(OsString::from));
+        argv.extend(
+            [
+                "--add-dir".to_owned(),
+                skills.clone(),
+                "--append-system-prompt".to_owned(),
+                foundryd::lessons::lessons_prompt(Path::new(&skills)),
+            ]
+            .map(OsString::from),
+        );
+        let session = Session::spawned(&argv, &workspace.checkout(), &workspace.gateway);
+        session.quiet();
+        assert!(
+            !shows_trust_prompt(&session.screen()),
+            "Claude Code showed the trust prompt:\n{}",
+            session.tail()
+        );
+        session.prompt(&format!("/{SKILL}"));
+        let until = Instant::now() + TURN;
+        while !shows(&session.screen(), MARKER) {
+            assert!(
+                Instant::now() < until,
+                "the session did not run {SKILL} within {TURN:?}:\n{}",
+                session.tail()
+            );
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        eprintln!("relay screen:\n{}", session.tail());
+        assert!(
+            !shows_trust_prompt(&session.screen()),
+            "Claude Code showed the trust prompt:\n{}",
+            session.tail()
+        );
+    }
+}
