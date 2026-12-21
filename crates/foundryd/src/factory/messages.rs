@@ -331,12 +331,7 @@ pub fn resume_first(message: Option<&str>) -> Message {
     }
 }
 
-pub fn resumed_status(
-    machine: &str,
-    session: Option<&str>,
-    pr: Option<u64>,
-    by: &str,
-) -> String {
+pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by: &str) -> String {
     format!(
         "{}\n- Resumed by: {}",
         status(State::Building, machine, session, pr),
