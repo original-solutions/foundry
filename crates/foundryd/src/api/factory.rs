@@ -237,11 +237,19 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
 
 fn refused(worker: Worker, error: ApiError) -> Response {
     let (refusal, response) = error.unlogged();
-    tracing::warn!(
-        "worker route {worker:?} answered {}: {}",
-        response.status().as_u16(),
-        refusal.error.as_deref().unwrap_or_default()
-    );
+    let status = response.status();
+    let message = refusal.error.as_deref().unwrap_or_default();
+    if matches!(worker, Worker::Turn(_)) && status == StatusCode::NOT_FOUND {
+        tracing::debug!(
+            "worker route {worker:?} answered {}: {message}",
+            status.as_u16()
+        );
+    } else {
+        tracing::warn!(
+            "worker route {worker:?} answered {}: {message}",
+            status.as_u16()
+        );
+    }
     response
 }
 
