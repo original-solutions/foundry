@@ -1,8 +1,8 @@
 # CLI: factory
 
-A user writes every factory run the machine holds into a folder with `foundryd factory export <dir>`, in the layout the runner's `retro` reads. A user starts a repo's `.dw/config.yml` from the one `foundryd factory init --login <login> --gate <command>` prints. A hidden command, `foundryd review-round <request>`, is what a factory run calls to run one review round.
+A user writes every factory run the machine holds into a folder with `foundryd factory export <dir>`, in the layout the runner's `retro` reads. A user starts a repo's `.dw/config.yml` from the one `foundryd factory init --login <login> --gate <command>` prints, and checks that one loads with `foundryd factory check [<file>]`. A hidden command, `foundryd review-round <request>`, is what a factory run calls to run one review round.
 
-Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.rs, crates/foundryd/src/workspaces/review.rs
+Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.rs, crates/foundryd/src/factory/config.rs, crates/foundryd/src/workspaces/review.rs
 
 ## Sub-features
 
@@ -10,6 +10,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.r
 - **Export with no runs**: a machine with no runs writes an empty `<dir>/runs/` and prints `foundryd factory export: 0 runs written to <dir>/runs`.
 - **Export with no store**: a data directory with no `store.sqlite` also gives `0 runs`, and no store is made.
 - **Init**: `foundryd factory init --login <login> --gate <command>` prints a starter `.dw/config.yml` to stdout and writes no file: `instructors` holds only `<login>`, `base` is `main` unless `--base <branch>` names another, `provision` is empty, `gate` holds each `--gate` in the order given, `limits` has only `gate_retries: 2`, and `autonomy` is `pr`. `factory check` accepts it. A missing `--login` or `--gate`, or an empty value, is clap's error naming the flag, exit 2.
+- **Check**: `foundryd factory check [<file>]` loads `.dw/config.yml`, or the file named, with the loader the factory uses. Each problem prints as `<file>: <field>: <message>`, or `<file>: <message>` for the whole file, and the check exits 1. A file it cannot read prints `<file>: cannot be read` and exits 1. `factory.owner` prints `note: factory.owner: is ignored; the lease decides which machine acts`, `factory.arbiter` prints `note: factory.arbiter: is ignored; turn rulings on in Settings → Director`, and a merge setting the factory will not act on prints a `note: ` line too; notes leave the exit code at 0.
 - **Review round**: `foundryd review-round <request>`, run inside a workspace, reads the JSON request, makes a review branch, runs the review, posts it to the pull request and writes `.factory/review-result.txt`. Unreachable here.
 - **Review request refusal**: a request that cannot be read or is not valid stops before any step and exits 2.
 
@@ -17,6 +18,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.r
 
 - `foundryd factory export <dir>` in a terminal, to feed the runner's `retro`.
 - `foundryd factory init --login <login> --gate '<test command>' > .dw/config.yml` from a repo's root, as `docs/install.md` shows, then commit the file yourself.
+- `foundryd factory check` from a repo's root, or `foundryd factory check <file>`, as `docs/install.md` shows.
 - `foundryd review-round <request>` is hidden from `foundryd --help` and from every doc. The factory's gate session runs it in a workspace with a request file; a user does not type it.
 
 ## Driving it

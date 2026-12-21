@@ -20,6 +20,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 - **Clear**: removes an ended or failed terminal, without a question. A terminal that ended by itself shows `Ended` under it with a button `Clear`; the menu has `Clear`, and `Clear N ended in <workspace>` when others have ended too.
 - **Archive**: stops the workspace's terminals and removes its folder, keeping the branch.
 - **Resume**: an ended session's page reads `Ended. You can resume it until <date>.` with a button `Resume`, for 7 days after it ended. The jump palette lists it under `Ended sessions` (with how many) as its name, `<workspace> · <model>` below (only `<model>` when not renamed, `· workspace archived` after an archive) and its age at the right; its preview says until when it can be resumed.
+- **Forget**: when `Resume` is refused (the daemon answers 409, such as for a branch that is gone), the refusal shows as an alert with button `Forget` under it. Dialog `Forget <session>?` reads `Foundry stops listing it, and Resume can no longer open it. Claude Code keeps its transcript.`, and its `Forget` removes the session and leaves the page.
 - **Key bar**: a touch-only bar of keys under the terminal.
 - **Rename**: menuitem `Rename` on a session, or double-click the session's tab; textbox `Session name`.
 - **Links**: ⌘-click (Ctrl-click elsewhere) a URL in the terminal opens a new tab, and a changed file's path opens its diff. Not driven: the fake agent prints no URL.
@@ -29,7 +30,7 @@ Source: web/src/TerminalPane.tsx, web/src/TerminalHeader.tsx, web/src/TabStrip.t
 
 - Starting a task (see [new-task](new-task.md)), link `Open` or `Enter` on the workspace's card on the [Flow](flow.md) board, a terminal row in the card's peek, or the terminal's option in the jump palette. The URL is `/terminals/<id>`. An ended session's page is its option under `Ended sessions` in the jump palette.
 - Header buttons: `Changes`, `Steps`, `Find`, `Open beside`, `More`.
-- Button `More`, or right-click a tab, for `Changes in …`, `New session in …`, `New shell in …`, `End …` (a running terminal), `Clear` (an ended one), `Clear N ended in …` (when others have ended) and `Archive …`. `Steps` and `Rename` show for a session only. Right-clicking a tab other than the open one also lists `Open` and `Open beside`.
+- Button `More`, or right-click a tab, for `Changes in …`, `New session in …`, `New shell in …`, `End …` (a running terminal), `Clear` (an ended one), `Clear N ended in …` (when others have ended) and `Archive …`. `Steps` and `Rename` show for a session only, and below 768 px the open terminal's menu adds `Find in scrollback`. Right-clicking a tab other than the open one also lists `Open` and `Open beside`.
 - `⌘F` finds and `⌘\` splits. With nothing focused, `⌘,` opens `/settings` and `?` opens the keyboard sheet; neither works while the terminal has focus.
 
 ## Driving it

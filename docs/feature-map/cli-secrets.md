@@ -1,17 +1,18 @@
 # CLI: secrets
 
-A user keeps a secret in the machine's own secret store with `foundryd secret set <name>`, clears the stored gateway URL with `foundryd secret clear gateway-url`, and names the machine's default GitHub login with `foundryd github default <login>`.
+A user keeps a secret in the machine's own secret store with `foundryd secret set <name>`, clears the stored gateway key, gateway management key or gateway URL with `foundryd secret clear <name>`, names the machine's default GitHub login with `foundryd github default <login>`, and prints the machine's identity line for the gateway's issuer with `foundryd keys show`.
 
-Source: crates/foundryd/src/main.rs, crates/foundryd/src/secrets.rs
+Source: crates/foundryd/src/main.rs, crates/foundryd/src/secrets.rs, crates/foundryd/src/session_keys.rs
 
 ## Sub-features
 
 - **Set a secret**: `foundryd secret set <name>` reads one line from stdin and stores it as `gateway`, `gateway-management`, `gateway-url`, `vims` or `github:<login>`. A `gateway-url` value must be an http or https URL on one line. It prints `foundryd secret set <name>: stored; no restart is needed` and never prints the value. For `gateway-management` the message reads `foundryd secret set gateway-management: stored; a running foundryd checks the gateway with it next, unless it already holds a key the gateway takes`.
-- **Clear the gateway URL**: `foundryd secret clear gateway-url` empties the stored `gateway-url` and prints `foundryd secret clear gateway-url: cleared; no restart is needed`. Any other name prints `foundryd secret clear: only gateway-url can be cleared`, clears nothing and exits 1.
+- **Clear a gateway secret**: `foundryd secret clear <name>` takes `gateway`, `gateway-management` or `gateway-url`, empties the stored value and prints `foundryd secret clear <name>: cleared; no restart is needed`. For `gateway-management` the message reads `foundryd secret clear gateway-management: cleared; a running foundryd keeps checking the gateway with a management key it already holds until its next restart`. Any other name prints `foundryd secret clear: only gateway, gateway-management and gateway-url can be cleared`, clears nothing and exits 1.
 - **Set a GitHub App**: `foundryd secret set github-app:<owner>` reads the App ID on the first line and the PEM private key after it. Unreachable here: it needs a real key.
 - **Refused name or value**: a name that is not one of those, an empty stdin or a value with a control character stores nothing and exits 1.
 - **Default login**: `foundryd github default <login>` stores the login as this machine's default and prints `foundryd github default: <login> is this machine's default login`.
 - **Refused login**: an argument that is not letters, digits, `-` and `_` (at most 39 characters) is refused and not echoed.
+- **Machine identity**: `foundryd keys show` prints `<machine id> <public key>`, the line the gateway's operator enrolls at the gateway's issuer.
 
 ## How to get to it (user POV)
 
@@ -42,10 +43,10 @@ Preconditions:
 ## Gotchas
 
 - `FOUNDRY_SECRETS=file` only skips the keychain in a debug build; a release build always uses the keychain on macOS. Run the debug binary from `target/debug`.
-- `gateway-management` is deliberately not set here: the fresh app lists no fleet alert, and storing it raises one within about 10 seconds, `The gateway at http://gateway.invalid:8317 does not answer: …`, which the CLI cannot clear, since it cannot unset the key. Every other area expects no fleet alert.
+- `gateway-management` is deliberately not set here: the fresh app lists no fleet alert, and storing it raises one within about 10 seconds, `The gateway at http://gateway.invalid:8317 does not answer: …`, and `foundryd secret clear gateway-management` empties the key but a running daemon keeps checking with the one it holds until its next restart. Every other area expects no fleet alert.
 - `github-app:<owner>` is unreachable: it needs an App ID and a PKCS#1 RSA private key (`-----BEGIN RSA PRIVATE KEY-----`) that loads. Only its refusal is driven.
 - The command takes the value from stdin; with no stdin attached it stops at once with `no value on stdin`. A trailing `\n` or `\r\n` is dropped; a blank value, a line break or a control character is refused.
 - `github default` stores the login without checking that a token exists for it. With no token the machine page reads `default, no token held`. It takes effect when a project's factory is turned on with a blank login while this machine is coordinator, which needs GitHub and is not driven.
 - `secrets.json` values are plain text in the isolated data dir. Check names, and a value only for a fake key.
-- The data store edit in Cleanup is the only way to remove a stored login: there is no CLI unset for one and no remove control in Settings. `foundryd secret clear` takes only `gateway-url`.
+- The data store edit in Cleanup is the only way to remove a stored login: there is no CLI unset for one and no remove control in Settings. `foundryd secret clear` takes only `gateway`, `gateway-management` and `gateway-url`.
 - Proof through the UI lags: the machine page shows the stored logins once the machine reports again.

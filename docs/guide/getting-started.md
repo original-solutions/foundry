@@ -38,7 +38,7 @@ A new fleet has no projects, so the first-run screen starts one step earlier: **
 
 ![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
 
-1. **Which repo should Claude work in?** Paste the repo's address, such as `git@github.com:you/shop.git`. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
+1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
 
 To add more projects later, use **Projects** in the task box.
@@ -68,11 +68,15 @@ Once the first workspace exists, there are two ways to start a task. Both use th
 
 The dialog opens over whatever you were looking at. **Start** closes it and takes you to the new session. If the daemon has something to say about the workspace's setup, the dialog stays open with the message and a **Close** button. `Esc` closes it without starting anything.
 
+### Start a task on an issue or a pull request
+
+**New Claude session for #N** in a Flow card's menu, or in the jump palette's `Tab` list on a card or a GitHub row, opens the dialog set to the card's project, with the links to the issue and its pull request as the task and the name `issue-N`, or `pr-N` when there is a pull request. With a pull request, the box reads **On PR #N's branch** in place of **from**: the workspace opens on the pull request's own branch, not a new one. **Remove PR #N** goes back to a new branch. Such a task starts on this machine or a machine you name: **let Foundry choose**, **Vims** and **Repeat** are not offered. Foundry refuses a pull request that is merged, closed or comes from a fork, and one whose branch has commits on this machine that are not pushed.
+
 ### Start a task with a skill
 
-Type `/` as the first character of the task box to list the skills in [Settings → Skills](settings.md#skills), each with its command and the first line of its description. Keep typing to narrow the list to names that hold what you typed. `↑` and `↓` move the highlight. `Tab` or `Enter` fills in the highlighted command, such as `/foundry:weekly-deps `, and you can click one instead. Write the skill's instructions after the command and press **Start**. The session runs that skill on them. `Esc` hides the list and keeps your text.
+Type `/` as the first character of the task box to list the skills installed in the skills hub of each machine in the fleet, the `~/.claude/skills` folder of the user `foundryd` runs as, each with its command and the first line of its description. Keep typing to narrow the list to names that hold what you typed, those that start with it first. `↑` and `↓` move the highlight. `Tab` or `Enter` fills in the highlighted command, such as `/weekly-deps `, and you can click one instead. Write the skill's instructions after the command and press **Start**. The session runs that skill on them. `Esc` hides the list and keeps your text.
 
-The list shows only while the task is a lone command, so a space after it closes the list. With no skills in the library, no list shows.
+The list shows only while the task is a lone command, so a space after it closes the list. With no skill in any machine's hub, no list shows.
 
 ### Attach images and files
 
