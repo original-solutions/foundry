@@ -73,10 +73,7 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
     make_dir(&folder.join(LESSONS))?;
     for found in skills {
         let name = found.skill.name.as_str();
-        let mut lessons: Vec<&str> = grouped.get(name).cloned().unwrap_or_default();
-        if let Some(alias) = found.skill.alias.as_deref().filter(|alias| *alias != name) {
-            lessons.extend(grouped.get(alias).into_iter().flatten().copied());
-        }
+        let lessons = lessons_for(&grouped, name, found.skill.alias.as_deref());
         if let Err(e) = prepare_hub_one(folder, found, &lessons) {
             tracing::warn!("lessons: {name} gets no lessons file: {e}");
         }
@@ -84,9 +81,9 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
     Ok(())
 }
 
-pub use crate::skills::HubSkillText;
+use crate::skills::HubSkillText;
 
-pub struct VimsLessons<'a> {
+struct VimsLessons<'a> {
     settings: &'a SharedSettings,
     shown_as: &'a str,
 }
@@ -121,18 +118,27 @@ pub fn vims_tar(
     crate::skills::hub_tar(listing, &VimsLessons { settings, shown_as })
 }
 
-pub fn hub_lessons(settings: &SharedSettings, skills: &[HubSkillText]) -> Vec<(String, String)> {
+fn hub_lessons(settings: &SharedSettings, skills: &[HubSkillText]) -> Vec<(String, String)> {
     let grouped = held_by_skill(settings);
     skills
         .iter()
         .map(|(name, alias, uploaded)| {
-            let mut lessons: Vec<&str> = grouped.get(name).cloned().unwrap_or_default();
-            if let Some(alias) = alias.filter(|alias| alias != name) {
-                lessons.extend(grouped.get(alias).into_iter().flatten().copied());
-            }
+            let lessons = lessons_for(&grouped, name, *alias);
             ((*name).to_owned(), delivered(name, *uploaded, &lessons))
         })
         .collect()
+}
+
+fn lessons_for<'a>(
+    grouped: &HashMap<&'a str, Vec<&'a str>>,
+    name: &str,
+    alias: Option<&str>,
+) -> Vec<&'a str> {
+    let mut lessons: Vec<&'a str> = grouped.get(name).cloned().unwrap_or_default();
+    if let Some(alias) = alias.filter(|alias| *alias != name) {
+        lessons.extend(grouped.get(alias).into_iter().flatten().copied());
+    }
+    lessons
 }
 
 fn prepare_hub_one(folder: &Path, found: &Found, lessons: &[&str]) -> io::Result<()> {
