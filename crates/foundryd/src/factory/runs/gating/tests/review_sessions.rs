@@ -3830,6 +3830,33 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 }
 
                 #[test]
+                fn a_base_tip_github_does_not_answer_makes_no_arbiter_workspace() {
+                    let mut flow = arbitrated();
+                    sent_back(&mut flow);
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP) else {
+                        panic!("the stop did not ask for a ruling");
+                    };
+                    flow.hub.fail("/git/ref/heads/main", 1);
+                    flow.rig.worker.on_create(Ok(arb_ws(1)));
+                    let ruled = ruling::advance(
+                        &flow.ruled().ctx(),
+                        &flow.run,
+                        &shared(),
+                        &mut open_slots(),
+                        &Alone,
+                        &Ruling::Ask(asked),
+                    );
+                    assert!(ruled.is_err(), "{ruled:?}");
+                    let name = gate::arbiter_name(&flow.run, 1);
+                    assert!(
+                        creates_of(&flow.rig)
+                            .iter()
+                            .all(|request| request.name != name)
+                    );
+                    assert_eq!(arbiter_calls(&flow), 0);
+                }
+
+                #[test]
                 fn a_project_with_no_arbiter_login_sticks_the_stop_as_today() {
                     let mut flow = Flow::ci();
                     sent_back(&mut flow);
