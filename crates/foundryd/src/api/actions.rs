@@ -117,7 +117,7 @@ pub(super) async fn create_workspace(
     if !takes_session && create.effort.is_some() {
         return Err(unprocessable_field(
             "only a create with \"machine\": \"choose\" takes an effort, and a \"vims\" \
-             create ignores it; the caller of any other starts its session itself"
+             create checks it and ignores it; the caller of any other starts its session itself"
                 .to_owned(),
             "effort",
         ));
@@ -298,6 +298,7 @@ async fn vims_create(api: &Api, create: Create) -> Result<Response, ApiError> {
         ));
     };
     check_prompt(create.prompt.as_deref())?;
+    check_effort(create.effort.as_deref())?;
     let Some(relay) = api.relay.clone() else {
         return Err(unprocessable(
             "this machine runs no relay, so it cannot start a task on Vims".to_owned(),
