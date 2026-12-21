@@ -3580,14 +3580,31 @@ mod skill_library_removal {
     fn at_start_the_bundle_store_and_the_skill_caches_are_removed() {
         let mut fixture = Fixture::new();
         let home = fixture.home.path().to_path_buf();
-        for name in ["skills", "skills-cache", "factory-skill"] {
-            fs::create_dir_all(home.join(name).join("inner")).unwrap();
-            fs::write(home.join(name).join("inner").join("file"), "bytes").unwrap();
-        }
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        fs::create_dir_all(home.join("skills").join("tmp").join("s1.u1")).unwrap();
+        fs::write(home.join("skills").join(format!("{digest}.tar")), "bundle").unwrap();
+        fs::create_dir_all(home.join("skills-cache").join(digest).join("foundry")).unwrap();
+        let links = home.join("factory-skill").join(".claude").join("skills");
+        fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(home.join("nowhere"), links.join("factory-build")).unwrap();
 
         fixture.start();
         for name in ["skills", "skills-cache", "factory-skill"] {
             assert!(!home.join(name).exists(), "{name} is still there");
         }
+    }
+
+    #[test]
+    fn at_start_a_file_the_old_library_did_not_write_is_kept() {
+        let mut fixture = Fixture::new();
+        let home = fixture.home.path().to_path_buf();
+        fs::create_dir_all(home.join("skills")).unwrap();
+        fs::write(home.join("skills").join("notes.md"), "mine").unwrap();
+
+        fixture.start();
+        assert_eq!(
+            fs::read_to_string(home.join("skills").join("notes.md")).unwrap(),
+            "mine"
+        );
     }
 }

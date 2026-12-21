@@ -52,122 +52,171 @@ pub fn sweep_library(data_dir: &Path, me: MachineId, store: &Mutex<Store>) {
 #[cfg(test)]
 mod library_removal {
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::Path;
-    use std::sync::Mutex;
 
-    use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-    use foundry_proto::record::{AnyRecord, Record, Session};
-    use foundry_proto::state::SessionState;
+    use foundry_proto::ids::SessionId;
 
     use super::deliver::PLUGIN;
     use super::{folder, sweep_library};
-    use crate::lock::lock;
-    use crate::store::Store;
 
-    fn put(store: &Mutex<Store>, me: MachineId, state: SessionState) -> SessionId {
-        let id = SessionId::random();
-        let mut store = lock(store);
-        let version = store.own_next_version().unwrap();
-        let body = Session {
-            id,
-            workspace: WorkspaceId::random(),
-            terminal: TerminalId::random(),
-            model: "a-model".into(),
-            state,
-            name: None,
-            since: None,
-            folder: None,
-            conversation: None,
-            transcript: None,
-            resumed_from: None,
-            account: None,
-            run: None,
-        };
-        let record = Record {
-            owner: me,
-            version,
-            deleted: false,
-            body,
-        };
-        store.apply(&AnyRecord::Session(record), me).unwrap();
-        id
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
-    fn with_plugin(data: &Path, id: SessionId) {
-        let plugin = folder(data, id).join(PLUGIN).join("skills").join("x");
-        fs::create_dir_all(&plugin).unwrap();
-        fs::write(plugin.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
-    }
-
-    fn filled(path: &Path) {
-        fs::create_dir_all(path.join("inner")).unwrap();
-        fs::write(path.join("inner").join("file"), "bytes").unwrap();
+    fn old_library(data: &Path, outside: &Path) {
+        let store = data.join("skills");
+        write(&store.join(format!("{DIGEST}.tar")), "bundle");
+        write(
+            &store.join(format!("{DIGEST}.0123456789abcdef0123456789abcdef.part")),
+            "half",
+        );
+        write(
+            &store.join("tmp").join("s1.u1").join("SKILL.md"),
+            "unpacked",
+        );
+        let cache = data.join("skills-cache");
+        write(
+            &cache.join(DIGEST).join("foundry").join("plugin.json"),
+            "{}",
+        );
+        write(
+            &cache.join(".tmp-0123").join("foundry").join("plugin.json"),
+            "{}",
+        );
+        let links = data.join("factory-skill").join(".claude").join("skills");
+        fs::create_dir_all(&links).unwrap();
+        write(&outside.join("factory-build").join("SKILL.md"), "the skill");
+        symlink(outside.join("factory-build"), links.join("factory-build")).unwrap();
+        symlink(
+            outside.join("factory-build"),
+            links.join(".factory-build.0123.tmp"),
+        )
+        .unwrap();
     }
 
     #[test]
-    fn startup_deletes_the_bundle_store_the_caches_and_an_ended_sessions_leftover_plugin() {
+    fn startup_removes_what_the_old_library_wrote_and_then_its_empty_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let me = MachineId::random();
-        let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-        for old in ["skills", "skills-cache", "factory-skill"] {
-            filled(&data.join(old));
-        }
-        let finished = put(&store, me, SessionState::Finished);
-        let failed = put(&store, me, SessionState::Failed);
-        let working = put(&store, me, SessionState::Working);
-        let idle = put(&store, me, SessionState::Idle);
-        for id in [finished, failed, working, idle] {
-            with_plugin(&data, id);
-        }
-        let hub_only = put(&store, me, SessionState::Finished);
-        fs::create_dir_all(folder(&data, hub_only).join("lessons")).unwrap();
-        let kept = data.join("sessions").join("not-a-session");
-        fs::create_dir_all(kept.join("skills").join(PLUGIN)).unwrap();
+        let (data, outside) = (dir.path().join("data"), dir.path().join("outside"));
+        old_library(&data, &outside);
 
-        sweep_library(&data, me, &store);
+        sweep_library(&data);
 
         for old in ["skills", "skills-cache", "factory-skill"] {
             assert!(!data.join(old).exists(), "{old}");
         }
-        for id in [finished, failed] {
-            assert!(!folder(&data, id).exists(), "{id}");
+        assert_eq!(
+            fs::read_to_string(outside.join("factory-build").join("SKILL.md")).unwrap(),
+            "the skill"
+        );
+    }
+
+    #[test]
+    fn startup_keeps_what_the_old_library_did_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, outside) = (dir.path().join("data"), dir.path().join("outside"));
+        old_library(&data, &outside);
+        let mine = [
+            data.join("skills").join("notes.md"),
+            data.join("skills").join("triage").join("SKILL.md"),
+            data.join("skills").join(format!("{DIGEST}.zip")),
+            data.join("skills-cache").join("notes.md"),
+            data.join("skills-cache").join("by-hand").join("file"),
+            data.join("factory-skill")
+                .join(".claude")
+                .join("settings.json"),
+            data.join("factory-skill")
+                .join(".claude")
+                .join("skills")
+                .join("mine")
+                .join("SKILL.md"),
+        ];
+        for path in &mine {
+            write(path, "mine");
         }
-        for id in [working, idle] {
-            assert!(folder(&data, id).join(PLUGIN).is_dir(), "{id}");
+
+        sweep_library(&data);
+
+        for path in &mine {
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "mine",
+                "{}",
+                path.display()
+            );
         }
-        assert!(folder(&data, hub_only).join("lessons").is_dir());
-        assert!(kept.join("skills").join(PLUGIN).is_dir());
+        assert!(!data.join("skills").join(format!("{DIGEST}.tar")).exists());
+        assert!(!data.join("skills").join("tmp").exists());
+        assert!(!data.join("skills-cache").join(DIGEST).exists());
+        assert!(
+            !data
+                .join("factory-skill/.claude/skills/factory-build")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn startup_leaves_a_file_or_a_link_in_the_old_librarys_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let elsewhere = dir.path().join("elsewhere");
+        write(&elsewhere.join(format!("{DIGEST}.tar")), "theirs");
+        write(&elsewhere.join("factory-build").join("SKILL.md"), "theirs");
+        write(&data.join("skills"), "a file, not the store");
+        symlink(&elsewhere, data.join("skills-cache")).unwrap();
+        fs::create_dir_all(data.join("factory-skill")).unwrap();
+        symlink(&elsewhere, data.join("factory-skill").join(".claude")).unwrap();
+        fs::create_dir_all(elsewhere.join("skills")).unwrap();
+        symlink(
+            elsewhere.join("factory-build"),
+            elsewhere.join("skills").join("factory-build"),
+        )
+        .unwrap();
+
+        sweep_library(&data);
+
+        assert_eq!(
+            fs::read_to_string(data.join("skills")).unwrap(),
+            "a file, not the store"
+        );
+        assert!(data.join("skills-cache").is_symlink());
+        assert!(elsewhere.join(format!("{DIGEST}.tar")).is_file());
+        assert!(elsewhere.join("skills").join("factory-build").is_symlink());
+    }
+
+    #[test]
+    fn startup_leaves_every_session_folder_for_its_exit_to_harvest() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let id = SessionId::random();
+        let skills = folder(&data, id);
+        write(&skills.join(PLUGIN).join("skills/x/SKILL.md"), "x");
+        write(
+            &crate::lessons::lessons_file(&skills, "x"),
+            "# x field lessons\n\n- not harvested\n",
+        );
+
+        sweep_library(&data);
+
+        assert!(skills.join(PLUGIN).is_dir());
+        assert_eq!(
+            fs::read_to_string(crate::lessons::lessons_file(&skills, "x")).unwrap(),
+            "# x field lessons\n\n- not harvested\n"
+        );
     }
 
     #[test]
     fn startup_with_nothing_left_over_deletes_nothing_and_does_not_fail() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-        sweep_library(&data, MachineId::random(), &store);
+        sweep_library(&data);
         assert!(!data.exists());
         fs::create_dir_all(data.join("sessions")).unwrap();
-        fs::write(data.join("skills"), "a file, not the store").unwrap();
-        sweep_library(&data, MachineId::random(), &store);
-        assert!(!data.join("skills").exists());
+        sweep_library(&data);
         assert!(data.join("sessions").is_dir());
-    }
-
-    #[test]
-    fn startup_keeps_the_rest_of_an_ended_sessions_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let me = MachineId::random();
-        let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
-        let finished = put(&store, me, SessionState::Finished);
-        with_plugin(&data, finished);
-        let session = data.join("sessions").join(finished.to_string());
-        fs::write(session.join("factory"), "mark").unwrap();
-
-        sweep_library(&data, me, &store);
-
-        assert!(!folder(&data, finished).exists());
-        assert_eq!(fs::read_to_string(session.join("factory")).unwrap(), "mark");
     }
 }
