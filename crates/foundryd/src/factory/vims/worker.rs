@@ -3709,7 +3709,7 @@ impl VimsView {
     }
 
     /// [`read`](Self::read) that also checks the conditions of P2c's "Claiming" for the project
-    /// `ask` names, from the same one `vims github` and the templates' and the profile's reads:
+    /// `ask` names, from the same one `vims github` and the templates' reads:
     /// [`readiness`](Self::readiness) says what they found.
     pub fn read_asked(
         vims: Option<&dyn Vims>,

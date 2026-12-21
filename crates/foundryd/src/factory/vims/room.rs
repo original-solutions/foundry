@@ -1,8 +1,8 @@
 //! What a Vims project's claim, gate, wake, resume and feedback round each need before they
-//! start (P2c, "Claiming"): the lease holder's sign-in, its login, the templates, the profile's
-//! skill, and room in the vCPU limit.
+//! start (P2c, "Claiming"): the lease holder's sign-in, its login, the templates, and room in
+//! the vCPU limit.
 //!
-//! [`ready`] checks the first four once a pass, in that order, each failing with a fixed phrase
+//! [`ready`] checks the first three once a pass, in that order, each failing with a fixed phrase
 //! that names the condition. What Vims said reaches a phrase only through P2's rule for comments.
 //! A call that gets no answer is [`NotReady::Unasked`]: nothing is known, the step waits for the
 //! next pass, and no condition is said to fail. Room is [`room_left`]: `vims quota show` does not
@@ -68,7 +68,7 @@ fn unasked(error: &VimsError) -> NotReady {
 }
 
 /// Checks the conditions of "Claiming", in order: the sign-in (`github`, which the pass has
-/// read once), the login, the template and the gate template, and the profile's skill. The
+/// read once), the login, and the template and the gate template. The
 /// machines' sizes are those of the templates.
 pub fn ready(
     vims: &dyn Vims,

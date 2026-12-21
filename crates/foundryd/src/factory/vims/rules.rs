@@ -1,10 +1,10 @@
 //! The coordinator checks that a repo is on GitHub. What only Vims decides when a project is
 //! turned onto it: the login its runs act as, whether the templates exist, check out the
-//! project's repo and give a vCPU, and whether the profile holds the factory-build skill.
+//! project's repo and give a vCPU.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
 //! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
-//! project Vims stays on for. A turn-on asks about the login and the profile too; a change asks
+//! project Vims stays on for. A turn-on asks about the login too; a change asks
 //! about the templates only. Every reason here is a fixed phrase that reads
 //! after a machine's id and names the rule and the edit that was made; none carries a setting value, and none carries what
 //! Vims said, which can quote output.
@@ -133,8 +133,7 @@ pub struct VimsAsk {
     /// The repo as `owner/name`.
     pub repo: String,
     /// `host:vims.login`, the login the project would act as, which Vims must name for the
-    /// repo. `Some` only at turn-on, which also asks whether the profile holds the factory-build
-    /// skill: a change of templates asks nothing of the login or the profile.
+    /// repo. `Some` only at turn-on: a change of templates asks nothing of the login.
     pub login: Option<String>,
     /// The build template.
     pub template: String,
@@ -238,9 +237,9 @@ pub fn dashed_field(gate_template: Option<&str>) -> &'static str {
 }
 
 /// Asks Vims whether `ask` may go ahead: when it has a login, `vims github` must name it for the
-/// owner and the profile must hold the factory-build skill; and each template named must exist,
+/// owner; and each template named must exist,
 /// not be retired, have the project's repo as a source and give a vCPU, as a claim needs. Its
-/// calls (the logins, the template, the gate template and the profile) run together, each on a
+/// calls (the logins, the template and the gate template) run together, each on a
 /// blocking thread, and all ended by `until`: past it the ask is refused as not answered in
 /// time. A call still running then is left to end on its own, within the 30 seconds one call
 /// has. Each reason begins with [`VimsAsk::lead`].

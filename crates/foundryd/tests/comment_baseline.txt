@@ -82,7 +82,7 @@ crates/foundryd/src/factory/vims/ids.rs 18
 crates/foundryd/src/factory/vims/keys.rs 32
 crates/foundryd/src/factory/vims/mod.rs 113
 crates/foundryd/src/factory/vims/room.rs 32
-crates/foundryd/src/factory/vims/rules.rs 93
+crates/foundryd/src/factory/vims/rules.rs 92
 crates/foundryd/src/factory/vims/turns.rs 81
 crates/foundryd/src/factory/vims/turns/tests.rs 49
 crates/foundryd/src/factory/vims/worker.rs 479
