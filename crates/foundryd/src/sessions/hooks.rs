@@ -1193,6 +1193,126 @@ mod council_seat {
         assert!(decided(&s, &call("Glob", json!({"pattern": pattern}))).is_err());
     }
 
+    fn refused_both_ways(s: &Seat, pattern: &str) {
+        let globbed = decided(s, &call("Glob", json!({"pattern": pattern})));
+        let reason = globbed.expect_err(pattern);
+        assert!(reason.contains(pattern), "{reason}");
+        let grepped = decided(s, &call("Grep", json!({"pattern": "x", "glob": pattern})));
+        let reason = grepped.expect_err(pattern);
+        assert!(reason.contains(pattern), "{reason}");
+    }
+
+    fn allowed_both_ways(s: &Seat, pattern: &str) {
+        assert_eq!(
+            decided(s, &call("Glob", json!({"pattern": pattern}))),
+            Ok(()),
+            "{pattern}"
+        );
+        assert_eq!(
+            decided(s, &call("Grep", json!({"pattern": "x", "glob": pattern}))),
+            Ok(()),
+            "{pattern}"
+        );
+    }
+
+    #[test]
+    fn a_wildcard_that_can_match_a_symlink_to_outside_is_refused() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("linkdir")).unwrap();
+        for pattern in [
+            "*/*",
+            "l*/*",
+            "?inkdir/*",
+            "[l]inkdir/*",
+            "*/sub/*",
+            "*/**/*.txt",
+            "**/l*/*",
+            "{src,*}/*",
+            "*/*/*",
+        ] {
+            refused_both_ways(&s, pattern);
+        }
+        assert!(decided(&s, &call("Glob", json!({"path": ".", "pattern": "*/*"}))).is_err());
+    }
+
+    #[test]
+    fn a_symlink_to_outside_deeper_than_a_wildcard_can_reach_is_refused_only_when_reached() {
+        let s = seat();
+        std::fs::create_dir_all(s.worktree.join("deep/a")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("deep/a/out")).unwrap();
+        for pattern in ["*/*", "*/*/*", "*/*.rs", "deep/*/*", "src/*/*"] {
+            allowed_both_ways(&s, pattern);
+        }
+        for pattern in [
+            "*/*/*/*",
+            "deep/*/*/*",
+            "**/o*/*",
+            "**/*/*.txt",
+            "deep/a/*/*",
+        ] {
+            refused_both_ways(&s, pattern);
+        }
+    }
+
+    #[test]
+    fn a_recursive_wildcard_or_a_last_part_wildcard_is_allowed_beside_a_symlink_to_outside() {
+        let s = seat();
+        symlink(s.root.join("outside"), s.worktree.join("linkdir")).unwrap();
+        symlink(s.root.join("secret"), s.worktree.join("linkfile")).unwrap();
+        for pattern in ["**/*.rs", "src/**/*.rs", "**/*", "*", "*.txt", "src/*"] {
+            allowed_both_ways(&s, pattern);
+        }
+    }
+
+    #[test]
+    fn a_wildcard_walk_through_a_symlink_loop_inside_ends() {
+        let s = seat();
+        std::fs::create_dir(s.worktree.join("docs")).unwrap();
+        symlink(&s.worktree, s.worktree.join("docs/up")).unwrap();
+        symlink(s.worktree.join("docs"), s.worktree.join("inlink")).unwrap();
+        for pattern in ["**/d*/*", "*/*/*/*/*"] {
+            allowed_both_ways(&s, pattern);
+        }
+        std::fs::create_dir_all(s.worktree.join("docs/far/away")).unwrap();
+        symlink(s.root.join("outside"), s.worktree.join("docs/far/away/out")).unwrap();
+        refused_both_ways(&s, "**/x*/*");
+    }
+
+    #[test]
+    fn a_wildcard_walk_over_too_many_entries_is_refused() {
+        let s = seat();
+        let many = s.worktree.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for n in 0..=MOST_WALKED {
+            std::fs::write(many.join(n.to_string()), "").unwrap();
+        }
+        refused_both_ways(&s, "*/*/*");
+        allowed_both_ways(&s, "*/*");
+    }
+
+    #[test]
+    fn a_pattern_with_too_many_braces_or_bytes_is_refused_without_recursing() {
+        let s = seat();
+        let nested = format!("{}a{}", "{".repeat(20_000), "}".repeat(20_000));
+        let repeated = "{a}".repeat(20_000);
+        let open = "{".repeat(20_000);
+        let long = "a".repeat(MOST_PATTERN_BYTES + 1);
+        let braces = "{a}".repeat(MOST_BRACES + 1);
+        for pattern in [&nested, &repeated, &open, &long, &braces] {
+            assert!(
+                decided(&s, &call("Glob", json!({"pattern": pattern}))).is_err(),
+                "{}",
+                pattern.len()
+            );
+            assert!(
+                decided(&s, &call("Grep", json!({"pattern": "x", "glob": pattern}))).is_err(),
+                "{}",
+                pattern.len()
+            );
+        }
+        allowed_both_ways(&s, &"{a}".repeat(MOST_BRACES));
+    }
+
     #[test]
     fn any_other_tool_is_refused() {
         let s = seat();
