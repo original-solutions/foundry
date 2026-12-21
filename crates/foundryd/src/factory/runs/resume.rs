@@ -988,7 +988,12 @@ fn skipped(run: &RunId, why: &str) -> Result<ResumeStep, RunError> {
 }
 
 /// Why a run is not this step's, or `None` for one that is.
-fn not_this_steps(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<String> {
+fn not_this_steps(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+) -> Option<String> {
     let reason = if !run.repo().eq_ignore_ascii_case(ctx.repo()) {
         "is of another repo"
     } else if seen.finished {
@@ -1006,6 +1011,13 @@ fn not_this_steps(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Stri
         "has a relaunch or a rate limit decided, which are the runner's"
     } else {
         return match seen.state {
+            Some(State::Triage | State::Building)
+                if !progress::resume_owed(seen) && super::ruling::owns(events) =>
+            {
+                Some(format!(
+                    "run {run} has a ruling in flight, which the ruling step finishes"
+                ))
+            }
             Some(State::Triage | State::Building) => None,
             // A stuck path cut short after its state change is finished here, or left to the
             // step that began it.
@@ -1117,7 +1129,7 @@ fn sent_back(attempt: u32) -> (Event, Cause) {
 fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<ResumeStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
-    if let Some(reason) = not_this_steps(ctx, run, &seen) {
+    if let Some(reason) = not_this_steps(ctx, run, &events, &seen) {
         return Ok(ResumeStep::Skipped { reason });
     }
     let mut at = interrupted_at(run, &seen);
@@ -1276,14 +1288,21 @@ fn cut_off_at_work(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 }
 
 /// The machine a session shown in the fleet runs on: its build workspace's session's owner,
-/// else the machine the run was claimed on.
+/// else the machine the ledger places that workspace on.
 fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
-    seen.worktree
+    let workspace = seen
+        .worktree
         .as_deref()
-        .and_then(|id| workspace_id(id).ok())
+        .and_then(|id| workspace_id(id).ok());
+    workspace
         .and_then(|workspace| ctx.view.session_of(workspace))
         .map(|record| record.owner)
-        .or_else(|| seen.machine.as_deref().and_then(parse_machine))
+        .or_else(|| match workspace {
+            Some(workspace) => progress::workspace_machine(seen, workspace),
+            None => progress::run_machine(seen)
+                .as_deref()
+                .and_then(parse_machine),
+        })
 }
 
 /// The codes of a run that is a person's at once, with no resume spent and nothing more asked
@@ -1308,21 +1327,28 @@ const OWN_STUCK_CODES: [StuckCode; 11] = [
     StuckCode::EditsUnverifiable,
 ];
 
-/// The machine that owns the run's newest workspace: its record's owner, else the claim's
-/// machine.
+/// The machine that owns the run's newest workspace: its record's owner, else the machine the
+/// ledger places it on.
 fn old_owner(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
     seen: &Seen,
 ) -> Option<MachineId> {
-    seen.worktree
+    let workspace = seen
+        .worktree
         .as_deref()
         .or(seen.workspace.as_deref())
-        .and_then(|id| workspace_id(id).ok())
+        .and_then(|id| workspace_id(id).ok());
+    workspace
         .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id))
         .map(|record| record.owner)
-        .or_else(|| seen.machine.as_deref().and_then(parse_machine))
+        .or_else(|| match workspace {
+            Some(workspace) => progress::workspace_machine(seen, workspace),
+            None => progress::run_machine(seen)
+                .as_deref()
+                .and_then(parse_machine),
+        })
 }
 
 /// Whether the old workspace's machine has been unreachable for 15 minutes: it cannot be asked

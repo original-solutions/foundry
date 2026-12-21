@@ -974,3 +974,73 @@ use recovery::a_failure_owed_to_a_session_that_has_ended;
 use review_sessions::review_session;
 use review_stages::review_stage;
 use review_stages::review4_an_archive_is_only_what_a_call_answered;
+
+mod moved_build_machine {
+    use super::*;
+
+    fn moved_workspace() -> WorkspaceId {
+        WorkspaceId(uuid::Uuid::from_u128(0xf22))
+    }
+
+    #[test]
+    fn build_machine_gone_checks_the_feedback_machine_when_no_session_record_is_shown() {
+        let mut rig = Rig::new();
+        let run = run_id(1);
+        rig.step(&run, &format!("approved {LABELED_AT}"));
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.moved(&run, State::Triage, State::Building);
+        rig.step(&run, &format!("feedback-machine 1 {}", builder()));
+        rig.step(&run, &format!("feedback-workspace 1 {}", moved_workspace()));
+        rig.write(
+            &run,
+            Event::SessionLaunched {
+                thread_id: SESSION.into(),
+                worktree: Some(moved_workspace().to_string()),
+                branch: Some(BRANCH.into()),
+                model_instance: None,
+                model: Some("opus".into()),
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: None,
+            },
+        );
+        rig.write(
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: URL12.into(),
+            },
+        );
+        rig.step(&run, &format!("gate-passed {HEAD} 1"));
+        rig.step(&run, "gate-results-posted");
+        rig.moved(&run, State::Building, State::PrOpen);
+        rig.view = StoreView::builder()
+            .online(machine())
+            .unreachable(builder(), UNREACHABLE_FOR)
+            .build();
+        let mut slots = Slots {
+            runs_free: 1,
+            gates_free: 1,
+        };
+        let step = advance(
+            &rig.ctx(),
+            &run,
+            &SharedSettings::default(),
+            &mut slots,
+            &placing::Alone,
+        )
+        .unwrap();
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert!(has_step(&rig, &run, "build-session-left"));
+        assert!(has_step(&rig, &run, "build-left"));
+        assert!(calls(&rig).is_empty(), "{:?}", calls(&rig));
+    }
+}

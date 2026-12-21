@@ -1179,6 +1179,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
                     seen.pr_reported_ms = None;
+                    seen.sent_back_kind = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
                     seen.pass = None;
@@ -1885,6 +1886,20 @@ pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
         LedgerMachine::Round(machine) => machine.to_string(),
         LedgerMachine::Written(text) => text.to_owned(),
     })
+}
+
+pub(super) fn workspace_machine(seen: &Seen, workspace: WorkspaceId) -> Option<MachineId> {
+    seen.round_workspaces
+        .iter()
+        .rev()
+        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == Some(workspace))
+        .and_then(|round| round.machine.as_deref().and_then(parse_machine))
+        .or_else(|| {
+            seen.claim_moved
+                .as_deref()
+                .or(seen.machine.as_deref())
+                .and_then(parse_machine)
+        })
 }
 
 enum LedgerMachine<'a> {
@@ -7675,6 +7690,69 @@ mod tests {
             let seen = seen_of(&events);
             assert_eq!(pending_relaunch(&seen), None);
             assert_ne!(committing_feedback(&seen), None);
+        }
+    }
+
+    mod round_resets_and_workspace_machine {
+        use super::*;
+
+        #[test]
+        fn sent_back_kind_clears_when_a_run_returns_to_building() {
+            let lines = vec![
+                launched(1),
+                step(2, "gate-failing 1 review"),
+                line(3, "gate_sent_back", json!({"attempt": 1, "run_ordinal": 1})),
+                moved(4, "building", "pr-open"),
+                moved(5, "pr-open", "building"),
+            ];
+            assert_eq!(seen_of(&lines).sent_back_kind, None);
+        }
+
+        #[test]
+        fn the_build_workspace_is_on_the_claim_machine_whatever_machine_a_later_round_is_on() {
+            let claim = MachineId(uuid::Uuid::from_u128(0xa1));
+            let round = MachineId(uuid::Uuid::from_u128(0xb2));
+            let build = WorkspaceId(uuid::Uuid::from_u128(0xc3));
+            let fresh = WorkspaceId(uuid::Uuid::from_u128(0xd4));
+            let lines = vec![
+                line(
+                    1,
+                    "claimed",
+                    json!({"machine": claim.0.to_string(), "github_user": "someone"}),
+                ),
+                step(2, &format!("workspace-created {build}")),
+                launched(3),
+                step(4, &format!("feedback-machine 1 {round}")),
+                step(5, &format!("feedback-workspace 1 {fresh}")),
+            ];
+            let seen = seen_of(&lines);
+            assert_eq!(workspace_machine(&seen, build), Some(claim));
+            assert_eq!(workspace_machine(&seen, fresh), Some(round));
+        }
+
+        #[test]
+        fn the_build_workspace_of_a_moved_claim_is_on_the_machine_the_claim_moved_to() {
+            let claim = MachineId(uuid::Uuid::from_u128(0xa1));
+            let moved = MachineId(uuid::Uuid::from_u128(0xe5));
+            let round = MachineId(uuid::Uuid::from_u128(0xb2));
+            let build = WorkspaceId(uuid::Uuid::from_u128(0xc3));
+            let fresh = WorkspaceId(uuid::Uuid::from_u128(0xd4));
+            let lines = vec![
+                line(
+                    1,
+                    "claimed",
+                    json!({"machine": claim.0.to_string(), "github_user": "someone"}),
+                ),
+                step(2, "workspace-requested fac/8-1"),
+                step(3, &format!("claim-moved {moved}")),
+                step(4, &format!("workspace-created {build}")),
+                launched(5),
+                step(6, &format!("feedback-machine 1 {round}")),
+                step(7, &format!("feedback-workspace 1 {fresh}")),
+            ];
+            let seen = seen_of(&lines);
+            assert_eq!(workspace_machine(&seen, build), Some(moved));
+            assert_eq!(workspace_machine(&seen, fresh), Some(round));
         }
     }
 }
