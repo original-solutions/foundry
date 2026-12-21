@@ -236,6 +236,14 @@ describe("SettingsSkills lessons band", () => {
     expect(band().textContent).toBe("1 new lesson in 1 skill. Mac and VPS both write lessons. Turn it off on one.");
   });
 
+  it("says all, not both, when three machines write them, and that one should keep it on", async () => {
+    lessonServer([held(1, "review", "- a")]);
+    const on = { writes_lessons: true };
+    await open({ m1: withHub([hubSkill("review")], on), m2: withHub([hubSkill("review")], on), m3: withHub([hubSkill("review")], on) }, [MAC, VPS, PI]);
+    await screen.findByText(/1 new lesson in 1 skill\./);
+    expect(band().textContent).toBe("1 new lesson in 1 skill. Mac, VPS and Pi all write lessons. Leave it on for one.");
+  });
+
   it("shows no band when no lesson is held", async () => {
     const server = lessonServer([]);
     await open({ m1: withHub([hubSkill("review")]) });
