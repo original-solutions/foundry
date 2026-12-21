@@ -5804,9 +5804,8 @@ mod council_seat {
             seat.refused
         );
         assert!(
-            asked
-                .iter()
-                .any(|hook| hook["tool_name"] == "Read" && names_any(hook, &[inside.clone()])),
+            asked.iter().any(|hook| hook["tool_name"] == "Read"
+                && names_any(hook, std::slice::from_ref(&inside))),
             "the model did not read {inside}"
         );
         assert!(
