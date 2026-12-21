@@ -49,7 +49,8 @@ function hubRows(held: Record<string, MachineHeld>, nameOf: (id: string) => stri
 function writerLine(writers: string[]): string {
   if (writers.length === 0) return NO_WRITER;
   if (writers.length === 1) return `${writers[0]} writes them to its skills folders.`;
-  return `${joinNames(writers)} both write lessons. Turn it off on one.`;
+  if (writers.length === 2) return `${joinNames(writers)} both write lessons. Turn it off on one.`;
+  return `${joinNames(writers)} all write lessons. Leave it on for one.`;
 }
 
 export function SettingsSkills({ state, machines, here }: PageProps) {
