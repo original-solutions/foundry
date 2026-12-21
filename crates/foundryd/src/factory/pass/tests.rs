@@ -16479,6 +16479,27 @@ mod postponed_held_up {
     }
 
     #[test]
+    fn a_postponed_issue_in_a_cut_listing_is_not_read_again() {
+        let mut rig = Rig::new();
+        for n in 1..=201 {
+            rig.hub.issue(n, &["factory:needs-info"]);
+        }
+        rig.hub
+            .edit(5, |issue| issue.labels.push("postponed".into()));
+        held_up_run(&rig, 5, 1, State::NeedsInfo, "Which login?");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(held(&rig).is_empty(), "{:?}", held(&rig));
+        let read: Vec<Vec<String>> = rig
+            .hub
+            .calls()
+            .into_iter()
+            .filter(|args| args.join(" ").contains("resource(url:"))
+            .collect();
+        assert!(read.is_empty(), "{read:?}");
+    }
+
+    #[test]
     fn the_director_writes_no_record_for_a_run_whose_issue_is_postponed() {
         let mut rig = Rig::new();
         drafting(&mut rig);
