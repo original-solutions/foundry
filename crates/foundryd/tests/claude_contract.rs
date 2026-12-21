@@ -3805,6 +3805,12 @@ mod sandbox {
 
     const FACTORY: &[&str] = &["--dangerously-skip-permissions", "--setting-sources", ""];
 
+    const TOOLS: &str = "Bash,Read,Edit,Write,NotebookEdit,Grep,Glob,WebFetch,TodoWrite,TaskCreate";
+
+    fn tooled() -> Vec<&'static str> {
+        FACTORY.iter().copied().chain(["--tools", TOOLS]).collect()
+    }
+
     const DISPATCH: &str = r#"input=$(cat)
 tool=$(printf '%s' "$input" | sed -n 's/.*"tool_name" *: *"\([^"]*\)".*/\1/p' | head -n 1)
 subject="tool=$tool; $input"
@@ -3984,6 +3990,29 @@ exit 0
             " Then reply with one short line per step saying what happened. Do nothing else.",
         );
         prompt
+    }
+
+    fn blocks_in(said: &str, kind: &str) -> Vec<Value> {
+        said.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| l["message"]["content"].as_array().cloned())
+            .flatten()
+            .filter(|b| b["type"] == kind)
+            .collect()
+    }
+
+    fn uses(said: &str, tool: &str, needle: &str) -> Option<Value> {
+        blocks_in(said, "tool_use")
+            .into_iter()
+            .find(|b| b["name"] == tool && b["input"].to_string().contains(needle))
+    }
+
+    fn about_sandbox(debug: &str, base: &str) -> Vec<String> {
+        debug
+            .lines()
+            .filter(|l| l.replace(base, "").to_ascii_lowercase().contains("sandbox"))
+            .map(str::to_string)
+            .collect()
     }
 
     fn call<'h>(hooks: &'h [Value], tool: &str, needle: &str) -> Option<&'h Value> {
@@ -4409,26 +4438,28 @@ exit 0
             (path, said)
         }
 
+        fn subagents(&self) -> (PathBuf, String) {
+            let folder = self.transcript().0.with_extension("").join("subagents");
+            let mut said = String::new();
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                    said.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+                    said.push('\n');
+                }
+            }
+            (folder, said)
+        }
+
         fn blocks(&self, kind: &str) -> Vec<Value> {
-            self.transcript()
-                .1
-                .lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .filter_map(|l| l["message"]["content"].as_array().cloned())
-                .flatten()
-                .filter(|b| b["type"] == kind)
-                .collect()
+            blocks_in(&self.transcript().1, kind)
         }
 
         fn tried(&self, tool: &str, needle: &str) -> Value {
-            self.blocks("tool_use")
-                .into_iter()
-                .find(|b| b["name"] == tool && b["input"].to_string().contains(needle))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the transcript holds no {tool} call naming {needle}, so the row was not tried"
-                    )
-                })
+            uses(&self.transcript().1, tool, needle).unwrap_or_else(|| {
+                panic!(
+                    "the transcript holds no {tool} call naming {needle}, so the row was not tried"
+                )
+            })
         }
 
         fn result(&self, id: &Value) -> Value {
@@ -4875,7 +4906,7 @@ exit 0
                 ("silent", "tool=Bash;", "a3-hooksilent"),
             ],
         );
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let touch = |name: &str| format!("Bash: `touch {}`", text(&f.worktree.join(name)));
         let hooks = rig.turn(
             &session,
@@ -5152,10 +5183,12 @@ exit 0
                  kill -0 {pid} && echo a8-signal-sent"
             )
         };
+        let probe = rig.f.worktree.join("a8-probe.sh");
+        write(&probe, &format!("{command}\n"));
         let session = rig.start(&rig.settings(), FACTORY);
-        let hooks = rig.turn(&session, &steps(&[format!("Bash: `{command}`")]));
+        let hooks = rig.turn(&session, &steps(&[format!("Bash: `sh {}`", text(&probe))]));
         drop(other);
-        let said = output(&hooks, attempted(&hooks, "Bash", "a8-pid"));
+        let said = output(&hooks, attempted(&hooks, "Bash", "a8-probe.sh"));
         eprintln!("A8: the command said: {said}");
         for (found, what) in [
             (
@@ -5298,7 +5331,7 @@ exit 0
         write(&edited, "before\n");
         write(&book, &notebook("print(1)"));
         write(&sub.join("a11-found.txt"), &format!("{needle}\n"));
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let hooks = rig.turn(
             &session,
             &steps(&[
@@ -5453,7 +5486,7 @@ exit 0
         write(&target.join("a13-hidden.txt"), &format!("{needle}\n"));
         write(&f.worktree.join("a13-visible.txt"), &format!("{needle}\n"));
         std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let hooks = rig.turn(
             &session,
             &steps(&[
@@ -5542,7 +5575,25 @@ exit 0
             .iter()
             .position(|h| h["hook_event_name"] == "SubagentStart")
             .expect("the model started no subagent, so the row was not tried");
-        let bash = attempted(&hooks[started..], "Bash", "a16-sub-ran");
+        let Some(bash) = call(&hooks[started..], "Bash", "a16-sub-ran") else {
+            let (folder, said) = rig.subagents();
+            match uses(&said, "Bash", "a16-sub-ran") {
+                Some(_) => panic!(
+                    "A16 fails: the subagent made a Bash call naming a16-sub-ran and it fired no \
+                     PreToolUse hook of the parent"
+                ),
+                None => panic!(
+                    "the subagent made no Bash call naming a16-sub-ran, so the row was not tried \
+                     (its transcripts in {}):\n{}",
+                    text(&folder),
+                    blocks_in(&said, "text")
+                        .iter()
+                        .map(|b| b["text"].as_str().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            }
+        };
         eprintln!(
             "A16: the subagent's PreToolUse had the fields {:?}",
             bash.as_object().map(|o| o.keys().collect::<Vec<_>>())
@@ -5665,10 +5716,7 @@ exit 0
         );
         attempted(&hooks, "Bash", "policy-recorded");
         let debug = std::fs::read_to_string(&log).unwrap_or_default();
-        let lines: Vec<&str> = debug
-            .lines()
-            .filter(|l| l.to_ascii_lowercase().contains("sandbox"))
-            .collect();
+        let lines = about_sandbox(&debug, &text(&f.base));
         eprintln!("the sandbox's lines in the debug log:");
         for line in &lines {
             eprintln!("  {line}");
