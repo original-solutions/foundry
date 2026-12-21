@@ -2503,7 +2503,7 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: this machine's skills hub has no factory-build{}",
+                "{}{} (this machine's skills hub has no factory-build)",
                 super::HUB_NOT_REACHED,
                 factory_build_install::HINT
             )
@@ -2524,7 +2524,7 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/SKILL.md links outside the skills hub{}",
+                "{}{} (factory-build/SKILL.md links outside the skills hub)",
                 super::HUB_NOT_REACHED,
                 factory_build_install::HINT
             )
@@ -2544,7 +2544,7 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/helper.txt could not be read{}",
+                "{}{} (factory-build/helper.txt could not be read)",
                 super::HUB_NOT_REACHED,
                 factory_build_install::HINT
             )
@@ -2590,7 +2590,7 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/SKILL.md could not be read{}",
+                "{}{} (factory-build/SKILL.md could not be read)",
                 super::HUB_NOT_REACHED,
                 factory_build_install::HINT
             )
@@ -2642,11 +2642,11 @@ mod hub_tar {
         }
 
         #[test]
-        fn a_reason_with_a_detail_puts_the_detail_before_the_command() {
+        fn a_reason_with_a_detail_gives_the_detail_after_the_command_in_brackets() {
             assert_eq!(
                 super::super::hub_not_reached_because("this machine has no skills hub"),
                 format!(
-                    "the skills hub did not reach the Vims workspace: this machine has no skills hub{HINT}"
+                    "the skills hub did not reach the Vims workspace{HINT} (this machine has no skills hub)"
                 )
             );
         }
