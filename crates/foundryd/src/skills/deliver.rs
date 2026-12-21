@@ -409,6 +409,18 @@ impl Walk<'_> {
                 }
                 return self.leave(rel, "the link points outside the hub skills");
             }
+            let into_ignored = self
+                .sources
+                .iter()
+                .filter_map(|source| target.strip_prefix(source).ok())
+                .any(|within| {
+                    within
+                        .components()
+                        .any(|part| IGNORED.iter().any(|name| part.as_os_str() == *name))
+                });
+            if into_ignored {
+                return;
+            }
             if self.stack.iter().any(|folder| folder.starts_with(&target)) {
                 return self.leave(rel, "the link loops back into a folder being copied");
             }
