@@ -1221,6 +1221,10 @@ pub fn view_router(view: View) -> Router {
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route(
+            "/api/projects/{id}/issues/{issue}/labels",
+            post(issue_labels),
+        )
         .route("/api/factory/hosts/vims", post(vims_settings))
         .route("/api/projects/{id}/host", post(project_host))
         .route(ROOM_PATH, post(room))
@@ -1663,10 +1667,11 @@ async fn stop_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "stop",
-        "the stop was not written",
-        "writes it",
+        run.repo(),
+        &format!("/api/factory/runs/{run}/stop"),
+        None,
+        &[],
+        ("the stop was not written", "writes it"),
     )
     .await
 }
@@ -1674,12 +1679,13 @@ async fn stop_run(
 async fn to_lease_holder(
     view: &View,
     headers: &HeaderMap,
-    run: &RunId,
-    action: &str,
-    not_done: &str,
-    holder_does: &str,
+    repo: &str,
+    path: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    (not_done, holder_does): (&str, &str),
 ) -> Result<Response, ApiError> {
-    let repo = run.repo().to_owned();
+    let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
         return Err(conflict(format!(
@@ -1705,10 +1711,7 @@ async fn to_lease_holder(
     })
     .await?;
     match holder {
-        Some(holder) if holder != me => {
-            let path = format!("/api/factory/runs/{run}/{action}");
-            Ok(view.carry_to(holder, &path, None, &[]).await)
-        }
+        Some(holder) if holder != me => Ok(view.carry_to(holder, path, content_type, body).await),
         Some(_) => Err(conflict(format!(
             "this machine's status says it holds the lease of {repo}, but it no longer does, \
              so {not_done}; try again once the lease is held"
@@ -1737,12 +1740,143 @@ async fn merge_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "merge",
-        "the merge was not made",
-        "makes it",
+        run.repo(),
+        &format!("/api/factory/runs/{run}/merge"),
+        None,
+        &[],
+        ("the merge was not made", "makes it"),
     )
     .await
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LabelPriority {
+    High,
+    Normal,
+}
+
+impl LabelPriority {
+    fn name(self) -> &'static str {
+        match self {
+            LabelPriority::High => "high",
+            LabelPriority::Normal => "normal",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LabelChange {
+    #[serde(default)]
+    priority: Option<LabelPriority>,
+    #[serde(default)]
+    postponed: Option<bool>,
+}
+
+async fn issue_labels(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let issue: u64 = issue
+        .parse()
+        .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
+    let change = match serde_json::from_slice::<LabelChange>(&body) {
+        Ok(change) if change.priority.is_some() || change.postponed.is_some() => change,
+        _ => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_REQUEST,
+                "send priority as \"high\" or \"normal\", postponed as true or false, or both"
+                    .to_owned(),
+            ));
+        }
+    };
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let Some(known) = settings.projects.iter().find(|p| p.id == project) else {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    };
+    let Some(repo) = github_repo(&known.repo) else {
+        return Err(conflict(format!(
+            "project {:?} names no GitHub repo, so the labels were not set",
+            known.name
+        )));
+    };
+    let held =
+        view.leases
+            .of_repo(&repo)
+            .is_some_and(|(leased_project, leased): (ProjectId, Leased)| {
+                leased_project == project && leased.holding().is_some()
+            });
+    if !held {
+        let path = format!("/api/projects/{project}/issues/{issue}/labels");
+        return to_lease_holder(
+            &view,
+            &headers,
+            &repo,
+            &path,
+            Some("application/json"),
+            &body,
+            ("the labels were not set", "sets them"),
+        )
+        .await;
+    }
+    view.readable().await?;
+    let logins = crate::factory::watched(&settings)
+        .into_iter()
+        .find(|watched| watched.project == project)
+        .map(|watched| watched.logins)
+        .unwrap_or_default();
+    let github = view.github.clone();
+    let looked = repo.clone();
+    let wanted = (change.priority, change.postponed);
+    let set = blocking(move || {
+        github
+            .as_ref()
+            .and_then(|github| github(&looked, &logins))
+            .map(
+                |tracker| -> Result<(), crate::factory::github::TrackerError> {
+                    if let Some(priority) = wanted.0 {
+                        tracker.set_issue_label(
+                            &looked,
+                            issue,
+                            crate::factory::pass::PRIORITY_HIGH,
+                            matches!(priority, LabelPriority::High),
+                        )?;
+                    }
+                    if let Some(postponed) = wanted.1 {
+                        tracker.set_issue_label(
+                            &looked,
+                            issue,
+                            crate::factory::pass::POSTPONED,
+                            postponed,
+                        )?;
+                    }
+                    Ok(())
+                },
+            )
+    })
+    .await?;
+    match set {
+        None => Err(conflict(format!(
+            "this machine holds no GitHub credential for {repo}, so the labels were not set"
+        ))),
+        Some(Ok(())) => {
+            let mut done = Map::new();
+            if let Some(priority) = change.priority {
+                done.insert("priority".to_owned(), Value::from(priority.name()));
+            }
+            if let Some(postponed) = change.postponed {
+                done.insert("postponed".to_owned(), Value::from(postponed));
+            }
+            view.answer_made(Value::Object(done)).await
+        }
+        Some(Err(e)) => Err(ApiError::Rejected(
+            super::projects::status_of(&e),
+            view.hide(e.to_string()).await,
+        )),
+    }
 }
 
 async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
@@ -1811,10 +1945,14 @@ async fn resolve_conflicts_run(
     to_lease_holder(
         &view,
         &headers,
-        &run,
-        "resolve-conflicts",
-        "the request to resolve the conflicts was not written",
-        "writes it",
+        run.repo(),
+        &format!("/api/factory/runs/{run}/resolve-conflicts"),
+        None,
+        &[],
+        (
+            "the request to resolve the conflicts was not written",
+            "writes it",
+        ),
     )
     .await
 }
@@ -8016,7 +8154,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -8489,11 +8627,22 @@ mod view_tests {
                 Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
             }
 
-            fn merge_pull_request(&self, repo: &str, pull: u64, sha: &str) -> Result<(), TrackerError> {
+            fn merge_pull_request(
+                &self,
+                repo: &str,
+                pull: u64,
+                sha: &str,
+            ) -> Result<(), TrackerError> {
                 Tracker::merge_pull_request(self.hub(), repo, pull, sha)
             }
 
-            fn set_issue_label(&self, _: &str, _: u64, _: &str, _: bool) -> Result<(), TrackerError> {
+            fn set_issue_label(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+                _: bool,
+            ) -> Result<(), TrackerError> {
                 Err((self.error)())
             }
         }
@@ -8513,7 +8662,9 @@ mod view_tests {
             held(holder, 3);
             issue_with(holder, &["bug"]);
 
-            let (status, answer) = holder.post(&path(), Some(json!({"priority": "high"}))).await;
+            let (status, answer) = holder
+                .post(&path(), Some(json!({"priority": "high"})))
+                .await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(labels(holder), ["bug", "priority:high"]);
             let (status, answer) = holder
@@ -8603,7 +8754,7 @@ mod view_tests {
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_call_to_a_machine_that_is_not_the_holder_is_carried_to_the_holder_with_its_body()
-         {
+        {
             let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
             let (holder, other) = (&fleet[0], &fleet[1]);
             held(holder, 3);
@@ -8630,9 +8781,7 @@ mod view_tests {
             let (first, second) = (&fleet[0], &fleet[1]);
             issue_with(first, &["bug"]);
             issue_with(second, &["bug"]);
-            let (status, answer) = second
-                .post(&path(), Some(json!({"postponed": true})))
-                .await;
+            let (status, answer) = second.post(&path(), Some(json!({"postponed": true}))).await;
             assert_eq!(status, 409, "{answer}");
             assert!(
                 error_of(&answer).contains("no machine is known to hold the lease"),
@@ -8684,9 +8833,7 @@ mod view_tests {
             held(holder, 3);
             issue_with(holder, &["bug"]);
             *holder.tracker.lock().unwrap() = None;
-            let (status, answer) = holder
-                .post(&path(), Some(json!({"postponed": true})))
-                .await;
+            let (status, answer) = holder.post(&path(), Some(json!({"postponed": true}))).await;
             assert_eq!(status, 409, "{answer}");
             assert_eq!(
                 error_of(&answer),

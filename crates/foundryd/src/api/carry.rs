@@ -292,6 +292,11 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
+        ["projects", id, "issues", issue, "labels"] => {
+            id.parse::<uuid::Uuid>().ok()?;
+            issue.parse::<u64>().ok()?;
+            Some(Target::View)
+        }
         ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?

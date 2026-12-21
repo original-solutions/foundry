@@ -138,6 +138,25 @@ pub fn set_state<G: Gh + ?Sized>(
     move_to(gh, repo, issue, &current, state)
 }
 
+pub fn set_issue_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    label: &str,
+    on: bool,
+) -> Result<(), TrackerError> {
+    let current = labels(gh, repo, issue)?;
+    let held = current.iter().find(|name| name.eq_ignore_ascii_case(label));
+    let flag = match (held, on) {
+        (None, true) => ["--add-label".to_string(), label.to_string()],
+        (Some(name), false) => ["--remove-label".to_string(), name.clone()],
+        _ => return Ok(()),
+    };
+    let mut edit = repo_args(&["issue", "edit", &issue.to_string()], repo);
+    edit.extend(flag);
+    call(gh, &edit)
+}
+
 /// What [`retry_stuck`] did.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Retried {
@@ -2650,11 +2669,10 @@ mod tests {
 
         #[test]
         fn adds_an_absent_label() {
-            let fake = FakeTracker::answering([
-                Answer::ok(labels_reply(&["phase:1"])),
-                Answer::ok(""),
-            ]);
-            fake.set_issue_label(REPO, 6, "priority:high", true).unwrap();
+            let fake =
+                FakeTracker::answering([Answer::ok(labels_reply(&["phase:1"])), Answer::ok("")]);
+            fake.set_issue_label(REPO, 6, "priority:high", true)
+                .unwrap();
             assert_eq!(
                 fake.calls(),
                 vec![

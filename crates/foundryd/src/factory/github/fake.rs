@@ -182,7 +182,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -247,6 +247,7 @@ pub enum Op {
     BranchTip,
     FileAt,
     SetState,
+    SetIssueLabel,
     RetryStuck,
     Assign,
     Unassign,
@@ -276,6 +277,7 @@ impl Op {
     fn writes(self) -> bool {
         match self {
             Op::SetState
+            | Op::SetIssueLabel
             | Op::RetryStuck
             | Op::Assign
             | Op::Unassign
@@ -488,6 +490,23 @@ impl Repo {
                 author: Some(login.to_owned()),
             })
             .collect()
+    }
+
+    fn set_label(&mut self, number: u64, label: &str, on: bool) -> Result<(), TrackerError> {
+        let issue = self.issue_mut(number)?;
+        let held = issue
+            .labels
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(label));
+        match (held, on) {
+            (None, true) => issue.labels.push(label.to_owned()),
+            (Some(at), false) => {
+                issue.labels.remove(at);
+            }
+            _ => return Ok(()),
+        }
+        self.label_writes += 1;
+        Ok(())
     }
 
     fn move_to(&mut self, number: u64, state: State) -> Result<(), TrackerError> {
@@ -1445,6 +1464,21 @@ impl Tracker for FakeGitHub {
         )
     }
 
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError> {
+        self.write(
+            Op::SetIssueLabel,
+            format!("{issue} {label} {on}"),
+            repo,
+            |at| at.set_label(issue, label, on),
+        )
+    }
+
     fn retry_stuck(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
         self.call(Op::RetryStuck, format!("{issue} {since}"), || {
             self.quietly(|| self.retry_stuck_of(repo, issue, since))
@@ -1897,7 +1931,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2728,7 +2762,7 @@ mod fake_github_typed_calls {
         }
         let misfiled: Vec<Op> = sorted!(
             writes:
-                SetState, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
+                SetState, SetIssueLabel, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel;
