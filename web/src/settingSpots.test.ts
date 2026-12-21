@@ -158,6 +158,11 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
     expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Off", "Off", "Off", "Off", "1"]);
   });
 
+  it("shows Disputed finding as Off for Director settings written before it existed", () => {
+    const older: DirectorSettings = { paused: false, needs_info: "draft", stuck_retry: "send", answers_per_issue: 2 };
+    expect(named(settingsToFind({ ...base, director: older }), "Disputed finding")?.value).toBe("Off");
+  });
+
   it("lists AI accounts' default model and effort, each opening its row on Settings → AI accounts", () => {
     const all = settingsToFind({ ...base, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "medium" } } });
     expect(all.filter((s) => s.where === "AI accounts").map((s) => [s.label, s.value, s.href])).toEqual([
