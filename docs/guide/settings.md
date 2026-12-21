@@ -28,7 +28,7 @@ Under each category, a line shows its current values, so you can check a setting
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add skills**, **Add machine**, **Add Claude account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add Claude account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
 
 On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, each category with its line of values, every machine with its mark and Vims with its login, and one tap opens any of them.
 
@@ -157,36 +157,28 @@ Pause, Resume, Edit and Remove are sent at once, not through the bar. If Foundry
 
 ## Skills
 
-In **Settings → Skills**, the skills you add are kept for the whole fleet, each named by its slash command `/foundry:<name>`. A factory run on [Vims](factory.md#runs-on-vims) gets every skill in the library.
+**Settings → Skills** lists the skills in each machine's skills hub, `.claude/skills` in the home of the user `foundryd` runs as. A session on a machine reads that machine's hub as it is at that moment, so a prompt names a skill there as `/<name>`. Foundry keeps no copy of a hub skill. A factory start on a machine whose hub has no `factory-build` is refused. When the coordinator starts, it changes each schedule whose task begins `/foundry:<name>` to begin with the name of the matching skill in a machine's hub. A factory run on [Vims](factory.md#runs-on-vims) still gets the skills uploaded to the fleet before, which this page does not show.
 
-A session on a machine of the fleet does not get the library. It reads the machine's skills hub, `.claude/skills` in the home of the user `foundryd` runs as, as it is at that moment, so a prompt names a skill there as `/<name>`. Foundry keeps no copy of a hub skill and never writes into the hub. A factory start on a machine whose hub has no `factory-build` is refused. When the coordinator starts, it changes each schedule whose task begins `/foundry:<name>` to begin with the name of the matching skill in a machine's hub.
+The page adds nothing. Each skill shows once, however many machines hold it: its name, the first line of its description, the machines that have it, such as `Mac, VPS` or `Mac only`, and its command `/<name>` with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Find a skill**, above the list, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back.
 
-**Add skills** opens a folder picker. It works in Chrome or Edge, with Foundry open at `localhost` or over HTTPS; elsewhere the button is off and says so. Pick one skill folder, the folder holding `SKILL.md`, or a library folder: each folder in it that holds `SKILL.md` is a skill. Foundry reads the folders without changing them and leaves out `.git`, `node_modules`, `.venv`, `__pycache__` and `.DS_Store`.
-
-Before anything is sent, a row per skill shows its folder, its name when that differs, its size, and one of:
-
-- `new`;
-- `replaces`, when a skill of that name is already in the library, or earlier in the same pick;
-- `refused`, with the reason: over 10 MB or 2,000 files, with its five largest files, or a file path Foundry cannot store, named.
-
-`Name checked on import` means Foundry could not read the name from `SKILL.md`; the machine reads it when you import.
-
-![Settings → Skills reviewing a library folder: design-assets refused for holding 11 MB with its two files, and release-notes, triage-bugs and weekly-deps new, with Import and Cancel](images/settings-skills-review.png)
-
-**Import** sends the rows that are not refused, one at a time, as `2 of 5`. A skill the machine refuses shows why, and the rest go on. This browser remembers which folder each imported skill came from.
-
-Each skill in the library shows its name, the first line of its description, its size, and its command with **Copy**. **Find a skill**, above the library, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back. When the browser does not allow copying, **Copy** selects the command for you to copy. **Remove** asks first. `Duplicate name` marks a skill when a newer one has the same name.
+Under the list, `VPS has no skills hub.` names each machine without one. A folder in a hub whose name is not a skill name is left out, and a line names it: `Mac skips Bad_Name: a skill name is lowercase letters, digits and hyphens.`
 
 ### Lessons
 
-A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows `1 new lesson`, and a bar above the library says `2 new lessons in 2 skills. Write them to your skill folders, then run apply-field-lesson there and upload again.`
+A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows `1 new lesson`, and a band above the list counts them and says which machine writes them, for example `2 new lessons in 2 skills. Mac writes them to its skills folders.`
 
-![Settings → Skills with two new lessons waiting: the bar above the library with Write all, release-notes with its lesson open, and weekly-deps with Write 1 lesson to folder](images/settings-skills.png)
+- **Lessons** opens a skill's lessons. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date.
+- **Discard** asks first. Click **Discard lesson** to confirm, or **Cancel**.
 
-- **Lessons** opens a skill's lessons: the new ones, then `Written to folder`. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date. **Discard** asks first. Click **Discard lesson** to confirm.
-- **Write 1 lesson to folder** adds the skill's new lessons to `references/field-lessons.md` in its folder. The browser asks for write access to the folder the first time, and asks you to pick it if it no longer holds the folder. **Write all** does the same for every skill with new lessons.
-- Where the browser cannot write to a folder, the button reads **Download 1 lesson** and saves the lessons as a file for you to add.
-- A written lesson reads `1 written, waiting for upload` until you upload the skill again. Run `apply-field-lesson` in the folder to fold the lessons into the skill, then pick the folder with **Add skills** again.
+One machine writes the lessons: the one that holds your skills source, the git clone the hub's skills come from. Turn it on there:
+
+```bash
+foundryd lessons write-here on
+```
+
+That machine adds each lesson to `references/field-lessons.md` in the skill's source folder, then the lesson leaves the page. It only appends, and it never commits: the lessons wait in the clone for you to fold them into the skill and commit. It skips a skill whose folder is not inside a git work tree, and a lesson for a skill its hub does not hold stays on the page until you discard it. `foundryd lessons write-here off` turns it off.
+
+The band says when no machine has it on: `No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.` When two do, it reads `Mac and VPS both write lessons. Turn it off on one.`, since each would add the same lesson to its own folders. With more than two, it reads `Mac, VPS and Pi all write lessons. Leave it on for one.`
 
 ## Machines
 
