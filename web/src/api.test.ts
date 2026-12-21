@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -454,5 +454,25 @@ describe("searchIssues", () => {
   it("refuses with the coordinator's reason", async () => {
     answer(json(503, { error: "this machine no longer acts as coordinator" }));
     await expect(searchIssues({ q: "x1" })).rejects.toMatchObject({ message: "this machine no longer acts as coordinator", status: 503 });
+  });
+});
+
+describe("setIssueLabels", () => {
+  it("posts the change to the issue's labels route and resolves on a 200", async () => {
+    const fetched = vi.fn(async () => json(200, { priority: "high", postponed: true }));
+    vi.stubGlobal("fetch", fetched);
+    const change = { priority: "high", postponed: true } as const;
+
+    await expect(setIssueLabels("p 1", 12, change)).resolves.toBeUndefined();
+
+    expect(fetched).toHaveBeenCalledWith("/api/projects/p%201/issues/12/labels", expect.objectContaining({ method: "POST", body: JSON.stringify(change) }));
+  });
+
+  it("refuses with the daemon's reason and its status", async () => {
+    answer(json(502, { error: "gh got no answer" }));
+    const error = await setIssueLabels("p1", 12, { postponed: false }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe("gh got no answer");
+    expect((error as ApiError).status).toBe(502);
   });
 });

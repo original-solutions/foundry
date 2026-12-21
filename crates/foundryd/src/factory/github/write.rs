@@ -2644,6 +2644,73 @@ mod tests {
             );
         }
     }
+
+    mod set_issue_label_from_the_board {
+        use super::*;
+
+        #[test]
+        fn adds_an_absent_label() {
+            let fake = FakeTracker::answering([
+                Answer::ok(labels_reply(&["phase:1"])),
+                Answer::ok(""),
+            ]);
+            fake.set_issue_label(REPO, 6, "priority:high", true).unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    view_labels_call(),
+                    edit_call(&["--add-label", "priority:high"])
+                ]
+            );
+            assert_eq!(fake.label_writes(REPO), 1);
+        }
+
+        #[test]
+        fn removes_a_present_label_by_the_issues_spelling() {
+            let fake = FakeTracker::answering([
+                Answer::ok(labels_reply(&["Postponed", "bug"])),
+                Answer::ok(""),
+            ]);
+            fake.set_issue_label(REPO, 6, "postponed", false).unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    view_labels_call(),
+                    edit_call(&["--remove-label", "Postponed"])
+                ]
+            );
+            assert_eq!(fake.label_writes(REPO), 1);
+        }
+
+        #[test]
+        fn adding_a_present_label_in_another_case_writes_nothing() {
+            let fake = FakeTracker::answering([Answer::ok(labels_reply(&["Postponed"]))]);
+            fake.set_issue_label(REPO, 6, "postponed", true).unwrap();
+            assert_eq!(fake.calls(), vec![view_labels_call()]);
+            assert_eq!(fake.label_writes(REPO), 0);
+        }
+
+        #[test]
+        fn removing_an_absent_label_writes_nothing() {
+            let fake = FakeTracker::answering([Answer::ok(labels_reply(&["bug"]))]);
+            fake.set_issue_label(REPO, 6, "priority:high", false)
+                .unwrap();
+            assert_eq!(fake.calls(), vec![view_labels_call()]);
+            assert_eq!(fake.label_writes(REPO), 0);
+        }
+
+        #[test]
+        fn a_failing_edit_is_an_error() {
+            let fake = FakeTracker::answering([
+                Answer::ok(labels_reply(&[])),
+                Answer::fail(1, "HTTP 403"),
+            ]);
+            let error = fake
+                .set_issue_label(REPO, 6, "priority:high", true)
+                .unwrap_err();
+            assert!(is_failed(&error));
+        }
+    }
 }
 
 #[cfg(test)]

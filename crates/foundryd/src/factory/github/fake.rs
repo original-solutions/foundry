@@ -3263,3 +3263,58 @@ mod director_without_its_token {
         hub.director_could_post().unwrap();
     }
 }
+
+#[cfg(test)]
+mod fake_github_issue_labels {
+    use std::sync::Arc;
+
+    use super::{FakeGitHub, FakeIssue, Op};
+    use crate::factory::github::Tracker;
+
+    const REPO: &str = "o/r";
+
+    fn hub_with(labels: &[&str]) -> FakeGitHub {
+        let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
+        hub.add_repo(REPO, "main");
+        hub.put_issue(
+            REPO,
+            6,
+            FakeIssue {
+                title: "t".into(),
+                labels: labels.iter().map(|label| label.to_string()).collect(),
+                ..FakeIssue::default()
+            },
+        );
+        hub
+    }
+
+    #[test]
+    fn a_label_is_added_and_counted_as_one_label_write() {
+        let hub = hub_with(&["bug"]);
+        hub.set_issue_label(REPO, 6, "priority:high", true).unwrap();
+        assert_eq!(hub.labels(REPO, 6), ["bug", "priority:high"]);
+        assert_eq!(hub.label_writes(REPO), 1);
+        assert_eq!(
+            hub.writes(),
+            [(Op::SetIssueLabel, "6 priority:high true".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_label_is_removed_whatever_its_case() {
+        let hub = hub_with(&["Postponed", "bug"]);
+        hub.set_issue_label(REPO, 6, "postponed", false).unwrap();
+        assert_eq!(hub.labels(REPO, 6), ["bug"]);
+        assert_eq!(hub.label_writes(REPO), 1);
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_counts_no_label_write() {
+        let hub = hub_with(&["Postponed"]);
+        hub.set_issue_label(REPO, 6, "postponed", true).unwrap();
+        hub.set_issue_label(REPO, 6, "priority:high", false)
+            .unwrap();
+        assert_eq!(hub.labels(REPO, 6), ["Postponed"]);
+        assert_eq!(hub.label_writes(REPO), 0);
+    }
+}
