@@ -152,10 +152,10 @@ function GroupRow({ name, count, line, shown, onToggle }: { name: string; count:
   return (
     <div role="group" aria-label={name} className="relative flex flex-col gap-0.5 rounded-lg px-3 py-2 leading-[normal] outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-dashed">
       <div className="flex items-center gap-1.5">
-        <span className="text-xs text-(--flow-muted)">{name}</span>
+        <span className="text-[12px] text-(--flow-muted)">{name}</span>
         <span className="font-flow-mono text-[11px] text-(--flow-dim)">{count}</span>
         <span className="flex-1" />
-        <button type="button" aria-expanded={shown} onClick={onToggle} className="cursor-pointer text-xs font-medium text-(--flow-muted) after:absolute after:inset-0 after:content-['']">
+        <button type="button" aria-expanded={shown} onClick={onToggle} className="cursor-pointer text-[12px] font-medium text-(--flow-muted) after:absolute after:inset-0 after:content-['']">
           {shown ? "Hide" : "Show"}
         </button>
       </div>
