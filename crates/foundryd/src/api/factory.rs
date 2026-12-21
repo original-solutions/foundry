@@ -1135,10 +1135,11 @@ async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiErr
         .await?
         .is_some_and(|record| record.runs_on(me));
     if runs {
-        return Err(ApiError::NotFound(format!(
+        return Ok(ApiError::NotFound(format!(
             "turn {} of factory session {id} is not written yet",
             asked.turn
-        )));
+        ))
+        .into_response());
     }
     // The session may have written the turn just before it ended.
     if let Some(text) = api.sessions.turn_text(id, asked.turn).await {
