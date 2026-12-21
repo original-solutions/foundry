@@ -1353,6 +1353,21 @@ describe("a factory build session", () => {
     expect(listed(statuses)?.map((s) => s.id)).toEqual(["s2"]);
   });
 
+  it.each([
+    ["a building run", factoryOf({ runs: [liveRun({ run: RUN, workspaces: ["w1"] })] })],
+    ["a pr-open run", factoryOf({ runs: [liveRun({ run: RUN, step: "pr-open", pr_url: "https://github.com/o/r/pull/3" })] })],
+    ["a stuck run", factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] })],
+    ["no factory status at all", undefined],
+  ])("keeps the workspace's ended slot for the build session of %s, not for a person's session with a conversation", (_, statuses) => {
+    const [machine] = withFactory(fleet(records, settings(), {}, undefined, undefined, { now: NOW }), statuses);
+    expect(machine.workspaces[0].ended).toEqual({ model: "opus", state: "failed", since: NOW - 1000 });
+  });
+
+  it("leaves the workspace's ended slot empty when its only ended session with a conversation is a person's", () => {
+    const [machine] = fleet(records.filter((r) => !(r.kind === "session" && r.body.id === "s1")), settings(), {}, undefined, undefined, { now: NOW });
+    expect(machine.workspaces[0].ended).toBeUndefined();
+  });
+
   it("lists a stuck run's build session in another project's status too", () => {
     const statuses = { ...factoryOf({}), p2: { ...status("p2", 1), held_up: [heldUp({ run: RUN, kind: "stuck" })] } };
     expect(listed(statuses)?.map((s) => s.id)).toEqual(["s1", "s2"]);

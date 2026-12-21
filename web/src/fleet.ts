@@ -349,7 +349,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; model: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
@@ -404,7 +404,7 @@ export function fleet(
   const endedIn = new Map<string, (typeof liveSessions)[number]>();
   for (const s of liveSessions) {
     if (closed.has(s.terminal)) {
-      if (s.conversation) continue;
+      if (s.conversation && s.run === undefined) continue;
       const newest = endedIn.get(s.workspace);
       if (!newest || s.version > newest.version) endedIn.set(s.workspace, s);
       continue;
