@@ -186,6 +186,14 @@ impl Worker for Watched {
         self.note("send");
         self.inner.send(s, m, o)
     }
+    fn resume_session(
+        &self,
+        s: SessionId,
+        st: FactoryStart,
+        f: crate::factory::messages::Message,
+    ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        self.inner.resume_session(s, st, f)
+    }
     fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.inner.turn(s, n)
     }

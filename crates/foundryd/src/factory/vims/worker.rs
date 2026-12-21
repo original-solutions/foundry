@@ -3447,6 +3447,17 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn resume_session(
+        &self,
+        _: SessionId,
+        _: FactoryStart,
+        _: Message,
+    ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        Err(crate::factory::worker::ResumeRefused::Failed(
+            "not implemented".into(),
+        ))
+    }
+
     /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
     /// per ledger message ([`turns`]).
     fn send(

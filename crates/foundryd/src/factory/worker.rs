@@ -11,7 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostWorkspace, MachineHeld, OnHost, Power, RunId, SessionTurn, TurnMode,
+    HostKind, HostWorkspace, MachineHeld, OnHost, Power, ResumeFailure, RunId, SessionTurn,
+    TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -77,6 +78,46 @@ impl WorkerError {
             | Self::Gone(why)
             | Self::NotRouted(why) => why,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    pub session: SessionId,
+    pub terminal: TerminalId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ResumeRefused {
+    #[error("the conversation is gone: {0}")]
+    Gone(String),
+    #[error("no such session to resume: {0}")]
+    Unknown(String),
+    #[error("the resume failed: {0}")]
+    Failed(String),
+    #[error("the resume was refused: {0}")]
+    Refused(String),
+    #[error("the machine is unreachable: {0}")]
+    Unreachable(String),
+}
+
+impl ResumeRefused {
+    pub fn failure(&self) -> ResumeFailure {
+        ResumeFailure::Error
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Gone(why)
+            | Self::Unknown(why)
+            | Self::Failed(why)
+            | Self::Refused(why)
+            | Self::Unreachable(why) => why,
+        }
+    }
+
+    pub fn answered(&self) -> bool {
+        true
     }
 }
 
@@ -473,6 +514,13 @@ pub trait Worker: Send + Sync {
         message: Message,
         only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused>;
+
+    fn resume_session(
+        &self,
+        session: SessionId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<Resumed, ResumeRefused>;
 
     /// The final message and the waiting question of turn `n` of `session`. This is the only call
     /// that answers [`WorkerError::NotWritten`], when the owner says the turn will never be
@@ -1108,6 +1156,16 @@ impl Worker for Routed<'_> {
             .send(session, message, only_if_prompts)
     }
 
+    fn resume_session(
+        &self,
+        session: SessionId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<Resumed, ResumeRefused> {
+        self.of_session(session)
+            .resume_session(session, start, first)
+    }
+
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.of_session(session).turn(session, n)
     }
@@ -1352,6 +1410,15 @@ pub enum Call {
         message: Message,
         only_if_prompts: Option<u64>,
     },
+    ResumeSession {
+        session: SessionId,
+        project: ProjectId,
+        login: String,
+        model: String,
+        effort: String,
+        run: Option<RunId>,
+        first: Message,
+    },
     /// [`Worker::turn`].
     Turn {
         session: SessionId,
@@ -1409,6 +1476,7 @@ struct FakeState {
     started_runs: Vec<Option<RunId>>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
+    resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
     end_sessions: VecDeque<Result<(), WorkerError>>,
@@ -1526,6 +1594,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::send`].
     pub fn on_send(&self, answer: Result<u64, SendRefused>) -> &Self {
         self.lock().send.push_back(answer);
+        self
+    }
+
+    pub fn on_resume_session(&self, answer: Result<Resumed, ResumeRefused>) -> &Self {
+        self.lock().resume_session.push_back(answer);
         self
     }
 
@@ -1880,6 +1953,30 @@ impl Worker for FakeWorker {
             }
         }
         answer
+    }
+
+    fn resume_session(
+        &self,
+        session: SessionId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<Resumed, ResumeRefused> {
+        let mut state = self.lock();
+        state.calls.push(Call::ResumeSession {
+            session,
+            project: start.project,
+            login: start.login,
+            model: start.model,
+            effort: start.effort,
+            run: start.run,
+            first,
+        });
+        state
+            .resume_session
+            .pop_front()
+            .unwrap_or(Err(ResumeRefused::Unknown(
+                "the fake knows no session to resume".into(),
+            )))
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -3664,6 +3761,14 @@ mod tests {
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
+        fn resume_session(
+            &self,
+            s: SessionId,
+            st: FactoryStart,
+            f: Message,
+        ) -> Result<Resumed, ResumeRefused> {
+            self.worker.resume_session(s, st, f)
+        }
         fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
             self.worker.turn(s, n)
         }
@@ -4275,6 +4380,14 @@ mod tests {
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
+            }
+            fn resume_session(
+                &self,
+                _: SessionId,
+                _: FactoryStart,
+                _: Message,
+            ) -> Result<Resumed, ResumeRefused> {
+                Err(ResumeRefused::Failed("bare".into()))
             }
             fn turn(&self, _: SessionId, _: u64) -> Result<TurnText, WorkerError> {
                 Err(bare())
@@ -4993,6 +5106,77 @@ mod tests {
                     .count(),
                 2
             );
+        }
+    }
+
+    mod factory_resume {
+        use super::*;
+
+        fn start() -> FactoryStart {
+            FactoryStart {
+                project: project(1),
+                login: "bot".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+                run: Some(RunId::new("a/b", 7, 2).unwrap()),
+            }
+        }
+
+        #[test]
+        fn each_refusal_maps_to_its_failure_cause() {
+            let cases = [
+                (ResumeRefused::Gone("x".into()), ResumeFailure::Gone, true),
+                (
+                    ResumeRefused::Unknown("x".into()),
+                    ResumeFailure::Unknown,
+                    true,
+                ),
+                (
+                    ResumeRefused::Failed("x".into()),
+                    ResumeFailure::Error,
+                    true,
+                ),
+                (
+                    ResumeRefused::Refused("x".into()),
+                    ResumeFailure::Refused,
+                    true,
+                ),
+                (
+                    ResumeRefused::Unreachable("x".into()),
+                    ResumeFailure::Unreachable,
+                    false,
+                ),
+            ];
+            for (refused, cause, answered) in cases {
+                assert_eq!(refused.failure(), cause);
+                assert_eq!(refused.answered(), answered);
+                assert_eq!(refused.reason(), "x");
+            }
+        }
+
+        #[test]
+        fn the_fake_records_the_call_and_answers_from_its_script() {
+            let fake = FakeWorker::default();
+            let session = SessionId(id(5));
+            let resumed = Resumed {
+                session: SessionId(id(6)),
+                terminal: TerminalId(id(7)),
+            };
+            fake.on_resume_session(Ok(resumed));
+            assert_eq!(
+                fake.resume_session(session, start(), msg("go")).unwrap(),
+                resumed
+            );
+            assert!(matches!(
+                fake.resume_session(session, start(), msg("go")),
+                Err(ResumeRefused::Unknown(_))
+            ));
+            let calls = fake.calls();
+            assert!(matches!(
+                &calls[0],
+                Call::ResumeSession { session: s, run: Some(_), first, .. }
+                    if *s == session && first.line == "go"
+            ));
         }
     }
 }

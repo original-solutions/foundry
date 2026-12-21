@@ -24,8 +24,8 @@ use serde_json::Value;
 use super::messages::Message;
 use super::worker::{
     CreateWorkspace, DirectorCitation, DirectorRead, DirectorResult, DirectorStart, DirectorState,
-    FactoryFile, FileRead, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop,
-    RulingStopRead, Target, Worker, WorkerError, fleet_machine,
+    FactoryFile, FileRead, ResumeRefused, Resumed, ReviewRead, ReviewStart, RulingRead,
+    RulingStart, RulingStop, RulingStopRead, Target, Worker, WorkerError, fleet_machine,
 };
 use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
 use crate::api::{self, Api};
@@ -139,6 +139,11 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
     })
 }
 
+fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
+    let _ = answer;
+    Err(ResumeRefused::Failed("not implemented".into()))
+}
+
 /// What a turn read's answer says. `404` is a turn not written yet while its session runs: asked
 /// again. `410` is a turn that will never be written. Any other refusal, a `5xx` included, is
 /// failed.
@@ -249,6 +254,12 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
         path: format!("/api/workspaces/{workspace}/factory/session"),
         body: Some(body),
     }
+}
+
+fn resume_request(session: SessionId, start: &FactoryStart, first: &Message) -> Request {
+    let mut request = start_request(WorkspaceId(uuid::Uuid::nil()), start, first);
+    request.path = format!("/api/sessions/{session}/factory/resume");
+    request
 }
 
 fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
@@ -616,6 +627,15 @@ impl Worker for FleetWorker {
         only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused> {
         sent(self.call(send_request(session, &message, only_if_prompts)))
+    }
+
+    fn resume_session(
+        &self,
+        session: SessionId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<Resumed, ResumeRefused> {
+        resumed(self.call(resume_request(session, &start, &first)))
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -2029,6 +2049,99 @@ mod tests {
                 matches!(unreadable, Err(WorkerError::Failed(_))),
                 "{unreadable:?}"
             );
+        }
+    }
+
+    mod factory_resume {
+        use super::*;
+        use crate::factory::worker::{ResumeRefused, Resumed};
+
+        fn session() -> SessionId {
+            SessionId(uuid::Uuid::from_u128(0x51))
+        }
+
+        fn start() -> FactoryStart {
+            FactoryStart {
+                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(9)),
+                login: "bot".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+                run: Some(foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap()),
+            }
+        }
+
+        #[test]
+        fn the_request_names_the_session_and_carries_the_start_and_the_first_message() {
+            let first = Message {
+                line: "go".into(),
+                body: None,
+            };
+            let request = resume_request(session(), &start(), &first);
+            assert_eq!(
+                request.path,
+                format!("/api/sessions/{}/factory/resume", session())
+            );
+            let body = request.body.unwrap();
+            assert_eq!(body["login"], "bot");
+            assert_eq!(body["model"], "opus");
+            assert_eq!(body["message"]["line"], "go");
+            assert!(body["run"].is_string());
+        }
+
+        #[test]
+        fn an_answer_with_ids_is_a_resumed_session() {
+            let (s, t) = (uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+            let body = format!(r#"{{"session":"{s}","terminal":"{t}"}}"#);
+            assert_eq!(
+                resumed(Ok(answer(200, &body))).unwrap(),
+                Resumed {
+                    session: SessionId(s),
+                    terminal: TerminalId(t)
+                }
+            );
+        }
+
+        #[test]
+        fn an_answer_without_ids_is_failed() {
+            assert!(matches!(
+                resumed(Ok(answer(200, "{}"))),
+                Err(ResumeRefused::Failed(_))
+            ));
+        }
+
+        #[test]
+        fn each_refusal_of_the_route_has_its_own_kind() {
+            let kind = |status: u16| resumed(Ok(answer(status, r#"{"error":"why"}"#))).unwrap_err();
+            assert_eq!(kind(410), ResumeRefused::Gone("why".into()));
+            assert_eq!(kind(404), ResumeRefused::Unknown("why".into()));
+            assert_eq!(kind(409), ResumeRefused::Refused("why".into()));
+            assert_eq!(kind(426), ResumeRefused::Refused("why".into()));
+            assert_eq!(kind(500), ResumeRefused::Failed("why".into()));
+            assert_eq!(kind(400), ResumeRefused::Failed("why".into()));
+        }
+
+        #[test]
+        fn a_call_with_no_answer_is_unreachable_and_one_to_an_older_machine_is_refused() {
+            for error in [
+                CallError::Offline("mac".into()),
+                CallError::Down("mac".into()),
+                CallError::Lost("mac".into()),
+                CallError::Refused("the owner is not known yet".into()),
+            ] {
+                assert!(
+                    matches!(resumed(Err(error)), Err(ResumeRefused::Unreachable(_))),
+                    "unreachable"
+                );
+            }
+            for error in [
+                CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+                CallError::Older("mac".into()),
+            ] {
+                assert!(
+                    matches!(resumed(Err(error)), Err(ResumeRefused::Refused(_))),
+                    "refused"
+                );
+            }
         }
     }
 }
