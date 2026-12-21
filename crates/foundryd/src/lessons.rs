@@ -971,7 +971,11 @@ fn append_to(
         if lessons.iter().all(|lesson| holds(text, lesson)) {
             return Ok(Appended::Done);
         }
-        let after = delivered(name, Some(&before), lessons);
+        let mut after = delivered(name, Some(&before), lessons);
+        if text.contains("\r\n") {
+            let added = after.split_off(text.len());
+            after.push_str(&added.replace("\r\n", "\n").replace('\n', "\r\n"));
+        }
         let _ = fs::remove_file(&beside);
         if let Err(error) = write_beside(&beside, &file, after.as_bytes()) {
             let _ = fs::remove_file(&beside);
