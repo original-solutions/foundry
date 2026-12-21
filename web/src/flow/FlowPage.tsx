@@ -330,7 +330,7 @@ export function FlowPage({
         notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={cards} board={board} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} board={board} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
