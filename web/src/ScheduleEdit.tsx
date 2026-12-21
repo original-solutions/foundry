@@ -32,7 +32,7 @@ export function ScheduleEdit({
   const [day, setDay] = useState<Day>(s.when.every === "week" ? s.when.day : "mon");
   const [time, setTime] = useState(clockOf(s.when.hour, s.when.minute));
   const [model, setModel] = useState(s.model);
-  const startedAt = s.effort ?? defaultEffort;
+  const [startedAt] = useState(s.effort ?? defaultEffort);
   const [effort, setEffort] = useState(startedAt);
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
