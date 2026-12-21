@@ -382,7 +382,7 @@ export function MergeActions({ card }: { card: Placed }) {
 
 const WHOLE_REASON_AFTER = 160;
 
-const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
+export const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
 export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
   const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];

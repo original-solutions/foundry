@@ -6,8 +6,9 @@ use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
-    DirectorSettings, Edit, EditId, EditValue, Family, Overwritten, ProviderAccounts, Returned,
-    Schedule, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
+    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
+    ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
+    StampKey,
 };
 use serde::Serialize;
 
@@ -365,7 +366,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::AccountDefaults
         | SettingKey::Director
         | SettingKey::Learning(..)
-        | SettingKey::Paused(_) => {}
+        | SettingKey::Paused(_)
+        | SettingKey::Council => {}
     }
 }
 
@@ -431,6 +433,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
         Family::Director => copy.director = held.director.clone(),
+        Family::Council => copy.council = held.council.clone(),
         Family::Learning => copy.learnings.clone_from(&held.learnings),
         Family::Pause => {
             copy.paused = held
@@ -688,6 +691,8 @@ fn same_settings_with_seens(
         learning_seen: _,
         paused,
         pause_seen: _,
+        council,
+        council_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -709,6 +714,7 @@ fn same_settings_with_seens(
         && director == &b.director
         && learnings == &b.learnings
         && paused == &b.paused
+        && council == &b.council
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -746,6 +752,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         learning_seen,
         paused,
         pause_seen,
+        council,
+        council_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -776,6 +784,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && learning_seen == &b.learning_seen
         && paused == &b.paused
         && pause_seen == &b.pause_seen
+        && council == &b.council
+        && council_seen == &b.council_seen
 }
 
 fn higher_of_each(
@@ -913,6 +923,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         learning_seen: _,
         paused,
         pause_seen: _,
+        council,
+        council_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -951,6 +963,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if !director.is_default() {
         plain.push(SettingKey::Director);
+    }
+    if !council.is_default() {
+        plain.push(SettingKey::Council);
     }
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
@@ -1032,6 +1047,8 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .map(SettingValue::AccountDefaults),
         SettingKey::Director => (!settings.director.is_default())
             .then(|| SettingValue::Director(settings.director.clone())),
+        SettingKey::Council => (!settings.council.is_default())
+            .then(|| SettingValue::Council(settings.council.clone())),
         SettingKey::Learning(project, n) => settings
             .learnings
             .get(project)
@@ -1192,6 +1209,12 @@ pub(super) fn put(
             settings.director = match value {
                 Some(Value::Setting(SettingValue::Director(director))) => director,
                 _ => DirectorSettings::default(),
+            };
+        }
+        StampKey::Setting(SettingKey::Council) => {
+            settings.council = match value {
+                Some(Value::Setting(SettingValue::Council(council))) => council,
+                _ => CouncilSettings::default(),
             };
         }
         StampKey::Overwritten(inner) => match value {
