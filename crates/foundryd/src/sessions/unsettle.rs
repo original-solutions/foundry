@@ -4,6 +4,7 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
@@ -36,6 +37,17 @@ pub enum Unsettled {
     Gone,
     Unrestored(String),
     Factory,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FactoryResumed {
+    Started {
+        session: SessionId,
+        terminal: TerminalId,
+    },
+    Unknown,
+    Gone,
+    Unrestored(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,6 +148,100 @@ impl Sessions {
         .await?;
         self.hand_over(old, found.terminal_there).await?;
         Ok(Unsettled::Started(terminal))
+    }
+
+    pub async fn resume_factory<E, R, RFut, F, Fut>(
+        &self,
+        id: SessionId,
+        run: RunId,
+        restore: R,
+        start: F,
+    ) -> Result<FactoryResumed, E>
+    where
+        E: From<SessionError>,
+        R: FnOnce(WorkspaceId, Option<String>) -> RFut,
+        RFut: Future<Output = Result<Result<(), String>, E>>,
+        F: FnOnce(Resume) -> Fut,
+        Fut: Future<Output = Result<(SessionId, TerminalId), E>>,
+    {
+        let turn = Turn::take(&self.inner.unsettle, id);
+        let _held = turn.held.lock().await;
+        if let Some((session, terminal)) = self.finish_half_done_as(id, &run).await? {
+            return Ok(FactoryResumed::Started { session, terminal });
+        }
+        if let Some((session, terminal)) = self.replacement(id, run.clone()).await? {
+            return Ok(FactoryResumed::Started { session, terminal });
+        }
+        let Some(found) = self.resumable(id).await? else {
+            return Ok(FactoryResumed::Unknown);
+        };
+        if found.record.body.run.is_none() {
+            return Ok(FactoryResumed::Unknown);
+        }
+        let Some(conversation) = found.record.body.conversation.clone() else {
+            return Ok(FactoryResumed::Unknown);
+        };
+        if let Some(path) = found.record.body.transcript.clone()
+            && let Transcript::Missing = transcript(path).await?
+        {
+            return Ok(FactoryResumed::Gone);
+        }
+        let old = found.record.body;
+        if found.archived
+            && let Err(reason) = restore(old.workspace, old.folder.clone()).await?
+        {
+            return Ok(FactoryResumed::Unrestored(reason));
+        }
+        let (session, terminal) = start(Resume {
+            workspace: old.workspace,
+            model: old.model.clone(),
+            from: id,
+            name: old.name.clone(),
+            folder: old.folder.clone(),
+            conversation,
+            transcript: old.transcript.clone(),
+            account: old.account.clone(),
+        })
+        .await?;
+        self.hand_over(old, found.terminal_there).await?;
+        Ok(FactoryResumed::Started { session, terminal })
+    }
+
+    async fn finish_half_done_as(
+        &self,
+        id: SessionId,
+        run: &RunId,
+    ) -> Result<Option<(SessionId, TerminalId)>, SessionError> {
+        let Some((old, replacement, terminal_there)) = self.half_done(id).await? else {
+            return Ok(None);
+        };
+        if replacement.run.as_ref() != Some(run) {
+            return Ok(None);
+        }
+        let found = (replacement.id, replacement.terminal);
+        if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
+            self.inner.pick_up(replacement).await?;
+        }
+        self.hand_over(old, terminal_there).await?;
+        Ok(Some(found))
+    }
+
+    async fn replacement(
+        &self,
+        id: SessionId,
+        run: RunId,
+    ) -> Result<Option<(SessionId, TerminalId)>, SessionError> {
+        let me = self.inner.me;
+        self.inner
+            .on_store(move |store| {
+                Ok(store
+                    .sessions_of(me)?
+                    .into_iter()
+                    .map(|record| record.body)
+                    .find(|body| body.resumed_from == Some(id) && body.run.as_ref() == Some(&run))
+                    .map(|body| (body.id, body.terminal)))
+            })
+            .await
     }
 
     pub async fn forget_settled(&self, id: SessionId) -> Result<Forgot, SessionError> {
