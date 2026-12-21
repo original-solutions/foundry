@@ -7256,4 +7256,315 @@ exec "$agent" "$@""#;
             }
         }
     }
+
+    mod council_seat {
+        use foundry_proto::factory::FactorySettings;
+        use foundry_proto::settings::{CouncilLens, CouncilSeat, SharedSettings};
+
+        use super::*;
+
+        const SEAT_MODEL: &str = "seat-model";
+        const SEAT_LINE: &str = "Review the change through your lens.";
+        const SEAT_SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- print_args
+- hook: {event: SessionStart}
+- wait_prompt
+- wait_input
+";
+        const READS: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: src/lib.rs}}
+- print: inside-done
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/passwd}}
+- print: outside-done
+- wait_input
+"#;
+        const AFTER_RESTART: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- print: before-restart
+- wait_input
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/passwd}}
+- print: refused-done
+- hook: {event: PreToolUse, tool_name: Glob, tool_input: {pattern: "**/*.rs"}}
+- print: after-restart
+- wait_input
+"#;
+        const ALLOW: &str = r#""permissionDecision":"allow""#;
+        const DENY: &str = r#""permissionDecision":"deny""#;
+
+        fn seat(project: ProjectId) -> CouncilStart {
+            CouncilStart {
+                project,
+                lens: CouncilLens::Correctness,
+                model: SEAT_MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn flag(args: &[String], name: &str) -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .map(|i| args[i + 1].clone())
+        }
+
+        async fn start_seat(f: &Fx, workspace: WorkspaceId, project: ProjectId) -> SessionId {
+            f.sessions
+                .start_council_session(
+                    workspace,
+                    f.worktree.path(),
+                    seat(project),
+                    Fx::message(SEAT_LINE),
+                )
+                .await
+                .unwrap()
+        }
+
+        fn settings_of(f: &Fx, id: SessionId) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn rules(settings: &serde_json::Value, key: &str) -> Vec<String> {
+            settings["permissions"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|rule| rule.as_str().map(str::to_owned))
+                .collect()
+        }
+
+        async fn ended(f: &Fx, id: SessionId) -> Option<SessionState> {
+            until("the seat to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            f.state(id)
+        }
+
+        #[tokio::test]
+        async fn a_seat_starts_read_only_on_its_own_model_with_no_github_token_hub_or_lessons() {
+            let f = Fx::new(SEAT_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let id = start_seat(&f, WorkspaceId::random(), project).await;
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            assert_eq!(flag(&args, "--model").as_deref(), Some(SEAT_MODEL), "{args:?}");
+            assert_eq!(flag(&args, "--effort").as_deref(), Some(EFFORT), "{args:?}");
+            assert_eq!(
+                flag(&args, "--tools").as_deref(),
+                Some("Read,Grep,Glob"),
+                "{args:?}"
+            );
+            assert_eq!(
+                flag(&args, "--setting-sources").as_deref(),
+                Some(""),
+                "{args:?}"
+            );
+            assert!(
+                args.contains(&"--dangerously-skip-permissions".to_owned()),
+                "{args:?}"
+            );
+            for absent in ["--add-dir", "--plugin-dir", "--append-system-prompt"] {
+                assert!(!args.iter().any(|a| a == absent), "{absent}: {args:?}");
+            }
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert_eq!(value(&seen, "GITHUB_TOKEN=").as_deref(), Some(""), "{seen}");
+            assert!(
+                value(&seen, "FOUNDRY_GIT_TOKEN=").is_none_or(|v| v.is_empty()),
+                "{seen}"
+            );
+            assert!(!seen.contains(TOKEN), "{seen}");
+
+            let settings = settings_of(&f, id);
+            assert!(
+                !rules(&settings, "allow")
+                    .iter()
+                    .any(|rule| rule.contains("lessons")),
+                "{settings}"
+            );
+            assert!(
+                rules(&settings, "additionalDirectories").is_empty(),
+                "{settings}"
+            );
+            let curl = f.sessions_dir().join(format!("{id}.curl"));
+            assert_eq!(
+                settings["hooks"]["PreToolUse"],
+                claude::council_settings_json(&curl)["hooks"]["PreToolUse"],
+                "{settings}"
+            );
+            assert!(
+                !crate::skills::folder(f.data.path(), id)
+                    .join("lessons")
+                    .exists()
+            );
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, SEAT_LINE);
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[tokio::test]
+        async fn a_seats_read_inside_its_worktree_is_allowed_and_one_outside_is_denied_and_counted()
+        {
+            let f = Fx::new(READS).await;
+            let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+
+            let seen = f.shown(id, |t| t.contains("outside-done")).await;
+
+            let (inside, outside) = seen.split_once("inside-done").unwrap();
+            assert!(inside.contains(ALLOW), "{seen}");
+            assert!(!inside.contains(DENY), "{seen}");
+            assert!(outside.contains(DENY), "{seen}");
+            assert!(outside.contains("/etc/passwd is outside"), "{seen}");
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+        }
+
+        #[tokio::test]
+        async fn a_daemon_that_adopts_a_seat_still_answers_its_reads() {
+            let mut f = Fx::new(AFTER_RESTART).await;
+            let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+            f.shown(id, |t| t.contains("before-restart")).await;
+
+            f.restart().await;
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            let seen = f.shown(id, |t| t.contains("after-restart")).await;
+            let (refused, globbed) = seen.split_once("refused-done").unwrap();
+            assert!(refused.contains("/etc/passwd is outside"), "{seen}");
+            assert!(globbed.contains(ALLOW), "{seen}");
+            assert!(!globbed.contains(DENY), "{seen}");
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+            assert!(f.sessions.is_gate_session(id));
+        }
+
+        #[tokio::test]
+        async fn ending_one_seat_leaves_the_gate_session_and_the_other_seat_running() {
+            let f = Fx::new("- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n").await;
+            let workspace = WorkspaceId::random();
+            let project = ProjectId::random();
+            let gate = f
+                .sessions
+                .start_gate_session(
+                    workspace,
+                    f.worktree.path(),
+                    GateStart {
+                        project,
+                        model: MODEL.into(),
+                        effort: EFFORT.into(),
+                    },
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            let one = start_seat(&f, workspace, project).await;
+            let two = start_seat(&f, workspace, project).await;
+            for id in [gate, one, two] {
+                f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            }
+
+            f.sessions.end_factory_session(one).await.unwrap();
+
+            assert_eq!(ended(&f, one).await, Some(SessionState::Finished));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            for id in [gate, two] {
+                assert!(
+                    !f.state(id).is_some_and(SessionState::is_ended),
+                    "{:?}",
+                    f.state(id)
+                );
+            }
+            let mut running = vec![gate, two];
+            running.sort();
+            assert_eq!(f.sessions.factory_sessions(project), running);
+        }
+
+        #[tokio::test]
+        async fn ending_a_session_the_daemon_does_not_know_is_not_an_error() {
+            let f = Fx::new("- wait_input\n").await;
+
+            f.sessions
+                .end_factory_session(SessionId::random())
+                .await
+                .unwrap();
+
+            assert_eq!(f.sessions.seat_reads_refused(SessionId::random()), 0);
+        }
+
+        fn factory_settings(model: &str, effort: &str) -> FactorySettings {
+            FactorySettings {
+                model: model.into(),
+                effort: effort.into(),
+                ..FactorySettings::default()
+            }
+        }
+
+        #[test]
+        fn a_seat_with_its_model_and_effort_set_runs_on_both() {
+            let project = ProjectId::random();
+            let mut settings = SharedSettings {
+                factory: Some(factory_settings("opus", "high")),
+                ..SharedSettings::default()
+            };
+            settings.council.shipping_risk = CouncilSeat {
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            };
+
+            let start = CouncilStart::for_seat(project, CouncilLens::ShippingRisk, &settings);
+
+            assert_eq!(start.project, project);
+            assert_eq!(start.lens, CouncilLens::ShippingRisk);
+            assert_eq!((start.model.as_str(), start.effort.as_str()), ("sonnet", "low"));
+        }
+
+        #[test]
+        fn a_seat_with_only_a_model_takes_its_effort_from_the_factory() {
+            let mut settings = SharedSettings {
+                factory: Some(factory_settings("opus", "medium")),
+                ..SharedSettings::default()
+            };
+            settings.council.intent = CouncilSeat {
+                model: Some("sonnet".into()),
+                effort: None,
+            };
+
+            let start = CouncilStart::for_seat(ProjectId::random(), CouncilLens::Intent, &settings);
+
+            assert_eq!(start.lens, CouncilLens::Intent);
+            assert_eq!(
+                (start.model.as_str(), start.effort.as_str()),
+                ("sonnet", "medium")
+            );
+        }
+
+        #[test]
+        fn a_seat_with_neither_set_takes_both_from_the_factory_or_its_defaults() {
+            let mut settings = SharedSettings {
+                factory: Some(factory_settings("haiku", "max")),
+                ..SharedSettings::default()
+            };
+            settings.council.shipping_risk = CouncilSeat {
+                model: Some("sonnet".into()),
+                effort: Some("low".into()),
+            };
+
+            let set = CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
+            settings.factory = None;
+            let unset =
+                CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
+
+            assert_eq!((set.model.as_str(), set.effort.as_str()), ("haiku", "max"));
+            let defaults = FactorySettings::default();
+            assert_eq!(
+                (unset.model, unset.effort),
+                (defaults.model, defaults.effort)
+            );
+        }
+    }
 }
