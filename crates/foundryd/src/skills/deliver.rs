@@ -2294,7 +2294,10 @@ mod hub_tar {
         assert!(built.tar.len() <= TAR_MAX_BYTES);
         assert_eq!(built.left_out.len(), 1, "{:?}", built.left_out);
         assert!(built.left_out[0].contains('a'));
-        assert!(built.left_out[0].contains("left out: the tar passed 25 MB"));
+        assert_eq!(
+            built.left_out[0],
+            "the skill a (9.4 MB) is left out: the tar passed 25 MB"
+        );
         let names = listed(&built.tar);
         assert!(!names.contains("lessons/a.md"));
         assert!(names.contains("lessons/b.md"));
