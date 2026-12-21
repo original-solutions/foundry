@@ -263,6 +263,7 @@ struct Live {
     tasks: Mutex<Vec<AbortHandle>>,
     harvesting: Arc<turns::Harvesting>,
     also_hide: Vec<String>,
+    hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl Sessions {
@@ -796,6 +797,7 @@ impl Inner {
             tasks: Mutex::default(),
             harvesting: Arc::default(),
             also_hide: Vec::new(),
+            hook_applied: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -1243,6 +1245,7 @@ impl Inner {
             tasks: Mutex::default(),
             harvesting: Arc::default(),
             also_hide,
+            hook_applied: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
         live

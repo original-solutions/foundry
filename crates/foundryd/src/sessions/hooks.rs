@@ -70,6 +70,8 @@ pub(super) async fn answered(
     started: std::time::Instant,
 ) -> Response {
     let session = live.id;
+    let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
+    let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = seat_decided(&inner, &live, hook, &payload, answer_by).await;
     note(&inner, &live, &payload);
@@ -91,13 +93,18 @@ pub(super) async fn answered(
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
         let give_up_at = Instant::now() + KEEP_TRYING_FOR;
+        if let Some(before) = before {
+            let _ = before.await;
+        }
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
-        match ended {
+        let status = match ended {
             Some(end) if status == StatusCode::NO_CONTENT => {
                 mark_account(&inner, &live, end, give_up_at).await
             }
             _ => status,
-        }
+        };
+        drop(applied_now);
+        status
     });
     let Some(decided) = decided else {
         return applied
@@ -474,6 +481,7 @@ impl Walk<'_> {
                 folders.push((folder.clone(), at + 1));
             }
             for entry in entries {
+                self.in_time()?;
                 let entry = entry.map_err(|_| Stray::Unchecked)?;
                 if !any_depth && !part_matches(part, &entry.file_name().to_string_lossy()) {
                     continue;
