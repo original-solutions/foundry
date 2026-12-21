@@ -124,6 +124,9 @@ pub enum Event {
     CommentForwarded {
         comment_id: String,
     },
+    CommentFloor {
+        at: String,
+    },
     SessionInterrupted {
         resumes: u32,
         relaunch: bool,
@@ -292,6 +295,7 @@ pub mod names {
     pub const ANSWER_RECEIVED: &str = "answer_received";
     pub const SESSION_LAUNCHED: &str = "session_launched";
     pub const COMMENT_FORWARDED: &str = "comment_forwarded";
+    pub const COMMENT_FLOOR: &str = "comment_floor";
     pub const SESSION_INTERRUPTED: &str = "session_interrupted";
     pub const SESSION_RATE_LIMITED: &str = "session_rate_limited";
     pub const SESSION_PAUSED: &str = "session_paused";
@@ -331,6 +335,7 @@ impl Event {
             Event::AnswerReceived { .. } => names::ANSWER_RECEIVED,
             Event::SessionLaunched { .. } => names::SESSION_LAUNCHED,
             Event::CommentForwarded { .. } => names::COMMENT_FORWARDED,
+            Event::CommentFloor { .. } => names::COMMENT_FLOOR,
             Event::SessionInterrupted { .. } => names::SESSION_INTERRUPTED,
             Event::SessionRateLimited { .. } => names::SESSION_RATE_LIMITED,
             Event::SessionPaused { .. } => names::SESSION_PAUSED,
@@ -380,8 +385,8 @@ impl Event {
     }
 }
 
-/// The 33 events, each with the names of its `data` fields in the order the runner writes them.
-pub const FIELDS: [(&str, &[&str]); 33] = [
+/// The 34 events, each with the names of its `data` fields in the order the runner writes them.
+pub const FIELDS: [(&str, &[&str]); 34] = [
     (names::CLAIMED, &["machine", "github_user"]),
     (names::TRIAGE_RESULT, &["passed", "reasons"]),
     (names::QUESTIONS_POSTED, &["questions"]),
@@ -401,6 +406,7 @@ pub const FIELDS: [(&str, &[&str]); 33] = [
         ],
     ),
     (names::COMMENT_FORWARDED, &["comment_id"]),
+    (names::COMMENT_FLOOR, &["at"]),
     (
         names::SESSION_INTERRUPTED,
         &[
