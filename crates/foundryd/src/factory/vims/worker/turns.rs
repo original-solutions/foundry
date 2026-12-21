@@ -31,12 +31,8 @@ use crate::skills;
 pub(super) const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
-pub(super) struct Carried {
-    pub entry: VimsWorkspace,
-}
-
 pub(super) enum Skills {
-    Carried(Box<Carried>),
+    Carried(Box<VimsWorkspace>),
     Waiting,
     Failed(String),
 }
@@ -944,7 +940,7 @@ impl VimsWorker<'_> {
             }
         }
         let entry = match self.carry_skills(vims, run, entry, &dir, &ready, true)? {
-            Skills::Carried(carried) => carried.entry,
+            Skills::Carried(entry) => *entry,
             Skills::Waiting => return Ok(()),
             Skills::Failed(why) => {
                 self.state.see_turn(workspace, n, TurnSeen::Refused(why));
@@ -1001,9 +997,7 @@ impl VimsWorker<'_> {
     ) -> Result<Skills, WorkerError> {
         let step = Step::Skills;
         let Some(&attempt) = entry.attempts.get(&step.to_string()) else {
-            return Ok(Skills::Carried(Box::new(Carried {
-                entry: entry.clone(),
-            })));
+            return Ok(Skills::Carried(Box::new(entry.clone())));
         };
         let workspace = workspace_id(run, entry.role);
         let key = key(run, entry.role, &step, attempt);
@@ -1195,7 +1189,7 @@ impl VimsWorker<'_> {
         let entry = self.write_entry(run, entry.role, |e| {
             e.attempts.remove(&Step::Skills.to_string());
         })?;
-        Ok(Skills::Carried(Box::new(Carried { entry })))
+        Ok(Skills::Carried(Box::new(entry)))
     }
 
     /// What follows a launch step of turn `n` that has no operation: a workspace asleep is
