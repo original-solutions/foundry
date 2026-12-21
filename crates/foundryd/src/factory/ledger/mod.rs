@@ -201,6 +201,15 @@ impl Ledger {
         )
     }
 
+    pub fn resume_asks(&self) -> crate::factory::resume_asks::ResumeAsks {
+        crate::factory::resume_asks::ResumeAsks::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }
