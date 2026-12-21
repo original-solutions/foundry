@@ -851,4 +851,283 @@ mod forget {
             assert!(held.stored(id).deleted);
         }
     }
+
+    mod factory_resume {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+
+        fn attempt(n: u32) -> RunId {
+            RunId::new("acme/widgets", 2057, n).unwrap()
+        }
+
+        fn stuck(held: &Held) -> Session {
+            Session {
+                run: Some(attempt(1)),
+                transcript: None,
+                resumed_from: None,
+                ..held.settled_body()
+            }
+        }
+
+        async fn resumed(
+            held: &Held,
+            id: SessionId,
+            run: RunId,
+            starts: &AtomicUsize,
+            new: Session,
+        ) -> Result<FactoryResumed, SessionError> {
+            let me = held.me;
+            let store = held.store.clone();
+            held.sessions
+                .resume_factory(
+                    id,
+                    run,
+                    |_, _| async { panic!("nothing is restored") },
+                    |resume| async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(resume.from, id);
+                        let body = Session {
+                            resumed_from: Some(resume.from),
+                            conversation: Some(resume.conversation.clone()),
+                            model: resume.model.clone(),
+                            workspace: resume.workspace,
+                            ..new
+                        };
+                        let (session, terminal) = (body.id, body.terminal);
+                        lock(&store)
+                            .write_own(|version| {
+                                AnyRecord::Session(Record {
+                                    owner: me,
+                                    version,
+                                    deleted: false,
+                                    body,
+                                })
+                            })
+                            .unwrap();
+                        Ok((session, terminal))
+                    },
+                )
+                .await
+        }
+
+        fn replacement(held: &Held, old: &Session, run: RunId) -> Session {
+            Session {
+                id: SessionId::random(),
+                terminal: held.closed_terminal(old.workspace),
+                state: SessionState::Starting,
+                since: Some(NOW),
+                resumed_from: Some(old.id),
+                run: Some(run),
+                ..old.clone()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_stuck_build_session_is_resumed_as_the_named_attempt_and_handed_over() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = replacement(&held, &old, attempt(2));
+            let starts = AtomicUsize::new(0);
+
+            let answer = resumed(&held, id, attempt(2), &starts, new.clone())
+                .await
+                .unwrap();
+
+            assert_eq!(
+                answer,
+                FactoryResumed::Started {
+                    session: new.id,
+                    terminal: new.terminal,
+                }
+            );
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            let kept = held.stored(new.id);
+            assert_eq!(kept.body.conversation.as_deref(), Some("conv-a"));
+            assert_eq!(kept.body.model, "old-model");
+            assert_eq!(kept.body.workspace, old.workspace);
+            assert!(held.stored(id).deleted);
+            assert!(lock(&held.sessions.inner.unsettle).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_second_ask_after_the_hand_over_answers_the_same_replacement_and_starts_nothing()
+        {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = replacement(&held, &old, attempt(2));
+            let starts = AtomicUsize::new(0);
+            resumed(&held, id, attempt(2), &starts, new.clone())
+                .await
+                .unwrap();
+
+            let again = resumed(
+                &held,
+                id,
+                attempt(2),
+                &starts,
+                replacement(&held, &old, attempt(2)),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                again,
+                FactoryResumed::Started {
+                    session: new.id,
+                    terminal: new.terminal,
+                }
+            );
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_replacement_of_another_attempt_is_not_taken_for_the_named_one() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, true, cleared(old.clone()));
+            held.put(held.me, false, replacement(&held, &old, attempt(3)));
+            let starts = AtomicUsize::new(0);
+
+            let answer = resumed(
+                &held,
+                id,
+                attempt(2),
+                &starts,
+                replacement(&held, &old, attempt(2)),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(answer, FactoryResumed::Unknown);
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_answers_its_replacement_and_starts_nothing() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = Session {
+                state: SessionState::Finished,
+                ..replacement(&held, &old, attempt(2))
+            };
+            let marker = resumed_file(&held.sessions.inner.dir, id);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(&marker, serde_json::to_vec(&new).unwrap()).unwrap();
+            let starts = AtomicUsize::new(0);
+
+            let answer = resumed(
+                &held,
+                id,
+                attempt(2),
+                &starts,
+                replacement(&held, &old, attempt(2)),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                answer,
+                FactoryResumed::Started {
+                    session: new.id,
+                    terminal: new.terminal,
+                }
+            );
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+            assert!(!held.stored(new.id).deleted);
+            assert!(held.stored(id).deleted);
+        }
+
+        #[tokio::test]
+        async fn a_missing_transcript_answers_gone_and_the_record_is_not_forgotten() {
+            let held = Held::new();
+            let old = Session {
+                transcript: Some(
+                    held.data
+                        .path()
+                        .join("gone.jsonl")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                ..stuck(&held)
+            };
+            let id = held.put(held.me, false, old.clone());
+            let before = held.stored(id);
+            let starts = AtomicUsize::new(0);
+
+            let answer = resumed(
+                &held,
+                id,
+                attempt(2),
+                &starts,
+                replacement(&held, &old, attempt(2)),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(answer, FactoryResumed::Gone);
+            assert_eq!(held.stored(id), before);
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_session_that_is_not_a_settled_build_session_in_its_window_answers_unknown() {
+            let held = Held::new();
+            let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap();
+            let plain = held.put(
+                held.me,
+                false,
+                Session {
+                    run: None,
+                    ..stuck(&held)
+                },
+            );
+            let running = held.put(
+                held.me,
+                false,
+                Session {
+                    state: SessionState::Idle,
+                    ..stuck(&held)
+                },
+            );
+            let old = held.put(
+                held.me,
+                false,
+                Session {
+                    since: Some(NOW - window),
+                    ..stuck(&held)
+                },
+            );
+            let silent = held.put(
+                held.me,
+                false,
+                Session {
+                    conversation: None,
+                    ..stuck(&held)
+                },
+            );
+            let other = held.put(MachineId::random(), false, stuck(&held));
+            let starts = AtomicUsize::new(0);
+
+            for id in [plain, running, old, silent, other, SessionId::random()] {
+                let base = stuck(&held);
+                let answer = resumed(
+                    &held,
+                    id,
+                    attempt(2),
+                    &starts,
+                    replacement(&held, &base, attempt(2)),
+                )
+                .await
+                .unwrap();
+                assert_eq!(answer, FactoryResumed::Unknown, "{id}");
+            }
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        }
+    }
 }
