@@ -8,13 +8,17 @@ A terminal is where you talk to Claude Code, watch what it does, read its change
 
 One bar runs along the top of the terminal. From left to right:
 
-- The project's two-letter face, the workspace name, then the machine it runs on. Point at the name to see its branch and project. On a phone the face gives way to the name.
+- The project's two-letter face, the project's name, the workspace name, then the machine it runs on. Point at the name to see its branch and project. On a phone the face gives way to the name.
+- In a factory run's workspace, the issue as **#N**, which opens it on GitHub.
+- The branch's pull request, such as **PR #12**, **Draft PR #12**, **PR #12 merged** or **PR #12 closed**, coloured by its checks and review, which opens it on GitHub; point at it for its title, checks and review. With no pull request it reads **No PR**.
 - One tab for each terminal in the workspace, sessions first, then shells. Click a tab to switch. The tab you are on shows its state. When a tab in the background changes state, it shows the new state in bold until you open it.
 - A **+** that starts another terminal in this workspace. See [Start a session or a shell](#start-a-session-or-a-shell).
 - **Changes**, which opens what the workspace changed. Once you have opened it, the button also shows how many lines were added and removed.
 - **Steps**, **Find** and a split button. **More**, the three dots, holds the rest.
 
 On a phone the bar also has a **Jump to** button, which opens the jump palette.
+
+A factory run's session on Vims also has **Take over** while the run builds, which takes its keyboard from the factory so you can type in it, and **Hand back** while you hold it, which returns it. While you hold it, the run's card sits in **Need you**.
 
 When the bar is short of room, for example in a split with Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
@@ -30,7 +34,7 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and Claude starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and Claude starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit or signed out, the dialog says why, with **Try again** for an account at its limit, **Sign in again** for one signed out, and **Pick another account**.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
@@ -57,7 +61,7 @@ The tab, the jump palette and the Flow board all show a session's state the same
 
 You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [The columns](board.md#the-columns). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 
-In a factory run's workspace, a session or shell that has ended or failed reads where the run stands instead: **Stuck ·** or **Needs info ·** followed by the reason the factory gave while the run waits on you, else the run's step, such as **Claimed**, **Building**, **Building · gate attempt 2**, **Gate · attempt 2** or **Waiting for merge**. While the run waits on you, a **Ready** session and an open shell read its reason too, since nothing moves until you act. While the run is live, a **Ready** session or an open shell reads the run's step too, such as **Building**, so it does not read as done: the factory still has it, and it archives that workspace itself when the run moves on. A stuck run here is held up on its issue, not ten minutes quiet: read the reason, then act on the issue. A failed one still says it failed: hover its label, or listen with a screen reader, for **Failed** (**Failed · exit N** for a shell) before the run's stage, and type `failed` in **Jump to** to find it. The reason is cut to fit; hover the label to see all of it. Hover the run's **#N** mark to see its stage, for example "Factory run, Building: open its issue".
+In a factory run's workspace, a session or shell that has ended or failed reads where the run stands instead: **Stuck ·** or **Needs info ·** followed by the reason the factory gave while the run waits on you, else the run's step, such as **Claimed**, **Building**, **Building · gate attempt 2**, **Gate · attempt 2** or **Waiting for merge**. While the run waits on you, a **Ready** session and an open shell read its reason too, since nothing moves until you act. While the run is live, a **Ready** session or an open shell reads the run's step too, such as **Building**, so it does not read as done: the factory still has it, and it archives that workspace itself when the run moves on. A stuck run here is held up on its issue, not ten minutes quiet: read the reason, then act on the issue. A failed one still says it failed: hover its label, or listen with a screen reader, for **Failed** (**Failed · exit N** for a shell) before the run's stage, and type `failed` in **Jump to** to find it. The reason is cut to fit; hover the label to see all of it. The **#N** in the header opens the run's issue.
 
 ## Steps
 
@@ -137,7 +141,7 @@ When a session on this machine is **Ready**, Foundry looks at its workspace and 
 - **Address the review**, when the review asked for changes.
 - **Push 2 commits**, when the pull request lacks commits.
 
-Nothing is offered once the pull request is merged or closed. After you press a chip, all of them stay dimmed until the session starts working, so the same step is never sent twice. If it did not reach the session, **Not sent** appears beside it.
+Once the pull request is merged or closed, only **Commit** is offered, when there are uncommitted changes. After you press a chip, all of them stay dimmed until the session starts working, so the same step is never sent twice. If it did not reach the session, **Not sent** appears beside it.
 
 Next steps show in the header only when it has room, with a mouse and outside a split. On a phone they lead the key bar.
 
