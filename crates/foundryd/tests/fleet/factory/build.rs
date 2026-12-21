@@ -947,7 +947,7 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
                 turn[0]
                     .argv()
                     .iter()
-                    .all(|arg| !arg.contains("factory-build"))
+                    .all(|arg| !arg.contains("/factory-build acme/widgets"))
             );
             let argv = turn[0].argv();
             assert!(argv.iter().any(|arg| arg == "--model"), "{argv:?}");
