@@ -1255,11 +1255,17 @@ mod tests {
             Answer::ok("[]"),
             Answer::ok(""),
             Answer::fail(1, "HTTP 403"),
+            Answer::ok("[]"),
             Answer::ok(""),
         ]);
         let error = fake.ensure_labels(REPO).unwrap_err();
         assert!(is_failed(&error), "{error}");
-        assert_eq!(fake.calls().len(), 3);
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            calls[3][..2],
+            ["api", "repos/rawphp/softfac/labels?per_page=100"]
+        );
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2666,6 +2672,114 @@ mod tests {
 
     mod set_issue_label_from_the_board {
         use super::*;
+
+        fn create(name: &str) -> Vec<String> {
+            args(&[
+                "label",
+                "create",
+                name,
+                "--repo",
+                REPO,
+                "--color",
+                "e99695",
+                "--description",
+                "d",
+            ])
+        }
+
+        fn known(names: &[&str]) -> Vec<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        }
+
+        #[test]
+        fn a_missing_label_is_created_and_answered_as_made() {
+            let fake = FakeTracker::answering([Answer::ok("")]);
+            let made = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&["bug"]),
+                "priority:high",
+                "e99695",
+                "d",
+            )
+            .unwrap();
+            assert!(made);
+            assert_eq!(fake.calls(), vec![create("priority:high")]);
+        }
+
+        #[test]
+        fn a_label_the_repo_has_in_another_case_is_not_created() {
+            let fake = FakeTracker::answering([]);
+            let made = create_label_if_missing(
+                &fake,
+                REPO,
+                &known(&["Priority:High"]),
+                "priority:high",
+                "e99695",
+                "d",
+            )
+            .unwrap();
+            assert!(!made);
+            assert!(fake.calls().is_empty());
+        }
+
+        #[test]
+        fn a_refused_create_of_a_label_another_caller_made_goes_on() {
+            let fake = FakeTracker::answering([
+                Answer::fail(1, "label with name \"priority:high\" already exists"),
+                Answer::ok("[{\"name\":\"Priority:High\"}]"),
+            ]);
+            let made =
+                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
+                    .unwrap();
+            assert!(!made);
+            assert_eq!(fake.calls().len(), 2);
+        }
+
+        #[test]
+        fn a_refused_create_of_a_label_still_absent_is_the_create_failure() {
+            let fake = FakeTracker::answering([
+                Answer::fail(1, "HTTP 403: Resource not accessible"),
+                Answer::ok("[{\"name\":\"bug\"}]"),
+            ]);
+            let error =
+                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
+                    .unwrap_err();
+            assert!(is_failed(&error), "{error}");
+            assert!(error.to_string().contains("HTTP 403"), "{error}");
+        }
+
+        #[test]
+        fn a_refused_create_whose_reread_fails_is_the_create_failure() {
+            let fake = FakeTracker::answering([
+                Answer::fail(1, "HTTP 403: Resource not accessible"),
+                Answer::fail(1, "gh: Not Found (HTTP 404)"),
+            ]);
+            let error =
+                create_label_if_missing(&fake, REPO, &known(&[]), "priority:high", "e99695", "d")
+                    .unwrap_err();
+            assert!(error.to_string().contains("HTTP 403"), "{error}");
+        }
+
+        #[test]
+        fn ensure_labels_does_not_create_a_factory_label_the_repo_has_in_another_case() {
+            let fake = FakeTracker::answering([Answer::ok("[{\"name\":\"Factory:Ready\"}]")]);
+            for _ in 0..6 {
+                fake.then(Answer::ok(""));
+            }
+            let created = fake.ensure_labels(REPO).unwrap();
+            assert!(!created.contains(&State::Ready), "{created:?}");
+            assert_eq!(created.len(), 6);
+            assert_eq!(fake.calls().len(), 7);
+        }
+
+        #[test]
+        fn the_board_labels_are_priority_high_and_postponed_with_their_colours() {
+            assert_eq!(
+                crate::factory::pass::BOARD_LABELS.map(|(name, color, _)| (name, color)),
+                [("priority:high", "e99695"), ("postponed", "bfd4f2")]
+            );
+        }
 
         #[test]
         fn adds_an_absent_label() {
