@@ -810,7 +810,17 @@ mod tests {
         #[test]
         fn the_council_settings_need_the_protocol_after_schedule_effort_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_SETTINGS_SINCE, SCHEDULE_EFFORT_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_SETTINGS_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_SETTINGS_SINCE) };
+        }
+    }
+
+    mod factory_build_session {
+        use super::super::*;
+
+        #[test]
+        fn a_start_naming_its_run_needs_the_protocol_after_council_settings_and_this_build_speaks_it() {
+            assert_eq!(FACTORY_RUN_SINCE, COUNCIL_SETTINGS_SINCE + 1);
+            assert_eq!(PROTOCOL, FACTORY_RUN_SINCE);
         }
     }
 

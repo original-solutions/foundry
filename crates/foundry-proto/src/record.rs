@@ -496,6 +496,46 @@ pub(crate) mod tests {
         }
     }
 
+    mod factory_build_session {
+        use super::*;
+        use crate::factory::RunId;
+
+        fn built() -> Record<Session> {
+            let mut record = session();
+            record.body.run = Some(RunId::new("acme/widgets", 2056, 1).unwrap());
+            record
+        }
+
+        #[test]
+        fn a_session_with_its_run_round_trips_with_the_run_id() {
+            let record = built();
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(json["run"], "acme__widgets__2056__1");
+        }
+
+        #[test]
+        fn a_session_written_before_the_run_reads_with_none() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "claude-opus-5-5",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.run, None);
+        }
+
+        #[test]
+        fn a_session_with_no_run_writes_no_run_key() {
+            let json = serde_json::to_value(session().body).unwrap();
+            assert!(json.get("run").is_none());
+        }
+    }
+
     mod session_account {
         use super::*;
         use crate::factory::IdentityKey;
