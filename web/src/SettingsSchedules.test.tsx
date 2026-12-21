@@ -1132,6 +1132,32 @@ describe("SettingsSchedules effort", () => {
     expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 } });
   });
 
+  it("keeps Edit's starting effort when AI accounts' default effort changes while Edit is open, so it sends no effort it was not given", async () => {
+    function Shifting() {
+      const [effort, setEffort] = useState("high");
+      return (
+        <>
+          <button type="button" onClick={() => setEffort("medium")}>
+            Default to medium
+          </button>
+          <Harness accounts={defaults(effort)} />
+        </>
+      );
+    }
+    const calls = mockFetch(listed(active), noContent(), listed(active));
+    await renderApp(<Shifting />);
+    const on = await screen.findByRole("listitem", { name: firstOf(active) });
+    fireEvent.click(within(on).getByRole("button", { name: /^Edit / }));
+    expect(effortBox(on).value).toBe("high");
+    fireEvent.click(screen.getByRole("button", { name: "Default to medium" }));
+    expect(effortBox(on).value).toBe("high");
+    expect(save(on).disabled).toBe(true);
+    fireEvent.change(time(on), { target: { value: "10:15" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 } });
+  });
+
   it("sends the effort picked for a schedule that had none", async () => {
     const { calls, on } = await editing(active, defaults("medium"), noContent(), listed(active));
     fireEvent.change(effortBox(on), { target: { value: "low" } });
