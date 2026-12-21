@@ -459,23 +459,30 @@ fn build(
     prompt: &str,
     carrier: &dyn TarLessons,
     issues: &mut Vec<String>,
-) -> Vec<u8> {
+) -> (Vec<u8>, bool) {
     let mut builder = tar::Builder::new(Vec::new());
-    let mut put = |result: io::Result<()>, what: &str| {
+    let mut factory_dropped = false;
+    let mut put = |result: io::Result<()>, what: &str, factory: bool| {
         if let Err(e) = result {
             issues.push(format!("{what} is left out: {e}"));
+            factory_dropped |= factory;
         }
     };
-    put(append_dir(&mut builder, ".claude"), ".claude");
-    put(append_dir(&mut builder, ".claude/skills"), ".claude/skills");
+    put(append_dir(&mut builder, ".claude"), ".claude", false);
+    put(
+        append_dir(&mut builder, ".claude/skills"),
+        ".claude/skills",
+        false,
+    );
     for skill in kept {
         let root = format!(".claude/skills/{}", skill.name);
-        put(append_dir(&mut builder, &root), &root);
+        let factory = skill.name == hub::FACTORY_BUILD;
+        put(append_dir(&mut builder, &root), &root, factory);
         for item in &skill.items {
             match item {
                 Item::Dir(rel) => {
                     let path = format!("{root}/{rel}");
-                    put(append_dir(&mut builder, &path), &path);
+                    put(append_dir(&mut builder, &path), &path, factory);
                 }
                 Item::File {
                     rel,
@@ -491,19 +498,20 @@ fn build(
                             &data,
                         )
                     });
-                    put(result, &format!("{}/{rel}", skill.name));
+                    put(result, &format!("{}/{rel}", skill.name), factory);
                 }
             }
         }
     }
     for folder in carrier.folders() {
-        put(append_dir(&mut builder, folder), folder);
+        put(append_dir(&mut builder, folder), folder, false);
         for skill in kept {
             if let Some((_, text)) = lessons.iter().find(|(name, _)| *name == skill.name) {
                 let path = format!("{folder}/{}.md", skill.name);
                 put(
                     append_file(&mut builder, &path, 0o644, text.as_bytes()),
                     &path,
+                    false,
                 );
             }
         }
@@ -516,8 +524,9 @@ fn build(
             prompt.as_bytes(),
         ),
         carrier.prompt_file(),
+        false,
     );
-    builder.into_inner().unwrap_or_default()
+    (builder.into_inner().unwrap_or_default(), factory_dropped)
 }
 
 pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, HubRefusal> {
@@ -534,6 +543,14 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
     for found in &listing.skills {
         let (gathered, lines) = gather(found, &sources, carrier.source_file());
         left_out.extend(lines);
+        if gathered.name == hub::FACTORY_BUILD
+            && !gathered
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::File { rel, .. } if rel == "SKILL.md"))
+        {
+            return Err(HubRefusal::NoFactoryBuild);
+        }
         if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
             if gathered.name == hub::FACTORY_BUILD {
                 return Err(HubRefusal::TooLarge {
@@ -568,7 +585,10 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         let total: u64 = kept.iter().map(|skill| skill.bytes).sum();
         let mut issues = Vec::new();
         if total <= TAR_MAX_BYTES as u64 {
-            let tar = build(&kept, &texts, &prompt, carrier, &mut issues);
+            let (tar, factory_dropped) = build(&kept, &texts, &prompt, carrier, &mut issues);
+            if factory_dropped {
+                return Err(HubRefusal::NoFactoryBuild);
+            }
             if tar.len() <= TAR_MAX_BYTES {
                 left_out.extend(issues);
                 return Ok(HubTar {
