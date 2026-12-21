@@ -71,6 +71,8 @@ export const machinePauseCopy = {
     `A paused ${name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`,
 };
 
+export const FACTORYS = "Factory's";
+
 export const councilLenses = [
   { lens: "correctness", label: "Correctness", help: "Does the change work, and is it tested?" },
   { lens: "shipping_risk", label: "Shipping risk", help: "What breaks if it is wrong, and how hard is it to undo?" },
@@ -144,7 +146,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   return [
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
     ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], key === "paused" || key === "answers_per_issue" ? "director drafts" : "director mode drafts")),
-    ...councilFields.map((f) => setting("/settings/council", "Council", f, input.council?.[f.lens]?.[f.part] || "Factory's", "council seat")),
+    ...councilFields.map((f) => setting("/settings/council", "Council", f, input.council?.[f.lens]?.[f.part] || FACTORYS, "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
     ...input.machines

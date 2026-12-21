@@ -6,6 +6,7 @@ import { offlineCount, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings } from "./generated/wire";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
+import { FACTORYS } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
@@ -112,8 +113,8 @@ function notifySummary(notify: Notify): string {
 
 export function councilSummary(council: SharedSettings["council"]): string {
   const seats = [council?.correctness, council?.shipping_risk, council?.intent];
-  if (seats.every((seat) => !seat?.model)) return "Factory's model";
-  return seats.map((seat) => seat?.model || "Factory's").join(" · ");
+  if (seats.every((seat) => !seat?.model)) return `${FACTORYS} model`;
+  return seats.map((seat) => seat?.model || FACTORYS).join(" · ");
 }
 
 export function navEntries(input: NavInput): NavGroup[] {

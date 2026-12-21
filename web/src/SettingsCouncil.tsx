@@ -13,12 +13,10 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
-import { councilFields, councilLenses, spotOn, type CouncilKey } from "./settingSpots";
+import { councilFields, councilLenses, FACTORYS, spotOn, type CouncilKey } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 
 type CouncilTexts = Record<CouncilKey, string | undefined>;
-
-const FACTORYS = "Factory's";
 
 const fields: Field<CouncilTexts>[] = councilFields.map((f) => ({ key: f.key, label: f.label, show: (v) => (v as string | undefined) || FACTORYS }));
 
