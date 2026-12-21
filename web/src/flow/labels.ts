@@ -19,7 +19,7 @@ let snapshot: Labels = { asks: [], alert: undefined };
 let made = 0;
 let queues = new Map<string, Promise<void>>();
 let stalled = new Set<string>();
-let unsure = new Map<string, { ask: LabelAsk; timer: ReturnType<typeof setTimeout> }>();
+let unsure = new Map<string, { ask: LabelAsk; timer: ReturnType<typeof setTimeout>; differed: boolean }>();
 const listeners = new Set<() => void>();
 
 function publish(alert: string | undefined) {
@@ -70,20 +70,20 @@ function answered(id: number) {
   }, HOLD_MS);
 }
 
-function lock(key: string, ask: LabelAsk, made: number) {
+function lock(key: string, ask: LabelAsk, madeAt: number) {
   const marks = unsure;
   const timer = setTimeout(() => {
     if (marks.get(key)?.timer === timer) marks.delete(key);
-  }, Math.max(0, made + LOCK_MS - Date.now()));
+  }, Math.max(0, madeAt + LOCK_MS - Date.now()));
   clearTimeout(marks.get(key)?.timer);
-  marks.set(key, { ask, timer });
+  marks.set(key, { ask, timer, differed: false });
 }
 
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
   const busy = () => new Error(`#${ask.issue} still has an earlier change with no answer; try again once it lands`);
   if (stalled.has(key)) return Promise.reject(busy());
-  const made = Date.now();
+  const madeAt = Date.now();
   const before = queues.get(key);
   const marks = stalled;
   let ran = false;
@@ -101,7 +101,7 @@ function send(ask: LabelAsk): Promise<void> {
   };
   const request = before === undefined ? go() : before.then(go);
   const tail = request.catch((error: unknown) => {
-    if (error instanceof TypeError) lock(key, ask, made);
+    if (error instanceof TypeError) lock(key, ask, madeAt);
   });
   const line = queues;
   line.set(key, tail);
@@ -134,10 +134,15 @@ function shows(entry: FactoryWaiting, change: LabelChange): boolean {
 }
 
 export function settleLabels(statuses: Record<string, FactoryStatus> | undefined) {
-  for (const [key, { ask, timer }] of unsure) {
-    const entry = statuses?.[ask.project]?.ready.find((one) => one.issue === ask.issue);
-    if (entry === undefined || !shows(entry, ask.change)) continue;
-    clearTimeout(timer);
+  for (const [key, mark] of unsure) {
+    const entry = statuses?.[mark.ask.project]?.ready.find((one) => one.issue === mark.ask.issue);
+    if (entry === undefined) continue;
+    if (!shows(entry, mark.ask.change)) {
+      mark.differed = true;
+      continue;
+    }
+    if (!mark.differed) continue;
+    clearTimeout(mark.timer);
     unsure.delete(key);
   }
   const shown = held.filter((ask) => {
