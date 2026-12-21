@@ -292,7 +292,6 @@ fn heads_inside(
     let mut walk = Walk {
         within,
         left: MOST_WALKED,
-        seen: std::collections::HashSet::new(),
     };
     for alternative in alternatives {
         let head = literal_head(&alternative);
@@ -350,7 +349,6 @@ enum Stray {
 struct Walk<'a> {
     within: &'a Within,
     left: usize,
-    seen: std::collections::HashSet<(PathBuf, usize)>,
 }
 
 fn gone(error: &std::io::Error) -> Result<(), Stray> {
@@ -363,12 +361,13 @@ fn gone(error: &std::io::Error) -> Result<(), Stray> {
 
 impl Walk<'_> {
     fn from(&mut self, root: PathBuf, parts: &[&str]) -> Result<(), Stray> {
+        let mut seen = std::collections::HashSet::new();
         let mut folders = vec![(root, 0)];
         while let Some((folder, at)) = folders.pop() {
             let Some(part) = parts.get(at).copied() else {
                 continue;
             };
-            if !self.seen.insert((folder.clone(), at)) {
+            if !seen.insert((folder.clone(), at)) {
                 continue;
             }
             let entries = match std::fs::read_dir(&folder) {
@@ -424,9 +423,22 @@ impl Walk<'_> {
     }
 }
 
+fn folds(c: char) -> impl Iterator<Item = char> {
+    std::iter::once(c)
+        .chain(c.to_lowercase())
+        .chain(c.to_uppercase())
+}
+
+fn same(a: char, b: char) -> bool {
+    folds(a).any(|x| folds(b).any(|y| x == y))
+}
+
 fn part_matches(part: &str, name: &str) -> bool {
-    let part: Vec<char> = part.to_lowercase().chars().collect();
-    let name: Vec<char> = name.to_lowercase().chars().collect();
+    if part.contains('(') {
+        return true;
+    }
+    let part: Vec<char> = part.chars().collect();
+    let name: Vec<char> = name.chars().collect();
     let (mut p, mut n) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while n < name.len() {
@@ -443,9 +455,9 @@ fn part_matches(part: &str, name: &str) -> bool {
             },
             Some('\\') => part
                 .get(p + 1)
-                .filter(|escaped| **escaped == name[n])
+                .filter(|escaped| same(**escaped, name[n]))
                 .map(|_| p + 2),
-            Some(literal) => (*literal == name[n]).then_some(p + 1),
+            Some(literal) => same(*literal, name[n]).then_some(p + 1),
             None => None,
         };
         match (step, star) {
@@ -477,6 +489,9 @@ fn class_at(part: &[char], open: usize) -> Option<(impl Fn(char) -> bool, usize)
         if c == ']' && at > first {
             break;
         }
+        if c == '[' && part.get(at + 1) == Some(&':') {
+            return None;
+        }
         let low = if c == '\\' {
             at += 1;
             *part.get(at)?
@@ -491,15 +506,16 @@ fn class_at(part: &[char], open: usize) -> Option<(impl Fn(char) -> bool, usize)
             at += 1;
         }
     }
-    let matched =
-        move |c: char| ranges.iter().any(|(low, high)| (*low..=*high).contains(&c)) != negated;
+    let matched = move |c: char| {
+        folds(c).any(|x| ranges.iter().any(|(low, high)| (*low..=*high).contains(&x)) != negated)
+    };
     Some((matched, at + 1))
 }
 
 fn literal_head(pattern: &str) -> String {
     pattern
         .split('/')
-        .take_while(|part| !part.contains(['*', '?', '[', '{', '}', '\\']))
+        .take_while(|part| !part.contains(['*', '?', '[', '{', '}', '\\', '(']))
         .collect::<Vec<_>>()
         .join("/")
 }
