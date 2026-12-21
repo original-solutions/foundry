@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SCHEDULE_EFFORT_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_SETTINGS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -84,6 +84,7 @@ pub const EDITED_SEND_SINCE: u16 = 35;
 pub const RULING_STOP_SINCE: u16 = 36;
 pub const MACHINE_PAUSE_SINCE: u16 = 37;
 pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
+pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -799,7 +800,17 @@ mod tests {
         #[test]
         fn a_schedule_effort_needs_the_protocol_after_machine_pause_and_this_build_speaks_it() {
             assert_eq!(SCHEDULE_EFFORT_SINCE, MACHINE_PAUSE_SINCE + 1);
-            assert_eq!(PROTOCOL, SCHEDULE_EFFORT_SINCE);
+            const { assert!(PROTOCOL >= SCHEDULE_EFFORT_SINCE) };
+        }
+    }
+
+    mod council {
+        use super::super::*;
+
+        #[test]
+        fn the_council_settings_need_the_protocol_after_schedule_effort_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_SETTINGS_SINCE, SCHEDULE_EFFORT_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_SETTINGS_SINCE);
         }
     }
 

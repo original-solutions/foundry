@@ -1,4 +1,4 @@
-import type { Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
+import type { CouncilSettings, Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, SkillId, TerminalId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -23,6 +23,8 @@ export type ConfigLimit = { key: string, value: number, default: boolean, };
 export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
+
+export type CouncilSaved = { settings: CouncilSettings, };
 
 export type DirectorCount = { decided: number, unchanged: number, };
 
