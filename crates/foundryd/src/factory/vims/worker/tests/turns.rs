@@ -645,6 +645,39 @@ mod skills {
         }
 
         #[test]
+        fn a_second_skill_over_the_per_skill_cap_is_left_out_and_warned_about_by_name() {
+            let logged = crate::test_log::Logged::everywhere();
+            let rig = hubbed();
+            say(&rig, "exec", MARKER, OP_SKILLS);
+            say(&rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(&rig);
+            let heavy = rig.skills.join("heavyweight-skill-1909");
+            std::fs::create_dir_all(&heavy).unwrap();
+            std::fs::write(
+                heavy.join("SKILL.md"),
+                "---\nname: heavyweight-skill-1909\ndescription: d\n---\n",
+            )
+            .unwrap();
+            std::fs::write(heavy.join("big.bin"), vec![b'a'; 11 * 1024 * 1024]).unwrap();
+            begin(&rig);
+            assert_eq!(sent(&rig), [key(1)]);
+            let paths = entries(execs(&rig, MARKER)[0].stdin());
+            assert!(
+                paths
+                    .iter()
+                    .all(|path| !path.contains("heavyweight-skill-1909")),
+                "{paths:?}"
+            );
+            let warnings = logged.warnings();
+            assert!(
+                warnings.iter().any(|line| {
+                    line.contains("heavyweight-skill-1909") && line.contains("over the Vims limit")
+                }),
+                "{warnings:?}"
+            );
+        }
+
+        #[test]
         fn a_restart_after_a_failed_delivery_still_launches_nothing() {
             let rig = hubbed();
             say(&rig, "exec", MARKER, OP_SKILLS);
