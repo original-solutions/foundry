@@ -389,8 +389,7 @@ pub struct Seen {
     pub regate_sent_back: bool,
     /// The newest `regate_relaunching` or `feedback_relaunching` line, until the state changes.
     pub relaunch: Option<Relaunch>,
-    /// A `session_launched` line follows the newest `gate-sending` step or relaunch decision.
-    pub launched_since_sending: bool,
+    pub relaunch_launched: bool,
     /// The branch the newest `session_launched` line says its worktree was made from (a relaunch
     /// for a failed re-gate or feedback, or an attempt resumed onto an earlier one's work);
     /// `None` for a first launch.
@@ -667,7 +666,7 @@ fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
 /// reached the worker.
 pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
-    if seen.launched_since_sending {
+    if seen.relaunch_launched {
         None
     } else {
         seen.relaunch.as_ref()
@@ -679,8 +678,7 @@ pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
 pub fn committing_feedback(seen: &Seen) -> Option<&Relaunch> {
     let relaunch = seen.relaunch.as_ref()?;
     let feedback = matches!(relaunch.fixes, Fixes::Feedback { .. });
-    (feedback && seen.launched_since_sending && seen.state == Some(State::PrOpen))
-        .then_some(relaunch)
+    (feedback && seen.relaunch_launched && seen.state == Some(State::PrOpen)).then_some(relaunch)
 }
 
 /// The wait markers of a run: the session is working until a run newer than `after` has ended.
@@ -1024,7 +1022,6 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 if let Some(sending) = sending_of(&typed) {
                     seen.sending = Some(sending);
-                    seen.launched_since_sending = false;
                 }
                 if matches!(typed, Step::CiWaiting { .. }) {
                     // An attempt gated in CI waits for its checks: the time is the factory's.
@@ -1100,21 +1097,21 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     let attempt = from_cause.or_else(|| command_run.last().map(|c| c.attempt));
                     if let Some(attempt) = attempt {
                         seen.passed_attempts.insert(attempt);
-                        let mut gated = attempt;
+                        let mut ancestors = Vec::new();
+                        let mut cur = attempt;
                         let mut seen_attempts = BTreeSet::from([attempt]);
-                        while let Some(from) = opened_by.get(&gated)
-                            && seen_attempts.insert(*from)
+                        while let Some(&from) = opened_by.get(&cur)
+                            && seen_attempts.insert(from)
                         {
-                            gated = *from;
+                            ancestors.push(from);
+                            cur = from;
                         }
-                        let reopened = gated != attempt;
-                        let (base_sha, lines) = if reopened {
-                            passes
-                                .get(&gated)
-                                .map(|pass| (pass.base_sha.clone(), pass.lines.clone()))
-                                .unwrap_or_default()
-                        } else {
-                            (
+                        let (base_sha, lines) = match ancestors
+                            .iter()
+                            .find_map(|from| passes.get(from))
+                        {
+                            Some(pass) => (pass.base_sha.clone(), pass.lines.clone()),
+                            None => (
                                 match &last_checkout {
                                     Some((checked, base)) if *checked == attempt => base.clone(),
                                     _ => String::new(),
@@ -1124,12 +1121,15 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                                     .filter(|line| line.attempt == attempt)
                                     .cloned()
                                     .collect(),
-                            )
+                            ),
                         };
-                        if reopened
-                            && ci_attempts.contains(&gated)
-                            && let Some((Some(green), read)) = reads.get(&gated)
-                        {
+                        if let Some((green, read)) = ancestors.iter().find_map(|from| {
+                            ci_attempts
+                                .contains(from)
+                                .then(|| reads.get(from))
+                                .flatten()
+                                .and_then(|(green, read)| green.as_ref().map(|green| (green, read)))
+                        }) {
                             seen.checks_passed = Some(green.clone());
                             seen.checks_passed_read = read.clone();
                         }
@@ -1170,6 +1170,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 seen.state = to;
                 seen.relaunch = None;
+                seen.relaunch_launched = false;
                 seen.regating = false;
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
@@ -1178,6 +1179,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
                     seen.pr_reported_ms = None;
+                    seen.sent_back_kind = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
                     seen.pass = None;
@@ -1217,7 +1219,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.questions_intent_since_launch = false;
                 seen.worktree = worktree;
                 seen.worktree_done = false;
-                seen.launched_since_sending = true;
+                seen.relaunch_launched = seen.relaunch.is_some();
                 let (resumed_branch, resumed_run) =
                     resumed_from.map(|from| (from.branch, from.run)).unzip();
                 seen.resumed_from = resumed_branch;
@@ -1532,7 +1534,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     attempt,
                     run_ordinal: 0,
                 });
-                seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Regate { attempt },
                     branch,
@@ -1551,7 +1553,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 else {
                     continue;
                 };
-                seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Feedback { n },
                     branch,
@@ -1884,6 +1886,20 @@ pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
         LedgerMachine::Round(machine) => machine.to_string(),
         LedgerMachine::Written(text) => text.to_owned(),
     })
+}
+
+pub(super) fn workspace_machine(seen: &Seen, workspace: WorkspaceId) -> Option<MachineId> {
+    seen.round_workspaces
+        .iter()
+        .rev()
+        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == Some(workspace))
+        .and_then(|round| round.machine.as_deref().and_then(parse_machine))
+        .or_else(|| {
+            seen.claim_moved
+                .as_deref()
+                .or(seen.machine.as_deref())
+                .and_then(parse_machine)
+        })
 }
 
 enum LedgerMachine<'a> {
@@ -5048,7 +5064,7 @@ mod tests {
                     run_ordinal: 0
                 })
             );
-            assert!(!seen.launched_since_sending);
+            assert!(!seen.relaunch_launched);
             assert_eq!(pending_relaunch(&seen), seen.relaunch.as_ref());
             assert_eq!(
                 seen_of(&plus(
@@ -5063,21 +5079,23 @@ mod tests {
         #[test]
         fn is_no_longer_pending_once_a_session_is_launched_after_the_decision() {
             let seen = seen_of(&plus(&pass(), vec![relaunching(9), launched(10)]));
-            assert!(seen.launched_since_sending);
+            assert!(seen.relaunch_launched);
             assert_eq!(pending_relaunch(&seen), None);
             assert!(seen.relaunch.is_some());
             assert_eq!(pending_relaunch(&seen_of(&pass())), None);
         }
 
         #[test]
-        fn forgets_a_launch_when_a_later_gate_sending_step_or_relaunch_decision_comes() {
-            let launched_after = vec![launched(1), step(2, "gate-sending 1 1"), launched(3)];
-            assert!(seen_of(&launched_after).launched_since_sending);
-            assert!(
-                !seen_of(&plus(&launched_after, vec![step(4, "gate-sending 2 1")]))
-                    .launched_since_sending
-            );
-            assert!(!seen_of(&plus(&launched_after, vec![relaunching(4)])).launched_since_sending);
+        fn forgets_a_relaunch_launch_on_a_later_relaunch_decision_but_not_gate_sending() {
+            let launched_after = plus(&pass(), vec![relaunching(8), launched(9)]);
+            assert!(seen_of(&launched_after).relaunch_launched);
+            let after_gate_sending =
+                seen_of(&plus(&launched_after, vec![step(10, "gate-sending 2 1")]));
+            assert!(after_gate_sending.relaunch_launched);
+            assert_eq!(pending_relaunch(&after_gate_sending), None);
+            let after_relaunch = seen_of(&plus(&launched_after, vec![relaunching(10)]));
+            assert!(!after_relaunch.relaunch_launched);
+            assert!(pending_relaunch(&after_relaunch).is_some());
         }
 
         #[test]
@@ -7389,6 +7407,42 @@ mod tests {
         }
 
         #[test]
+        fn a_chained_ruling_takes_the_green_read_from_the_intermediate_ci_attempt() {
+            let seen = seen_of(&plus(
+                &building(),
+                [
+                    vec![
+                        step(MINUTE, &format!("ci-waiting 1 {HEAD} 1 0 main")),
+                        sent_back(2 * MINUTE, 1),
+                        requested(3 * MINUTE, 1),
+                        saved(3 * MINUTE + 1, 1),
+                        step(
+                            3 * MINUTE + 2,
+                            &format!("ruling-gate-requested 2 2 {HEAD} {VPS} 1"),
+                        ),
+                        step(3 * MINUTE + 3, &format!("ci-waiting 2 {HEAD} 1 0 main")),
+                        passed(4 * MINUTE, 2),
+                        green(4 * MINUTE + 1, 2),
+                    ],
+                    reopened_again(6 * MINUTE),
+                ]
+                .concat(),
+            ));
+            let pass = seen.pass.expect("a pass");
+            assert_eq!(pass.attempt, 3);
+            assert_eq!(seen.checks_passed.as_deref(), Some(HEAD));
+            assert_eq!(
+                seen.checks_passed_read,
+                [CheckStatus {
+                    name: "gate".into(),
+                    state: CheckState::Passed,
+                    conclusion: "success".into(),
+                    url: Some(CHECK_URL.into()),
+                }]
+            );
+        }
+
+        #[test]
         fn a_pass_from_an_attempt_gated_locally_takes_no_read() {
             let seen = seen_of(&plus(
                 &building(),
@@ -7486,6 +7540,219 @@ mod tests {
             assert_eq!(live.len(), 1, "{live:?}");
             assert_eq!(live[0].id, gate_ws());
             assert!(live[0].gate);
+        }
+    }
+
+    mod relaunch_after_gate_send_back {
+        use super::*;
+
+        fn feedback_relaunching(ms: u64, n: u32) -> Line {
+            line(
+                ms,
+                "feedback_relaunching",
+                json!({
+                    "n": n,
+                    "branch": "t3code/abc",
+                    "items": ["review:11"],
+                    "message": "fix it"
+                }),
+            )
+        }
+
+        fn regate_relaunching(ms: u64, attempt: u32) -> Line {
+            line(
+                ms,
+                "regate_relaunching",
+                json!({
+                    "attempt": attempt,
+                    "branch": "t3code/abc",
+                    "message": "boom"
+                }),
+            )
+        }
+
+        fn pr_opened(ms: u64) -> Line {
+            line(
+                ms,
+                "pr_opened",
+                json!({"pr": 12, "url": "https://github.com/rawphp/softfac/pull/12"}),
+            )
+        }
+
+        fn gate_sent_back(ms: u64, attempt: u32, run_ordinal: u32) -> Line {
+            line(
+                ms,
+                "gate_sent_back",
+                json!({"attempt": attempt, "run_ordinal": run_ordinal}),
+            )
+        }
+
+        #[test]
+        fn feedback_relaunch_followed_by_gate_send_back_does_not_reopen_pending_relaunch() {
+            let decided = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                pr_opened(3),
+                moved(4, "building", "pr-open"),
+                feedback_relaunching(5, 1),
+                moved(6, "pr-open", "building"),
+                feedback_relaunching(7, 1),
+            ];
+            let seen_decided = seen_of(&decided);
+            assert!(pending_relaunch(&seen_decided).is_some());
+
+            let after_launch = plus(&decided, vec![launched(8)]);
+            let seen_launched = seen_of(&after_launch);
+            assert!(seen_launched.relaunch_launched);
+            assert!(seen_launched.relaunch.is_some());
+            assert_eq!(pending_relaunch(&seen_launched), None);
+            assert_eq!(committing_feedback(&seen_launched), None);
+
+            let after_send_back = plus(
+                &after_launch,
+                vec![
+                    pr_opened(9),
+                    step(10, "turn-read 1"),
+                    step(11, "gate-sending 2 1"),
+                    gate_sent_back(12, 2, 1),
+                ],
+            );
+            let seen = seen_of(&after_send_back);
+            assert!(seen.relaunch_launched);
+            assert!(seen.relaunch.is_some());
+            assert_eq!(pending_relaunch(&seen), None);
+            assert_eq!(committing_feedback(&seen), None);
+        }
+
+        #[test]
+        fn regate_relaunch_in_building_followed_by_gate_send_back_does_not_reopen_pending_relaunch()
+        {
+            let events = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                regate_relaunching(3, 2),
+                launched(4),
+                pr_opened(5),
+                step(6, "turn-read 1"),
+                step(7, "gate-sending 3 1"),
+                gate_sent_back(8, 3, 1),
+            ];
+            let seen = seen_of(&events);
+            assert!(seen.relaunch_launched);
+            assert!(seen.relaunch.is_some());
+            assert_eq!(pending_relaunch(&seen), None);
+        }
+
+        #[test]
+        fn a_subsequent_relaunch_after_gate_send_back_is_pending_until_launched() {
+            let after_second_round = vec![
+                launched(1),
+                moved(2, "triage", "building"),
+                pr_opened(3),
+                moved(4, "building", "pr-open"),
+                feedback_relaunching(5, 1),
+                moved(6, "pr-open", "building"),
+                feedback_relaunching(7, 1),
+                launched(8),
+                pr_opened(9),
+                step(10, "turn-read 1"),
+                step(11, "gate-sending 2 1"),
+                gate_sent_back(12, 2, 1),
+                pr_opened(13),
+                step(14, "turn-read 2"),
+                moved(15, "building", "pr-open"),
+                feedback_relaunching(16, 2),
+                moved(17, "pr-open", "building"),
+                feedback_relaunching(18, 2),
+            ];
+            let seen_pending = seen_of(&after_second_round);
+            assert_eq!(
+                pending_relaunch(&seen_pending),
+                Some(&Relaunch {
+                    fixes: Fixes::Feedback { n: 2 },
+                    branch: "t3code/abc".into(),
+                    message: "fix it".into(),
+                })
+            );
+            let seen_launched = seen_of(&plus(&after_second_round, vec![launched(19)]));
+            assert_eq!(pending_relaunch(&seen_launched), None);
+        }
+
+        #[test]
+        fn legacy_pr_open_launch_stays_committing_even_if_gate_sending_follows() {
+            let events = vec![
+                launched(1),
+                moved(2, "building", "pr-open"),
+                feedback_relaunching(3, 1),
+                launched(4),
+                step(5, "gate-sending 2 1"),
+            ];
+            let seen = seen_of(&events);
+            assert_eq!(pending_relaunch(&seen), None);
+            assert_ne!(committing_feedback(&seen), None);
+        }
+    }
+
+    mod round_resets_and_workspace_machine {
+        use super::*;
+
+        #[test]
+        fn sent_back_kind_clears_when_a_run_returns_to_building() {
+            let lines = vec![
+                launched(1),
+                step(2, "gate-failing 1 review"),
+                line(3, "gate_sent_back", json!({"attempt": 1, "run_ordinal": 1})),
+                moved(4, "building", "pr-open"),
+                moved(5, "pr-open", "building"),
+            ];
+            assert_eq!(seen_of(&lines).sent_back_kind, None);
+        }
+
+        #[test]
+        fn the_build_workspace_is_on_the_claim_machine_whatever_machine_a_later_round_is_on() {
+            let claim = MachineId(uuid::Uuid::from_u128(0xa1));
+            let round = MachineId(uuid::Uuid::from_u128(0xb2));
+            let build = WorkspaceId(uuid::Uuid::from_u128(0xc3));
+            let fresh = WorkspaceId(uuid::Uuid::from_u128(0xd4));
+            let lines = vec![
+                line(
+                    1,
+                    "claimed",
+                    json!({"machine": claim.0.to_string(), "github_user": "someone"}),
+                ),
+                step(2, &format!("workspace-created {build}")),
+                launched(3),
+                step(4, &format!("feedback-machine 1 {round}")),
+                step(5, &format!("feedback-workspace 1 {fresh}")),
+            ];
+            let seen = seen_of(&lines);
+            assert_eq!(workspace_machine(&seen, build), Some(claim));
+            assert_eq!(workspace_machine(&seen, fresh), Some(round));
+        }
+
+        #[test]
+        fn the_build_workspace_of_a_moved_claim_is_on_the_machine_the_claim_moved_to() {
+            let claim = MachineId(uuid::Uuid::from_u128(0xa1));
+            let moved = MachineId(uuid::Uuid::from_u128(0xe5));
+            let round = MachineId(uuid::Uuid::from_u128(0xb2));
+            let build = WorkspaceId(uuid::Uuid::from_u128(0xc3));
+            let fresh = WorkspaceId(uuid::Uuid::from_u128(0xd4));
+            let lines = vec![
+                line(
+                    1,
+                    "claimed",
+                    json!({"machine": claim.0.to_string(), "github_user": "someone"}),
+                ),
+                step(2, "workspace-requested fac/8-1"),
+                step(3, &format!("claim-moved {moved}")),
+                step(4, &format!("workspace-created {build}")),
+                launched(5),
+                step(6, &format!("feedback-machine 1 {round}")),
+                step(7, &format!("feedback-workspace 1 {fresh}")),
+            ];
+            let seen = seen_of(&lines);
+            assert_eq!(workspace_machine(&seen, build), Some(moved));
+            assert_eq!(workspace_machine(&seen, fresh), Some(round));
         }
     }
 }

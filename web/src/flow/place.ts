@@ -232,7 +232,44 @@ function readyCards(input: FlowInput): Draft[] {
       best.claimant.runs += 1;
     }
   };
-  return [...claim((c) => !c.blocked), ...claim((c) => c.blocked)];
+  return [...claim((c) => !c.blocked && !postponed(c)), ...claim(postponed), ...claim((c) => c.blocked && !postponed(c))];
+}
+
+const postponed = (card: { ready?: FactoryWaiting }) => card.ready?.postponed === true;
+
+export interface UpNextGroups {
+  claimable: FlowCard[];
+  postponed: FlowCard[];
+  waiting: FlowCard[];
+}
+
+export function upNextGroups(next: FlowCard[]): UpNextGroups {
+  return {
+    claimable: next.filter((c) => !c.blocked && !postponed(c)),
+    postponed: next.filter(postponed),
+    waiting: next.filter((c) => c.blocked && !postponed(c)),
+  };
+}
+
+export function unlocks(next: FlowCard[], projects: Project[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const card of next) {
+    const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
+    const own = repo && `${repo.owner}/${repo.repo}`.toLowerCase();
+    const named = new Set((card.ready?.blocked_by ?? []).filter((b) => b.repo === undefined || b.repo === "" || b.repo.toLowerCase() === own).map((b) => `${card.project}#${b.number}`));
+    for (const key of named) if (next.some((c) => c.key === key && c !== card)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function topBlocker(waiting: FlowCard[]): { blocker: string; count: number } | undefined {
+  const counts = new Map<string, { blocker: string; number: number; count: number }>();
+  for (const card of waiting) {
+    const named = new Map((card.ready?.blocked_by ?? []).map((b) => [b.repo ? `${b.repo}#${b.number}` : `${card.project}#${b.number}`, { blocker: b.repo ? `${b.repo}#${b.number}` : `#${b.number}`, number: b.number }]));
+    for (const [key, ref] of named) counts.set(key, { ...ref, count: (counts.get(key)?.count ?? 0) + 1 });
+  }
+  const top = [...counts.values()].reduce<{ blocker: string; number: number; count: number } | undefined>((a, b) => (a === undefined || b.count > a.count || (b.count === a.count && b.number < a.number) ? b : a), undefined);
+  return top && { blocker: top.blocker, count: top.count };
 }
 
 const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra", "director_token_missing"];
@@ -365,13 +402,14 @@ export function headers(board: FlowBoard, now: number, maxGates?: number): Recor
     ...(c.run?.held !== undefined && c.run.item.held_since !== undefined ? [c.run.item.held_since] : []),
     ...sessionsOf(c).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
   ]);
-  const blocked = next.filter((c) => c.blocked).length;
+  const groups = upNextGroups(next);
+  const queued = [groups.postponed.length > 0 && `${groups.postponed.length} postponed`, groups.waiting.length > 0 && `${groups.waiting.length} blocked`].filter(Boolean).join(" · ");
   const minutesUsed = building.flatMap(liveOf).map((r) => r.minutes_used);
   const held = gate.flatMap(liveOf).filter((r) => r.holds_gate === true).length;
   const built = merge.flatMap(liveOf).flatMap((r) => (r.built_at === undefined ? [] : [r.built_at]));
   return {
     need: { count: need.length, ...oldest(now, waited, qualifierAge) },
-    next: { count: next.length - blocked, ...(blocked > 0 && { qualifier: `+${blocked} blocked` }) },
+    next: { count: groups.claimable.length, ...(queued !== "" && { qualifier: `+${queued}` }) },
     building: { count: building.length, ...(minutesUsed.length > 0 && { qualifier: `avg ${Math.round(minutesUsed.reduce((a, b) => a + b, 0) / minutesUsed.length)} min` }) },
     gate: { count: gate.length, ...(maxGates !== undefined && { qualifier: `gates ${held} of ${maxGates}` }) },
     merge: { count: merge.length, ...oldest(now, built, ageText) },

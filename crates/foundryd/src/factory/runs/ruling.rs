@@ -15,7 +15,7 @@ use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster};
-use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{self, prepare_session_text};
@@ -87,6 +87,7 @@ struct Ask {
     from: Source,
     ids: Vec<String>,
     login: Option<String>,
+    base: Option<String>,
     turn: Option<u64>,
 }
 
@@ -194,6 +195,36 @@ impl Log {
                 }
                 continue;
             }
+            match event.event.as_str() {
+                names::STATE_CHANGED => {
+                    if let Some(Event::StateChanged {
+                        to: State::Building,
+                        ..
+                    }) = Event::from_parts(&event.event, &event.data)
+                    {
+                        log.sending = None;
+                        log.review = None;
+                    }
+                    continue;
+                }
+                names::GATE_SENT_BACK => {
+                    if let Some(Event::GateSentBack {
+                        attempt,
+                        run_ordinal,
+                    }) = Event::from_parts(&event.event, &event.data)
+                    {
+                        log.sending = Some((attempt, run_ordinal));
+                    }
+                    continue;
+                }
+                names::SESSION_LAUNCHED => {
+                    if let Some((_, ordinal)) = &mut log.sending {
+                        *ordinal = 0;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let Some(text) = step_text(event) else {
                 continue;
             };
@@ -210,6 +241,7 @@ impl Log {
                         from: Source::read(machine),
                         ids,
                         login: None,
+                        base: None,
                         turn: asked_turn(event),
                     });
                     log.read_after_ask = false;
@@ -263,6 +295,11 @@ impl Log {
                 Step::RulingLogin { k, login } => {
                     if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
                         ask.login = Some(login);
+                    }
+                }
+                Step::RulingBase { k, base } => {
+                    if let Some(ask) = log.asks.iter_mut().rev().find(|ask| ask.k == k) {
+                        ask.base = Some(base);
                     }
                 }
                 Step::TurnRead { .. } => {
@@ -896,6 +933,7 @@ impl Arbiter<'_, '_> {
             }
             Err(_) => return self.could_not_rule(&Failure::NoMachine, None),
         };
+        let base = self.base_tip(seen)?;
         slots.gates_free -= 1;
         if let Some((comment, rulings)) = &earlier
             && reusing.is_none()
@@ -918,7 +956,14 @@ impl Arbiter<'_, '_> {
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
         }
-        self.launch(seen, None, k, target, &pull.head_sha, findings)
+        self.write(
+            &Step::RulingBase {
+                k,
+                base: base.clone(),
+            },
+            "ruling-base",
+        )?;
+        self.launch(seen, None, k, target, &pull.head_sha, Some(base), findings)
     }
 
     fn earlier(
@@ -973,6 +1018,7 @@ impl Arbiter<'_, '_> {
             from: Source::Found,
             ids: rulings.iter().map(|ruling| ruling.id.clone()).collect(),
             login: None,
+            base: None,
             turn: Some(self.turn),
         };
         self.ctx.write_step(
@@ -1000,6 +1046,7 @@ impl Arbiter<'_, '_> {
         Ok(found)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &self,
         seen: &Seen,
@@ -1007,13 +1054,14 @@ impl Arbiter<'_, '_> {
         k: u32,
         target: Target,
         head: &str,
+        base: Option<String>,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
         let poster = match self.poster(waiting, k, GateStep::Running)? {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
-        let base = self.base_tip(seen)?;
+        let base = self.recorded_or_tip(seen, base)?;
         let request = CreateWorkspace {
             project: self.ctx.project.id,
             name: gate::arbiter_name(self.run, k),
@@ -1040,6 +1088,13 @@ impl Arbiter<'_, '_> {
             Err(error) => return Err(error),
         };
         self.start(k, target, workspace, head, base, findings, poster)
+    }
+
+    fn recorded_or_tip(&self, seen: &Seen, base: Option<String>) -> Result<String, RunError> {
+        match base {
+            Some(base) => Ok(base),
+            None => self.base_tip(seen),
+        }
     }
 
     fn base_tip(&self, seen: &Seen) -> Result<String, RunError> {
@@ -1288,7 +1343,15 @@ impl Arbiter<'_, '_> {
             if findings.is_empty() {
                 return self.not_on_record();
             }
-            return self.launch(seen, log.waiting, ask.k, target, &ask.head, findings);
+            return self.launch(
+                seen,
+                log.waiting,
+                ask.k,
+                target,
+                &ask.head,
+                ask.base.clone(),
+                findings,
+            );
         };
         let resends = self
             .ctx
@@ -1307,7 +1370,7 @@ impl Arbiter<'_, '_> {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };
-            let base = self.base_tip(seen)?;
+            let base = self.recorded_or_tip(seen, ask.base.clone())?;
             return self.start(ask.k, target, workspace, &ask.head, base, findings, poster);
         }
         self.read(log, ask, target, workspace, None)
@@ -1820,6 +1883,254 @@ mod director_words {
         assert_eq!(
             RULED_AGAIN_REASON,
             "The build session disputed a finding the Director already ruled on in this run."
+        );
+    }
+}
+
+#[cfg(test)]
+mod dispute_across_resumes_and_rounds {
+    use foundry_proto::factory::{RunEvent, RunId};
+    use foundry_proto::settings::DisputedFindingMode;
+
+    use super::{Dispute, dispute};
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+    use crate::factory::lifecycle::State;
+    use crate::factory::runs::testing::{LOGIN, Rig};
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+    const STOP: &str = "F1 is already handled.\nFACTORY-STUCK: disputing F1";
+
+    fn run() -> RunId {
+        RunId::new("rawphp/softfac", 8, 1).unwrap()
+    }
+
+    fn event(ms: u64, event: Event) -> RunEvent {
+        let (name, data) = event.parts();
+        RunEvent {
+            run: run(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn step(ms: u64, step: Step) -> RunEvent {
+        event(
+            ms,
+            Event::StepChanged {
+                step: step.to_string(),
+            },
+        )
+    }
+
+    fn review_saved(ms: u64) -> RunEvent {
+        step(
+            ms,
+            Step::ReviewSaved {
+                k: 1,
+                status: "open".into(),
+                round: 1,
+                score: "3".into(),
+                head: HEAD.into(),
+                blockers: 1,
+                actions: 0,
+                settled: 0,
+                comment: "https://github.com/rawphp/softfac/pull/12#issuecomment-1".into(),
+                ids: vec!["F1".into()],
+            },
+        )
+    }
+
+    fn launched(ms: u64, thread_id: &str) -> RunEvent {
+        event(
+            ms,
+            Event::SessionLaunched {
+                thread_id: thread_id.into(),
+                worktree: None,
+                branch: None,
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: None,
+                title: None,
+            },
+        )
+    }
+
+    fn rig() -> Rig {
+        let mut rig = Rig::on_fake();
+        rig.config.review_gate = true;
+        rig.settings.project.director = "director-bot".into();
+        rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
+        rig.project.fleet_login = LOGIN.into();
+        rig
+    }
+
+    #[test]
+    fn a_resumed_session_given_a_review_failure_by_resume_can_dispute_on_turn_one() {
+        let rig = rig();
+        let events = [
+            launched(1, "s1"),
+            review_saved(2),
+            step(
+                3,
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "review".into(),
+                },
+            ),
+            event(
+                4,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: None,
+                    t3_error: None,
+                    ended_in_pass: 0,
+                },
+            ),
+            launched(5, "s2"),
+            event(
+                6,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 0,
+                },
+            ),
+        ];
+        assert_eq!(
+            dispute(&rig.ctx(), &events, 1, STOP).unwrap(),
+            Dispute::Ask(vec!["F1".into()])
+        );
+    }
+
+    #[test]
+    fn a_session_resumed_after_a_high_turn_review_send_back_can_dispute_on_turn_one() {
+        let rig = rig();
+        let events = [
+            launched(1, "s1"),
+            review_saved(2),
+            step(
+                3,
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "review".into(),
+                },
+            ),
+            step(
+                4,
+                Step::GateSending {
+                    attempt: 1,
+                    ordinal: 5,
+                },
+            ),
+            event(
+                5,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 5,
+                },
+            ),
+            event(
+                6,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(5),
+                    branch: None,
+                    t3_error: None,
+                    ended_in_pass: 0,
+                },
+            ),
+            launched(7, "s2"),
+        ];
+        assert_eq!(
+            dispute(&rig.ctx(), &events, 1, STOP).unwrap(),
+            Dispute::Ask(vec!["F1".into()])
+        );
+    }
+
+    #[test]
+    fn a_session_launched_after_a_gate_sending_with_no_send_back_recorded_can_dispute_on_turn_one()
+    {
+        let rig = rig();
+        let events = [
+            launched(1, "s1"),
+            review_saved(2),
+            step(
+                3,
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "review".into(),
+                },
+            ),
+            step(
+                4,
+                Step::GateSending {
+                    attempt: 1,
+                    ordinal: 5,
+                },
+            ),
+            launched(5, "s2"),
+        ];
+        assert_eq!(
+            dispute(&rig.ctx(), &events, 1, STOP).unwrap(),
+            Dispute::Ask(vec!["F1".into()])
+        );
+    }
+
+    #[test]
+    fn a_feedback_round_clears_an_earlier_rounds_review_send_back() {
+        let rig = rig();
+        let events = [
+            launched(1, "s1"),
+            review_saved(2),
+            step(
+                3,
+                Step::GateFailing {
+                    attempt: 1,
+                    kind: "review".into(),
+                },
+            ),
+            step(
+                4,
+                Step::GateSending {
+                    attempt: 1,
+                    ordinal: 1,
+                },
+            ),
+            event(
+                5,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            ),
+            event(
+                6,
+                Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+            ),
+            event(
+                7,
+                Event::StateChanged {
+                    from: State::PrOpen,
+                    to: State::Building,
+                },
+            ),
+            launched(8, "s2"),
+        ];
+        assert_eq!(
+            dispute(&rig.ctx(), &events, 2, STOP).unwrap(),
+            Dispute::None
         );
     }
 }

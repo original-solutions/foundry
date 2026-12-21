@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactorySettings } from "./api";
-import type { DirectorSettings } from "./generated/wire";
+import type { CouncilSettings, DirectorSettings } from "./generated/wire";
 import type { MachineView } from "./fleet";
 import { NO_MAX_LOAD_PER_CORE, NO_MAX_SESSIONS } from "./generated/limits";
 import { settingsToFind, spotOn, useSettingsToFind, type Setting } from "./settingSpots";
@@ -233,5 +233,46 @@ describe("useSettingsToFind theme choice", () => {
     expect(named(result.current, "Theme")?.value).toBe("Light");
     act(() => setTheme("system"));
     expect(named(result.current, "Theme")?.value).toBe("System");
+  });
+});
+
+describe("council", () => {
+  const council: CouncilSettings = { correctness: { model: "opus", effort: "max" }, intent: { effort: "low" } };
+
+  it("lists each seat's model and effort with the value the seat holds, or Factory's, each opening its row on Settings → Council", () => {
+    const all = settingsToFind({ ...base, council });
+    expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Correctness model", "opus", "/settings/council#correctness_model"],
+      ["Correctness effort", "max", "/settings/council#correctness_effort"],
+      ["Shipping risk model", "Factory's", "/settings/council#shipping_risk_model"],
+      ["Shipping risk effort", "Factory's", "/settings/council#shipping_risk_effort"],
+      ["Intent model", "Factory's", "/settings/council#intent_model"],
+      ["Intent effort", "low", "/settings/council#intent_effort"],
+    ]);
+    expect(named(all, "Shipping risk effort")?.help).toBe("What breaks if it is wrong, and how hard is it to undo?");
+  });
+
+  it("reads every seat as Factory's when the fleet holds no council settings", () => {
+    expect(settingsToFind(base).filter((s) => s.where === "Council").map((s) => s.value)).toEqual(["Factory's", "Factory's", "Factory's", "Factory's", "Factory's", "Factory's"]);
+  });
+
+  it("finds each entry by its page", () => {
+    const all = settingsToFind({ ...base, council });
+    expect(new Set(all.map((s) => s.href)).size).toBe(all.length);
+    expect(named(all, "Intent model")?.words).toContain("Council");
+  });
+
+  it("reads each council field as a spot on the Council page only, so a landing on #intent_model finds its row", () => {
+    expect(spotOn("council")("#intent_model")).toEqual({ mark: "intent_model", kept: false });
+    expect(spotOn("council")("shipping_risk_effort")).toEqual({ mark: "shipping_risk_effort", kept: false });
+    expect(spotOn("council")("model")).toBeUndefined();
+    expect(spotOn("director")("intent_model")).toBeUndefined();
+  });
+
+  it("hands the council settings through useSettingsToFind", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result } = renderHook(() => useSettingsToFind({ machines: [], council, notify: base.notify, desktop: base.desktop }), { wrapper });
+    expect(named(result.current, "Correctness model")?.value).toBe("opus");
   });
 });

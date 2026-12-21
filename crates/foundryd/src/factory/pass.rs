@@ -258,6 +258,19 @@ pub const POSTPONED: &str = "postponed";
 /// any case, as the whole name.
 pub const PRIORITY_HIGH: &str = "priority:high";
 
+pub const BOARD_LABELS: [(&str, &str, &str); 2] = [
+    (
+        PRIORITY_HIGH,
+        "e99695",
+        "The factory claims it before the project's other ready issues",
+    ),
+    (
+        POSTPONED,
+        "bfd4f2",
+        "The factory leaves it unclaimed until this label is removed",
+    ),
+];
+
 /// What a ready issue whose older run is gating waits for.
 pub const GATE_RUNNING: &str = "the gate of an earlier run of the issue is running";
 

@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, MachineHeld,
+    ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    SessionKeys,
 };
 use foundry_proto::ids::MachineId;
 
@@ -111,6 +112,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    keys: KeysMode,
     claude: Vec<String>,
 ) {
     let home = std::env::var_os("HOME");
@@ -124,6 +126,7 @@ pub async fn run(
         me,
         secrets,
         install,
+        keys,
         skill,
         review,
         claude,
@@ -143,6 +146,7 @@ pub(crate) async fn run_with(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
+    keys: KeysMode,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     claude: Vec<String>,
@@ -241,6 +245,7 @@ pub(crate) async fn run_with(
                 &watch,
                 review_ok(&review),
                 install.as_deref(),
+                keys,
                 last,
                 Some(claude_code),
             );
@@ -338,12 +343,18 @@ fn check(
     watch: &Mutex<HubWatch>,
     review: bool,
     install: Option<&str>,
+    keys: KeysMode,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
         .map_or(GatewayUrlSource::None, |(_, source)| source);
+    let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
+        mode: keys,
+        epoch: None,
+        refused: None,
+    });
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let (listing, skill) = {
@@ -390,6 +401,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        session_keys,
         claude,
     };
     if last.as_ref() == Some(&held) {
@@ -716,6 +728,7 @@ mod tests {
             me,
             counting,
             None,
+            KeysMode::Static,
             Some(skill.clone()),
             review,
             claude,
@@ -784,6 +797,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                session_keys: None,
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
                 }),
@@ -1078,6 +1092,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         )
@@ -1091,6 +1106,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             Some(first.clone()),
             None,
         )
@@ -1142,6 +1158,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         )
@@ -1191,6 +1208,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         )
@@ -1212,6 +1230,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         )
@@ -1230,6 +1249,7 @@ mod tests {
                 &Mutex::default(),
                 false,
                 None,
+                KeysMode::Static,
                 Some(first.clone()),
                 None
             )
@@ -1255,6 +1275,7 @@ mod tests {
                 &Mutex::default(),
                 false,
                 None,
+                KeysMode::Static,
                 None,
                 None
             )
@@ -1274,6 +1295,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         )
@@ -1290,6 +1312,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             Some(first),
             None,
         )
@@ -1381,6 +1404,7 @@ mod tests {
                 lists: lists.clone(),
             }),
             None,
+            KeysMode::Static,
             None,
             None,
             Vec::new(),
@@ -1467,6 +1491,7 @@ mod tests {
             &Mutex::default(),
             false,
             None,
+            KeysMode::Static,
             None,
             None,
         );
@@ -1492,6 +1517,7 @@ mod tests {
                 &Mutex::default(),
                 false,
                 install,
+                KeysMode::Static,
                 None,
                 None,
             )
@@ -1539,6 +1565,7 @@ mod tests {
                     &Mutex::default(),
                     false,
                     install,
+                    KeysMode::Static,
                     None,
                     None,
                 )
@@ -1548,6 +1575,108 @@ mod tests {
             }
         }
     }
+
+    mod session_keys {
+        use foundry_proto::factory::{KeysMode, SessionKeys};
+
+        use super::*;
+        use crate::secrets::{GATEWAY_URL, MemorySecrets};
+
+        const STORED: &str = "http://stored-unique.test/gateway";
+        const INSTALL: &str = "http://install-unique.test/gateway";
+        const MODES: [KeysMode; 3] = [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static];
+
+        fn keys_of(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+        ) -> Option<SessionKeys> {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
+            check(
+                &store,
+                MachineId::random(),
+                secrets,
+                &Mutex::default(),
+                false,
+                install,
+                keys,
+                None,
+                None,
+            )
+            .unwrap()
+            .session_keys
+        }
+
+        fn reported(mode: KeysMode) -> Option<SessionKeys> {
+            Some(SessionKeys {
+                mode,
+                epoch: None,
+                refused: None,
+            })
+        }
+
+        #[test]
+        fn a_machine_with_an_install_url_reports_its_mode_with_no_epoch_and_no_refusal() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, Some(INSTALL), mode), reported(mode));
+            }
+        }
+
+        #[test]
+        fn a_machine_with_a_stored_url_reports_its_mode() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), reported(mode));
+            }
+        }
+
+        #[test]
+        fn a_machine_with_no_gateway_url_reports_none_in_every_mode() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), None);
+                assert_eq!(keys_of(&secrets, Some(""), mode), None);
+            }
+            secrets.set(GATEWAY_URL, "").unwrap();
+            for mode in MODES {
+                assert_eq!(keys_of(&secrets, None, mode), None);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_loop_writes_the_mode_into_the_record() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let me = MachineId::random();
+            let task = tokio::spawn(run_with(
+                store.clone(),
+                me,
+                Arc::new(MemorySecrets::default()),
+                Some(INSTALL.to_owned()),
+                KeysMode::Issued,
+                None,
+                None,
+                Vec::new(),
+                Arc::new(FakeClock::new()),
+            ));
+            let read = || {
+                store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .held(me)
+                    .unwrap()
+            };
+            wait_for(|| read().is_some()).await;
+            task.abort();
+            assert_eq!(read().unwrap().session_keys, reported(KeysMode::Issued));
+        }
+    }
+
     mod claude_code_version {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2131,6 +2260,7 @@ mod tests {
                 &Mutex::default(),
                 false,
                 None,
+                KeysMode::Static,
                 None,
                 None,
             )
@@ -2203,6 +2333,7 @@ mod tests {
                     &Mutex::default(),
                     false,
                     None,
+                    KeysMode::Static,
                     None,
                     None,
                 )

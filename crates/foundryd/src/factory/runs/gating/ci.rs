@@ -117,10 +117,56 @@ impl Gate<'_, '_> {
         if let Some(step) = self.gate_session(log, &wait.into(), &pull, turn, slots)? {
             return Ok(step);
         }
+        let ci_decided = seen
+            .checks_failed
+            .as_ref()
+            .is_some_and(|failed| failed.attempt == Some(attempt))
+            || seen
+                .checks_timed_out
+                .as_ref()
+                .is_some_and(|timed| timed.attempt == Some(attempt));
+        if !ci_decided {
+            if log.failing.get(&attempt).and_then(|kind| Kind::of(kind)) == Some(Kind::Review) {
+                if let Some(step) = self.drop_session(attempt, log)? {
+                    return Ok(step);
+                }
+                return self.send_back(attempt, Kind::Review, turn);
+            }
+            if self.ctx.config.review_gate
+                && let Some(req) = log
+                    .reviews
+                    .reqs
+                    .iter()
+                    .rev()
+                    .find(|req| {
+                        req.attempt == attempt
+                            && req.session
+                            && !req.cnr
+                            && !req.dropped
+                            && req.ended.is_some()
+                    })
+                    .filter(|req| {
+                        log.saved.iter().any(|round| {
+                            round.k == req.k
+                                && round.saved.status == "open"
+                                && round.saved.head.eq_ignore_ascii_case(&wait.sha)
+                        })
+                    })
+                    .cloned()
+            {
+                return self.settle_review(req, turn);
+            }
+        }
         let state = self.ctx.view.session_state(self.session);
         let required = &self.ctx.config.required_checks;
         let (checks, read) =
             match self.read_ci(seen, log, &budget, wait, required, &pull, state, turn)? {
+                Err(GateStep::ChecksPending)
+                    if self.ctx.config.review_gate
+                        && log.passed_review(attempt, &wait.sha).is_none() =>
+                {
+                    return self.review_while_ci_pending(attempt, &wait.sha, turn);
+                }
                 Err(step) => return Ok(step),
                 Ok(passed) => passed,
             };
@@ -364,7 +410,12 @@ impl Gate<'_, '_> {
             || seen
                 .checks_failed
                 .as_ref()
-                .is_some_and(|failed| failed.attempt == Some(attempt));
+                .is_some_and(|failed| failed.attempt == Some(attempt))
+            || log
+                .reviews
+                .reqs
+                .iter()
+                .any(|req| req.attempt == attempt && req.review_started);
         if log.free_moves.contains(&attempt) {
             return self.head_moved(attempt, pull, log, Move::Free);
         }
@@ -410,13 +461,17 @@ impl Gate<'_, '_> {
         if free {
             self.moved(attempt, &head, log, kind)?;
         }
-        if let Some(step) = self.drop_session(attempt, log)? {
+        if let Some(step) = self.drop_reviews_for(attempt, log)? {
+            return Ok(step);
+        }
+        let (_, log) = self.fresh()?;
+        if let Some(step) = self.drop_session(attempt, &log)? {
             return Ok(step);
         }
         if !free {
-            self.moved(attempt, &head, log, kind)?;
+            self.moved(attempt, &head, &log, kind)?;
         }
-        self.after_moved(attempt, log, kind)
+        self.after_moved(attempt, &log, kind)
     }
 
     pub(super) fn ci_reread(
@@ -592,8 +647,12 @@ impl Gate<'_, '_> {
         let attempt = gated.attempt;
         let held = self.held_session(log, attempt).cloned();
         if !self.ctx.config.review_gate {
-            if held.is_some() {
-                return self.drop_session(attempt, log);
+            if let Some(step) = self.drop_reviews_for(attempt, log)? {
+                return Ok(Some(step));
+            }
+            let (_, log) = self.fresh()?;
+            if self.held_session(&log, attempt).is_some() {
+                return self.drop_session(attempt, &log);
             }
             return Ok(None);
         }
@@ -601,6 +660,9 @@ impl Gate<'_, '_> {
             return self.place_session(log, gated, slots).map(Some);
         };
         match req.receipt {
+            Some(true) if !req.held() && log.setup_req(attempt).is_some() => {
+                return self.place_session(log, gated, slots).map(Some);
+            }
             Some(true) => {
                 end_live_in(self.ctx, &req)?;
                 return Ok(None);
@@ -625,14 +687,21 @@ impl Gate<'_, '_> {
         log: &Log,
         attempt: u32,
     ) -> Result<Option<GateStep>, RunError> {
-        let spent = log
+        let gate_spent = log
             .gates
             .active_cnr()
             .is_some_and(|cnr| cnr.attempt == attempt && exhausted(cnr.failures));
-        if !spent {
-            return Ok(None);
+        if gate_spent {
+            return self.wait_out_could_not_run(ReqKind::Gate, log, attempt);
         }
-        self.wait_out_could_not_run(ReqKind::Gate, log, attempt)
+        let review_spent = log
+            .reviews
+            .active_cnr()
+            .is_some_and(|cnr| cnr.attempt == attempt && exhausted(cnr.failures));
+        if review_spent {
+            return self.wait_out_could_not_run(ReqKind::Review, log, attempt);
+        }
+        Ok(None)
     }
 
     fn held_session<'l>(&self, log: &'l Log, attempt: u32) -> Option<&'l Req> {

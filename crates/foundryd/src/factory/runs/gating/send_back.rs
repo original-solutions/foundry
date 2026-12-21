@@ -32,6 +32,10 @@ impl Gate<'_, '_> {
         pull: Option<PullRequest>,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
+        if let Some(step) = self.drop_reviews_for(attempt, &log)? {
+            return Ok(step);
+        }
         let (mut seen, mut log) = self.fresh()?;
         if Self::session_open(&log, attempt) {
             if let Some(step) = self.drop_session(attempt, &log)? {
@@ -388,7 +392,7 @@ impl Gate<'_, '_> {
         self.owed_after_a_send(attempt, Some(ordinal), anchor)
     }
 
-    fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
+    pub(super) fn mark_failing(&self, log: &Log, attempt: u32, kind: Kind) -> Result<(), RunError> {
         if log.failing.contains_key(&attempt) {
             return Ok(());
         }
@@ -480,14 +484,8 @@ impl Gate<'_, '_> {
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
         if !sending {
             if let Back::Failure(kind) = back {
-                self.write(
-                    &Step::GateFailing {
-                        attempt,
-                        kind: kind.name().to_owned(),
-                    },
-                    "gate-failing",
-                    Some(attempt),
-                )?;
+                let (_, log) = self.fresh()?;
+                self.mark_failing(&log, attempt, kind)?;
             }
             self.write(
                 &Step::GateSending { attempt, ordinal },

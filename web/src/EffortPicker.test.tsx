@@ -40,6 +40,32 @@ describe("EffortPicker", () => {
     expect(options().map(([value]) => value)).not.toContain("");
   });
 
+  describe("council", () => {
+    it("labels the empty option with unset, and offers it even while an effort is held, so a held effort can be cleared", () => {
+      const onChange = vi.fn();
+      const { rerender } = render(<EffortPicker aria-label="Effort" unset="Factory's (high)" onChange={onChange} />);
+      expect(select().value).toBe("");
+      expect(options()[0]).toEqual(["", "Factory's (high)"]);
+      rerender(<EffortPicker aria-label="Effort" unset="Factory's (high)" value="low" onChange={onChange} />);
+      expect(options()).toEqual([
+        ["", "Factory's (high)"],
+        ["low", "low"],
+        ["medium", "medium"],
+        ["high", "high"],
+        ["xhigh", "xhigh"],
+        ["max", "max"],
+      ]);
+      expect(select().value).toBe("low");
+      fireEvent.change(select(), { target: { value: "" } });
+      expect(onChange).toHaveBeenCalledWith("");
+    });
+
+    it("keeps auto as the empty option's label with no unset", () => {
+      render(<EffortPicker aria-label="Effort" onChange={vi.fn()} />);
+      expect(options()[0]).toEqual(["", "auto"]);
+    });
+  });
+
   it("hands up the effort picked", () => {
     const onChange = vi.fn();
     render(<EffortPicker aria-label="Effort" value="high" onChange={onChange} />);

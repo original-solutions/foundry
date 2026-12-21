@@ -45,6 +45,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
+use foundry_proto::factory::KeysMode;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -95,6 +96,33 @@ pub(crate) enum DaemonError {
     Task(#[from] tokio::task::JoinError),
     #[error("{0} stopped on its own")]
     Ended(&'static str),
+    #[error(
+        "{KEYS_VAR} is not issued, issued-or-static or static: set it to one of the three, or leave it unset for static"
+    )]
+    KeysMode,
+}
+
+const KEYS_VAR: &str = "FOUNDRY_GATEWAY_KEYS";
+
+fn keys_mode(value: Option<OsString>) -> Result<KeysMode, DaemonError> {
+    match value.as_deref().map(std::ffi::OsStr::to_str) {
+        None | Some(Some("" | "static")) => Ok(KeysMode::Static),
+        Some(Some("issued")) => Ok(KeysMode::Issued),
+        Some(Some("issued-or-static")) => Ok(KeysMode::IssuedOrStatic),
+        Some(_) => Err(DaemonError::KeysMode),
+    }
+}
+
+fn keys_from(var: impl Fn(&str) -> Option<OsString>) -> Result<KeysMode, DaemonError> {
+    keys_mode(var(KEYS_VAR))
+}
+
+fn keys_spelling(keys: KeysMode) -> &'static str {
+    match keys {
+        KeysMode::Issued => "issued",
+        KeysMode::IssuedOrStatic => "issued-or-static",
+        KeysMode::Static => "static",
+    }
 }
 
 /// Labels an I/O error with what was being done.
@@ -261,7 +289,7 @@ fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
 
 fn start_said(
     url: Result<Option<String>, SecretsError>,
-    key: Result<Option<String>, SecretsError>,
+    key: Option<Result<Option<String>, SecretsError>>,
 ) -> Option<(tracing::Level, String)> {
     let url = match url {
         Ok(url) => url,
@@ -273,6 +301,15 @@ fn start_said(
                 ),
             ));
         }
+    };
+    let Some(key) = key else {
+        return crate::gateway::gateway_url(url).is_none().then(|| {
+            (
+                tracing::Level::INFO,
+                "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
+                    .to_owned(),
+            )
+        });
     };
     let key = key.map(crate::gateway::gateway_key);
     let key_set = matches!(key, Ok(Some(_)));
@@ -300,6 +337,7 @@ pub(crate) struct NodeConfig {
     pub holder: PathBuf,
     pub claude_json: PathBuf,
     pub gateway_url: Option<String>,
+    pub gateway_keys: KeysMode,
     pub clock: Arc<dyn Clock>,
     pub seams: Seams,
 }
@@ -330,6 +368,32 @@ pub(crate) struct Node {
     pub services: Vec<(&'static str, BoxFuture<'static, ()>)>,
 }
 
+fn node_config(
+    home: PathBuf,
+    port: u16,
+    secrets: Arc<dyn Secrets>,
+    exe: PathBuf,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<NodeConfig, DaemonError> {
+    let holder = exe.with_file_name("foundry-holder");
+    let gateway_url = var("FOUNDRY_GATEWAY_URL").and_then(|url| url.into_string().ok());
+    let gateway_keys = keys_from(&var)?;
+    let claude_json = sessions::claude::claude_json(var(claude_auth::CONFIG_DIR_VAR), var("HOME"))
+        .ok_or(DaemonError::NoClaudeState)?;
+    Ok(NodeConfig {
+        home,
+        port,
+        secrets,
+        exe,
+        holder,
+        claude_json,
+        gateway_url,
+        gateway_keys,
+        clock: daemon_clock(),
+        seams: Seams::default(),
+    })
+}
+
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
     // daemon as usual. On a Mac a keychain-era release ran on, opening the store with no update on
@@ -343,13 +407,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         shared_store(secrets)
     };
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
-    let holder = exe.with_file_name("foundry-holder");
-    let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
-    let claude_json = sessions::claude::claude_json(
-        std::env::var_os(claude_auth::CONFIG_DIR_VAR),
-        std::env::var_os("HOME"),
-    )
-    .ok_or(DaemonError::NoClaudeState)?;
+    let config = node_config(home, port, secrets, exe, |name| std::env::var_os(name))?;
     let Node {
         me,
         store,
@@ -362,18 +420,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         gateway: _gateway,
         app,
         services: built,
-    } = build(NodeConfig {
-        home,
-        port,
-        secrets,
-        exe,
-        holder,
-        claude_json,
-        gateway_url,
-        clock: daemon_clock(),
-        seams: Seams::default(),
-    })
-    .await?;
+    } = build(config).await?;
 
     let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);
@@ -442,9 +489,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         holder,
         claude_json,
         gateway_url,
+        gateway_keys,
         clock,
         seams,
     } = config;
+    tracing::info!(
+        "gateway key mode: {} ({KEYS_VAR})",
+        keys_spelling(gateway_keys)
+    );
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     let keys = {
         let secrets = secrets.clone();
@@ -454,7 +506,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         let (secrets, install) = (secrets.clone(), gateway_url.clone());
         tokio::task::spawn_blocking(move || {
             (
-                secrets.get(GATEWAY),
+                (gateway_keys != KeysMode::Issued).then(|| secrets.get(GATEWAY)),
                 gateway::url_now(install, Some(&*secrets)).map(|url| url.map(|(url, _)| url)),
             )
         })
@@ -655,6 +707,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
@@ -697,6 +750,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_settings: machine_settings_routes,
             machine_priority: machine_priority_routes,
             director: director_routes,
+            council: council_routes,
             accounts: account_routes,
             factory: factory_routes,
             sign_ins: sign_in_routes,
@@ -717,6 +771,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
+                gateway_keys,
                 claude,
             )),
         ),
@@ -1704,7 +1759,7 @@ mod tests {
 
         #[test]
         fn a_store_that_cannot_be_read_is_logged_as_sessions_refused_not_as_their_own_login() {
-            let said = start_said(Err(unreadable()), Ok(None));
+            let said = start_said(Err(unreadable()), Some(Ok(None)));
             assert_eq!(
                 said,
                 Some((
@@ -1720,7 +1775,7 @@ mod tests {
         #[test]
         fn no_url_anywhere_is_logged_as_their_own_login() {
             assert_eq!(
-                start_said(Ok(None), Ok(None)),
+                start_said(Ok(None), Some(Ok(None))),
                 Some((
                     tracing::Level::INFO,
                     "sessions run on Claude Code's own login: FOUNDRY_GATEWAY_URL is not set"
@@ -1732,7 +1787,7 @@ mod tests {
         #[test]
         fn a_key_with_no_url_is_logged_as_unused() {
             assert_eq!(
-                start_said(Ok(None), Ok(Some("k".to_owned()))),
+                start_said(Ok(None), Some(Ok(Some("k".to_owned())))),
                 Some((
                     tracing::Level::WARN,
                     format!(
@@ -1747,7 +1802,7 @@ mod tests {
             assert_eq!(
                 start_said(
                     Ok(Some("http://127.0.0.1:9".to_owned())),
-                    Ok(Some("k".to_owned()))
+                    Some(Ok(Some("k".to_owned())))
                 ),
                 None
             );
@@ -1768,7 +1823,264 @@ mod tests {
             let url =
                 crate::gateway::url_now(None, Some(&secrets)).map(|url| url.map(|(url, _)| url));
             assert_eq!(
-                start_said(url, Ok(None)).map(|(level, _)| level),
+                start_said(url, Some(Ok(None))).map(|(level, _)| level),
+                Some(tracing::Level::INFO)
+            );
+        }
+    }
+
+    mod gateway_keys {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use foundry_proto::factory::KeysMode;
+
+        use super::*;
+
+        const PORT: u16 = 17_434;
+        const URL: &str = "http://127.0.0.1:9/gateway";
+
+        struct NoGatewayRead {
+            inner: secrets::MemorySecrets,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl Secrets for NoGatewayRead {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == GATEWAY {
+                    self.reads.fetch_add(1, Ordering::SeqCst);
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("/home/x/secrets.json"),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(&self, name: &str, edit: secrets::Edit<'_>) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.inner.names()
+            }
+        }
+
+        fn mode_of(value: &str) -> Result<KeysMode, DaemonError> {
+            keys_mode(Some(OsString::from(value)))
+        }
+
+        async fn started(keys: KeysMode) -> (Result<Node, DaemonError>, usize, String) {
+            let dir = tempfile::tempdir().unwrap();
+            started_in(dir.path(), keys).await
+        }
+
+        async fn started_in(
+            home: &Path,
+            keys: KeysMode,
+        ) -> (Result<Node, DaemonError>, usize, String) {
+            make_home(&home.join("data")).unwrap();
+            let reads = Arc::new(AtomicUsize::new(0));
+            let logged = crate::test_log::Logged::default();
+            let node = {
+                let _capture = logged.capture();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(NoGatewayRead {
+                        inner: secrets::MemorySecrets::default(),
+                        reads: reads.clone(),
+                    }),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    seams: Seams::default(),
+                })
+                .await
+            };
+            (node, reads.load(Ordering::SeqCst), logged.text())
+        }
+
+        #[test]
+        fn each_of_the_three_values_names_its_mode() {
+            assert_eq!(mode_of("issued").unwrap(), KeysMode::Issued);
+            assert_eq!(
+                mode_of("issued-or-static").unwrap(),
+                KeysMode::IssuedOrStatic
+            );
+            assert_eq!(mode_of("static").unwrap(), KeysMode::Static);
+        }
+
+        #[test]
+        fn the_start_reads_the_mode_from_foundry_gateway_keys_alone() {
+            let only = |name: &'static str| {
+                move |asked: &str| (asked == name).then(|| OsString::from("issued"))
+            };
+            assert_eq!(
+                keys_from(only("FOUNDRY_GATEWAY_KEYS")).unwrap(),
+                KeysMode::Issued
+            );
+            assert_eq!(
+                keys_from(only("FOUNDRY_GATEWAY_URL")).unwrap(),
+                KeysMode::Static
+            );
+            let typo =
+                |asked: &str| (asked == "FOUNDRY_GATEWAY_KEYS").then(|| OsString::from("isued"));
+            assert!(keys_from(typo).is_err());
+        }
+
+        #[test]
+        fn the_config_the_start_hands_to_build_carries_the_mode_it_read() {
+            let dir = tempfile::tempdir().unwrap();
+            let config_for = |value: &'static str| {
+                let home = dir.path().as_os_str().to_owned();
+                node_config(
+                    dir.path().join("data"),
+                    PORT,
+                    shared_store(secrets::MemorySecrets::default()),
+                    dir.path().join("foundryd"),
+                    move |asked: &str| match asked {
+                        "FOUNDRY_GATEWAY_KEYS" => Some(OsString::from(value)),
+                        "FOUNDRY_GATEWAY_URL" => Some(OsString::from(URL)),
+                        "HOME" => Some(home.clone()),
+                        _ => None,
+                    },
+                )
+            };
+            for (value, keys) in [
+                ("issued", KeysMode::Issued),
+                ("issued-or-static", KeysMode::IssuedOrStatic),
+                ("static", KeysMode::Static),
+            ] {
+                let config = config_for(value).unwrap();
+                assert_eq!(config.gateway_keys, keys, "{value}");
+                assert_eq!(config.gateway_url.as_deref(), Some(URL));
+                assert_eq!(config.holder, dir.path().join("foundry-holder"));
+                assert_eq!(config.claude_json, dir.path().join(".claude.json"));
+            }
+            assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
+        }
+
+        #[tokio::test]
+        async fn the_held_loop_reports_the_mode_the_start_was_given() {
+            for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
+                let dir = tempfile::tempdir().unwrap();
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let at = node
+                    .services
+                    .iter()
+                    .position(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let (_, held) = node.services.swap_remove(at);
+                let task = tokio::spawn(held);
+                let mut reported = None;
+                for _ in 0..2_000 {
+                    reported = node
+                        .store
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .held(node.me)
+                        .unwrap();
+                    if reported.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                task.abort();
+                assert_eq!(
+                    reported.and_then(|held| held.session_keys),
+                    Some(foundry_proto::factory::SessionKeys {
+                        mode: keys,
+                        epoch: None,
+                        refused: None,
+                    }),
+                    "{keys:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn absent_and_empty_are_static() {
+            assert_eq!(keys_mode(None).unwrap(), KeysMode::Static);
+            assert_eq!(mode_of("").unwrap(), KeysMode::Static);
+        }
+
+        #[test]
+        fn a_typo_stops_the_start_with_a_line_naming_the_variable_and_the_three_values() {
+            for typo in ["isued", "issued_or_static", "Issued", " static"] {
+                let error = mode_of(typo).expect_err(typo).to_string();
+                for named in [
+                    "FOUNDRY_GATEWAY_KEYS",
+                    "issued",
+                    "issued-or-static",
+                    "static",
+                ] {
+                    assert!(error.contains(named), "{typo}: {error}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_line_for_a_typo_never_repeats_the_value() {
+            let error = mode_of("sk-pasted-by-mistake").unwrap_err().to_string();
+            assert!(!error.contains("sk-pasted"), "{error}");
+        }
+
+        #[test]
+        fn a_value_that_is_not_unicode_stops_the_start() {
+            use std::os::unix::ffi::OsStringExt;
+            let value = OsString::from_vec(vec![0x69, 0xff]);
+            assert!(keys_mode(Some(value)).is_err());
+        }
+
+        #[tokio::test]
+        async fn an_issued_start_reads_no_gateway_secret_and_starts_on_a_store_that_fails_it() {
+            let (node, reads, text) = started(KeysMode::Issued).await;
+            assert!(node.is_ok(), "{:?}", node.err());
+            assert_eq!(reads, 0, "{text}");
+            assert!(!text.contains("WARN"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn a_static_start_reads_the_gateway_secret_as_today() {
+            for keys in [KeysMode::Static, KeysMode::IssuedOrStatic] {
+                let (node, reads, text) = started(keys).await;
+                assert!(node.is_ok(), "{:?}", node.err());
+                assert!(reads > 0, "{keys:?}");
+                assert!(
+                    text.contains(&format!(
+                        "sessions cannot start: the secret {GATEWAY} cannot be read"
+                    )),
+                    "{keys:?}: {text}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_start_logs_the_mode() {
+            for (keys, said) in [
+                (KeysMode::Issued, "issued"),
+                (KeysMode::IssuedOrStatic, "issued-or-static"),
+                (KeysMode::Static, "static"),
+            ] {
+                let (_, _, text) = started(keys).await;
+                let line = format!("gateway key mode: {said} (FOUNDRY_GATEWAY_KEYS)");
+                assert!(text.contains(&line), "{keys:?}: {text}");
+            }
+        }
+
+        #[test]
+        fn an_issued_start_with_a_url_logs_nothing_about_the_key() {
+            assert_eq!(start_said(Ok(Some(URL.to_owned())), None), None);
+        }
+
+        #[test]
+        fn an_issued_start_with_no_url_runs_on_their_own_login() {
+            assert_eq!(
+                start_said(Ok(None), None).map(|(level, _)| level),
                 Some(tracing::Level::INFO)
             );
         }
@@ -1788,6 +2100,7 @@ mod tests {
                 holder: home.join("foundry-holder"),
                 claude_json: home.join(".claude.json"),
                 gateway_url: None,
+                gateway_keys: KeysMode::Static,
                 clock: clock::system(),
                 seams: Seams::default(),
             })
@@ -1808,6 +2121,7 @@ mod tests {
                 holder: home.join("foundry-holder"),
                 claude_json: home.join(".claude.json"),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                gateway_keys: KeysMode::Static,
                 clock: clock::system(),
                 seams: Seams::default(),
             })

@@ -1823,6 +1823,13 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_session_keys"
+    )]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub session_keys: Option<SessionKeys>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<HubSkill>>"))]
     pub hub: Option<Vec<HubSkill>>,
@@ -1842,6 +1849,15 @@ pub struct ClaudeCode {
     pub version: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KeysMode {
+    Issued,
+    IssuedOrStatic,
+    Static,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct HubSkill {
@@ -1850,6 +1866,22 @@ pub struct HubSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     pub alias: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct SessionKeys {
+    pub mode: KeysMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub refused: Option<String>,
+}
+
+fn known_session_keys<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SessionKeys>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.and_then(|keys| serde_json::from_value(keys).ok()))
 }
 
 impl MachineHeld {
@@ -2814,6 +2846,7 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            session_keys: None,
             claude: None,
             hub: None,
             skipped: Vec::new(),
@@ -3280,6 +3313,7 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                session_keys: None,
                 claude: None,
                 hub: None,
                 skipped: Vec::new(),
@@ -3477,6 +3511,94 @@ pub(crate) mod tests {
                 serde_json::from_str(r#"{"logins":["a"],"skill":false,"review":true,"later":1}"#)
                     .unwrap();
             assert!(held.review);
+        }
+    }
+
+    mod session_keys {
+        use super::*;
+
+        #[test]
+        fn a_held_record_from_an_older_peer_parses_with_no_session_keys() {
+            let held: MachineHeld =
+                serde_json::from_str(r#"{"logins":["a"],"skill":false,"review":true}"#).unwrap();
+            assert_eq!(held.session_keys, None);
+            assert!(held.review);
+        }
+
+        #[test]
+        fn no_session_keys_is_left_out_of_the_wire_form() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("session_keys").is_none(), "{json}");
+        }
+
+        #[test]
+        fn each_mode_is_written_under_its_wire_name_and_round_trips() {
+            for (mode, wire) in [
+                (KeysMode::Issued, "issued"),
+                (KeysMode::IssuedOrStatic, "issued_or_static"),
+                (KeysMode::Static, "static"),
+            ] {
+                let held = MachineHeld {
+                    session_keys: Some(SessionKeys {
+                        mode,
+                        epoch: None,
+                        refused: None,
+                    }),
+                    ..MachineHeld::default()
+                };
+                let json = serde_json::to_value(&held).unwrap();
+                assert_eq!(
+                    json["session_keys"],
+                    serde_json::json!({ "mode": wire }),
+                    "{json}"
+                );
+                assert_round_trip(&held);
+            }
+        }
+
+        #[test]
+        fn an_epoch_and_a_refusal_round_trip() {
+            let held = MachineHeld {
+                session_keys: Some(SessionKeys {
+                    mode: KeysMode::IssuedOrStatic,
+                    epoch: Some(7),
+                    refused: Some("not-enrolled".into()),
+                }),
+                ..held()
+            };
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(
+                json["session_keys"],
+                serde_json::json!({"mode": "issued_or_static", "epoch": 7, "refused": "not-enrolled"})
+            );
+            assert_round_trip(&held);
+        }
+
+        #[test]
+        fn a_mode_from_a_later_build_parses_as_no_session_keys_and_keeps_the_rest() {
+            let held: MachineHeld = serde_json::from_str(
+                r#"{"logins":["a"],"skill":true,"session_keys":{"mode":"later","epoch":3,"later":1}}"#,
+            )
+            .unwrap();
+            assert_eq!(held.session_keys, None);
+            assert_eq!(held.logins, vec!["a".to_owned()]);
+            assert!(held.skill);
+        }
+
+        #[test]
+        fn session_keys_with_a_field_from_a_later_build_parse() {
+            let held: MachineHeld = serde_json::from_str(
+                r#"{"logins":[],"skill":false,"session_keys":{"mode":"issued","epoch":2,"later":1}}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                held.session_keys,
+                Some(SessionKeys {
+                    mode: KeysMode::Issued,
+                    epoch: Some(2),
+                    refused: None,
+                })
+            );
         }
     }
 

@@ -1,14 +1,86 @@
+use std::collections::BTreeSet;
+
 use foundry_proto::factory::{RunActivity, RunEvent, RunRuling, RunRulingFinding};
 
 use super::progress::step_text;
 use super::ruling;
+use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::{Ruled, Step};
+use crate::factory::lifecycle::State;
 
 pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
-    let mut steps = events.iter().rev().filter_map(|event| {
-        let step = Step::parse(&step_text(event)?);
-        (!aside(&step)).then(|| (activity_of(&step), event.ms))
-    });
+    let mut ci_pending = false;
+    let mut live_reviews: BTreeSet<u32> = BTreeSet::new();
+    let mut resolved: Vec<(Option<RunActivity>, u64)> = Vec::new();
+    for event in events {
+        if event.event == names::STATE_CHANGED
+            && let Some(Event::StateChanged {
+                to: State::Building,
+                ..
+            }) = Event::from_parts(&event.event, &event.data)
+        {
+            ci_pending = false;
+            live_reviews.clear();
+            continue;
+        }
+        let Some(text) = step_text(event) else {
+            continue;
+        };
+        let step = Step::parse(&text);
+        if aside(&step) {
+            continue;
+        }
+        let activity = match &step {
+            Step::CiWaiting { .. } => {
+                ci_pending = true;
+                live_reviews.clear();
+                activity_of(&step)
+            }
+            Step::GateRequested { .. }
+            | Step::GateHeadMoved { .. }
+            | Step::GateMovedWhilePending { .. }
+            | Step::GateFailing { .. }
+            | Step::RulingGateRequested { .. } => {
+                ci_pending = false;
+                live_reviews.clear();
+                activity_of(&step)
+            }
+            Step::ReviewRequested { k, .. } | Step::ReviewSessionRequested { k, .. } => {
+                live_reviews.insert(*k);
+                activity_of(&step)
+            }
+            Step::GateEnded { k, .. }
+            | Step::GateArchived { k }
+            | Step::GateLeft { k, .. }
+            | Step::ReviewDropped { k }
+            | Step::ReviewCouldNotRun { k, .. } => {
+                live_reviews.remove(k);
+                activity_of(&step)
+            }
+            Step::ReviewPassed { k } => {
+                live_reviews.remove(k);
+                if ci_pending {
+                    Some(RunActivity::Checks)
+                } else {
+                    Some(RunActivity::Finishing)
+                }
+            }
+            Step::ChecksSpent { .. } | Step::ChecksWaiting { .. } if !live_reviews.is_empty() => {
+                Some(RunActivity::Reviewing)
+            }
+            Step::GatePassed { .. } => {
+                ci_pending = false;
+                if !live_reviews.is_empty() {
+                    Some(RunActivity::Reviewing)
+                } else {
+                    Some(RunActivity::Finishing)
+                }
+            }
+            _ => activity_of(&step),
+        };
+        resolved.push((activity, event.ms));
+    }
+    let mut steps = resolved.into_iter().rev();
     let Some((Some(activity), mut since)) = steps.next() else {
         return (None, None);
     };
@@ -154,6 +226,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
         Step::RulingRequested { .. }
         | Step::RulingLogin { .. }
+        | Step::RulingBase { .. }
         | Step::RulingStarted { .. }
         | Step::RulingRefused { .. }
         | Step::RulingUnseen { .. }
@@ -719,6 +792,10 @@ mod arbiter_ruling {
                 k: 1,
                 login: "arb".into(),
             },
+            Step::RulingBase {
+                k: 1,
+                base: "a".repeat(40),
+            },
             Step::RulingStarted { k: 1 },
             Step::RulingRefused { k: 1 },
             Step::RulingUnseen { k: 1 },
@@ -1013,5 +1090,123 @@ mod arbiter_ruling {
             ..base(1, &["f1", "f2"])
         };
         assert_eq!(ruling_now(&events), Some(want));
+    }
+}
+
+#[cfg(test)]
+mod parallel_review_activity {
+    use foundry_proto::factory::{RunActivity, RunEvent, RunId};
+
+    use super::activity_now;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::Step;
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+    const MACHINE: &str = "00000000-0000-0000-0000-000000000002";
+    const WORKSPACE: &str = "00000000-0000-0000-0000-000000000b02";
+
+    fn step(ms: u64, step: &Step) -> RunEvent {
+        let (name, data) = Event::StepChanged {
+            step: step.to_string(),
+        }
+        .parts();
+        RunEvent {
+            run: RunId::new("o/foundry", 7, 1).unwrap(),
+            generation: 1,
+            ts: String::new(),
+            ms,
+            event: name.into(),
+            data,
+            cause: None,
+        }
+    }
+
+    fn ci_wait(ms: u64) -> RunEvent {
+        step(
+            ms,
+            &Step::CiWaiting {
+                attempt: 1,
+                head: HEAD.into(),
+                generation: 1,
+                ms,
+                base: "main".into(),
+            },
+        )
+    }
+
+    fn review_req(ms: u64, k: u32) -> RunEvent {
+        step(
+            ms,
+            &Step::ReviewSessionRequested {
+                attempt: 1,
+                k,
+                head: HEAD.into(),
+                target: MACHINE.into(),
+                workspace: WORKSPACE.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn review_passed_with_ci_pending_reports_checks_until_gate_passed() {
+        let mut events = vec![
+            ci_wait(10),
+            review_req(20, 2),
+            step(30, &Step::ReviewSessionStarted { k: 2 }),
+            step(40, &Step::GateEnded { k: 2, code: 0 }),
+            step(50, &Step::GateArchived { k: 2 }),
+            step(60, &Step::ReviewPassed { k: 2 }),
+        ];
+        assert_eq!(activity_now(&events), (Some(RunActivity::Checks), Some(60)));
+        events.push(step(70, &Step::ChecksSpent { ms: 60 }));
+        events.push(step(
+            80,
+            &Step::GatePassed {
+                sha: HEAD.into(),
+                n: 2,
+            },
+        ));
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Finishing), Some(80))
+        );
+    }
+
+    #[test]
+    fn gate_passed_with_live_review_reports_reviewing_until_review_finishes() {
+        let mut events = vec![
+            ci_wait(10),
+            review_req(20, 2),
+            step(30, &Step::ReviewSessionStarted { k: 2 }),
+            step(
+                35,
+                &Step::ChecksWaiting {
+                    generation: 2,
+                    ms: 35,
+                },
+            ),
+            step(40, &Step::ChecksSpent { ms: 30 }),
+            step(
+                50,
+                &Step::GatePassed {
+                    sha: HEAD.into(),
+                    n: 2,
+                },
+            ),
+        ];
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Reviewing), Some(20))
+        );
+        assert_eq!(
+            activity_now(&events[..4]),
+            (Some(RunActivity::Reviewing), Some(20))
+        );
+        events.push(step(60, &Step::GateEnded { k: 2, code: 0 }));
+        events.push(step(70, &Step::ReviewPassed { k: 2 }));
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Finishing), Some(60))
+        );
     }
 }
