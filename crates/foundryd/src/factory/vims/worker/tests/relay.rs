@@ -1051,10 +1051,12 @@ mod hub_in_launch {
         super::launch_ends::gone(&relayed);
         placed_elsewhere(&relayed);
         let taker = taker(&relayed);
-        relayed
-            .rig
-            .fake
-            .when("operation list", ":build:skills:1", Reply::ok("[]"));
+        for _ in 0..2 {
+            relayed
+                .rig
+                .fake
+                .when("operation list", ":build:skills:1", Reply::ok("[]"));
+        }
         let sent_before = skills_execs(&relayed);
         taker.start_session(build_id(), start(), first()).unwrap();
         relayed.ticks(4);
