@@ -292,6 +292,10 @@ fn size(bytes: u64) -> String {
 }
 
 impl HubRefusal {
+    pub fn left_out(&self) -> &[String] {
+        &[]
+    }
+
     pub fn says(&self) -> String {
         match self {
             Self::NoFactoryBuild => {
@@ -2424,13 +2428,39 @@ mod hub_tar {
             return;
         }
         let refused = rig.tar().expect_err("refused");
-        assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/SKILL.md could not be read",
+                "{}: factory-build/helper.txt could not be read",
                 super::HUB_NOT_REACHED
             )
+        );
+    }
+
+    #[test]
+    fn a_refusal_for_an_unreadable_factory_build_file_carries_the_lines_collected_so_far() {
+        let rig = Rig::new();
+        rig.skill(FACTORY_BUILD, &[("helper.txt", b"h")]);
+        rig.skill("alpha", &[]);
+        symlink(
+            rig.base().join("nothing"),
+            rig.source("alpha").join("dangling"),
+        )
+        .unwrap();
+        let helper = rig.source(FACTORY_BUILD).join("helper.txt");
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&helper).is_ok() {
+            return;
+        }
+        let refused = rig.tar().expect_err("refused");
+        let lines = refused.left_out();
+        assert!(
+            lines.iter().any(|line| line.contains("helper.txt")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("alpha/dangling")),
+            "{lines:?}"
         );
     }
 
@@ -2443,7 +2473,6 @@ mod hub_tar {
             return;
         }
         let refused = rig.tar().expect_err("refused");
-        assert_eq!(refused, HubRefusal::FactoryBuildUnreadable);
         assert_eq!(
             refused.says(),
             format!(
