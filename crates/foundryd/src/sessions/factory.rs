@@ -7073,6 +7073,49 @@ exec "$agent" "$@""#;
                 (a.state, a.since, Some("/t/b.jsonl"))
             );
         }
+
+        #[tokio::test]
+        async fn a_build_sessions_prompt_whose_capture_cannot_be_written_at_first_is_written_on_the_next_try_after_one_step()
+         {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- print: SAW-A
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
+- wait_input
+",
+            )
+            .await;
+            let id = start_build(&f).await;
+            f.shown(id, |text| text.contains("SAW-A")).await;
+            until("the first prompt's conversation and turn", || {
+                kept(&f, id).conversation.as_deref() == Some("conv-a")
+                    && f.turn_of(id).is_some_and(|t| t.prompts == 1)
+            })
+            .await;
+            let a = kept(&f, id);
+            f.store.lock().unwrap().fail(Op::Apply("session"), 1);
+
+            f.terminals
+                .input(f.terminal_of(id), bytes::Bytes::from_static(b"\n"))
+                .await
+                .unwrap();
+            until("the second prompt's conversation", || {
+                kept(&f, id).conversation.as_deref() == Some("conv-b")
+            })
+            .await;
+
+            assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+            let b = kept(&f, id);
+            assert_eq!(
+                (b.state, b.since, b.transcript.as_deref()),
+                (a.state, a.since, Some("/t/b.jsonl"))
+            );
+            assert_eq!(f.turn_of(id).unwrap().prompts, 2);
+            assert_eq!(f.sessions.inner.tally(id).await.unwrap().want.prompts, 2);
+        }
     }
 
     mod skills_hub {
