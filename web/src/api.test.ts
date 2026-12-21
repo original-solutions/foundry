@@ -475,4 +475,16 @@ describe("setIssueLabels", () => {
     expect((error as ApiError).message).toBe("gh got no answer");
     expect((error as ApiError).status).toBe(502);
   });
+
+  it.each([
+    [400, "send priority as \"high\" or \"normal\", postponed as true or false, or both"],
+    [404, "no project p1 here"],
+    [409, "no machine is known to hold the lease of acme/app, so the labels were not set"],
+  ])("refuses a %i with the daemon's reason", async (status, reason) => {
+    answer(json(status, { error: reason }));
+    const error = await setIssueLabels("p1", 12, { postponed: true }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe(reason);
+    expect((error as ApiError).status).toBe(status);
+  });
 });

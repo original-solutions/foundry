@@ -4613,10 +4613,13 @@ mod view_tests {
         asked: Asked,
         pooled: Pooled,
         tracker: Lent,
+        heard: Heard,
         addr: SocketAddr,
         tasks: Vec<JoinHandle<()>>,
         _dir: TempDir,
     }
+
+    type Heard = Arc<Mutex<Vec<(String, bool, Option<String>)>>>;
 
     type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
@@ -4738,6 +4741,7 @@ mod view_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             peers.serve_calls(addr, crate::api::carries);
+            let heard: Heard = Arc::default();
             let app = view_router(View {
                 store: store.clone(),
                 peers: peers.clone(),
@@ -4746,7 +4750,26 @@ mod view_tests {
                 leases: leases.clone(),
                 relay: None,
                 github: Some(github),
-            });
+            })
+            .layer(axum::middleware::from_fn({
+                let heard = heard.clone();
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let heard = heard.clone();
+                    async move {
+                        let content_type = request
+                            .headers()
+                            .get(axum::http::header::CONTENT_TYPE)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        heard.lock().unwrap().push((
+                            request.uri().path().to_owned(),
+                            request.headers().contains_key(CARRIED),
+                            content_type,
+                        ));
+                        next.run(request).await
+                    }
+                }
+            }));
             let mut tasks = vec![tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             })];
@@ -4770,6 +4793,7 @@ mod view_tests {
                 asked,
                 pooled,
                 tracker,
+                heard,
                 addr,
                 tasks,
                 _dir: dir,
@@ -8771,6 +8795,35 @@ mod view_tests {
                 .await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(labels(holder), ["bug", "priority:high", "postponed"]);
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+            assert_eq!(labels(other), ["bug"]);
+            assert_eq!(
+                holder.heard.lock().unwrap().clone(),
+                [(path(), true, Some("application/json".to_owned()))],
+                "the holder heard the call carried, as JSON"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_whose_lease_another_holds_carries_the_call_to_the_holder() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            held(holder, 3);
+            holder.write_status(holding(3, 4));
+            other.hold(
+                LeaseState::HeldBy {
+                    machine: holder.me,
+                    generation: 3,
+                },
+                Arc::new(AlwaysHeld(3)),
+            );
+            issue_with(holder, &["bug"]);
+            issue_with(other, &["bug"]);
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other.post(&path(), Some(json!({"priority": "high"}))).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(labels(holder), ["bug", "priority:high"]);
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
             assert_eq!(labels(other), ["bug"]);
         }
