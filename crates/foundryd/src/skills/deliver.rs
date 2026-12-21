@@ -290,7 +290,9 @@ fn size(bytes: u64) -> String {
 impl HubRefusal {
     pub fn says(&self) -> String {
         match self {
-            Self::NoFactoryBuild => HUB_NOT_REACHED.to_owned(),
+            Self::NoFactoryBuild => {
+                format!("{HUB_NOT_REACHED}: this machine's skills hub has no factory-build")
+            }
             Self::FactoryBuildUnreadable => format!(
                 "{HUB_NOT_REACHED}: {}/SKILL.md could not be read",
                 hub::FACTORY_BUILD
@@ -562,6 +564,9 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
     let mut kept = Vec::new();
     for found in &listing.skills {
         let (gathered, lines) = gather(found, &sources, carrier.source_file());
+        let outside = lines.iter().any(|line| {
+            line.starts_with("factory-build/SKILL.md is left out: the link points outside")
+        });
         left_out.extend(lines);
         if gathered.name == hub::FACTORY_BUILD
             && !gathered
@@ -569,7 +574,11 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
                 .iter()
                 .any(|item| matches!(item, Item::File { rel, .. } if rel == "SKILL.md"))
         {
-            return Err(HubRefusal::NoFactoryBuild);
+            return Err(if outside {
+                HubRefusal::FactoryBuildOutside
+            } else {
+                HubRefusal::FactoryBuildUnreadable
+            });
         }
         if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
             if gathered.name == hub::FACTORY_BUILD {
@@ -607,7 +616,7 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         if total <= TAR_MAX_BYTES as u64 {
             let (tar, factory_dropped) = build(&kept, &texts, &prompt, carrier, &mut issues);
             if factory_dropped {
-                return Err(HubRefusal::NoFactoryBuild);
+                return Err(HubRefusal::FactoryBuildUnreadable);
             }
             if tar.len() <= TAR_MAX_BYTES {
                 left_out.extend(issues);
