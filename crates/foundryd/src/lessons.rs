@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 
 use crate::lock::lock;
+use crate::skills::HubSkillText;
 use crate::skills::deliver::plugin;
 use crate::skills::hub::Found;
 
@@ -80,8 +81,6 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
     }
     Ok(())
 }
-
-use crate::skills::HubSkillText;
 
 struct VimsLessons<'a> {
     settings: &'a SharedSettings,
