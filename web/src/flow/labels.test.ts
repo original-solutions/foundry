@@ -351,11 +351,12 @@ describe("held asks", () => {
       vi.useFakeTimers();
       const pending = answers();
       const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => vi.advanceTimersByTime(100_000));
       await act(async () => {
         pending[0].lost();
         await first;
       });
-      await act(async () => vi.advanceTimersByTime(299_999));
+      await act(async () => vi.advanceTimersByTime(199_999));
       await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]));
       expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
       await act(async () => vi.advanceTimersByTime(1));
