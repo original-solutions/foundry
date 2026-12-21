@@ -1,30 +1,30 @@
-//! Adds and removes projects, through the acting coordinator as every shared-settings change
-//! goes, so a project added on one machine shows on every machine, and reads and proposes a
-//! project's factory config.
+//! Adds, renames and removes projects through the acting coordinator, as every shared-settings
+//! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
 //! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
-//!   `201 {id}`, under the id the caller sent, else a new one, so a retry after an answer that
-//!   came too late sends the same edit and cannot make a second project. A retry that finds its
-//!   project already held, same name and repo, answers `201` again and sends nothing. A name
-//!   blank or over [`NAME_AT_MOST`] characters, or a repo blank or holding whitespace or a NUL,
-//!   is `422`. A name another project has, trimmed and in any case, or an id a project with
-//!   another name or repo has, is `409`.
-//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A
-//!   project a live workspace this machine knows of, from any machine, was made from is `409`,
-//!   naming each such workspace.
+//!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
+//!   and cannot make a second project; one that finds it held, same name and repo, answers `201`
+//!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
+//!   holding whitespace or a NUL, is `422`. A name another project has in any case, or an id held
+//!   under another name or repo, is `409`.
+//! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
+//!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
+//!   another project's name is `409` naming it. An unknown id is `404` as remove answers it.
+//! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A project
+//!   a live workspace this machine knows of, from any machine, was made from is `409`, naming each
+//!   such workspace.
 //! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
-//!   default branch's tip; `POST` with `{text, head}` proposes it as a pull request from a new
-//!   `foundry/config-<unix seconds>` branch, never writing the default branch. Both run on the
-//!   acting coordinator as the project's first factory login (`POST .../read` carries a read).
+//!   default branch's tip; `POST` `{text, head}` proposes it as a pull request from a new
+//!   `foundry/config-<unix seconds>` branch, never writing the default branch, both on the acting
+//!   coordinator as the project's first factory login (`POST .../read` carries a read).
 //!
-//! Add and remove check this machine's store first and send nothing when one refuses; the
-//! acting coordinator checks the name and live workspaces again as it numbers the edit
-//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds.
-//! A remove still lands when neither machine holds the record of a workspace being made, and a
-//! split fleet holds neither rule. Any other edit the coordinator could not make answers
-//! through the shared [`edit_status`]. No add or remove answer names a repo: any message that
-//! could is passed through [`redact`](crate::secrets::redact). A factory config answer can name
-//! one: in the opened pull request's url, and in GitHub's failure text, every stored secret hidden.
+//! Each checks this machine's store first and sends nothing when it refuses; the acting coordinator
+//! checks the name, live workspaces and a removed project again as it numbers the edit
+//! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
+//! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
+//! neither rule; the rest answer through [`edit_status`]. No project answer names a repo
+//! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
+//! url and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
 
