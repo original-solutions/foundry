@@ -11,6 +11,9 @@ function statusOf(project: string, ready: FactoryWaiting[]): FactoryStatus {
   return { project, pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready, feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null };
 }
 
+const LOST = "Can't reach the daemon at localhost. Check your connection, then try again.";
+const BUSY = "#3 still has an earlier change with no answer; try again once it lands";
+
 const order = (status: FactoryStatus | undefined) => status?.ready.map((entry) => `${entry.issue}${entry.high_priority ? "!" : ""}${entry.postponed ? "~" : ""}`);
 
 describe("labelled", () => {
@@ -94,8 +97,10 @@ describe("held asks", () => {
   });
 
   function answers() {
-    const pending: { ok: () => void; no: (reason: string) => void }[] = [];
-    vi.mocked(setIssueLabels).mockImplementation(() => new Promise<void>((resolve, reject) => pending.push({ ok: resolve, no: (reason) => reject(new Error(reason)) })));
+    const pending: { ok: () => void; no: (reason: string) => void; lost: () => void }[] = [];
+    vi.mocked(setIssueLabels).mockImplementation(
+      () => new Promise<void>((resolve, reject) => pending.push({ ok: resolve, no: (reason) => reject(new Error(reason)), lost: () => reject(new TypeError(LOST)) })),
+    );
     return pending;
   }
 
@@ -239,6 +244,128 @@ describe("held asks", () => {
       expect(result.current.alert).toBe("No answer in 20 s; the label may still change");
       await act(async () => stalled());
       expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+    });
+
+    it("frees the issue once a write that ran past 20 s is refused by the daemon, and sends the next change for it", async () => {
+      vi.useFakeTimers();
+      const pending = answers();
+      const { result } = renderHook(() => useLabels());
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => vi.advanceTimersByTime(25_000));
+      await act(async () => {
+        pending[0].no("gh got no answer");
+        await first;
+      });
+      const next = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+      await act(async () => {});
+      expect(vi.mocked(setIssueLabels).mock.calls).toEqual([
+        ["p1", 3, { priority: "high" }],
+        ["p1", 3, { priority: "normal" }],
+      ]);
+      await act(async () => {
+        pending[1].ok();
+        await next;
+      });
+      expect(result.current.alert).toBeUndefined();
+    });
+  });
+
+  describe("a request that lost the daemon", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("keeps the issue refusing changes after the connection drops, as the daemon may still be writing, and lets other issues' changes through", async () => {
+      vi.useFakeTimers();
+      const pending = answers();
+      const { result } = renderHook(() => useLabels());
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => vi.advanceTimersByTime(22_000));
+      await act(async () => {
+        pending[0].lost();
+        await first;
+      });
+      await act(async () => vi.advanceTimersByTime(2_000));
+      await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]));
+      expect(result.current.alert).toBe(BUSY);
+      expect(result.current.asks).toEqual([]);
+      const other = changeLabels([{ project: "p1", issue: 4, change: { priority: "high" } }]);
+      await act(async () => {});
+      expect(vi.mocked(setIssueLabels).mock.calls).toEqual([
+        ["p1", 3, { priority: "high" }],
+        ["p1", 4, { priority: "high" }],
+      ]);
+      await act(async () => {
+        pending[1].ok();
+        await other;
+      });
+    });
+
+    it("locks the issue after a connection drop even before 20 s", async () => {
+      const pending = answers();
+      const { result } = renderHook(() => useLabels());
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {
+        pending[0].lost();
+        await first;
+      });
+      expect(result.current.alert).toBe(LOST);
+      await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]));
+      expect(result.current.alert).toBe(BUSY);
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+    });
+
+    it("never sends a change that was queued behind a write whose connection dropped", async () => {
+      const pending = answers();
+      const { result } = renderHook(() => useLabels());
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      const second = changeLabels([{ project: "p1", issue: 3, change: { priority: "normal" } }]);
+      await act(async () => {
+        pending[0].lost();
+        await Promise.all([first, second]);
+      });
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+      expect(result.current.asks).toEqual([]);
+      expect(result.current.alert).toBe(BUSY);
+    });
+
+    it("frees the issue once a status shows the dropped write's change", async () => {
+      const pending = answers();
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {
+        pending[0].lost();
+        await first;
+      });
+      act(() => settleLabels({ p1: statusOf("p1", [issue(3)]) }));
+      await act(() => changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]));
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+      act(() => settleLabels({ p1: statusOf("p1", [issue(3, { high_priority: true })]) }));
+      const next = changeLabels([{ project: "p1", issue: 3, change: { postponed: true } }]);
+      await act(async () => {});
+      expect(vi.mocked(setIssueLabels).mock.calls[1]).toEqual(["p1", 3, { postponed: true }]);
+      await act(async () => {
+        pending[1].ok();
+        await next;
+      });
+    });
+
+    it("frees the issue 5 minutes after the change was made when no status shows it", async () => {
+      vi.useFakeTimers();
+      const pending = answers();
+      const first = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {
+        pending[0].lost();
+        await first;
+      });
+      await act(async () => vi.advanceTimersByTime(299_999));
+      await act(() => changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]));
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTime(1));
+      const next = changeLabels([{ project: "p1", issue: 3, change: { priority: "high" } }]);
+      await act(async () => {});
+      expect(vi.mocked(setIssueLabels)).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        pending[1].ok();
+        await next;
+      });
     });
   });
 });
