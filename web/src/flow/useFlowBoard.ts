@@ -8,6 +8,7 @@ import { pollEvery } from "../poll";
 import { hostOn } from "../SettingsFactoryStatus";
 import { shippingQuery } from "../shippingRead";
 import { useFlowAttention } from "./attention";
+import { labelled, settleLabels, useLabels } from "./labels";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
 const PR_RETRY = 60_000;
@@ -44,10 +45,13 @@ export function useFlowBoard(): FlowBoard {
   const { state, machines } = useFleetView();
   const client = useQueryClient();
   const attention = useFlowAttention().items;
-  const { records, settings, factory: statuses, hostSessions, hostWorkspaces, synced } = state;
+  const { records, settings, factory: told, hostSessions, hostWorkspaces, synced } = state;
+  const { asks } = useLabels();
+  useEffect(() => settleLabels(told), [told]);
+  const statuses = useMemo(() => labelled(told, asks), [told, asks]);
   const { ids, byWorkspace } = useMemo(() => recordVersions(records), [records]);
-  const known = useMemo(() => settled(machines, statuses, settings), [machines, statuses, settings]);
-  const manual = useMemo(() => manualWorkspaces(known, statuses, hostSessions, hostWorkspaces), [known, statuses, hostSessions, hostWorkspaces]);
+  const known = useMemo(() => settled(machines, told, settings), [machines, told, settings]);
+  const manual = useMemo(() => manualWorkspaces(known, told, hostSessions, hostWorkspaces), [known, told, hostSessions, hostWorkspaces]);
   const combine = useCallback(
     (reads: { data?: Shipping; isError: boolean; errorUpdateCount: number }[]): FlowInput["prs"] =>
       Object.fromEntries(manual.map((ws, i) => [ws, reads[i]?.data ?? (reads[i]?.isError || (reads[i]?.errorUpdateCount ?? 0) > 0 ? "failed" : "pending")])),

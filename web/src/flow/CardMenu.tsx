@@ -1,4 +1,4 @@
-import { type PointerEvent, type MouseEvent, useRef } from "react";
+import { type PointerEvent, type MouseEvent, type ReactNode, useRef } from "react";
 import { DropdownMenu } from "radix-ui";
 import type { Project } from "../api";
 import { prNumber } from "../factory";
@@ -6,10 +6,15 @@ import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, ActItems, claimPress, type Context, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
 import { copyText } from "./CopyLink";
+import type { LabelChange } from "./labels";
 import { type FlowCard, issueOf, stoppable } from "./place";
 
 const STOP_ICON = "M4 4h8v8H4z";
 const OPEN_ICON = "M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3";
+const CHECK_ICON = "M3.5 8.5l3 3 6-7";
+const POSTPONE_ICON = "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 0 0 0-11zM8 5v3.25l2 1.25";
+const RELEASE_ICON = "M5 3.5l7 4.5-7 4.5z";
+const SELECT_ICON = "M2.5 2.5h11v11h-11zM5.5 8l2 2 3-4";
 const COPY_ICON = "M5.5 5.5h8.5v8.5H5.5zM10.5 5.5v-2A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2";
 
 export function linkActs(key: string, what: string, url: string): Act[] {
@@ -96,9 +101,78 @@ export function useCardActs(card: FlowCard, projects: Project[], onStop: () => v
   return cardActs(card, projects, useTerminalActions(), onStop);
 }
 
-export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x: number; y: number } | undefined; onClose: () => void; onEscape: () => void }) {
+export type LabelChoices = { high: boolean; postponed: boolean; onChange: (change: LabelChange) => void; onSelect: () => void };
+
+type Priority = "high" | "normal";
+
+function radioKit(value: Priority) {
+  function Item({ onSelect, className, children }: { onSelect?: () => void; className?: string; children: ReactNode }) {
+    return (
+      <DropdownMenu.RadioItem value={value} onSelect={onSelect} className={className}>
+        {children}
+      </DropdownMenu.RadioItem>
+    );
+  }
+  return { Item, Separator: DropdownMenu.Separator, Label: DropdownMenu.Label };
+}
+
+const RADIO: Record<Priority, ReturnType<typeof radioKit>> = { high: radioKit("high"), normal: radioKit("normal") };
+
+function LabelItems({ choices }: { choices: LabelChoices }) {
+  const priority: Priority = choices.high ? "high" : "normal";
+  const radio = (value: Priority): Act => ({
+    key: value,
+    label: value === "high" ? "High priority" : "Normal priority",
+    icon: value === priority ? CHECK_ICON : "",
+    group: "from",
+    run: () => {
+      if (value !== priority) choices.onChange({ priority: value });
+    },
+  });
+  const rest: Act[] = [
+    { key: "postpone", label: choices.postponed ? "Release" : "Postpone", icon: choices.postponed ? RELEASE_ICON : POSTPONE_ICON, group: "from", run: () => choices.onChange({ postponed: !choices.postponed }) },
+    { key: "select", label: "Select…", icon: SELECT_ICON, group: "from", run: choices.onSelect },
+  ];
+  return (
+    <>
+      <DropdownMenu.RadioGroup value={priority}>
+        <ActItems kit={RADIO.high} acts={[radio("high")]} />
+        <ActItems kit={RADIO.normal} acts={[radio("normal")]} />
+      </DropdownMenu.RadioGroup>
+      <ActItems acts={rest} />
+    </>
+  );
+}
+
+export function LabelMenuButton({ choices, children }: { choices: LabelChoices; children: string }) {
+  const focus = useReturnFocus();
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger className="cursor-pointer">{children}</DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="start" sideOffset={4} collisionPadding={8} className={menu} {...focus}>
+          <LabelItems choices={choices} />
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+export function CardMenu({
+  acts,
+  choices,
+  at,
+  onClose,
+  onEscape,
+}: {
+  acts: Act[];
+  choices?: LabelChoices;
+  at: { x: number; y: number } | undefined;
+  onClose: () => void;
+  onEscape: () => void;
+}) {
   const focus = useReturnFocus(onEscape);
-  if (!at || acts.length === 0) return null;
+  if (!at || (acts.length === 0 && choices === undefined)) return null;
   return (
     <DropdownMenu.Root
       modal={false}
@@ -119,6 +193,12 @@ export function CardMenu({ acts, at, onClose, onEscape }: { acts: Act[]; at: { x
           {...focus}
         >
           <ActItems acts={acts} />
+          {choices !== undefined && (
+            <>
+              {acts.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-neutral-800" />}
+              <LabelItems choices={choices} />
+            </>
+          )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

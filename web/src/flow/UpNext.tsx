@@ -1,11 +1,13 @@
-import { type MouseEvent, type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Project } from "../api";
 import type { MachineView } from "../fleet";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { type Group, groupsOf } from "./BlockedView";
-import { CardMenu, useCardActs } from "./CardMenu";
+import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
 import { Head, INNER, titleOf } from "./FlowCard";
+import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
+import { BUTTON, look } from "./NeedYou";
 import { type FlowBoard, type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
 
 export type QueueGroup = "postponed" | "waiting";
@@ -74,6 +76,7 @@ function Unlocks({ count }: { count: number | undefined }) {
 function Entry({
   card,
   projects,
+  choices,
   selected,
   onPick,
   className,
@@ -81,6 +84,7 @@ function Entry({
 }: {
   card: FlowCard;
   projects: Project[];
+  choices: LabelChoices | undefined;
   selected: boolean;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   className: (selected: boolean) => string;
@@ -89,15 +93,16 @@ function Entry({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const box = useRef<HTMLElement>(null);
   const acts = useCardActs(card, projects, () => {});
+  const menu = acts.length > 0 || choices !== undefined;
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
     onPick(card, event);
   };
   return (
-    <PointMenuTrigger open={acts.length > 0 ? setMenuAt : undefined}>
+    <PointMenuTrigger open={menu ? setMenuAt : undefined}>
       <article ref={box} tabIndex={-1} data-card={card.key} aria-label={titleOf(card)} aria-current={selected ? "true" : undefined} onClick={onClick} className={`cursor-pointer leading-[normal] ${className(selected)}`}>
         {children}
-        {acts.length > 0 && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
+        {menu && <CardMenu acts={acts} choices={choices} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
       </article>
     </PointMenuTrigger>
   );
@@ -109,7 +114,43 @@ type Shared = {
   selected: string | undefined;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   counts: Map<string, number>;
+  choices: (card: FlowCard) => LabelChoices | undefined;
+  picked: Set<string> | undefined;
+  onCheck: (card: FlowCard) => void;
 };
+
+type Bulk = "High" | "Normal" | "Postpone" | "Release";
+
+const BULK: Record<Bulk, { change: LabelChange; applies: (card: FlowCard) => boolean }> = {
+  High: { change: { priority: "high" }, applies: (card) => card.ready?.high_priority !== true },
+  Normal: { change: { priority: "normal" }, applies: (card) => card.ready?.high_priority === true },
+  Postpone: { change: { postponed: true }, applies: (card) => card.ready?.postponed !== true },
+  Release: { change: { postponed: false }, applies: (card) => card.ready?.postponed === true },
+};
+
+const askOf = (card: FlowCard, change: LabelChange): LabelAsk | undefined => (card.kind === "ready" && card.ready !== undefined && card.project !== undefined && card.issue !== undefined ? { project: card.project, issue: card.issue, change } : undefined);
+
+function Check({ card, shared }: { card: FlowCard; shared: Shared }) {
+  if (shared.picked === undefined) return null;
+  return <input type="checkbox" aria-label={`Select ${titleOf(card)}`} checked={shared.picked.has(card.key)} onChange={() => shared.onCheck(card)} className="size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)" />;
+}
+
+function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boolean; onBulk: (bulk: Bulk) => void; onDone: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-(--flow-card) px-2.5 py-2 leading-[normal] outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid">
+      <span className="text-xs text-(--flow-muted)">{`${count} selected`}</span>
+      <span className="flex-1" />
+      {(Object.keys(BULK) as Bulk[]).map((bulk) => (
+        <button key={bulk} type="button" disabled={busy} onClick={() => onBulk(bulk)} className={`${look(false)} cursor-pointer disabled:cursor-default disabled:opacity-50`}>
+          {bulk}
+        </button>
+      ))}
+      <button type="button" onClick={onDone} className={`${BUTTON} cursor-pointer text-(--flow-muted)`}>
+        Done
+      </button>
+    </div>
+  );
+}
 
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
   const count = shared.counts.get(card.key);
@@ -118,11 +159,13 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
     <Entry
       card={card}
       projects={shared.projects}
+      choices={shared.choices(card)}
       selected={card.key === shared.selected}
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-1 border-b border-(--flow-border) px-2.5 py-2 last:border-b-0 ${on ? "outline-[1.5px] outline-offset-[-1.5px] outline-(--flow-accent) outline-solid" : ""}`}
     >
       <div className="flex items-center gap-1.5">
+        <Check card={card} shared={shared} />
         {place !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{place}</span>}
         <Head card={card} projects={shared.projects} machines={shared.machines} />
         {(count !== undefined || high) && <span className="flex-1" />}
@@ -145,15 +188,19 @@ function Rows({ cards, from, shared, label }: { cards: FlowCard[]; from?: number
 }
 
 function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
+  const choices = shared.choices(card);
+  const meta = card.ready?.high_priority ? "high priority" : "normal";
   return (
     <Entry
       card={card}
       projects={shared.projects}
+      choices={choices}
       selected={card.key === shared.selected}
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-2 rounded-lg bg-(--flow-card) p-3 outline-solid outline-(--flow-accent) ${on ? "outline-[1.5px] outline-offset-[-0.75px]" : "outline-1 outline-offset-[-0.5px]"}`}
     >
       <div className="flex items-center gap-1.5">
+        <Check card={card} shared={shared} />
         <span className="font-flow-mono text-[10px] font-semibold tracking-[1.5px] text-(--flow-accent-text)">NEXT</span>
         <span className="flex-1" />
         <Head card={card} projects={shared.projects} machines={shared.machines} />
@@ -161,7 +208,7 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
       </div>
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
       <div data-meta className="text-[11px] text-(--flow-dim)">
-        {card.ready?.high_priority ? "high priority" : "normal"}
+        {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
       </div>
     </Entry>
   );
@@ -205,11 +252,63 @@ export function UpNext({
   onPick: (card: FlowCard, event: MouseEvent) => void;
 }) {
   const shown = useShownGroups();
+  const { alert } = useLabels();
+  const [picked, setPicked] = useState<Set<string>>();
+  const [busy, setBusy] = useState(false);
   const { next, then, more, postponed, waiting } = upNextQueue(cards, board, { phone, open, shown });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects) };
+  const selecting = picked !== undefined;
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.target instanceof Element && event.target.closest("[role=menu], [role=dialog]")) return;
+      setPicked(undefined);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selecting]);
+  const choices = (card: FlowCard): LabelChoices | undefined => {
+    const ask = askOf(card, {});
+    if (ask === undefined) return undefined;
+    return {
+      high: card.ready?.high_priority === true,
+      postponed: card.ready?.postponed === true,
+      onChange: (change) => void changeLabels([{ ...ask, change }]),
+      onSelect: () => setPicked((was) => new Set([...(was ?? []), card.key])),
+    };
+  };
+  const onCheck = (card: FlowCard) =>
+    setPicked((was) => {
+      if (was === undefined) return was;
+      const now = new Set(was);
+      if (!now.delete(card.key)) now.add(card.key);
+      return now;
+    });
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
+  const onBulk = (bulk: Bulk) => {
+    if (picked === undefined) return;
+    const { change, applies } = BULK[bulk];
+    const listed = [...(next === undefined ? [] : [next]), ...then, ...postponed.rows, ...(waiting?.groups ?? []).flatMap((group) => group.cards)];
+    const asks = listed.filter((card) => picked.has(card.key) && applies(card)).flatMap((card) => askOf(card, change) ?? []);
+    if (asks.length === 0) {
+      setPicked(undefined);
+      return;
+    }
+    setBusy(true);
+    void changeLabels(asks, true).finally(() => {
+      setBusy(false);
+      setPicked(undefined);
+    });
+  };
   return (
     <>
+      {alert !== undefined && (
+        <p role="alert" className="px-0.5 text-xs text-(--flow-err)">
+          {alert}
+        </p>
+      )}
+      {picked !== undefined && <SelectBar count={picked.size} busy={busy} onBulk={onBulk} onDone={() => setPicked(undefined)} />}
       {next !== undefined && <Next card={next} shared={shared} />}
       {then.length > 0 && (
         <>

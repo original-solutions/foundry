@@ -1,15 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryWaiting, Project } from "../api";
+import { type FactoryStatus, type FactoryWaiting, type Project, setIssueLabels } from "../api";
 import type { IssueRef } from "../generated/wire";
-import type { MachineView } from "../fleet";
-import { ME } from "../test-fixtures";
-import { withFleet } from "../test-utils";
+import { emptyState, type MachineView } from "../fleet";
+import { ME, settings } from "../test-fixtures";
+import { withBoard, withFleet } from "../test-utils";
 import { TerminalActions } from "../TerminalMenu";
+import { forgetLabels } from "./labels";
 import type { FlowBoard, FlowCard } from "./place";
-import { UpNext, upNextOrder } from "./UpNext";
+import { useBoard } from "./useFlowBoard";
+import { showGroup, UpNext, upNextOrder } from "./UpNext";
+
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), setIssueLabels: vi.fn() }));
 
 const projects: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com/o/r" }];
 
@@ -76,6 +80,9 @@ const placeOf = (row: HTMLElement) => row.textContent?.match(/^\d+/)?.[0];
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  forgetLabels();
+  vi.mocked(setIssueLabels).mockReset();
+  vi.useRealTimers();
 });
 
 describe("Up next queue", () => {
@@ -374,11 +381,317 @@ describe("Up next queue", () => {
         );
       show(claimable(3), { wrap });
       fireEvent.contextMenu(article("p1#3"));
-      await waitFor(() => expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["New Claude session for #3", "New shell for #3"]));
+      await waitFor(() => expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["New Claude session for #3", "New shell for #3", "Postpone", "Select…"]));
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       fireEvent.contextMenu(article("p1#1"));
-      await waitFor(() => expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["New Claude session for #1", "New shell for #1"]));
+      await waitFor(() => expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["New Claude session for #1", "New shell for #1", "Postpone", "Select…"]));
+    });
+  });
+
+  describe("label changes", () => {
+    const labels = vi.mocked(setIssueLabels);
+
+    function statusOf(ready: FactoryWaiting[]): FactoryStatus {
+      return { project: "p1", pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready, feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: null };
+    }
+
+    const issue = (number: number, extra: Partial<FactoryWaiting> = {}): FactoryWaiting => ({ issue: number, title: `issue ${number}`, reason: "ready", run: null, ...extra });
+
+    function Queue() {
+      const board = useBoard();
+      return <UpNext cards={board.columns.next} board={board} projects={projects} machines={[studio]} phone={false} open={false} onOpen={() => {}} selected={undefined} onPick={() => {}} />;
+    }
+
+    function tree(ready: FactoryWaiting[]) {
+      const state = { ...emptyState, synced: true, settings: settings({ projects }), factory: { p1: statusOf(ready) } };
+      return withFleet(withBoard(<Queue />), { state, sent: state, machines: [studio] });
+    }
+
+    const client = () => new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
+
+    function live(ready: FactoryWaiting[]) {
+      const queries = client();
+      const view = render(<QueryClientProvider client={queries}>{tree(ready)}</QueryClientProvider>);
+      return { status: (next: FactoryWaiting[]) => view.rerender(<QueryClientProvider client={queries}>{tree(next)}</QueryClientProvider>) };
+    }
+
+    const nextKey = () => document.querySelector("article[data-card] [data-meta]")?.closest("article")?.getAttribute("data-card");
+
+    const thenKeys = () => (screen.queryByRole("group", { name: "Then" }) ? within(then()).getAllByRole("article").map((row) => row.getAttribute("data-card")) : []);
+
+    const items = () => Array.from(screen.getByRole("menu").querySelectorAll("[role^=menuitem]")).map((item) => `${item.textContent}${item.getAttribute("aria-checked") === "true" ? " ✓" : ""}`);
+
+    async function choose(key: string, label: string) {
+      fireEvent.contextMenu(article(key));
+      const item = await screen.findByText(label, { selector: "[role^=menuitem] span" });
+      fireEvent.click(item);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+
+    function answer() {
+      let settle: { ok: () => void; no: (reason: string) => void } = { ok: () => {}, no: () => {} };
+      labels.mockImplementationOnce(() => new Promise<void>((resolve, reject) => (settle = { ok: resolve, no: (reason) => reject(new Error(reason)) })));
+      return () => settle;
+    }
+
+    it("adds the priority group after the New items, the current priority checked", async () => {
+      const wrap = (inner: ReactNode) =>
+        withFleet(
+          <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}} onNewTask={() => {}}>
+            {inner}
+          </TerminalActions>,
+          { machines: [studio] },
+        );
+      show([entry(1, { high_priority: true }), entry(2)], { wrap });
+      fireEvent.contextMenu(article("p1#1"));
+      await waitFor(() => expect(items()).toEqual(["New Claude session for #1", "New shell for #1", "High priority ✓", "Normal priority", "Postpone", "Select…"]));
+      expect(screen.getByRole("menuitemradio", { name: "High priority" }).getAttribute("aria-checked")).toBe("true");
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.contextMenu(article("p1#2"));
+      await waitFor(() => expect(items()).toEqual(["New Claude session for #2", "New shell for #2", "High priority", "Normal priority ✓", "Postpone", "Select…"]));
+    });
+
+    it("offers Release in place of Postpone on a postponed row", async () => {
+      showGroup("postponed", true);
+      show([entry(1), entry(2, { postponed: true })]);
+      fireEvent.contextMenu(article("p1#2"));
+      await waitFor(() => expect(items()).toEqual(["High priority", "Normal priority ✓", "Release", "Select…"]));
+    });
+
+    it("raises a Then row to the Next card at once and keeps it there until a status shows the change", async () => {
+      const done = answer();
+      const view = live([issue(1), issue(2), issue(3)]);
+      expect(thenKeys()).toEqual(["p1#2", "p1#3"]);
+      await choose("p1#3", "High priority");
+      expect(labels).toHaveBeenCalledWith("p1", 3, { priority: "high" });
+      expect(nextKey()).toBe("p1#3");
+      expect(thenKeys()).toEqual(["p1#1", "p1#2"]);
+      await act(async () => done().ok());
+      view.status([issue(1), issue(2), issue(3)]);
+      expect(nextKey()).toBe("p1#3");
+      view.status([issue(3, { high_priority: true }), issue(1), issue(2)]);
+      expect(nextKey()).toBe("p1#3");
+      view.status([issue(1), issue(2), issue(3)]);
+      expect(nextKey()).toBe("p1#1");
+    });
+
+    it("lets the moved entry go back after 60 s when no status shows the change", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      labels.mockResolvedValue(undefined);
+      live([issue(1), issue(2), issue(3)]);
+      await choose("p1#2", "High priority");
+      expect(nextKey()).toBe("p1#2");
+      act(() => vi.advanceTimersByTime(59_000));
+      expect(nextKey()).toBe("p1#2");
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(nextKey()).toBe("p1#1");
+    });
+
+    it("lowers a high Next card below the earlier normal entries", async () => {
+      labels.mockResolvedValue(undefined);
+      live([issue(5, { high_priority: true }), issue(2), issue(3)]);
+      expect(nextKey()).toBe("p1#5");
+      await choose("p1#5", "Normal priority");
+      expect(labels).toHaveBeenCalledWith("p1", 5, { priority: "normal" });
+      expect(nextKey()).toBe("p1#2");
+      expect(thenKeys()).toEqual(["p1#3", "p1#5"]);
+    });
+
+    it("sends nothing for the priority already checked", async () => {
+      live([issue(1), issue(2)]);
+      await choose("p1#2", "Normal priority");
+      expect(labels).not.toHaveBeenCalled();
+    });
+
+    it("postpones an entry into the Postponed group and releases it back", async () => {
+      labels.mockResolvedValue(undefined);
+      showGroup("postponed", true);
+      live([issue(1), issue(2), issue(3)]);
+      await choose("p1#2", "Postpone");
+      expect(labels).toHaveBeenCalledWith("p1", 2, { postponed: true });
+      expect(thenKeys()).toEqual(["p1#3"]);
+      const postponed = screen.getByRole("group", { name: "Postponed entries" });
+      expect(within(postponed).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#2"]);
+      await choose("p1#2", "Release");
+      expect(labels).toHaveBeenLastCalledWith("p1", 2, { postponed: false });
+      expect(thenKeys()).toEqual(["p1#2", "p1#3"]);
+      expect(screen.queryByRole("group", { name: "Postponed" })).toBeNull();
+    });
+
+    it("moves a refused change back and shows the daemon's reason until the next label change", async () => {
+      const refused = answer();
+      live([issue(1), issue(2), issue(3)]);
+      await choose("p1#3", "High priority");
+      expect(nextKey()).toBe("p1#3");
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => refused().no("only the lease holder may label issues"));
+      expect(nextKey()).toBe("p1#1");
+      expect(thenKeys()).toEqual(["p1#2", "p1#3"]);
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe("only the lease holder may label issues");
+      expect(alert.className).toContain("text-(--flow-err)");
+      answer();
+      await choose("p1#2", "Postpone");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("offers the group on a shown Waiting row and postpones it into the Postponed group", async () => {
+      labels.mockResolvedValue(undefined);
+      showGroup("waiting", true);
+      showGroup("postponed", true);
+      live([issue(1), issue(2), issue(3, { blocked_by: [{ number: 1 }] })]);
+      const waiting = screen.getByRole("group", { name: "After #1" });
+      expect(within(waiting).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#3"]);
+      fireEvent.contextMenu(article("p1#3"));
+      await waitFor(() => expect(items()).toEqual(["High priority", "Normal priority ✓", "Postpone", "Select…"]));
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await choose("p1#3", "Postpone");
+      expect(labels).toHaveBeenCalledWith("p1", 3, { postponed: true });
+      const postponed = screen.getByRole("group", { name: "Postponed entries" });
+      expect(within(postponed).getAllByRole("article").map((row) => row.getAttribute("data-card"))).toEqual(["p1#3"]);
+      expect(screen.queryByRole("group", { name: "After #1" })).toBeNull();
+    });
+
+    describe("the Next card's meta", () => {
+      it("looks as it did at rest and opens the same group on a click", async () => {
+        labels.mockResolvedValue(undefined);
+        live([issue(1), issue(2)]);
+        const meta = within(article("p1#1")).getByRole("button", { name: "normal" });
+        expect(meta.closest("[data-meta]")?.textContent).toBe("normal");
+        expect(screen.queryByRole("menu")).toBeNull();
+        fireEvent.keyDown(meta, { key: "Enter" });
+        await waitFor(() => expect(items()).toEqual(["High priority", "Normal priority ✓", "Postpone", "Select…"]));
+        fireEvent.click(screen.getByRole("menuitemradio", { name: "High priority" }));
+        expect(labels).toHaveBeenCalledWith("p1", 1, { priority: "high" });
+        await waitFor(() => expect(within(article("p1#1")).getByRole("button", { name: "high priority" })).toBeDefined());
+      });
+    });
+
+    describe("select mode", () => {
+      const box = (key: string) => within(article(key)).getByRole("checkbox", { name: `Select issue ${key.split("#")[1]}` });
+
+      it("shows nothing of select mode until Select… is chosen", async () => {
+        live([issue(1), issue(2), issue(3)]);
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        expect(screen.queryByText(/selected$/)).toBeNull();
+        await choose("p1#2", "Select…");
+        expect(screen.getAllByRole("checkbox").map((check) => check.getAttribute("aria-label"))).toEqual(["Select issue 1", "Select issue 2", "Select issue 3"]);
+        expect(screen.getByText("1 selected")).toBeDefined();
+        expect(["High", "Normal", "Postpone", "Release", "Done"].map((name) => screen.getByRole("button", { name }).textContent)).toEqual(["High", "Normal", "Postpone", "Release", "Done"]);
+        expect((box("p1#2") as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(box("p1#3"));
+        expect(screen.getByText("2 selected")).toBeDefined();
+      });
+
+      it("sends a change only to the selected entries it applies to and leaves once all are answered", async () => {
+        const first = answer();
+        const second = answer();
+        live([issue(1, { high_priority: true }), issue(2), issue(3), issue(4)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.click(box("p1#3"));
+        fireEvent.click(screen.getByRole("button", { name: "High" }));
+        expect(labels.mock.calls).toEqual([
+          ["p1", 2, { priority: "high" }],
+          ["p1", 3, { priority: "high" }],
+        ]);
+        expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+        await act(async () => first().ok());
+        expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+        await act(async () => second().ok());
+        await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
+        expect(screen.queryByText(/selected$/)).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+
+      it("releases only the postponed entries it holds", async () => {
+        labels.mockResolvedValue(undefined);
+        showGroup("postponed", true);
+        live([issue(1), issue(2, { postponed: true })]);
+        await choose("p1#2", "Select…");
+        fireEvent.click(box("p1#1"));
+        fireEvent.click(screen.getByRole("button", { name: "Release" }));
+        expect(labels.mock.calls).toEqual([["p1", 2, { postponed: false }]]);
+        await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
+      });
+
+      it("sums up the refusals in the alert line", async () => {
+        labels.mockRejectedValueOnce(new Error("first reason")).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("second reason"));
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.click(box("p1#3"));
+        fireEvent.click(screen.getByRole("button", { name: "Postpone" }));
+        expect(labels).toHaveBeenCalledTimes(3);
+        expect((await screen.findByRole("alert")).textContent).toBe("2 of 3 were refused: first reason");
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        expect(nextKey()).toBe("p1#1");
+        expect(thenKeys()).toEqual(["p1#3"]);
+      });
+
+      it("sends a bulk change to a ticked Waiting row", async () => {
+        labels.mockResolvedValue(undefined);
+        showGroup("waiting", true);
+        live([issue(1), issue(2), issue(3, { blocked_by: [{ number: 1 }] })]);
+        await choose("p1#2", "Select…");
+        fireEvent.click(box("p1#3"));
+        expect(screen.getByText("2 selected")).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "High" }));
+        expect(labels.mock.calls).toEqual([
+          ["p1", 2, { priority: "high" }],
+          ["p1", 3, { priority: "high" }],
+        ]);
+        await waitFor(() => expect(screen.queryAllByRole("checkbox")).toEqual([]));
+      });
+
+      it("leaves and says so when a request gets no answer in 20 s", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        labels.mockImplementationOnce(() => new Promise<void>(() => {})).mockResolvedValueOnce(undefined);
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.click(screen.getByRole("button", { name: "Postpone" }));
+        expect(labels).toHaveBeenCalledTimes(2);
+        await act(async () => {});
+        expect((screen.getByRole("button", { name: "High" }) as HTMLButtonElement).disabled).toBe(true);
+        await act(async () => vi.advanceTimersByTime(20_000));
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        expect(screen.getByRole("alert").textContent).toBe("1 of 2 were refused: No answer in 20 s; the label may still change");
+        expect(nextKey()).toBe("p1#1");
+      });
+
+      it("keeps the selection when Esc closes a card menu", async () => {
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.contextMenu(article("p1#3"));
+        await screen.findByRole("menu");
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+        expect(screen.getByText("2 selected")).toBeDefined();
+      });
+
+      it("ticks in the board's accent colour", async () => {
+        live([issue(1), issue(2)]);
+        await choose("p1#1", "Select…");
+        expect(box("p1#1").className).toContain("accent-(--flow-accent)");
+      });
+
+      it("leaves without sending on Esc and on Done", async () => {
+        live([issue(1), issue(2), issue(3)]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(box("p1#2"));
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        await choose("p1#1", "Select…");
+        fireEvent.click(screen.getByRole("button", { name: "Done" }));
+        expect(screen.queryAllByRole("checkbox")).toEqual([]);
+        expect(labels).not.toHaveBeenCalled();
+      });
     });
   });
 });
