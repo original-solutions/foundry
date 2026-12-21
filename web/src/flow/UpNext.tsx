@@ -3,7 +3,7 @@ import type { Project } from "../api";
 import type { MachineView } from "../fleet";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
-import { groupsOf } from "./BlockedView";
+import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, useCardActs } from "./CardMenu";
 import { Head, INNER, titleOf } from "./FlowCard";
 import { type FlowBoard, type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
@@ -37,14 +37,33 @@ export function useShownGroups(): Record<QueueGroup, boolean> {
   return { postponed, waiting };
 }
 
-export function upNextOrder(cards: FlowCard[], board: FlowBoard, opts: { phone: boolean; open: boolean; shown: Record<QueueGroup, boolean> }): FlowCard[] {
+type QueueOpts = { phone: boolean; open: boolean; shown: Record<QueueGroup, boolean> };
+
+type Queue = {
+  next: FlowCard | undefined;
+  then: FlowCard[];
+  more: number;
+  postponed: { cards: FlowCard[]; rows: FlowCard[] };
+  waiting: { cards: FlowCard[]; groups: Group[] } | undefined;
+};
+
+function upNextQueue(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): Queue {
   const groups = upNextGroups(cards);
-  const until = opts.phone ? PHONE_UNTIL : THEN_UNTIL;
-  return [
-    ...(opts.open ? groups.claimable : groups.claimable.slice(0, until)),
-    ...(opts.shown.postponed ? groups.postponed : []),
-    ...(opts.shown.waiting && !opts.phone ? groupsOf(groups.waiting, board).flatMap((g) => g.cards) : []),
-  ];
+  const [next, ...rest] = groups.claimable;
+  const until = (opts.phone ? PHONE_UNTIL : THEN_UNTIL) - 1;
+  const more = opts.open ? 0 : Math.max(0, rest.length - until);
+  return {
+    next,
+    then: more > 0 ? rest.slice(0, until) : rest,
+    more,
+    postponed: { cards: groups.postponed, rows: opts.shown.postponed ? groups.postponed : [] },
+    waiting: opts.phone ? undefined : { cards: groups.waiting, groups: opts.shown.waiting ? groupsOf(groups.waiting, board) : [] },
+  };
+}
+
+export function upNextOrder(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): FlowCard[] {
+  const queue = upNextQueue(cards, board, opts);
+  return [...(queue.next === undefined ? [] : [queue.next]), ...queue.then, ...queue.postponed.rows, ...(queue.waiting?.groups ?? []).flatMap((group) => group.cards)];
 }
 
 function Unlocks({ count }: { count: number | undefined }) {
@@ -186,46 +205,41 @@ export function UpNext({
   onPick: (card: FlowCard, event: MouseEvent) => void;
 }) {
   const shown = useShownGroups();
-  const groups = upNextGroups(cards);
+  const { next, then, more, postponed, waiting } = upNextQueue(cards, board, { phone, open, shown });
   const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects) };
-  const [next, ...then] = groups.claimable;
-  const until = (phone ? PHONE_UNTIL : THEN_UNTIL) - 1;
-  const cut = !open && then.length > until;
-  const listed = cut ? then.slice(0, until) : then;
-  const top = topBlocker(groups.waiting);
+  const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   return (
     <>
       {next !== undefined && <Next card={next} shared={shared} />}
-      {listed.length > 0 && (
+      {then.length > 0 && (
         <>
           <span className="px-0.5 pt-1 font-flow-mono text-[10px] leading-[normal] tracking-[1.5px] text-(--flow-muted)">THEN</span>
-          <Rows cards={listed} from={2} shared={shared} label="Then" />
+          <Rows cards={then} from={2} shared={shared} label="Then" />
         </>
       )}
-      {cut && (
+      {more > 0 && (
         <button type="button" onClick={onOpen} className="flex rounded-lg px-3 py-2 text-left text-xs leading-[normal] text-(--flow-muted) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-dashed">
-          {then.length - until} more ready
+          {more} more ready
         </button>
       )}
-      {groups.postponed.length > 0 && (
+      {postponed.cards.length > 0 && (
         <>
-          <GroupRow name="Postponed" count={groups.postponed.length} line="Labelled postponed, so the factory skips them" shown={shown.postponed} onToggle={() => showGroup("postponed", !shown.postponed)} />
-          {shown.postponed && <Rows cards={groups.postponed} shared={shared} label="Postponed entries" />}
+          <GroupRow name="Postponed" count={postponed.cards.length} line="Labelled postponed, so the factory skips them" shown={shown.postponed} onToggle={() => showGroup("postponed", !shown.postponed)} />
+          {postponed.rows.length > 0 && <Rows cards={postponed.rows} shared={shared} label="Postponed entries" />}
         </>
       )}
-      {!phone && top !== undefined && (
+      {waiting !== undefined && top !== undefined && (
         <>
-          <GroupRow name="Waiting on another issue" count={groups.waiting.length} line={`${top.blocker} holds back ${top.count}`} shown={shown.waiting} onToggle={() => showGroup("waiting", !shown.waiting)} />
-          {shown.waiting &&
-            groupsOf(groups.waiting, board).map((group) => (
-              <div key={group.key} className="flex flex-col gap-2">
-                <span className="flex items-center gap-1.5 px-0.5 pt-1 leading-[normal]">
-                  <span className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-dim)">{group.id === undefined ? "OTHER" : "AFTER"}</span>
-                  {group.id !== undefined && <span className="font-flow-mono text-xs font-semibold text-(--flow-text)">{group.id}</span>}
-                </span>
-                <Rows cards={group.cards} shared={shared} label={group.id === undefined ? "Other" : `After ${group.id}`} />
-              </div>
-            ))}
+          <GroupRow name="Waiting on another issue" count={waiting.cards.length} line={`${top.blocker} holds back ${top.count}`} shown={shown.waiting} onToggle={() => showGroup("waiting", !shown.waiting)} />
+          {waiting.groups.map((group) => (
+            <div key={group.key} className="flex flex-col gap-2">
+              <span className="flex items-center gap-1.5 px-0.5 pt-1 leading-[normal]">
+                <span className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-dim)">{group.id === undefined ? "OTHER" : "AFTER"}</span>
+                {group.id !== undefined && <span className="font-flow-mono text-xs font-semibold text-(--flow-text)">{group.id}</span>}
+              </span>
+              <Rows cards={group.cards} shared={shared} label={group.id === undefined ? "Other" : `After ${group.id}`} />
+            </div>
+          ))}
         </>
       )}
     </>
