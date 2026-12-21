@@ -1,9 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { SCHEDULES_SINCE } from "./generated/limits";
+import type { AccountSettings, Capabilities } from "./generated/wire";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
@@ -36,9 +37,19 @@ const pausedOrphan: Entry = { ...orphan, id: "s4", name: "digest", prompt: "Send
 const noContent = () => new Response(null, { status: 204 });
 const listed = (...schedules: Entry[]) => json(200, { schedules });
 
-function Harness({ machines = [], onSchedule }: { machines?: MachineView[]; onSchedule?: (when: When) => void }) {
+function Harness({
+  machines = [],
+  onSchedule,
+  accounts,
+  capabilities = {},
+}: {
+  machines?: MachineView[];
+  onSchedule?: (when: When) => void;
+  accounts?: AccountSettings;
+  capabilities?: Record<string, Capabilities>;
+}) {
   const [seq, setSeq] = useState(1);
-  const state = { ...emptyState, synced: true, settings: settings({ seq }) };
+  const state = { ...emptyState, synced: true, settings: settings({ seq, ...(accounts ? { accounts } : {}) }), capabilities };
   return (
     <>
       <button type="button" onClick={() => setSeq((s) => s + 1)}>
@@ -69,7 +80,7 @@ describe("SettingsSchedules", () => {
     const on = row("Bump the deps");
     expect(on.textContent).toContain("demo");
     expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
-    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane");
+    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus");
     expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
     expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");
     expect(on.textContent).not.toContain("and run the tests");
@@ -740,7 +751,23 @@ describe("SettingsSchedules week", () => {
 describe("SettingsSchedules edit", () => {
   const edit = (on: HTMLElement) => within(on).queryByRole("button", { name: /^Edit / }) as HTMLButtonElement | null;
   const task = (on: HTMLElement) => within(on).getByRole("textbox", { name: "Task" }) as HTMLTextAreaElement;
-  const model = (on: HTMLElement) => within(on).getByRole("textbox", { name: "Model" }) as HTMLInputElement;
+  const modelButton = (on: HTMLElement) => within(on).getByRole("button", { name: /^Model / }) as HTMLButtonElement;
+  const model = (on: HTMLElement) => modelButton(on).getAttribute("aria-label")!.replace(/^Model /, "");
+  async function pickModel(on: HTMLElement, value: string) {
+    fireEvent.click(modelButton(on));
+    const popover = within(await screen.findByTestId("model-picker-popover"));
+    const known = within(popover.getByRole("group", { name: "Models" })).queryByRole("button", { name: value });
+    if (known) {
+      fireEvent.click(known);
+    } else {
+      const more = popover.queryByRole("button", { name: "Custom model…" });
+      if (more) fireEvent.click(more);
+      const box = popover.getByRole("textbox", { name: "Custom model" });
+      fireEvent.change(box, { target: { value } });
+      fireEvent.keyDown(box, { key: "Enter" });
+    }
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+  }
   const time = (on: HTMLElement) => within(on).getByLabelText("Time") as HTMLInputElement;
   const repeat = (on: HTMLElement) => within(on).getByRole("combobox", { name: "Repeat" }) as HTMLSelectElement;
   const day = (on: HTMLElement) => within(on).queryByRole("combobox", { name: "Day" }) as HTMLSelectElement | null;
@@ -800,7 +827,7 @@ describe("SettingsSchedules edit", () => {
     expect(time(on).value).toBe("09:00");
     expect(time(on).type).toBe("time");
     expect(time(on).parentElement!.textContent).toContain("Australia/Brisbane");
-    expect(model(on).value).toBe("opus");
+    expect(model(on)).toBe("opus");
   });
 
   it("holds a weekly schedule's day, and shows Day on Mon when a daily schedule is set to Every week", async () => {
@@ -839,20 +866,20 @@ describe("SettingsSchedules edit", () => {
     fireEvent.change(day(weekly)!, { target: { value: "fri" } });
     fireEvent.click(save(weekly));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Triage the new issues", when: { every: "week", day: "fri", hour: 8, minute: 30 } });
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Triage the new issues", when: { every: "week", day: "fri", hour: 8, minute: 30 }, effort: "high" });
   });
 
-  it("keeps Save off while nothing differs, the task or model is blank, or the time is not a time", async () => {
+  it("keeps Save off while nothing differs, the task is blank, or the time is not a time", async () => {
     const { on } = await opened(listed(active));
     expect(save(on).disabled).toBe(true);
 
-    fireEvent.change(model(on), { target: { value: "  opus " } });
+    await pickModel(on, "  opus ");
     expect(save(on).disabled).toBe(true);
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
+    await pickModel(on, "sonnet");
     expect(save(on).disabled).toBe(false);
-    fireEvent.change(model(on), { target: { value: "   " } });
+    await pickModel(on, "opus");
     expect(save(on).disabled).toBe(true);
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
+    await pickModel(on, "sonnet");
 
     fireEvent.change(task(on), { target: { value: " \n  " } });
     expect(save(on).disabled).toBe(true);
@@ -865,7 +892,7 @@ describe("SettingsSchedules edit", () => {
     expect(save(on).disabled).toBe(false);
 
     fireEvent.change(task(on), { target: { value: "Bump the deps\nand run the tests" } });
-    fireEvent.change(model(on), { target: { value: "opus" } });
+    await pickModel(on, "opus");
     fireEvent.change(time(on), { target: { value: "09:00" } });
     expect(save(on).disabled).toBe(true);
     fireEvent.change(repeat(on), { target: { value: "week" } });
@@ -893,7 +920,7 @@ describe("SettingsSchedules edit", () => {
     expect(changes(calls)[0]).toEqual({
       url: "/api/schedules/s1/change",
       method: "POST",
-      body: { model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 } },
+      body: { model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 }, effort: "high" },
     });
   });
 
@@ -904,15 +931,15 @@ describe("SettingsSchedules edit", () => {
     fireEvent.change(day(on)!, { target: { value: "wed" } });
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "  Bump every dep\n\nthen test  \n", when: { every: "week", day: "wed", hour: 9, minute: 0 } });
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "  Bump every dep\n\nthen test  \n", when: { every: "week", day: "wed", hour: 9, minute: 0 }, effort: "high" });
   });
 
-  it("sends a changed model trimmed", async () => {
+  it("sends a custom model trimmed", async () => {
     const { calls, on } = await opened(listed(active), noContent(), listed(active));
-    fireEvent.change(model(on), { target: { value: "  sonnet  " } });
+    await pickModel(on, "  my-model  ");
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
-    expect(changes(calls)[0]!.body).toEqual({ model: "sonnet", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 } });
+    expect(changes(calls)[0]!.body).toEqual({ model: "my-model", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 }, effort: "high" });
   });
 
   it("closes the form once the change lands and reads the list again, so the same row shows the new task, time and next run", async () => {
@@ -936,14 +963,14 @@ describe("SettingsSchedules edit", () => {
     const { calls, on } = await opened(listed(active, paused), json(409, { error: "the coordinator refused the change" }));
     fireEvent.change(task(on), { target: { value: "Bump every dep" } });
     fireEvent.change(time(on), { target: { value: "10:15" } });
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
+    await pickModel(on, "sonnet");
     fireEvent.click(save(on));
 
     expect((await within(on).findByRole("alert")).textContent).toBe("the coordinator refused the change");
     expect(within(row("Triage the new issues")).queryByRole("alert")).toBeNull();
     expect(task(on).value).toBe("Bump every dep");
     expect(time(on).value).toBe("10:15");
-    expect(model(on).value).toBe("sonnet");
+    expect(model(on)).toBe("sonnet");
     expect(save(on).disabled).toBe(false);
     expect(calls).toHaveLength(2);
   });
@@ -953,7 +980,7 @@ describe("SettingsSchedules edit", () => {
     fireEvent.change(task(on), { target: { value: "Something else" } });
     fireEvent.change(time(on), { target: { value: "10:15" } });
     fireEvent.change(repeat(on), { target: { value: "week" } });
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
+    await pickModel(on, "sonnet");
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
 
     expect(within(on).queryByRole("textbox", { name: "Task" })).toBeNull();
@@ -962,24 +989,24 @@ describe("SettingsSchedules edit", () => {
     expect(task(on).value).toBe("Bump the deps\nand run the tests");
     expect(time(on).value).toBe("09:00");
     expect(repeat(on).value).toBe("weekday");
-    expect(model(on).value).toBe("opus");
+    expect(model(on)).toBe("opus");
     expect(calls).toHaveLength(1);
   });
 
   it("closes on Escape inside the form, except while a save is pending", async () => {
     const saving = held();
     const { calls, on } = await opened(listed(active), saving.answer, listed(active));
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
-    fireEvent.keyDown(model(on), { key: "Escape" });
+    await pickModel(on, "sonnet");
+    fireEvent.keyDown(modelButton(on), { key: "Escape" });
     expect(within(on).queryByRole("textbox", { name: "Task" })).toBeNull();
 
     fireEvent.click(edit(on)!);
-    expect(model(on).value).toBe("opus");
-    fireEvent.change(model(on), { target: { value: "sonnet" } });
+    expect(model(on)).toBe("opus");
+    await pickModel(on, "sonnet");
     fireEvent.click(save(on));
     await waitFor(() => expect(changes(calls)).toHaveLength(1));
     fireEvent.keyDown(task(on), { key: "Escape" });
-    expect(model(on).value).toBe("sonnet");
+    expect(model(on)).toBe("sonnet");
     saving.release(noContent());
     await waitFor(() => expect(within(row("Bump the deps")).queryByRole("textbox", { name: "Task" })).toBeNull());
   });
@@ -1005,5 +1032,149 @@ describe("SettingsSchedules edit", () => {
     expect(marks().map((m) => m.title.split("\n")[0])).toEqual(["Mon 08:30", ...before]);
     saving.release(noContent());
     await waitFor(() => expect(marks().map((m) => m.title.split("\n")[0])).toEqual(["Mon 08:30", "Mon 10:15", "Tue 10:15", "Wed 10:15", "Thu 10:15", "Fri 10:15"]));
+  });
+});
+
+describe("SettingsSchedules effort", () => {
+  const effortBox = (on: HTMLElement) => within(on).getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+  const time = (on: HTMLElement) => within(on).getByLabelText("Time") as HTMLInputElement;
+  const save = (on: HTMLElement) => within(on).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  const changes = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/change"));
+  const defaults = (effort: string): AccountSettings => ({ defaults: { provider: "claude", model: "opus", effort } });
+  const fleet = {
+    me: "me",
+    machines: [
+      { id: "me", name: "studio", online: true },
+      { id: "m2", name: "laptop", online: true },
+    ],
+  };
+
+  function withFleet(...answers: Response[]): Call[] {
+    const calls = mockFetch(...answers);
+    const inner = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => (url === "/api/machines" ? json(200, fleet) : inner(url, init))),
+    );
+    return calls;
+  }
+
+  async function editing(schedule: Entry, accounts?: AccountSettings, ...answers: Response[]) {
+    const calls = mockFetch(listed(schedule), ...answers);
+    await renderApp(<Harness accounts={accounts} />);
+    const on = await screen.findByRole("listitem", { name: firstOf(schedule) });
+    fireEvent.click(within(on).getByRole("button", { name: /^Edit / }));
+    return { calls, on };
+  }
+
+  const firstOf = (s: Entry) => s.prompt.split("\n")[0];
+
+  async function runOn(on: HTMLElement, machine: string) {
+    fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
+    fireEvent.click(within(on).getByRole("button", { name: "Choose a machine" }));
+    await within(on).findByRole("option", { name: "laptop" });
+    fireEvent.change(within(on).getByRole("combobox", { name: "Machine" }), { target: { value: machine } });
+    fireEvent.click(within(on).getByRole("button", { name: "Run" }));
+  }
+
+  it("shows each schedule's effort beside its model, and the model alone when it has none", async () => {
+    mockFetch(listed({ ...active, effort: "max" }, paused));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · max");
+    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus");
+  });
+
+  it("opens Edit with a Model picker and the schedule's effort", async () => {
+    const { on } = await editing({ ...active, effort: "low" }, defaults("medium"));
+    expect(within(on).getByRole("button", { name: "Model opus" })).toBeDefined();
+    expect(within(on).queryByRole("textbox", { name: "Model" })).toBeNull();
+    expect(effortBox(on).value).toBe("low");
+    expect(effortBox(on).disabled).toBe(false);
+  });
+
+  it("starts Edit's effort at AI accounts' default effort when the schedule has none, and at high when that default is not a known effort", async () => {
+    const { on } = await editing(active, defaults("medium"));
+    expect(effortBox(on).value).toBe("medium");
+    expect(save(on).disabled).toBe(true);
+    cleanup();
+    const unknown = await editing(active, defaults("hihg"));
+    expect(effortBox(unknown.on).value).toBe("high");
+  });
+
+  it("counts a change of effort alone as a change, and sends it", async () => {
+    const { calls, on } = await editing({ ...active, effort: "low" }, undefined, noContent(), listed(active));
+    expect(save(on).disabled).toBe(true);
+    fireEvent.change(effortBox(on), { target: { value: "max" } });
+    expect(save(on).disabled).toBe(false);
+    fireEvent.change(effortBox(on), { target: { value: "low" } });
+    expect(save(on).disabled).toBe(true);
+    fireEvent.change(effortBox(on), { target: { value: "xhigh" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 9, minute: 0 }, effort: "xhigh" });
+  });
+
+  it("sends the default effort with a change to a schedule that had none", async () => {
+    const { calls, on } = await editing(active, defaults("medium"), noContent(), listed(active));
+    fireEvent.change(time(on), { target: { value: "10:15" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)[0]!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests", when: { every: "weekday", hour: 10, minute: 15 }, effort: "medium" });
+  });
+
+  it("keeps a stored effort it does not know, and says so", async () => {
+    const { calls, on } = await editing({ ...active, effort: "turbo" }, undefined, noContent(), listed(active));
+    expect(effortBox(on).value).toBe("turbo");
+    expect(effortBox(on).selectedOptions[0]!.textContent).toBe("turbo (not a known effort)");
+    fireEvent.change(time(on), { target: { value: "10:15" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect((changes(calls)[0]!.body as { effort: string }).effort).toBe("turbo");
+  });
+
+  it("keeps Effort off while a save is pending", async () => {
+    const saving = held();
+    const { calls, on } = await editing(active, undefined, saving.answer, listed(active));
+    fireEvent.change(time(on), { target: { value: "10:15" } });
+    fireEvent.click(save(on));
+    await waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(effortBox(on).disabled).toBe(true);
+    saving.release(noContent());
+    await waitFor(() => expect(within(row("Bump the deps")).queryByRole("button", { name: "Save" })).toBeNull());
+  });
+
+  it("runs now with the schedule's effort when Foundry chooses", async () => {
+    const calls = withFleet(listed({ ...active, effort: "max" }), json(202, { request: "r1", reasons: [] }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
+    fireEvent.click(within(on).getByRole("button", { name: "Let Foundry choose" }));
+    await within(row("Bump the deps")).findByText("Waiting for a machine with room");
+    expect(calls[1]!.body).toMatchObject({ machine: "choose", model: "opus", effort: "max" });
+  });
+
+  it("runs now with the schedule's effort on this machine and on a machine that takes start choices", async () => {
+    const calls = withFleet(listed({ ...active, effort: "max" }), json(201, { id: "w1" }), json(201, { id: "sess1" }), json(201, { id: "w2" }), json(201, { id: "sess2" }));
+    await renderApp(<Harness capabilities={{ m2: { machine_settings: true, hosts: true, start_choices: true } }} />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    await runOn(on, "");
+    await within(row("Bump the deps")).findByText("Started");
+    await runOn(row("Bump the deps"), "m2");
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/sessions"))).toHaveLength(2));
+    expect(calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body)).toEqual([
+      { model: "opus", effort: "max", prompt: "Bump the deps\nand run the tests" },
+      { model: "opus", effort: "max", prompt: "Bump the deps\nand run the tests" },
+    ]);
+    expect(calls.filter((c) => c.url === "/api/workspaces").map((c) => (c.body as { machine?: string }).machine)).toEqual([undefined, "m2"]);
+  });
+
+  it("runs now with no effort on a machine that does not take start choices", async () => {
+    const calls = withFleet(listed({ ...active, effort: "max" }), json(201, { id: "w1" }), json(201, { id: "sess1" }));
+    await renderApp(<Harness capabilities={{ m2: { machine_settings: true, hosts: true } }} />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    await runOn(on, "m2");
+    await within(row("Bump the deps")).findByText("Started");
+    expect(calls.find((c) => c.url.endsWith("/sessions"))!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests" });
   });
 });

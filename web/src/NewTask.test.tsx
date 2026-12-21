@@ -49,7 +49,7 @@ describe("NewTask", () => {
 
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "", name: "add search to the board" } });
-    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Add search to the board." } });
+    expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", effort: "high", prompt: "Add search to the board." } });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).toHaveBeenCalledWith("s9");
   });
@@ -263,7 +263,7 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer", machine: "choose", model: "opus", prompt: "Fix the footer." });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer", machine: "choose", model: "opus", effort: "high", prompt: "Fix the footer." });
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Fix the footer." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

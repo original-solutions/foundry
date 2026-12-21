@@ -378,3 +378,72 @@ describe("vimsOffered", () => {
     expect(vimsOffered(project, withHost("   "), held(true))).toBe(false);
   });
 });
+
+describe("makeWorkspace effort", () => {
+  function daemon(create: () => Response) {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+        return url === "/api/workspaces" ? create() : json(201, { id: "s1" });
+      }),
+    );
+    return calls;
+  }
+  const takes = (machine: string) => machine === "m2";
+  const base = { project: "p1", base: "main", model: "sonnet", prompt: "go", effort: "max", takesEffort: takes };
+
+  it("starts a session on this machine with the effort", async () => {
+    const calls = daemon(() => json(201, { id: "w1" }));
+    await makeWorkspace({ ...base, name: "a", where: { on: "here" } }, new QueryClient());
+    expect(calls).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", base: "main", name: "a" } },
+      { url: "/api/workspaces/w1/sessions", body: { model: "sonnet", effort: "max", prompt: "go" } },
+    ]);
+  });
+
+  it("starts a session on a named machine with the effort only when that machine takes start choices", async () => {
+    const calls = daemon(() => json(201, { id: "w1" }));
+    await makeWorkspace({ ...base, name: "a", where: { on: "machine", machine: "m2" } }, new QueryClient());
+    await makeWorkspace({ ...base, name: "b", where: { on: "machine", machine: "m3" } }, new QueryClient());
+    expect(calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body)).toEqual([
+      { model: "sonnet", effort: "max", prompt: "go" },
+      { model: "sonnet", prompt: "go" },
+    ]);
+  });
+
+  it("sends the effort with a choice, and starts the session with it only when the chosen machine takes start choices", async () => {
+    const calls = daemon(() => json(201, { id: "w1", machine: "m2" }));
+    await makeWorkspace({ ...base, name: "a", where: { on: "choose" } }, new QueryClient());
+    expect(calls).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "choose", model: "sonnet", prompt: "go", effort: "max" } },
+      { url: "/api/workspaces/w1/sessions", body: { model: "sonnet", effort: "max", prompt: "go" } },
+    ]);
+    const older = daemon(() => json(201, { id: "w2", machine: "m3" }));
+    await makeWorkspace({ ...base, name: "b", where: { on: "choose" } }, new QueryClient());
+    expect(older[1]).toEqual({ url: "/api/workspaces/w2/sessions", body: { model: "sonnet", prompt: "go" } });
+  });
+
+  it("sends the effort with a choice that waits for a machine", async () => {
+    const calls = daemon(() => json(202, { request: "r1", reasons: [] }));
+    const done = await makeWorkspace({ ...base, name: "a", where: { on: "choose" } }, new QueryClient());
+    expect(calls).toEqual([{ url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "choose", model: "sonnet", prompt: "go", effort: "max" } }]);
+    expect(done).toEqual({ session: null, warning: null });
+  });
+
+  it("sends no effort to Vims, which runs with none", async () => {
+    const calls = daemon(() => json(201, { id: "w1" }));
+    await makeWorkspace({ ...base, name: "a", where: { on: "vims" } }, new QueryClient());
+    expect(calls).toEqual([{ url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "vims", model: "sonnet", prompt: "go" } }]);
+  });
+
+  it("sends no effort when none is given", async () => {
+    const calls = daemon(() => json(201, { id: "w1", machine: "m2" }));
+    await makeWorkspace({ project: "p1", base: "main", model: "sonnet", prompt: "go", name: "a", where: { on: "choose" }, takesEffort: takes }, new QueryClient());
+    expect(calls).toEqual([
+      { url: "/api/workspaces", body: { project: "p1", base: "main", name: "a", machine: "choose", model: "sonnet", prompt: "go" } },
+      { url: "/api/workspaces/w1/sessions", body: { model: "sonnet", prompt: "go" } },
+    ]);
+  });
+});
