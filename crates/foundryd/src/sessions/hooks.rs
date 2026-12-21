@@ -95,12 +95,13 @@ pub(super) async fn hook(
     let Some(decided) = decided else {
         return status.into_response();
     };
-    if status != StatusCode::NO_CONTENT || decided.is_err() {
+    if status != StatusCode::NO_CONTENT {
+        tracing::warn!(session = %session, "council seat read refused");
+        return status.into_response();
+    }
+    if decided.is_err() {
         inner.seat_read_refused(live.id);
         tracing::warn!(session = %session, "council seat read refused");
-    }
-    if status != StatusCode::NO_CONTENT {
-        return status.into_response();
     }
     let answer = match decided {
         Ok(()) => claude::seat_allow(),

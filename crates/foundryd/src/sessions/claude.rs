@@ -463,7 +463,7 @@ pub(super) fn seat_deny(reason: &str) -> Value {
     }})
 }
 
-fn seat_check_command(curl_config: &Path) -> String {
+fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
     let allow = seat_allow().to_string();
     let empty_deny = seat_deny("").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
@@ -472,8 +472,9 @@ fn seat_check_command(curl_config: &Path) -> String {
          --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
-         *) printf '%s' {unchecked};; esac",
+         *) {{ printf 'x\\n' >> {refusals}; }} 2>/dev/null; printf '%s' {unchecked};; esac",
         config = shell_quote(&curl_config.to_string_lossy()),
+        refusals = shell_quote(&refusals.to_string_lossy()),
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
@@ -482,11 +483,11 @@ fn seat_check_command(curl_config: &Path) -> String {
     )
 }
 
-pub fn council_settings_json(curl_config: &Path) -> Value {
+pub fn council_settings_json(curl_config: &Path, refusals: &Path) -> Value {
     let mut settings = factory_settings_json(curl_config);
     settings["hooks"][event_name(Hook::PreToolUse)] = json!([{
         "matcher": "*",
-        "hooks": [{"type": "command", "command": seat_check_command(curl_config)}],
+        "hooks": [{"type": "command", "command": seat_check_command(curl_config, refusals)}],
     }]);
     settings
 }

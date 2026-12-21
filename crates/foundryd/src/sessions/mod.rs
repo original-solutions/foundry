@@ -652,6 +652,7 @@ impl Inner {
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
             let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
+            let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
             let worktree = worktree.to_path_buf();
@@ -666,7 +667,7 @@ impl Inner {
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
                 let mut json = if council {
-                    claude::council_settings_json(&curl)
+                    claude::council_settings_json(&curl, &refusals)
                 } else if marked.is_some() {
                     claude::factory_settings_json(&curl)
                 } else {

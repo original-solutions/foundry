@@ -39,6 +39,7 @@ const MARK: &str = "factory";
 const WORKSPACE: &str = "workspace";
 const GATE: &str = "gate";
 const COUNCIL: &str = "council";
+const SEAT_REFUSALS: &str = "council-refused";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
@@ -135,15 +136,11 @@ pub(super) struct FactoryState {
 
 pub(super) struct Seat {
     pub worktree: PathBuf,
-    pub refused: u32,
 }
 
 impl Seat {
     pub fn new(worktree: PathBuf) -> Self {
-        Self {
-            worktree,
-            refused: 0,
-        }
+        Self { worktree }
     }
 }
 
@@ -176,6 +173,32 @@ pub(super) struct FactoryLaunch {
 /// Session `id`'s own folder, in the sessions folder `dir`.
 pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(id.to_string())
+}
+
+pub(super) fn seat_refusals(folder: &Path) -> PathBuf {
+    folder.join(SEAT_REFUSALS)
+}
+
+fn note_refusal(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(b"x\n")
+}
+
+fn refusals_in(path: &Path) -> u32 {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let lines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+            u32::try_from(lines).unwrap_or(u32::MAX)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => u32::MAX,
+    }
 }
 
 /// Writes a factory session's files in its `folder`, which is made readable by this user only:
@@ -913,10 +936,10 @@ impl Sessions {
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
-        lock(&self.inner.factory)
-            .seats
-            .get(&session)
-            .map_or(0, |seat| seat.refused)
+        if !lock(&self.inner.factory).seats.contains_key(&session) {
+            return 0;
+        }
+        refusals_in(&seat_refusals(&folder(&self.inner.dir, session)))
     }
 
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
@@ -1137,8 +1160,11 @@ impl Inner {
     }
 
     pub(super) fn seat_read_refused(&self, id: SessionId) {
-        if let Some(seat) = lock(&self.factory).seats.get_mut(&id) {
-            seat.refused += 1;
+        if !lock(&self.factory).seats.contains_key(&id) {
+            return;
+        }
+        if let Err(error) = note_refusal(&seat_refusals(&folder(&self.dir, id))) {
+            tracing::warn!(session = %id, %error, "a council seat's refused read was not noted");
         }
     }
 
