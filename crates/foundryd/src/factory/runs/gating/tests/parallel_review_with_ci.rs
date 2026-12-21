@@ -1055,6 +1055,54 @@ fn toggling_gate_in_ci_off_after_ruled_ci_waiting_transitions_to_local_without_l
     assert_eq!(flow.go(), GateStep::Running);
     assert_eq!(step_count(&flow.rig, &flow.run, "gate-requested 2 "), 1);
     assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
+
+    super::gate_sessions::local_gate_session::show_local(
+        &mut flow.rig,
+        &flow.run,
+        &[exited(4, 0)],
+        None,
+    );
+    flow.rig.worker.on_tail(Ok("$ cargo test\nok\n".into()));
+    flow.rig.worker.on_create(Ok(gate_ws(5)));
+    flow.rig.worker.on_start_session(Ok(gsession(5)));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "gate-ended 4 0"));
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        "gate-session-requested 2 5 "
+    ));
+
+    super::gate_sessions::local_gate_session::show_local(
+        &mut flow.rig,
+        &flow.run,
+        &[],
+        Some((5, SessionState::Finished)),
+    );
+    flow.rig.worker.on_factory_file(Ok(receipt(PASSING)));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 5"));
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        &format!("gate-passed {HEAD} ")
+    ));
+
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        "review-session-requested 2 6 "
+    ));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "review-session-started 6"));
+
+    assert_eq!(
+        flow.finishes(ReviewState::Done, Some(result(0, "done", 2, (0, 0)))),
+        GateStep::Passed { pr: 12 }
+    );
+    assert!(ready(&flow));
+    assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
 }
 
 #[test]

@@ -660,6 +660,9 @@ impl Gate<'_, '_> {
             return self.place_session(log, gated, slots).map(Some);
         };
         match req.receipt {
+            Some(true) if !req.held() && log.setup_req(attempt).is_some() => {
+                return self.place_session(log, gated, slots).map(Some);
+            }
             Some(true) => {
                 end_live_in(self.ctx, &req)?;
                 return Ok(None);

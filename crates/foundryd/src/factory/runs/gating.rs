@@ -1831,9 +1831,10 @@ impl Log {
     /// Whether `attempt` was gated in CI.
     fn is_ci(&self, attempt: u32) -> bool {
         self.ci_of(attempt).is_some()
-            || self.ruled_from.get(&attempt).is_some_and(|from| {
-                self.ci_of(*from).is_some() || self.kept_checks.contains_key(from)
-            })
+            || (self.setup_req(attempt).is_none()
+                && self.ruled_from.get(&attempt).is_some_and(|from| {
+                    self.ci_of(*from).is_some() || self.kept_checks.contains_key(from)
+                }))
     }
 
     fn kept_checks(&self) -> BTreeMap<u32, Vec<String>> {
