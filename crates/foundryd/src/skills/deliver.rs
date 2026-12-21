@@ -2599,8 +2599,11 @@ mod hub_tar {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("s");
             fs::create_dir_all(dir.join(held)).unwrap();
+            let sentinel = root.path().join("s.part.hub-key");
+            fs::create_dir_all(&sentinel).unwrap();
             let out = run_script(&dir, &built.tar);
             assert!(out.status.success(), "{held}: {out:?}");
+            assert!(sentinel.is_dir(), "{held}: the script cleaned up a folder");
             let mut children: Vec<String> = fs::read_dir(&dir)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
