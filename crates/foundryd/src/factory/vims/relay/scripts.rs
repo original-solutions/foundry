@@ -203,9 +203,10 @@ if t has-session -t "$name" 2> /dev/null; then
   exit 4
 fi
 for a; do
-  [ "$a" = "$dir/skills" ] && [ ! -f "$a/.claude/skills/factory-build/SKILL.md" ] && { echo '"#,
+  [ "$a" = "$dir/skills" ] && [ ! -f "$a/.claude/skills/factory-build/SKILL.md" ] && { echo ""#,
     crate::skills::hub_not_reached!(),
-    r#"'; exit 1; }
+    crate::skills::deliver::install_there!(),
+    r#""; exit 1; }
 done
 if ! { take "$len" "$dir/.hooks.part" && put "$dir/.hooks.part" "$dir/hooks.json"; } 2>&1; then
   rm -f "$dir/.hooks.part"

@@ -1369,3 +1369,28 @@ mod lessons_switch {
         assert!(!foundryd::lessons::writes_here(home.path()));
     }
 }
+
+mod factory_build_install {
+    use foundryd::skills::hub::FACTORY_BUILD_INSTALL;
+
+    use super::*;
+
+    #[test]
+    fn install_doc_runs_both_halves_of_the_command_a_stuck_reason_ends_with() {
+        let doc = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/install.md"),
+        )
+        .unwrap();
+        let code = code_of(&doc).join("\n");
+        for half in [
+            "git clone https://github.com/rawphp/skills ~/rawphp-skills",
+            "cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh",
+        ] {
+            assert!(code.contains(half), "docs/install.md never runs `{half}`");
+            assert!(
+                FACTORY_BUILD_INSTALL.contains(half),
+                "FACTORY_BUILD_INSTALL does not run `{half}`: {FACTORY_BUILD_INSTALL}"
+            );
+        }
+    }
+}

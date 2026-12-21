@@ -1146,7 +1146,7 @@ mod tests {
             if let Some(seconds) = exec.timeout_seconds {
                 call = call.arg("--timeout").arg(seconds.to_string());
             }
-            call.after(exec.argv.iter().cloned())
+            call.after(crate::factory::vims::wire(WS, &exec.argv).unwrap())
                 .input(exec.stdin.clone())
         }
 
@@ -1155,7 +1155,7 @@ mod tests {
             if let Some(seconds) = exec.timeout_seconds {
                 call = call.arg("--timeout").arg(seconds.to_string());
             }
-            call.after(exec.argv.iter().cloned())
+            call.after(crate::factory::vims::wire(WS, &exec.argv).unwrap())
                 .input(exec.stdin.clone())
         }
 

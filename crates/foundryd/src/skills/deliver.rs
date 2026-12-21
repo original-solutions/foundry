@@ -275,6 +275,23 @@ pub(crate) use hub_not_reached;
 
 pub const HUB_NOT_REACHED: &str = hub_not_reached!();
 
+macro_rules! install_there {
+    () => {
+        concat!(
+            "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: ",
+            crate::skills::hub::factory_build_install!()
+        )
+    };
+}
+
+pub(crate) use install_there;
+
+pub const INSTALL_THERE: &str = install_there!();
+
+pub fn hub_not_reached_because(why: &str) -> String {
+    format!("{HUB_NOT_REACHED}{INSTALL_THERE} ({why})")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRefusal {
     NoFactoryBuild,
@@ -302,15 +319,15 @@ impl HubRefusal {
     pub fn says(&self) -> String {
         match self {
             Self::NoFactoryBuild => {
-                format!("{HUB_NOT_REACHED}: this machine's skills hub has no factory-build")
+                hub_not_reached_because("this machine's skills hub has no factory-build")
             }
             Self::FactoryBuildUnreadable { file, .. } => {
-                format!("{HUB_NOT_REACHED}: {file} could not be read")
+                hub_not_reached_because(&format!("{file} could not be read"))
             }
-            Self::FactoryBuildOutside => format!(
-                "{HUB_NOT_REACHED}: {}/SKILL.md links outside the skills hub",
+            Self::FactoryBuildOutside => hub_not_reached_because(&format!(
+                "{}/SKILL.md links outside the skills hub",
                 hub::FACTORY_BUILD
-            ),
+            )),
             Self::TooLarge { bytes, files } => format!(
                 "{} is {} and {files} files, over the Vims limit",
                 hub::FACTORY_BUILD,
@@ -2486,8 +2503,9 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: this machine's skills hub has no factory-build",
-                super::HUB_NOT_REACHED
+                "{}{} (this machine's skills hub has no factory-build)",
+                super::HUB_NOT_REACHED,
+                factory_build_install::HINT
             )
         );
     }
@@ -2506,8 +2524,9 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/SKILL.md links outside the skills hub",
-                super::HUB_NOT_REACHED
+                "{}{} (factory-build/SKILL.md links outside the skills hub)",
+                super::HUB_NOT_REACHED,
+                factory_build_install::HINT
             )
         );
     }
@@ -2525,8 +2544,9 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/helper.txt could not be read",
-                super::HUB_NOT_REACHED
+                "{}{} (factory-build/helper.txt could not be read)",
+                super::HUB_NOT_REACHED,
+                factory_build_install::HINT
             )
         );
     }
@@ -2570,8 +2590,9 @@ mod hub_tar {
         assert_eq!(
             refused.says(),
             format!(
-                "{}: factory-build/SKILL.md could not be read",
-                super::HUB_NOT_REACHED
+                "{}{} (factory-build/SKILL.md could not be read)",
+                super::HUB_NOT_REACHED,
+                factory_build_install::HINT
             )
         );
     }
@@ -2598,6 +2619,52 @@ mod hub_tar {
             "{says}"
         );
         assert!(says.ends_with("over the Vims limit"), "{says}");
+        assert!(!says.contains(factory_build_install::HINT), "{says}");
+    }
+
+    mod factory_build_install {
+        pub(super) const HINT: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+
+        #[test]
+        fn the_bare_reason_names_the_hub_and_ends_with_the_command_to_run_on_the_placing_machine() {
+            assert_eq!(
+                format!(
+                    "{}{}",
+                    super::super::HUB_NOT_REACHED,
+                    super::super::INSTALL_THERE
+                ),
+                format!(
+                    "the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: {}",
+                    crate::skills::hub::FACTORY_BUILD_INSTALL
+                )
+            );
+            assert_eq!(super::super::INSTALL_THERE, HINT);
+        }
+
+        #[test]
+        fn a_reason_with_a_detail_gives_the_detail_after_the_command_in_brackets() {
+            assert_eq!(
+                super::super::hub_not_reached_because("this machine has no skills hub"),
+                format!(
+                    "the skills hub did not reach the Vims workspace{HINT} (this machine has no skills hub)"
+                )
+            );
+        }
+
+        #[test]
+        fn the_macros_the_box_scripts_echo_say_the_bare_reason() {
+            assert_eq!(
+                concat!(
+                    crate::skills::hub_not_reached!(),
+                    crate::skills::deliver::install_there!()
+                ),
+                format!(
+                    "{}{}",
+                    super::super::HUB_NOT_REACHED,
+                    super::super::INSTALL_THERE
+                )
+            );
+        }
     }
 
     fn run_script(dir: &Path, stdin: &[u8]) -> std::process::Output {

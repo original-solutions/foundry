@@ -843,8 +843,9 @@ impl Sessions {
                     .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
                 let Some(hub) = hub else {
                     return Err(SessionError::Refused(format!(
-                        "this machine's skills hub has no {}",
-                        crate::skills::hub::FACTORY_BUILD
+                        "this machine's skills hub has no {}; to install it, run this as the user foundryd runs as: {}",
+                        crate::skills::hub::FACTORY_BUILD,
+                        crate::skills::hub::FACTORY_BUILD_INSTALL
                     )));
                 };
                 match secrets {
@@ -7460,7 +7461,7 @@ exec "$agent" "$@""#;
 
             assert_eq!(
                 error.to_string(),
-                "this machine's skills hub has no factory-build"
+                "this machine's skills hub has no factory-build; to install it, run this as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
             );
             f.assert_nothing_left(&f.sessions, project);
             let terminals: Vec<_> = std::fs::read_dir(f.data.path().join("terminals"))
@@ -7488,7 +7489,7 @@ exec "$agent" "$@""#;
                 .unwrap_err();
             assert_eq!(
                 error.to_string(),
-                "this machine's skills hub has no factory-build"
+                "this machine's skills hub has no factory-build; to install it, run this as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
             );
 
             let gated = f
