@@ -678,6 +678,44 @@ mod skills {
         }
 
         #[test]
+        fn the_lines_gathered_before_a_refusal_reach_the_log() {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let logged = crate::test_log::Logged::everywhere();
+            let rig = hubbed();
+            turn_1(&rig);
+            let helper = rig.skills.join("factory-build").join("helper-1909.txt");
+            std::fs::write(&helper, "h").unwrap();
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&helper).is_ok() {
+                return;
+            }
+            let alpha = rig.skills.join("alpha-skill-1909");
+            std::fs::create_dir_all(&alpha).unwrap();
+            std::fs::write(
+                alpha.join("SKILL.md"),
+                "---\nname: alpha-skill-1909\ndescription: d\n---\n",
+            )
+            .unwrap();
+            symlink(rig.skills.join("nothing-1909"), alpha.join("dangling")).unwrap();
+            begin(&rig);
+            not_launched(&rig, "factory-build/helper-1909.txt could not be read");
+            assert!(sent(&rig).is_empty());
+            let warnings = logged.warnings();
+            assert!(
+                warnings.iter().any(|line| {
+                    line.contains("factory-build/helper-1909.txt") && line.contains("left out")
+                }),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("alpha-skill-1909/dangling")),
+                "{warnings:?}"
+            );
+        }
+
+        #[test]
         fn a_restart_after_a_failed_delivery_still_launches_nothing() {
             let rig = hubbed();
             say(&rig, "exec", MARKER, OP_SKILLS);
