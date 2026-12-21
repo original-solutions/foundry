@@ -347,6 +347,7 @@ pub enum Need {
     GateSession,
     Arbiter,
     Director,
+    Council,
 }
 
 pub fn could_take(
@@ -380,8 +381,10 @@ pub fn place_check(
         .iter()
         .map(|(machine, limits)| {
             let mut limits = limits.clone();
-            if !matches!(need, Need::GateSession | Need::Arbiter | Need::Director)
-                || limits.max_sessions > 0
+            if !matches!(
+                need,
+                Need::GateSession | Need::Arbiter | Need::Director | Need::Council
+            ) || limits.max_sessions > 0
             {
                 limits.max_sessions = u32::MAX;
             }
@@ -641,9 +644,16 @@ fn not_held(
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
+        Need::Council => why.extend(
+            below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
+                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE")),
+        ),
         Need::Run | Need::Gate => {}
     }
-    if matches!(need, Need::Run | Need::Gate | Need::GateSession) {
+    if matches!(
+        need,
+        Need::Run | Need::Gate | Need::GateSession | Need::Council
+    ) {
         why.extend(claude_code_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))

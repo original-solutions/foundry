@@ -296,7 +296,10 @@ impl placing::GateRoom for Queueing<'_> {
 fn reviews(need: placing::Need) -> bool {
     matches!(
         need,
-        placing::Need::GateSession | placing::Need::Arbiter | placing::Need::Director
+        placing::Need::GateSession
+            | placing::Need::Arbiter
+            | placing::Need::Director
+            | placing::Need::Council
     )
 }
 
