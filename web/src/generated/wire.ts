@@ -20,6 +20,8 @@ export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
 
+export type ClaudeCode = { version?: string, };
+
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DirectorLearning = { number: number, text: string, };
@@ -94,7 +96,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, hub?: Array<HubSkill>, skipped?: Array<string>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, };
 
 export type MachineId = string;
 

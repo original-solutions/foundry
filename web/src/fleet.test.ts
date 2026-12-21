@@ -1295,3 +1295,24 @@ describe("fleet and settled sessions", () => {
     expect(settledOf(records)).toEqual([[], []]);
   });
 });
+
+describe("machine pause", () => {
+  const two = settings({
+    machines: [
+      { id: ME, name: "studio", address: "", key: "" },
+      { id: OTHER, name: "laptop", address: "", key: "" },
+    ],
+    priority: [ME, OTHER],
+  });
+
+  it("marks a machine paused when the shared settings pause it, and leaves the others unmarked", () => {
+    const machines = fleet([sample(ME, 1), sample(OTHER, 1)], { ...two, paused: [OTHER] });
+    expect(machines.find((m) => m.id === OTHER)?.paused).toBe(true);
+    expect(machines.find((m) => m.id === ME)?.paused).toBeFalsy();
+  });
+
+  it("marks no machine paused when the settings come from a daemon that carries no pause", () => {
+    const machines = fleet([sample(ME, 1), sample(OTHER, 1)], two);
+    expect(machines.every((m) => !m.paused)).toBe(true);
+  });
+});

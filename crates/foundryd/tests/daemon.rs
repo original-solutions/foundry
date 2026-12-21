@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
+    ClaudeCode, FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{MachineId, ProjectId, SkillId, TerminalId};
@@ -59,6 +59,8 @@ const SLEEP: &str = "74331";
 
 /// The same, for the fake `claude` a session runs.
 const SLEEP_CLAUDE: &str = "74332";
+const ANSWERS_VERSION: &str =
+    "if [ \"$*\" = --version ]; then echo '2.1.322 (Claude Code)'; exit 0; fi\n";
 
 /// Polls `check` until it gives a value, or fails the test once [`WAIT`] passes.
 fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -799,6 +801,48 @@ fn at_start_the_daemon_writes_the_logins_and_the_skill_this_machine_holds() {
 }
 
 #[test]
+fn the_daemon_records_the_version_its_claude_command_prints_in_its_held_record() {
+    let mut fixture = Fixture::new();
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$*\" = --version ]; then echo '2.1.401 (Claude Code)'; exit 0; fi\nexec sleep {SLEEP_CLAUDE}\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    fixture.start();
+    let me = wait_for("a machine sample", || {
+        fixture
+            .state()?
+            .into_iter()
+            .find_map(|record| match record {
+                AnyRecord::MachineSample(sample) => Some(sample.owner),
+                _ => None,
+            })
+    });
+
+    let claude = wait_for("a held record with the version claude printed", || {
+        let held = Store::open(fixture.home.path().join("store.sqlite"))
+            .ok()?
+            .held(me)
+            .ok()??;
+        held.claude.filter(|claude| claude.version.is_some())
+    });
+
+    assert_eq!(
+        claude,
+        ClaudeCode {
+            version: Some("2.1.401".into())
+        }
+    );
+}
+
+#[test]
 fn the_daemon_runs_the_skill_fetch_loop_which_cleans_up_its_bundle_folder() {
     let mut fixture = Fixture::new();
     let named = "a".repeat(64);
@@ -1096,7 +1140,7 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            "#!/bin/sh\n{ANSWERS_VERSION}printf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
             seen.display()
         ),
     )
@@ -1141,7 +1185,7 @@ fn a_daemon_with_a_gateway_url_and_no_key_starts_a_session_once_the_key_is_store
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            "#!/bin/sh\n{ANSWERS_VERSION}printf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
             seen.display()
         ),
     )
@@ -1915,7 +1959,7 @@ mod optional_gateway {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nif [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+                "#!/bin/sh\n{ANSWERS_VERSION}if [ \"$*\" = 'auth status --json' ]; then echo \"${{ANTHROPIC_BASE_URL-unset}}\" > {}; echo {SAID_ON_STDERR} >&2; printf '{{\"loggedIn\": {logged_in}}}'; [ {logged_in} = true ]; exit $?; fi\nprintf '%s\\n%s\\n' \"${{ANTHROPIC_BASE_URL-unset}}\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
                 checked.display(),
                 seen.display()
             ),

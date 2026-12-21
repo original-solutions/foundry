@@ -4,6 +4,7 @@ import { emptyState, type MachineView } from "./fleet";
 import { DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE } from "./generated/limits";
 import type { DirectorSettings, SharedSettings } from "./generated/wire";
 import { SettingsDirector } from "./SettingsDirector";
+import { settingsToFind } from "./settingSpots";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
 
@@ -841,5 +842,53 @@ describe("director counts", () => {
     await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
     await waitFor(() => expect(posted(calls)).toHaveLength(1));
     expect(posted(calls)[0].body).toEqual({ ...defaults, stuck_retry: "send", loaded: defaults });
+  });
+});
+
+describe("landing from the jump palette", () => {
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  const animate = Element.prototype.animate;
+  afterEach(() => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    Element.prototype.animate = animate;
+  });
+
+  async function open(href: string) {
+    fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts });
+    const state = { ...emptyState, synced: true, settings: settings({ director: defaults }) };
+    const view = await renderApp(<SettingsDirector {...pageProps({ state })} />, href);
+    await screen.findByRole("heading", { name: "Director" });
+    return view;
+  }
+
+  const controlFor: Record<string, () => HTMLElement> = {
+    paused: pause,
+    needs_info: () => kind("Run needs info"),
+    stuck_retry: () => kind("Stuck on a fault that is not the run's"),
+    disputed_finding: () => kind("Disputed finding"),
+    answers_per_issue: answers,
+  };
+
+  it("lands on each Director field the jump palette finds, with its control focused", async () => {
+    const found = settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.where === "Director");
+    expect(found.map((s) => s.href.split("#")[1])).toEqual(Object.keys(controlFor));
+    for (const setting of found) {
+      const view = await open(setting.href);
+      const control = controlFor[setting.href.split("#")[1]]();
+      await waitFor(() => expect(control.contains(document.activeElement)).toBe(true));
+      view.unmount();
+    }
+  });
+
+  it("scrolls the Disputed finding row into view and lights it once", async () => {
+    const scrolled = vi.fn();
+    const lit = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    Element.prototype.animate = lit;
+    await open("/settings/director#disputed_finding");
+    await waitFor(() => expect(kind("Disputed finding").contains(document.activeElement)).toBe(true));
+    const target = row(kind("Disputed finding"));
+    expect(scrolled.mock.contexts).toEqual([target]);
+    expect(lit.mock.contexts).toEqual([target]);
   });
 });

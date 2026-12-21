@@ -46,6 +46,32 @@ const EVENTS: [Hook; 8] = [
 /// The events that take a tool matcher.
 const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaudeVersion(pub u32, pub u32, pub u32);
+
+pub const OLDEST_PASSING: ClaudeVersion = ClaudeVersion(2, 1, 322);
+
+impl ClaudeVersion {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.');
+        let mut part = || {
+            let part = parts.next()?;
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<u32>().ok()
+        };
+        let version = Self(part()?, part()?, part()?);
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for ClaudeVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
 /// What Claude Code writes once its screen takes keys: it turns bracketed paste on. The input
 /// box turns it on just after `SessionStart`, but a screen before the session starts, such as
 /// the trust prompt, turns it on too, so the sign counts only with `SessionStart`.
@@ -2448,6 +2474,52 @@ mod tests {
             for hook in EVENTS.iter().chain(&TOOL_EVENTS) {
                 assert!(hook.name().is_some_and(|name| !name.is_empty()), "{hook:?}");
             }
+        }
+    }
+
+    mod claude_code_version {
+        use super::*;
+
+        #[test]
+        fn three_numbers_parse() {
+            assert_eq!(
+                ClaudeVersion::parse("2.1.322"),
+                Some(ClaudeVersion(2, 1, 322))
+            );
+            assert_eq!(ClaudeVersion::parse("0.0.0"), Some(ClaudeVersion(0, 0, 0)));
+        }
+
+        #[test]
+        fn anything_else_is_none() {
+            for text in [
+                "",
+                "2.1",
+                "v2.1.3",
+                "2.1.3.4",
+                "2.1.x",
+                "2..3",
+                " 2.1.3",
+                "2.1.3 ",
+                "-1.2.3",
+                "2.1.99999999999",
+            ] {
+                assert_eq!(ClaudeVersion::parse(text), None, "{text:?}");
+            }
+        }
+
+        #[test]
+        fn versions_compare_numerically_part_by_part() {
+            assert!(ClaudeVersion(2, 1, 300) < OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 1, 1000) > OLDEST_PASSING);
+            assert!(ClaudeVersion(2, 2, 0) > OLDEST_PASSING);
+            assert!(ClaudeVersion(1, 9, 999) < OLDEST_PASSING);
+            assert!(ClaudeVersion(10, 0, 0) > ClaudeVersion(9, 0, 0));
+        }
+
+        #[test]
+        fn display_writes_the_three_parts() {
+            assert_eq!(ClaudeVersion(2, 1, 322).to_string(), "2.1.322");
+            assert_eq!(OLDEST_PASSING.to_string(), "2.1.322");
         }
     }
 }

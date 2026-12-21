@@ -9,6 +9,7 @@ import { emptyState, type MachineView } from "./fleet";
 import { ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
+import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
@@ -804,6 +805,43 @@ describe("SettingsAccounts Remove", () => {
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
     const alert = await screen.findByRole("alert");
     expect(within(alert).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("SettingsAccounts landing from the jump palette", () => {
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  const animate = Element.prototype.animate;
+  afterEach(() => {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    Element.prototype.animate = animate;
+  });
+
+  const open = (href: string) => {
+    const state = { ...emptyState, synced: true, accounts: [], records: [], settings: settings() };
+    return renderApp(<SettingsAccounts {...pageProps({ state, machines: fleetOf })} />, href);
+  };
+
+  it("lands on the default model and the default effort the jump palette finds", async () => {
+    const found = settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.where === "AI accounts");
+    expect(found.map((s) => s.href)).toEqual(["/settings/accounts#model", "/settings/accounts#effort"]);
+    const first = await open(found[0].href);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Model opus" })));
+    first.unmount();
+    await open(found[1].href);
+    await waitFor(() => expect(document.activeElement).toBe(effortControl()));
+  });
+
+  it("scrolls the effort row into view and lights it once", async () => {
+    const scrolled = vi.fn();
+    const lit = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    Element.prototype.animate = lit;
+    await open("/settings/accounts#effort");
+    await waitFor(() => expect(document.activeElement).toBe(effortControl()));
+    const target = effortControl().closest("[data-land]");
+    expect(target?.getAttribute("data-land")).toBe("effort");
+    expect(scrolled.mock.contexts).toEqual([target]);
+    expect(lit.mock.contexts).toEqual([target]);
   });
 });
 

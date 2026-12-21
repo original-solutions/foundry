@@ -15,7 +15,6 @@ import {
   saveOrder,
   sendAction,
   sessionDefaults,
-  startEffort,
   tones,
   withAction,
   withDefaults,
@@ -27,11 +26,13 @@ import {
 } from "./accounts";
 import type { AnyRecord } from "./api";
 import type { AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { LockedReason } from "./SettingsFactory";
 import { pageAction, type PageProps } from "./SettingsRow";
 import { actingCoordinator, settingAccess } from "./settingAccess";
+import { defaultsCopy, effortHelp, spotOn } from "./settingSpots";
 
 const edge = "linear-gradient(var(--set-border), var(--set-border))";
 
@@ -70,9 +71,9 @@ const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 tex
 
 const defaultControl = `flex h-8 w-40 items-center gap-2 rounded-md bg-(--set-card) px-2.5 text-left aria-disabled:opacity-50 ${outlined}`;
 
-function DefaultShell({ id, label, sub, reason, children }: { id: string; label: string; sub: string; reason?: string; children: ReactNode }) {
+function DefaultShell({ id, label, sub, reason, land, children }: { id: string; label: string; sub: string; reason?: string; land?: string; children: ReactNode }) {
   return (
-    <div className={`mb-[-0.5px] box-content flex ${reason ? "min-h-[59.5px]" : "h-[59.5px]"} w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3`}>
+    <div data-land={land} className={`mb-[-0.5px] box-content flex ${reason ? "min-h-[59.5px]" : "h-[59.5px]"} w-[calc(100%-28px)] items-center gap-6 border-b border-(--set-border) py-3 max-md:h-auto max-md:flex-wrap max-md:gap-3`}>
       <div className="flex flex-1 flex-col items-start gap-[3px]">
         <p id={`${id}-label`} className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">
           {label}
@@ -90,7 +91,7 @@ function DefaultShell({ id, label, sub, reason, children }: { id: string; label:
 function DefaultModel({ sub, model, onChoose, pending, reason }: { sub: string; model: string; onChoose: (model: string) => void; pending: boolean; reason?: string }) {
   const id = useId();
   return (
-    <DefaultShell id={id} label="Model" sub={sub} reason={reason}>
+    <DefaultShell id={id} label={defaultsCopy.model.label} sub={sub} reason={reason} land="model">
       <ModelPicker
         model={model}
         onModel={onChoose}
@@ -111,7 +112,7 @@ function DefaultModel({ sub, model, onChoose, pending, reason }: { sub: string; 
 function DefaultEffort({ sub, effort, onChoose, pending, reason }: { sub: string; effort: string; onChoose: (effort: string) => void; pending: boolean; reason?: string }) {
   const id = useId();
   return (
-    <DefaultShell id={id} label="Effort" sub={sub} reason={reason}>
+    <DefaultShell id={id} label={defaultsCopy.effort.label} sub={sub} reason={reason} land="effort">
       <EffortPicker
         aria-labelledby={`${id}-label`}
         aria-disabled={pending}
@@ -438,6 +439,7 @@ export function SettingsAccounts(props: PageProps) {
   const landing = useRef<{ identity: IdentityKey; sent: boolean }>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const add = useRef<HTMLButtonElement>(null);
+  useLanding(root, "accounts", spotOn("accounts"));
   useEffect(() => {
     const at = landing.current;
     if (at === undefined) return;
@@ -499,8 +501,8 @@ export function SettingsAccounts(props: PageProps) {
             pending={held}
             reason={reason}
           />
-          <DefaultModel sub="The model a new session starts with." model={defaults.model} onChoose={(model) => choose({ model })} pending={held} reason={reason} />
-          <DefaultEffort sub={startEffort(defaults.effort) === defaults.effort ? "The effort a new session starts with." : "Not a known effort, so a new session starts at high."} effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={held} reason={reason} />
+          <DefaultModel sub={defaultsCopy.model.help} model={defaults.model} onChoose={(model) => choose({ model })} pending={held} reason={reason} />
+          <DefaultEffort sub={effortHelp(defaults.effort)} effort={defaults.effort} onChoose={(effort) => choose({ effort })} pending={held} reason={reason} />
           <div className="flex w-full items-center gap-2 pt-2.5">
             <InfoIcon className="text-(--set-dim)" />
             <p className="text-[12px] whitespace-nowrap text-(--set-dim) max-md:whitespace-normal">The factory keeps its own model and effort.</p>
