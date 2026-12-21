@@ -53,6 +53,13 @@ fn issue_key_range(repo: &str, issue: u64) -> Option<(String, String, String)> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredResumeAsk {
+    pub owner: MachineId,
+    pub version: u64,
+    pub record: ResumeAsk,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredDirector {
     pub owner: MachineId,
     pub version: u64,
@@ -945,6 +952,65 @@ impl Store {
             };
             if keep(&record.run) {
                 held.push(StoredDirector {
+                    owner,
+                    version,
+                    record,
+                });
+            }
+        }
+        held.sort_by_key(|held| (held.record.generation, held.version));
+        Ok(held)
+    }
+
+    pub fn resume_ask(&self, run: &RunId) -> Result<Option<StoredResumeAsk>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut held = self.newest_resume_asks(&from, &to, |held| held == run)?;
+        Ok(held.pop())
+    }
+
+    pub fn resume_asks(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(Vec::new());
+        };
+        self.newest_resume_asks(&from, &to, |run| run.repo() == repo)
+    }
+
+    fn newest_resume_asks(
+        &self,
+        from: &str,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<StoredResumeAsk>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'resume_ask' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    parse_machine(1, &row.get::<_, String>(1)?)?,
+                    from_sql(row.get::<_, i64>(2)?),
+                    row.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        let picked = highest_generations(rows, |id| {
+            let (run, generation) = id
+                .rsplit_once('/')
+                .map_or((id, u64::MAX), |(run, generation)| {
+                    (run, generation.parse().unwrap_or(u64::MAX))
+                });
+            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+        })?;
+        let mut held = Vec::new();
+        for (id, (owner, version, json)) in picked {
+            let record = match decode_row("resume_ask", &id, &json)? {
+                FactoryBody::ResumeAsk(record) => record,
+                other => return Err(wrong_kind_of("resume_ask", &id, &other)),
+            };
+            if keep(&record.run) {
+                held.push(StoredResumeAsk {
                     owner,
                     version,
                     record,
