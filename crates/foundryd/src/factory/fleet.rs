@@ -235,15 +235,19 @@ fn create_request(machine: MachineId, request: &CreateWorkspace) -> Request {
 }
 
 fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) -> Request {
+    let mut body = serde_json::json!({
+        "project": start.project,
+        "login": start.login,
+        "model": start.model,
+        "effort": start.effort,
+        "message": message_json(first),
+    });
+    if let Some(run) = &start.run {
+        body["run"] = Value::from(run.to_string());
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
-        body: Some(serde_json::json!({
-            "project": start.project,
-            "login": start.login,
-            "model": start.model,
-            "effort": start.effort,
-            "message": message_json(first),
-        })),
+        body: Some(body),
     }
 }
 

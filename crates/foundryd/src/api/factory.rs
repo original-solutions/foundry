@@ -521,7 +521,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             login,
             model: start.model,
             effort: start.effort,
-            run: None,
+            run: start.run,
         }),
         None => Begin::Gate(GateStart {
             project,

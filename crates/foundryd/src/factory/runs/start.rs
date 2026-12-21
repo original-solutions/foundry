@@ -1818,7 +1818,7 @@ fn build(
             &Cause::new(CauseStep::Start, "approval-rechecked"),
         )?;
     }
-    start_session(ctx, run, detail, at, &record, &base, resumed.as_ref())
+    start_session(ctx, run, target, detail, at, &record, &base, resumed.as_ref())
 }
 
 /// Records what a launch was decided on, in the order the runner's launch steps are read, and
@@ -1913,9 +1913,11 @@ fn withdraw(
 }
 
 /// Starts the session with the launch message, records it, and moves the issue to `building`.
+#[allow(clippy::too_many_arguments)]
 fn start_session(
     ctx: &RunContext<'_>,
     run: &RunId,
+    target: Target,
     detail: &IssueDetail,
     at: &mut Progress,
     record: &Record<Workspace>,
@@ -1965,7 +1967,14 @@ fn start_session(
     // A first start the worker refused made no session; one after a start that may have been
     // taken may have left one.
     let may_exist = earlier_sent.then(|| format!("foundry:{run}:launch"));
-    let session = match start_first(ctx, &at.seen, workspace, message, may_exist.as_deref())? {
+    let session = match start_first(
+        ctx,
+        &at.seen,
+        (run, target),
+        workspace,
+        message,
+        may_exist.as_deref(),
+    )? {
         Ok(session) => session,
         // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
         // be reached is no refusal: the next pass starts again.
