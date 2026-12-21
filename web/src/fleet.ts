@@ -542,13 +542,20 @@ export const factoryLetsGo = (workspace: WorkspaceView): boolean => !builtByFact
 
 export const needsYouIn = (glyph: Glyph, run: FactoryRun | undefined): boolean => needsYou.includes(glyph) && !tendedByFactory(run);
 
-export const stuckRuns = (statuses: Record<string, FactoryStatus> | undefined): Set<string> =>
-  new Set(Object.values(statuses ?? {}).flatMap((status) => status.held_up.filter((h) => h.kind === "stuck").map((h) => h.run)));
+export type BuildSessionHeld = "stuck" | "unknown" | "gone";
+
+export function buildSessionHeld(statuses: Record<string, FactoryStatus> | undefined): (run: string, project: string | undefined) => BuildSessionHeld {
+  const stuck = new Set(Object.values(statuses ?? {}).flatMap((status) => status.held_up.filter((h) => h.kind === "stuck").map((h) => h.run)));
+  return (run, project) => {
+    if (stuck.has(run)) return "stuck";
+    return project !== undefined && statuses?.[project] !== undefined ? "gone" : "unknown";
+  };
+}
 
 function listedSettled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined): MachineView[] {
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
-  const stuck = stuckRuns(statuses);
-  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => s.run === undefined || stuck.has(s.run)) } : machine));
+  const held = buildSessionHeld(statuses);
+  return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => s.run === undefined || held(s.run, undefined) === "stuck") } : machine));
 }
 
 export function withFactory(all: MachineView[], statuses: Record<string, FactoryStatus> | undefined, factories: Record<string, ProjectFactory> = {}): MachineView[] {

@@ -1,6 +1,6 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { rows, settledSessions, stuckRuns, type Located, type MachineView } from "./fleet";
+import { buildSessionHeld, rows, settledSessions, type Located, type MachineView } from "./fleet";
 import type { AnyRecord, FactoryStatus } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { beside, follow, type Split } from "./split";
@@ -16,13 +16,9 @@ interface PanesIn {
 }
 
 function runLetGo(records: AnyRecord[], statuses: Record<string, FactoryStatus> | undefined): (s: { run?: string; workspaceId: string }) => boolean {
-  const stuck = stuckRuns(statuses);
+  const held = buildSessionHeld(statuses);
   const projectOf = new Map(records.flatMap((r) => (r.kind === "workspace" ? [[r.body.id, r.body.project] as const] : [])));
-  return ({ run, workspaceId }) => {
-    if (run === undefined || stuck.has(run)) return false;
-    const project = projectOf.get(workspaceId);
-    return project !== undefined && statuses?.[project] !== undefined;
-  };
+  return ({ run, workspaceId }) => run !== undefined && held(run, projectOf.get(workspaceId)) === "gone";
 }
 
 export function usePanes({ terminalId, machines, records, located, now, factory }: PanesIn) {

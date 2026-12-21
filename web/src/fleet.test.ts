@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, HostSession, MachineHeld, ManualWorkspace, UiMessage } from "./api";
-import { apply, applyBatch, offlineCount, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
+import { apply, applyBatch, buildSessionHeld, offlineCount, rankedMachines, waitingReleases, branchOf, builtByFactory, liveMachines, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineName, needingRows, relayOwner, relayState, rows, runStage, terminalRunning, withFactory, type MachineView, type WorkspaceView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import type { Glyph } from "./labels";
 import { factoryStatus, heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -1361,6 +1361,20 @@ describe("a factory build session", () => {
   ])("keeps the workspace's ended slot for the build session of %s, not for a person's session with a conversation", (_, statuses) => {
     const [machine] = withFactory(fleet(records, settings(), {}, undefined, undefined, { now: NOW }), statuses);
     expect(machine.workspaces[0].ended).toEqual({ model: "opus", state: "failed", since: NOW - 1000 });
+  });
+
+  it.each([
+    ["stuck", "a stuck run", factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] }), "p1"],
+    ["stuck", "a stuck run whose workspace's project is not known", factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] }), undefined],
+    ["gone", "a building run", factoryOf({ runs: [liveRun({ run: RUN, workspaces: ["w1"] })] }), "p1"],
+    ["gone", "a pr-open run", factoryOf({ runs: [liveRun({ run: RUN, step: "pr-open", pr_url: "https://github.com/o/r/pull/3" })] }), "p1"],
+    ["gone", "a needs-info run", factoryOf({ held_up: [heldUp({ run: RUN, kind: "needs_info" })] }), "p1"],
+    ["gone", "a run its project's status does not name", factoryOf({}), "p1"],
+    ["unknown", "a run whose project has no status", factoryOf({}), "p2"],
+    ["unknown", "a run whose workspace's project is not known", factoryOf({}), undefined],
+    ["unknown", "a run with no factory status at all", undefined, "p1"],
+  ])("buildSessionHeld reads %s for %s", (held, _, statuses, project) => {
+    expect(buildSessionHeld(statuses)(RUN, project)).toBe(held);
   });
 
   it("leaves the workspace's ended slot empty when its only ended session with a conversation is a person's", () => {
