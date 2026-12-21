@@ -164,10 +164,6 @@ mod tests {
         )
     }
 
-    fn profile() -> String {
-        real::profile(&["factory-build"])
-    }
-
     fn links(login: &str) -> Result<GithubLinks, VimsError> {
         Ok(GithubLinks {
             links: vec![GithubLink {
@@ -191,7 +187,6 @@ mod tests {
             "templates show",
             Reply::ok(template("w", 4, "acme/widgets")),
         );
-        fake.on("profile show", Reply::ok(profile()));
     }
 
     fn calls(fake: &FakeVims) -> Vec<String> {
@@ -216,7 +211,6 @@ mod tests {
             "templates show",
             Reply::ok(template("g", 2, "acme/widgets")),
         );
-        fake.on("profile show", Reply::ok(profile()));
         let options = options("w", "g");
         let sizes = ready(&fake, &ask(&options), &links("TomKaczocha")).unwrap();
         assert_eq!(sizes, Sizes { build: 4, gate: 2 });

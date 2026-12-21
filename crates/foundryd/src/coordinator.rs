@@ -4407,7 +4407,6 @@ mod tests {
             Reply::ok(real::github(&[("Trilogy-Care", login)])),
         );
         vims.on("templates show", good_template());
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     }
 
     fn good_template() -> Reply {
@@ -4750,8 +4749,6 @@ mod tests {
                 Some(4),
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         run_event(&h, 3, "finished");
         numbered_ok(&h, &host_edit(false, "portal", "")).await;
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4950,8 +4947,6 @@ mod tests {
                 None,
             )),
         );
-        h.vims
-            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template gives no vCPU"), "{why}");

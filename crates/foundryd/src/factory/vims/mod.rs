@@ -770,19 +770,6 @@ pub trait Vims: Send + Sync {
         let stdout = self.call(&call)?;
         Ok(read(&call, stdout, GithubLinks::read, "GitHub logins"))
     }
-
-    /// Whether the Vims profile holds the skill `skill`, such as `factory-build`.
-    fn profile_has_skill(&self, skill: &str) -> Result<bool, VimsError> {
-        // Guessed: P2c names `vims profile save` only; the read is `profile show`.
-        let call = Call::new("profile show");
-        let stdout = self.call(&call)?;
-        read(
-            &call,
-            stdout,
-            |stdout| answer::profile_has_skill(stdout, skill),
-            "a profile",
-        )
-    }
 }
 
 const ARGUMENT_LIMIT: usize = 4096;
@@ -1316,8 +1303,7 @@ mod tests {
                 Reply::ok(fake::real::template("t", None, &[], None)),
             )
             .on("connection list", Reply::ok("[]"))
-            .on("github", Reply::ok(fake::real::github(&[])))
-            .on("profile show", Reply::ok(fake::real::profile(&[])));
+            .on("github", Reply::ok(fake::real::github(&[])));
         fake.show("wsp_1").unwrap();
         assert_eq!(argv(&fake), strings(&["show", "wsp_1", "--json"]));
         fake.template("tc-supplier-portal-v2").unwrap();
@@ -1329,8 +1315,6 @@ mod tests {
         assert_eq!(argv(&fake), strings(&["connection", "list", "--json"]));
         fake.github().unwrap();
         assert_eq!(argv(&fake), strings(&["github", "--json"]));
-        fake.profile_has_skill("factory-build").unwrap();
-        assert_eq!(argv(&fake), strings(&["profile", "show", "--json"]));
         assert!(fake.calls().iter().all(|call| call.key().is_none()));
     }
 
@@ -1854,7 +1838,6 @@ mod tests {
 
     const REAL_GITHUB: &str = fake::real::GITHUB;
     const REAL_TEMPLATE: &str = fake::real::TEMPLATE;
-    const REAL_PROFILE: &str = fake::real::PROFILE;
 
     #[test]
     fn the_real_github_answer_gives_the_login_for_each_connected_owner() {
@@ -1896,17 +1879,6 @@ mod tests {
         let fake = FakeVims::new();
         fake.on("templates show", Reply::ok(retired));
         assert!(fake.template("tc-supplier-portal-v2").unwrap().retired);
-    }
-
-    #[test]
-    fn the_real_profile_answer_says_whether_it_holds_a_skill() {
-        let fake = FakeVims::new();
-        fake.on("profile show", Reply::ok(REAL_PROFILE)).on(
-            "profile show",
-            Reply::ok(REAL_PROFILE.replace("skills/factory-build/", "skills/other/")),
-        );
-        assert!(fake.profile_has_skill("factory-build").unwrap());
-        assert!(!fake.profile_has_skill("factory-build").unwrap());
     }
 
     #[test]
@@ -2146,20 +2118,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_profile_says_whether_it_holds_a_skill() {
-        let fake = FakeVims::new();
-        fake.on(
-            "profile show",
-            Reply::ok(fake::real::profile(&["factory-build", "other"])),
-        )
-        .on("profile show", Reply::ok(fake::real::profile(&["other"])))
-        .on("profile show", Reply::ok(fake::real::profile(&[])));
-        assert!(fake.profile_has_skill("factory-build").unwrap());
-        assert!(!fake.profile_has_skill("factory-build").unwrap());
-        assert!(!fake.profile_has_skill("factory-build").unwrap());
-    }
-
     fn template_of(answer: &str) -> Result<Template, VimsError> {
         let fake = FakeVims::new();
         fake.on("templates show", Reply::ok(enveloped(answer)));
@@ -2274,89 +2232,6 @@ mod tests {
         assert!(links.names("trilogy-care/app", "bot"));
         assert!(links.names("rawphp/app", "me"));
         assert!(!links.names("rawphp/app", "bot"));
-    }
-
-    #[test]
-    fn a_profile_answer_without_a_top_level_manifest_is_unreadable() {
-        let data: serde_json::Value = serde_json::from_str(fake::real::PROFILE).unwrap();
-        let data = data["data"].clone();
-        let skills = fake::real::edited(fake::real::PROFILE, |data| {
-            data.as_object_mut().unwrap().remove("manifest");
-            data["skills"] = serde_json::json!(["factory-build"]);
-        });
-        let array = fake::real::edited(fake::real::PROFILE, |data| {
-            data["manifest"] = serde_json::json!(["claude/skills/factory-build/SKILL.md"]);
-        });
-        for answer in [
-            skills,
-            enveloped(&serde_json::json!({"profile": data}).to_string()),
-            enveloped(&serde_json::json!({"claude": {"skills": ["factory-build"]}}).to_string()),
-            array,
-            enveloped("{}"),
-        ] {
-            let fake = FakeVims::new();
-            fake.on("profile show", Reply::ok(answer.clone()));
-            let error = fake.profile_has_skill("factory-build").unwrap_err();
-            assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
-        }
-    }
-
-    #[test]
-    fn a_profile_that_names_the_skill_only_in_another_file_does_not_hold_it() {
-        let skill_file = "claude/skills/factory-build/SKILL.md";
-        let without_skill_file = fake::real::edited(fake::real::PROFILE, |data| {
-            data["manifest"].as_object_mut().unwrap().remove(skill_file);
-        });
-        let only = |key: &str| {
-            fake::real::edited(fake::real::PROFILE, |data| {
-                let entry = data["manifest"][skill_file].clone();
-                data["manifest"] = serde_json::json!({ key: entry });
-            })
-        };
-        for answer in [
-            without_skill_file,
-            only("claude/skills/factory-build-old/SKILL.md"),
-            only("claude/agents/factory-build.md"),
-        ] {
-            let fake = FakeVims::new();
-            fake.on("profile show", Reply::ok(answer.clone()));
-            assert!(
-                !fake.profile_has_skill("factory-build").unwrap(),
-                "{answer}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_skill_named_outside_the_manifest_is_not_held() {
-        for skills in [
-            serde_json::json!([{"name": "factory-build"}]),
-            serde_json::json!([{"id": "factory-build"}]),
-            serde_json::json!(["factory-build"]),
-        ] {
-            let answer = fake::real::edited(fake::real::PROFILE, |data| {
-                data["manifest"] = serde_json::json!({});
-                data["skills"] = skills.clone();
-            });
-            let fake = FakeVims::new();
-            fake.on("profile show", Reply::ok(answer.clone()));
-            assert!(
-                !fake.profile_has_skill("factory-build").unwrap(),
-                "{answer}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_builder_profile_holds_exactly_its_skills() {
-        let fake = FakeVims::new();
-        fake.on(
-            "profile show",
-            Reply::ok(fake::real::profile(&["factory-build", "dw"])),
-        )
-        .on("profile show", Reply::ok(fake::real::profile(&["dw"])));
-        assert!(fake.profile_has_skill("factory-build").unwrap());
-        assert!(!fake.profile_has_skill("factory-build").unwrap());
     }
 
     #[test]

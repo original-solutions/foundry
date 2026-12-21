@@ -7465,7 +7465,6 @@ mod view_tests {
                 Some(4),
             )),
         );
-        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);

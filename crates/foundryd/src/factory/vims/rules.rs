@@ -417,7 +417,7 @@ pub(crate) mod testing {
 
     use super::super::{Call, FakeVims, Vims, VimsError};
 
-    /// Vims whose `github` and `profile show` answer from one fake and whose `templates show` of
+    /// Vims whose `github` answers from one fake and whose `templates show` of
     /// each name from the fake for that name, so the answers do not depend on the order calls arrive in.
     pub struct ByTemplate {
         pub github: FakeVims,
@@ -428,7 +428,7 @@ pub(crate) mod testing {
         fn call(&self, call: &Call) -> Result<String, VimsError> {
             let argv = call.argv();
             let fake = match call.command() {
-                "github" | "profile show" => Some(&self.github),
+                "github" => Some(&self.github),
                 "templates show" => self.templates.get(&argv[2]),
                 _ => None,
             };
@@ -491,10 +491,6 @@ mod tests {
         real::github(&[("Trilogy-Care", "tomkaczocha")])
     }
 
-    fn profile() -> String {
-        real::profile(&["factory-build"])
-    }
-
     fn template(repo: &str) -> Reply {
         Reply::ok(real::template("t", None, &[(repo, "/w/portal")], Some(4)))
     }
@@ -515,7 +511,6 @@ mod tests {
     fn fake(templates: &[Reply]) -> FakeVims {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(linked()));
-        fake.on("profile show", Reply::ok(profile()));
         for reply in templates {
             fake.on("templates show", reply.clone());
         }
@@ -591,11 +586,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turn_on_passes_on_the_real_github_template_and_profile_answers() {
+    async fn turn_on_passes_on_the_real_github_and_template_answers() {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(real::GITHUB));
         fake.on("templates show", Reply::ok(real::TEMPLATE));
-        fake.on("profile show", Reply::ok(real::PROFILE));
         let ask = VimsAsk {
             repo: "Trilogy-Care/tc-supplier-portal-v2".into(),
             template: "tc-supplier-portal-v2".into(),
@@ -696,7 +690,6 @@ mod tests {
     fn by_template(gate: Reply) -> testing::ByTemplate {
         let github = FakeVims::new();
         github.on("github", Reply::ok(linked()));
-        github.on("profile show", Reply::ok(profile()));
         let build = FakeVims::new();
         build.on("templates show", template("Trilogy-Care/portal"));
         let gated = FakeVims::new();
@@ -805,8 +798,8 @@ mod tests {
     async fn a_change_of_templates_asks_nothing_of_the_login_and_leads_with_the_change() {
         let mut change = ask();
         change.login = None;
-        // Vims has no logins or profile scripted: a `github` or `profile show` call would fail
-        // the ask, and the calls are checked below.
+        // Vims has no logins scripted: a `github` call would fail the ask, and the calls are
+        // checked below.
         let fake = FakeVims::new();
         fake.on("templates show", template("Trilogy-Care/portal"));
         let vims = Arc::new(fake);
