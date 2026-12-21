@@ -3810,6 +3810,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert_eq!(starts[0].token, ARB_TOKEN);
                     assert_eq!(starts[0].login, ARB);
                     assert_eq!(starts[0].head, HEAD);
+                    assert_eq!(starts[0].base, BASE_TIP);
                     assert_eq!(starts[0].findings, [FINDING]);
                     assert_eq!(
                         starts[0].run,

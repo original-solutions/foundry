@@ -1055,6 +1055,8 @@ impl Arbiter<'_, '_> {
         let tracker = self.ctx.tracker()?;
         let issue = tracker.issue(self.ctx.repo(), self.run.issue())?;
         let (title, pull_request_body) = tracker.pull_request_text(self.ctx.repo(), self.pr)?;
+        let branch = seen.base.as_deref().unwrap_or(&self.ctx.config.base);
+        let base = tracker.branch_tip(self.ctx.repo(), branch)?.to_lowercase();
         let start = RulingStart {
             project: self.ctx.project.id,
             effort: self.ctx.settings.fleet.effort.clone(),
@@ -1067,10 +1069,7 @@ impl Arbiter<'_, '_> {
             pull_request_body,
             findings,
             message: self.message()?,
-            base: seen
-                .base
-                .clone()
-                .unwrap_or_else(|| self.ctx.config.base.clone()),
+            base,
             head: head.to_owned(),
             run: format!("{}-{}-a{k}", self.run.issue(), self.run.attempt()),
         };
