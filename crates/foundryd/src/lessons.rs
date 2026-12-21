@@ -84,7 +84,42 @@ pub fn prepare_hub(folder: &Path, skills: &[Found], settings: &SharedSettings) -
     Ok(())
 }
 
-pub type HubSkillText<'a> = (&'a str, Option<&'a str>, Option<&'a [u8]>);
+pub use crate::skills::HubSkillText;
+
+pub struct VimsLessons<'a> {
+    settings: &'a SharedSettings,
+    shown_as: &'a str,
+}
+
+impl crate::skills::TarLessons for VimsLessons<'_> {
+    fn source_file(&self) -> &str {
+        LESSONS_FILE
+    }
+
+    fn folders(&self) -> [&str; 2] {
+        [LESSONS, DELIVERED]
+    }
+
+    fn prompt_file(&self) -> &str {
+        PROMPT_FILE
+    }
+
+    fn prompt(&self) -> String {
+        lessons_prompt(Path::new(self.shown_as))
+    }
+
+    fn texts(&self, skills: &[HubSkillText]) -> Vec<(String, String)> {
+        hub_lessons(self.settings, skills)
+    }
+}
+
+pub fn vims_tar(
+    listing: &crate::skills::hub::Listing,
+    settings: &SharedSettings,
+    shown_as: &str,
+) -> Result<crate::skills::HubTar, crate::skills::HubRefusal> {
+    crate::skills::hub_tar(listing, &VimsLessons { settings, shown_as })
+}
 
 pub fn hub_lessons(settings: &SharedSettings, skills: &[HubSkillText]) -> Vec<(String, String)> {
     let grouped = held_by_skill(settings);

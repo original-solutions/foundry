@@ -1071,7 +1071,7 @@ impl VimsWorker<'_> {
             }
         };
         let shown = format!("{dir}/skills");
-        let tar = match skills::hub_tar(&listing, &settings, &shown) {
+        let tar = match crate::lessons::vims_tar(&listing, &settings, &shown) {
             Ok(tar) => tar,
             Err(refusal) => {
                 return Ok(self.skills_failure(run, entry, refusal.says()));

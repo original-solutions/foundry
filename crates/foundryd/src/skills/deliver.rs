@@ -14,7 +14,6 @@ use tokio::time::Instant;
 
 use crate::factory::vims::{Exec, LIMIT};
 use crate::file_stamp::FileStamp;
-use crate::lessons;
 use crate::skills::bundle;
 use crate::skills::fetch::Fetcher;
 use crate::skills::hub::{self, Listing};
@@ -307,7 +306,18 @@ struct Gathered {
     lessons: Option<Vec<u8>>,
 }
 
+pub type HubSkillText<'a> = (&'a str, Option<&'a str>, Option<&'a [u8]>);
+
+pub trait TarLessons {
+    fn source_file(&self) -> &str;
+    fn folders(&self) -> [&str; 2];
+    fn prompt_file(&self) -> &str;
+    fn prompt(&self) -> String;
+    fn texts(&self, skills: &[HubSkillText]) -> Vec<(String, String)>;
+}
+
 struct Walk<'a> {
+    lessons_file: &'a str,
     name: &'a str,
     sources: &'a [PathBuf],
     stack: Vec<PathBuf>,
@@ -382,7 +392,7 @@ impl Walk<'_> {
             self.walk(&real, &format!("{rel}/"));
             self.stack.pop();
         } else if meta.is_file() {
-            if rel == lessons::LESSONS_FILE {
+            if rel == self.lessons_file {
                 self.gathered.lessons = fs::read(&real).ok();
                 return;
             }
@@ -399,9 +409,14 @@ impl Walk<'_> {
     }
 }
 
-fn gather(found: &hub::Found, sources: &[PathBuf]) -> (Gathered, Vec<String>) {
+fn gather(
+    found: &hub::Found,
+    sources: &[PathBuf],
+    lessons_file: &str,
+) -> (Gathered, Vec<String>) {
     let name = found.skill.name.as_str();
     let mut walk = Walk {
+        lessons_file,
         name,
         sources,
         stack: vec![found.source.clone()],
@@ -446,6 +461,7 @@ fn build(
     kept: &[Gathered],
     lessons: &[(String, String)],
     prompt: &str,
+    carrier: &dyn TarLessons,
     issues: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -484,7 +500,7 @@ fn build(
             }
         }
     }
-    for folder in [lessons::LESSONS, lessons::DELIVERED] {
+    for folder in carrier.folders() {
         put(append_dir(&mut builder, folder), folder);
         for skill in kept {
             if let Some((_, text)) = lessons.iter().find(|(name, _)| *name == skill.name) {
@@ -497,17 +513,13 @@ fn build(
         }
     }
     put(
-        append_file(&mut builder, lessons::PROMPT_FILE, 0o644, prompt.as_bytes()),
-        lessons::PROMPT_FILE,
+        append_file(&mut builder, carrier.prompt_file(), 0o644, prompt.as_bytes()),
+        carrier.prompt_file(),
     );
     builder.into_inner().unwrap_or_default()
 }
 
-pub fn hub_tar(
-    listing: &Listing,
-    settings: &SharedSettings,
-    shown_as: &str,
-) -> Result<HubTar, HubRefusal> {
+pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, HubRefusal> {
     if !listing.has(hub::FACTORY_BUILD) {
         return Err(HubRefusal::NoFactoryBuild);
     }
@@ -519,7 +531,7 @@ pub fn hub_tar(
     let mut left_out = Vec::new();
     let mut kept = Vec::new();
     for found in &listing.skills {
-        let (gathered, lines) = gather(found, &sources);
+        let (gathered, lines) = gather(found, &sources, carrier.source_file());
         left_out.extend(lines);
         if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
             if gathered.name == hub::FACTORY_BUILD {
@@ -539,7 +551,7 @@ pub fn hub_tar(
         kept.push(gathered);
     }
     kept.sort_by(|a, b| a.name.cmp(&b.name));
-    let inputs: Vec<lessons::HubSkillText> = kept
+    let inputs: Vec<HubSkillText> = kept
         .iter()
         .map(|skill| {
             (
@@ -549,13 +561,13 @@ pub fn hub_tar(
             )
         })
         .collect();
-    let texts = lessons::hub_lessons(settings, &inputs);
-    let prompt = lessons::lessons_prompt(Path::new(shown_as));
+    let texts = carrier.texts(&inputs);
+    let prompt = carrier.prompt();
     loop {
         let total: u64 = kept.iter().map(|skill| skill.bytes).sum();
         let mut issues = Vec::new();
         if total <= TAR_MAX_BYTES as u64 {
-            let tar = build(&kept, &texts, &prompt, &mut issues);
+            let tar = build(&kept, &texts, &prompt, carrier, &mut issues);
             if tar.len() <= TAR_MAX_BYTES {
                 left_out.extend(issues);
                 return Ok(HubTar {
@@ -1944,8 +1956,8 @@ mod hub_tar {
     use foundry_proto::ids::{LessonId, SessionId};
     use foundry_proto::settings::{Lesson, SharedSettings};
 
-    use super::{HubRefusal, HubTar, SCRIPT, TAR_MAX_BYTES, hub_tar};
-    use crate::lessons::lessons_prompt;
+    use super::{HubRefusal, HubTar, SCRIPT, TAR_MAX_BYTES};
+    use crate::lessons::{lessons_prompt, vims_tar as hub_tar};
     use crate::skills::hub::{self, FACTORY_BUILD, Listing};
 
     const MIB: u64 = 1024 * 1024;

@@ -5735,7 +5735,7 @@ mod vims_hub {
         fn unpack(&self) {
             let listing = foundryd::skills::hub::list(&self.hub()).expect("the hub lists");
             let shown_as = self.skills().display().to_string();
-            let tar = foundryd::skills::hub_tar(&listing, &SharedSettings::default(), &shown_as)
+            let tar = foundryd::lessons::vims_tar(&listing, &SharedSettings::default(), &shown_as)
                 .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
             assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
             let out = self.run(&foundryd::skills::vims_exec(
