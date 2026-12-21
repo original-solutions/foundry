@@ -148,11 +148,13 @@ pub(super) fn seat_decision(
         },
         "Grep" => {
             within.search(input.get("path"))?;
-            stays_inside("glob", input.get("glob"), false)
+            stays_inside("glob", input.get("glob"), false)?;
+            heads_inside(&within, "glob", input.get("path"), input.get("glob"))
         }
         "Glob" => {
             within.search(input.get("path"))?;
-            stays_inside("pattern", input.get("pattern"), true)
+            stays_inside("pattern", input.get("pattern"), true)?;
+            heads_inside(&within, "pattern", input.get("path"), input.get("pattern"))
         }
         _ => Err(format!(
             "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
@@ -244,6 +246,89 @@ fn stays_inside(
         ));
     }
     Ok(())
+}
+
+const MOST_ALTERNATIVES: usize = 64;
+
+fn heads_inside(
+    within: &Within,
+    key: &str,
+    path: Option<&serde_json::Value>,
+    pattern: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    let Some(pattern) = pattern.and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    let outside = || {
+        format!(
+            "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
+        )
+    };
+    let base = path.and_then(serde_json::Value::as_str).unwrap_or_default();
+    let mut alternatives = Vec::new();
+    if !expand(pattern, &mut alternatives) {
+        return Err(format!(
+            "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
+        ));
+    }
+    for alternative in alternatives {
+        let head = literal_head(&alternative);
+        if head.is_empty() {
+            continue;
+        }
+        let joined = if base.is_empty() {
+            head
+        } else {
+            format!("{base}/{head}")
+        };
+        within.check(&joined).map_err(|_| outside())?;
+    }
+    Ok(())
+}
+
+fn literal_head(pattern: &str) -> String {
+    pattern
+        .split('/')
+        .take_while(|part| !part.contains(['*', '?', '[', '{', '}', '\\']))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn expand(pattern: &str, into: &mut Vec<String>) -> bool {
+    let Some(open) = pattern.find('{') else {
+        into.push(pattern.to_owned());
+        return into.len() <= MOST_ALTERNATIVES;
+    };
+    let mut depth = 0;
+    let mut parts = Vec::new();
+    let mut start = open + 1;
+    let mut close = None;
+    for (at, c) in pattern[open..].char_indices().map(|(i, c)| (open + i, c)) {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    parts.push(&pattern[start..at]);
+                    close = Some(at);
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                parts.push(&pattern[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        into.push(pattern.to_owned());
+        return into.len() <= MOST_ALTERNATIVES;
+    };
+    let (before, after) = (&pattern[..open], &pattern[close + 1..]);
+    parts
+        .into_iter()
+        .all(|part| expand(&format!("{before}{part}{after}"), into))
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
