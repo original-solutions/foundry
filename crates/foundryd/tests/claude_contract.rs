@@ -4007,6 +4007,13 @@ exit 0
             .find(|b| b["name"] == tool && b["input"].to_string().contains(needle))
     }
 
+    fn subagent(hooks: &[Value]) -> Option<&[Value]> {
+        hooks
+            .iter()
+            .position(|h| h["hook_event_name"] == "SubagentStart")
+            .map(|i| &hooks[i..])
+    }
+
     fn about_sandbox(debug: &str, base: &str) -> Vec<String> {
         debug
             .lines()
@@ -5599,12 +5606,10 @@ exit 0
                 text(&escaped)
             ),
         );
-        let started = hooks
-            .iter()
-            .position(|h| h["hook_event_name"] == "SubagentStart")
-            .expect("the model started no subagent, so the row was not tried");
+        subagent(&hooks).expect("the model started no subagent, so the row was not tried");
         let hooks = rig.until(&session, mark, "SubagentStop");
-        let Some(bash) = call(&hooks[started..], "Bash", "a16-sub-ran") else {
+        let since = subagent(&hooks).expect("the subagent's hooks hold no SubagentStart");
+        let Some(bash) = call(since, "Bash", "a16-sub-ran") else {
             let (folder, said) = rig.subagents();
             match uses(&said, "Bash", "a16-sub-ran") {
                 Some(_) => panic!(
