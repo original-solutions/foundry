@@ -2702,6 +2702,53 @@ mod issues_labelled_postponed {
     }
 }
 
+mod up_next_says_postponed {
+    use super::*;
+
+    const POSTPONED_REASON: &str = "labelled postponed, so it is not claimed";
+
+    fn ready_of(rig: &Rig, issue: u64) -> Waiting {
+        let status = rig.status();
+        status
+            .ready
+            .iter()
+            .find(|w| w.issue == issue)
+            .cloned()
+            .unwrap_or_else(|| panic!("{issue} is not ready: {status:?}"))
+    }
+
+    #[test]
+    fn a_ready_entry_labelled_postponed_in_any_case_says_so_and_keeps_its_reason() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.max_runs = 0);
+        rig.hub.issue(5, &["factory:ready", "postponed"]);
+        rig.hub.issue(6, &["factory:ready", "Postponed"]);
+        rig.hub.ready(7);
+        rig.pass();
+        for (n, postponed) in [(5, true), (6, true), (7, false)] {
+            let entry = ready_of(&rig, n);
+            assert_eq!(entry.postponed, postponed, "{n}: {entry:?}");
+        }
+        for n in [5, 6] {
+            assert_eq!(ready_of(&rig, n).reason, POSTPONED_REASON);
+        }
+        assert_ne!(ready_of(&rig, 7).reason, POSTPONED_REASON);
+    }
+
+    #[test]
+    fn a_postponed_entry_that_waits_for_another_reason_still_says_postponed() {
+        let mut rig = Rig::new();
+        rig.fleet_settings(|f| f.paused = true);
+        rig.hub.issue(5, &["factory:ready", "postponed"]);
+        rig.hub.issue(6, &["factory:ready", "postponed-later"]);
+        rig.pass();
+        let entry = ready_of(&rig, 5);
+        assert!(entry.reason.contains("paused"), "{entry:?}");
+        assert!(entry.postponed, "{entry:?}");
+        assert!(!ready_of(&rig, 6).postponed);
+    }
+}
+
 mod issues_labelled_priority_high {
     use super::*;
 

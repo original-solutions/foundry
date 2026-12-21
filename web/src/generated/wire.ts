@@ -212,7 +212,7 @@ export type VimsOptions = { template: string, gate_template: string, };
 
 export type VimsSettings = { login: string, vcpu_limit: number, relay?: boolean, };
 
-export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
+export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, high_priority?: boolean, postponed?: boolean, blocked_by?: Array<IssueRef>, blockers_read?: boolean, director?: WaitingDirector, };
 
 export type WaitingDirector = "answered" | "retried" | "unknown";
 
