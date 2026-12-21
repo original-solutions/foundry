@@ -265,32 +265,32 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
   return (
     <>
       <Section title="What it may answer" sub="Each kind of stop earns its own trust. Draft shows you the answer first. Send retries without you." className="mt-8">
-        <Row label="Run needs info" help={needsInfo.help} land="needs_info" {...mark("needs_info")}>
+        <Row label={directorCopy.needs_info.label} help={needsInfo.help} land="needs_info" {...mark("needs_info")}>
           <Count count={shownCounts?.needs_info} />
           <Locked access={access}>
-            <Modes name="Run needs info" offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
+            <Modes name={directorCopy.needs_info.label} offered={NEEDS_INFO_OFFERED} value={values.needs_info} stored={now.needs_info} disabled={!access.editable} onChange={(mode) => set("needs_info", mode)} />
             {needsInfo.reset}
           </Locked>
         </Row>
-        <Row label="Stuck on a fault that is not the run's" help={stuckRetry.help} land="stuck_retry" {...mark("stuck_retry")}>
+        <Row label={directorCopy.stuck_retry.label} help={stuckRetry.help} land="stuck_retry" {...mark("stuck_retry")}>
           <Count count={shownCounts?.stuck_retry} />
           <Locked access={access}>
-            <Modes name="Stuck on a fault that is not the run's" offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
+            <Modes name={directorCopy.stuck_retry.label} offered={STUCK_RETRY_OFFERED} value={values.stuck_retry} stored={now.stuck_retry} disabled={!access.editable} onChange={(mode) => set("stuck_retry", mode)} />
             {stuckRetry.reset}
           </Locked>
         </Row>
-        <Row label="Disputed finding" help={disputed.help} land="disputed_finding" {...mark("disputed_finding")}>
+        <Row label={directorCopy.disputed_finding.label} help={disputed.help} land="disputed_finding" {...mark("disputed_finding")}>
           <Locked access={access}>
-            <Modes name="Disputed finding" offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
+            <Modes name={directorCopy.disputed_finding.label} offered={DISPUTED_FINDING_OFFERED} value={values.disputed_finding} stored={now.disputed_finding} disabled={!access.editable} onChange={(mode) => set("disputed_finding", mode)} />
             {disputed.reset}
           </Locked>
         </Row>
       </Section>
       {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
-        <Row label="Answers per issue" help={answersLimit.help} htmlFor={`${id}-answers`} land="answers_per_issue" {...mark("answers_per_issue")}>
+        <Row label={directorCopy.answers_per_issue.label} help={answersLimit.help} htmlFor={`${id}-answers`} land="answers_per_issue" {...mark("answers_per_issue")}>
           <Locked access={access}>
-            <Stepper id={`${id}-answers`} name="Answers per issue" value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+            <Stepper id={`${id}-answers`} name={directorCopy.answers_per_issue.label} value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
             {answersLimit.reset}
           </Locked>
         </Row>
