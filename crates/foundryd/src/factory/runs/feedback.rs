@@ -1238,13 +1238,25 @@ fn read_and_decide(
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
+    let pr_reached_ms = pr_reached_ms(events, reached_ms);
     let since = second_before(since_ms);
-    let pr_since = second_before(reached_ms);
+    let pr_since = second_before(pr_reached_ms);
     let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(reached_ms.max(clean_floor));
+    let floor = second_before(pr_reached_ms.max(clean_floor));
     let read = due || log.found;
     let items = if read {
-        match new_feedback(ctx, run, seen, last.pr, &since, &pr_since, &floor) {
+        match new_feedback(
+            ctx,
+            run,
+            events,
+            seen,
+            last.pr,
+            ReadWindow {
+                since: &since,
+                pr_since: &pr_since,
+                floor: &floor,
+            },
+        ) {
             Ok(items) => items,
             // A read that fails waits for the next one too.
             Err(error) => {
@@ -1436,23 +1448,111 @@ fn record_read(
     )
 }
 
+const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
+
+struct ReadWindow<'a> {
+    since: &'a str,
+    pr_since: &'a str,
+    floor: &'a str,
+}
+
+fn pr_reached_ms(events: &[RunEvent], reached_ms: u64) -> u64 {
+    let cycle_start = events
+        .iter()
+        .rposition(|event| event.event == names::FEEDBACK_RELAUNCHING)
+        .map_or(0, |at| at + 1);
+    let cycle = &events[cycle_start..];
+    let Some(entered) = cycle.iter().position(|event| {
+        event.event == names::STATE_CHANGED
+            && matches!(
+                Event::from_parts(&event.event, &event.data),
+                Some(Event::StateChanged {
+                    to: State::PrOpen,
+                    ..
+                })
+            )
+    }) else {
+        return reached_ms;
+    };
+    let after_pass = cycle[..entered]
+        .iter()
+        .rposition(|event| {
+            step_text(event)
+                .as_deref()
+                .is_some_and(|text| matches!(Step::parse(text), Step::GatePassed { .. }))
+        })
+        .map_or(0, |at| at + 1);
+    let review_ms = cycle[after_pass..entered]
+        .iter()
+        .filter(|event| {
+            step_text(event).as_deref().is_some_and(|text| {
+                matches!(
+                    Step::parse(text),
+                    Step::ReviewSaved { .. } | Step::ReviewPassed { .. }
+                )
+            })
+        })
+        .map(|event| event.ms)
+        .max();
+    match review_ms {
+        Some(review_ms) => reached_ms.max(review_ms).max(cycle[entered].ms),
+        None => reached_ms,
+    }
+}
+
+fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
+    events
+        .iter()
+        .filter_map(|event| match step_text(event).as_deref().map(Step::parse) {
+            Some(Step::ReviewSaved { comment, .. }) => issuecomment_feedback_id(&comment),
+            _ => None,
+        })
+        .collect()
+}
+
+fn issuecomment_feedback_id(url: &str) -> Option<String> {
+    let (_, id) = url.rsplit_once("#issuecomment-")?;
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| format!("pr-comment:{id}"))
+}
+
+fn is_review_gate_item(item: &Item) -> bool {
+    match &item.kind {
+        ItemKind::PrComment => item.body.contains(crate::factory::review::POSTED_MARKER),
+        ItemKind::Review { .. } => {
+            item.body.contains(crate::factory::review::POSTED_MARKER)
+                || (item.body.trim().is_empty()
+                    && !item.inline.is_empty()
+                    && item.inline_unread == 0
+                    && item
+                        .inline
+                        .iter()
+                        .all(|inline| inline.body.contains(REVIEW_GATE_FINDING_MARKER)))
+        }
+        ItemKind::IssueComment => false,
+    }
+}
+
 /// New feedback (module doc, point 3), oldest first: issue from `since`, PR from `pr_since`.
 fn new_feedback(
     ctx: &RunContext<'_>,
     run: &RunId,
+    events: &[RunEvent],
     seen: &Seen,
     pr: u64,
-    since: &str,
-    pr_since: &str,
-    floor: &str,
+    window: ReadWindow<'_>,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
-    let reviewed = ctx
-        .tracker()?
-        .pr_feedback(ctx.repo(), pr, pr_since, floor, instructors)?;
-    let activity = ctx
-        .tracker()?
-        .activity_since(ctx.repo(), run.issue(), since, instructors)?;
+    let reviewed =
+        ctx.tracker()?
+            .pr_feedback(ctx.repo(), pr, window.pr_since, window.floor, instructors)?;
+    let activity =
+        ctx.tracker()?
+            .activity_since(ctx.repo(), run.issue(), window.since, instructors)?;
+    let review_gate_ids = review_gate_comment_ids(events);
+    let from_pr = reviewed
+        .into_iter()
+        .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id));
     let from_issue = activity
         .comments
         .into_iter()
@@ -1471,7 +1571,7 @@ fn new_feedback(
             inline_unread: 0,
         });
     let mut items: Vec<Item> = Vec::new();
-    for item in reviewed.into_iter().chain(from_issue) {
+    for item in from_pr.chain(from_issue) {
         if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
@@ -8746,6 +8846,282 @@ mod tests {
                     assert!(matches!(step, FeedbackStep::Stuck { .. }), "{step:?}");
                 }
             }
+        }
+    }
+
+    mod review_gate_post_ignored {
+        use super::*;
+
+        fn at_ms(ms: u64) -> String {
+            let text = crate::factory::ledger::format_ts(ms);
+            format!("{}Z", &text[..19])
+        }
+
+        fn review_saved_step(k: u32, round: u64, comment_id: u64) -> String {
+            format!(
+                "review-saved {k} done {round} 5 {HEAD} 0 0 0 https://github.com/rawphp/softfac/pull/12#issuecomment-{comment_id}"
+            )
+        }
+
+        fn ms_of_step(world: &World, prefix: &str) -> u64 {
+            world
+                .events()
+                .into_iter()
+                .rev()
+                .find(|event| {
+                    event.data["step"]
+                        .as_str()
+                        .is_some_and(|step| step.starts_with(prefix))
+                })
+                .expect("matching step")
+                .ms
+        }
+
+        fn ms_of_pr_open(world: &World) -> u64 {
+            world
+                .events()
+                .into_iter()
+                .rev()
+                .find(|event| {
+                    event.event == "state_changed" && event.data["to"].as_str() == Some("pr-open")
+                })
+                .expect("pr-open state_changed")
+                .ms
+        }
+
+        fn reviewed_pr_open_world(comment_id: u64) -> (World, u64, u64, u64) {
+            let mut rig = Rig::on_fake();
+            rig.view = fleet().build();
+            let run = run_id(1);
+            started(&rig, &run, "main");
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 1000,
+                },
+            );
+            rig.write(
+                &run,
+                Event::StepChanged {
+                    step: format!("gate-passed {HEAD} 1"),
+                },
+            );
+            let world = World::of(rig, run);
+            let t1 = ms_of_step(&world, "gate-passed ");
+            world.pad(60);
+            world
+                .rig
+                .step(&world.run, &review_saved_step(1, 1, comment_id));
+            let t2 = ms_of_step(&world, "review-saved ");
+            world.rig.step(&world.run, "review-passed 1");
+            world.rig.step(&world.run, "build-session-ended");
+            world.rig.step(&world.run, "build-archiving");
+            world.rig.step(&world.run, "build-archived");
+            world.rig.step(&world.run, "gate-results-posted");
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            let t3 = ms_of_pr_open(&world);
+            world
+                .rig
+                .fake
+                .set_labels(REPO, world.run.issue(), &["factory:pr-open"]);
+            world
+                .rig
+                .fake
+                .set_assignees(REPO, world.run.issue(), &[LOGIN]);
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", false, BRANCH, "main"));
+            assert!(t2 >= t1 + 60_000);
+            assert!(t3 > t2);
+            (world, t1, t2, t3)
+        }
+
+        fn review_gate_summary(id: u64, at: &str) -> Item {
+            pr_comment(
+                id,
+                at,
+                &format!(
+                    "{}\n**two-way** · risk **low** · score **5/5** · round 1 · done",
+                    crate::factory::review::POSTED_MARKER
+                ),
+            )
+        }
+
+        fn review_gate_inline(id: u64, at: &str, body: &str) -> Item {
+            Item {
+                inline: vec![ItemInline {
+                    path: "src/a.rs".into(),
+                    line: Some(7),
+                    body: body.into(),
+                }],
+                ..item(
+                    &format!("review:{id}"),
+                    ItemKind::Review {
+                        state: "COMMENTED".into(),
+                    },
+                    at,
+                    "",
+                )
+            }
+        }
+
+        #[test]
+        fn review_gate_comment_and_inline_review_posted_after_gate_pass_do_not_start_a_round() {
+            let (world, t1, t2, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![
+                review_gate_summary(501, &at_ms(t2)),
+                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+            ]);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
+            let since = second_before(world.seen().pr_open_since.unwrap());
+            let pr_cursor = second_before(t3);
+            assert_ne!(pr_cursor, second_before(t1));
+            assert_eq!(
+                world.reads(),
+                vec![
+                    format!("feedback 12 {pr_cursor} {pr_cursor} tom"),
+                    format!("activity {ISSUE} {since} tom"),
+                ]
+            );
+        }
+
+        #[test]
+        fn review_gate_marker_comment_clock_skewed_after_pr_open_does_not_start_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![review_gate_summary(503, &at_ms(t3 + 30_000))]);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn review_gate_saved_comment_id_clock_skewed_after_pr_open_does_not_start_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![pr_comment(
+                501,
+                &at_ms(t3 + 30_000),
+                "summary body without marker",
+            )]);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn review_gate_finding_inline_review_clock_skewed_after_pr_open_does_not_start_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![review_gate_inline(
+                504,
+                &at_ms(t3 + 30_000),
+                &format!("<!-- review-gate-v2:finding {HEAD} f1 -->\n\n**Title** · action"),
+            )]);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn human_instructor_comment_and_review_after_pr_open_still_start_a_round() {
+            let (world, _, t2, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![
+                review_gate_summary(501, &at_ms(t2)),
+                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+                pr_comment(601, &at_ms(t3 + 10_000), "Please also handle empty input."),
+                review(602, &at_ms(t3 + 20_000)),
+            ]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+            assert_eq!(
+                world.decisions()[0]["items"],
+                json!(["pr-comment:601", "review:602"])
+            );
+        }
+
+        #[test]
+        fn second_read_after_clean_read_does_not_pull_in_pre_pr_open_review_gate_reviews() {
+            let (world, _, t2, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![
+                review_gate_summary(501, &at_ms(t2)),
+                review_gate_inline(502, &at_ms(t2), "inline note from review-gate"),
+            ]);
+            assert_eq!(world.go(), FeedbackStep::None);
+            let clean = time_of(&world, "feedback-read", " clean");
+            assert!(clean.saturating_sub(CLEAN_READ_MARGIN_MS) < t2);
+            world.forget_reads();
+            world.wait(TEN_MINUTES);
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            let since = second_before(world.seen().pr_open_since.unwrap());
+            let pr_cursor = second_before(t3);
+            assert_eq!(
+                world.reads(),
+                vec![
+                    format!("feedback 12 {pr_cursor} {pr_cursor} tom"),
+                    format!("activity {ISSUE} {since} tom"),
+                ]
+            );
+        }
+
+        #[test]
+        fn review_gate_post_after_a_feedback_relaunch_does_not_retrigger_a_second_round() {
+            let (mut world, _, _, t3) = reviewed_pr_open_world(501);
+            world.set_feedback(vec![pr_comment(
+                601,
+                &at_ms(t3 + 10_000),
+                "Please also handle empty input.",
+            )]);
+            world.round();
+            world.pad(10);
+            world.rig.write(
+                &world.run,
+                Event::GateCommand {
+                    attempt: 2,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 1000,
+                },
+            );
+            world.rig.write(
+                &world.run,
+                Event::StepChanged {
+                    step: format!("gate-passed {HEAD} 2"),
+                },
+            );
+            world.pad(60);
+            world.rig.step(&world.run, &review_saved_step(2, 2, 701));
+            let t2_second = ms_of_step(&world, "review-saved ");
+            world.rig.step(&world.run, "review-passed 2");
+            world.rig.step(&world.run, "build-session-ended");
+            world.rig.step(&world.run, "build-archiving");
+            world.rig.step(&world.run, "build-archived");
+            world.rig.step(&world.run, "gate-results-posted");
+            world.rig.moved(&world.run, State::Building, State::PrOpen);
+            world.forget_reads();
+            world.set_feedback(vec![
+                review_gate_summary(701, &at_ms(t2_second)),
+                review_gate_inline(
+                    702,
+                    &at_ms(t2_second),
+                    "inline note from second review-gate",
+                ),
+            ]);
+            world.wait(TEN_MINUTES);
+            let decisions_before = world.decisions().len();
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert_eq!(world.decisions().len(), decisions_before);
+            assert_eq!(world.seen().feedback_relaunches, 1);
         }
     }
 }
