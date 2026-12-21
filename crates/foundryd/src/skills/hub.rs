@@ -14,6 +14,16 @@ const HUB: &str = ".claude/skills";
 pub const STAGE: &str = "hub-stage";
 pub const FACTORY_BUILD: &str = "factory-build";
 
+macro_rules! factory_build_install {
+    () => {
+        "git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+    };
+}
+
+pub(crate) use factory_build_install;
+
+pub const FACTORY_BUILD_INSTALL: &str = factory_build_install!();
+
 pub fn service_home(home: Option<OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty())
         .map(PathBuf::from)

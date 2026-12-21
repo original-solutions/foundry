@@ -773,8 +773,9 @@ impl Sessions {
                     .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
                 let Some(hub) = hub else {
                     return Err(SessionError::Refused(format!(
-                        "this machine's skills hub has no {}",
-                        crate::skills::hub::FACTORY_BUILD
+                        "this machine's skills hub has no {}; to install it, run this as the user foundryd runs as: {}",
+                        crate::skills::hub::FACTORY_BUILD,
+                        crate::skills::hub::FACTORY_BUILD_INSTALL
                     )));
                 };
                 match secrets {

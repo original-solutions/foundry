@@ -275,6 +275,23 @@ pub(crate) use hub_not_reached;
 
 pub const HUB_NOT_REACHED: &str = hub_not_reached!();
 
+macro_rules! install_there {
+    () => {
+        concat!(
+            "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: ",
+            crate::skills::hub::factory_build_install!()
+        )
+    };
+}
+
+pub(crate) use install_there;
+
+pub const INSTALL_THERE: &str = install_there!();
+
+pub fn hub_not_reached_because(why: &str) -> String {
+    format!("{HUB_NOT_REACHED}: {why}{INSTALL_THERE}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRefusal {
     NoFactoryBuild,
@@ -302,15 +319,15 @@ impl HubRefusal {
     pub fn says(&self) -> String {
         match self {
             Self::NoFactoryBuild => {
-                format!("{HUB_NOT_REACHED}: this machine's skills hub has no factory-build")
+                hub_not_reached_because("this machine's skills hub has no factory-build")
             }
             Self::FactoryBuildUnreadable { file, .. } => {
-                format!("{HUB_NOT_REACHED}: {file} could not be read")
+                hub_not_reached_because(&format!("{file} could not be read"))
             }
-            Self::FactoryBuildOutside => format!(
-                "{HUB_NOT_REACHED}: {}/SKILL.md links outside the skills hub",
+            Self::FactoryBuildOutside => hub_not_reached_because(&format!(
+                "{}/SKILL.md links outside the skills hub",
                 hub::FACTORY_BUILD
-            ),
+            )),
             Self::TooLarge { bytes, files } => format!(
                 "{} is {} and {files} files, over the Vims limit",
                 hub::FACTORY_BUILD,
@@ -2639,7 +2656,7 @@ mod hub_tar {
             assert_eq!(
                 concat!(
                     crate::skills::hub_not_reached!(),
-                    crate::skills::install_there!()
+                    crate::skills::deliver::install_there!()
                 ),
                 format!(
                     "{}{}",

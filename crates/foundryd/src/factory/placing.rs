@@ -632,7 +632,9 @@ fn not_held(
         why.push(format!("no token for {login}"));
     }
     match need {
-        Need::Run | Need::Gate if !held.skill => why.push("no factory-build skill".to_owned()),
+        Need::Run | Need::Gate if !held.skill => {
+            why.push("no factory-build skill; see docs/install.md".to_owned())
+        }
         Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
