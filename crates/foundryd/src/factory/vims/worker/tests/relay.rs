@@ -902,6 +902,81 @@ mod hub_in_launch {
     }
 
     #[test]
+    fn a_relaunch_adds_the_skills_folder_and_the_prompt_and_never_the_plugin() {
+        let relayed = Relayed::new();
+        relayed.started();
+        super::launch_ends::gone(&relayed);
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(4);
+        let folder = crate::factory::vims::relay::scripts::session_dir(session());
+        let second = super::launch_ends::launch_argv(&relayed, 2);
+        assert!(
+            second.contains(&format!("--add-dir {folder}/skills")),
+            "{second}"
+        );
+        assert!(second.contains("--append-system-prompt"), "{second}");
+        assert!(!second.contains("--plugin-dir"), "{second}");
+    }
+
+    #[test]
+    fn a_relaunch_whose_redelivery_fails_launches_nothing_and_fails_the_start() {
+        let relayed = Relayed::on(Rig::unstubbed());
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry:skills", Reply::ok(OP.to_owned()));
+        relayed.rig.fake.when(
+            "operation show",
+            "op_skills",
+            Reply::ok(DELIVERED.to_owned()),
+        );
+        relayed.started();
+        let launches = relayed.relay_execs("launch");
+        super::launch_ends::gone(&relayed);
+        relayed
+            .rig
+            .fake
+            .when("operation show", "op_skills", Reply::ok(FAILED.to_owned()));
+        let why = failed_start(&relayed, &relayed.worker());
+        assert!(why.contains(REASON), "{why}");
+        assert_eq!(relayed.relay_execs("launch"), launches);
+    }
+
+    #[test]
+    fn a_relaunch_the_script_refuses_for_a_hub_that_did_not_arrive_makes_the_run_stuck_with_the_reason()
+     {
+        let relayed = Relayed::new();
+        relayed.started();
+        super::launch_ends::gone(&relayed);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(
+                json!({"id": "op_launch2", "status": "succeeded", "exitCode": 1}).to_string(),
+            ),
+        );
+        relayed
+            .rig
+            .fake
+            .on("operation logs", Reply::ok(format!("{REASON}\n")));
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(10);
+        let view = relayed.view(&relayed.relay);
+        assert!(
+            view.session_refused(session())
+                .is_some_and(|why| why.contains(REASON)),
+            "{:?}",
+            view.session_refused(session())
+        );
+    }
+
+    #[test]
     fn a_hub_that_lost_factory_build_launches_nothing_and_fails_the_start() {
         let relayed = failing(DELIVERED);
         std::fs::remove_dir_all(relayed.rig.skills.join("factory-build")).unwrap();

@@ -582,6 +582,12 @@ mod hub_trust {
         let me = fenced(&rig);
         fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
         fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
+        fs::write(
             claude_json(&rig),
             r#"{"theme":"dark","projects":{"/other":{"x":1}}}"#,
         )
@@ -611,10 +617,50 @@ mod hub_trust {
     }
 
     #[test]
+    fn a_launch_that_adds_the_skills_folder_when_the_hub_has_no_factory_build_is_refused_before_tmux_starts()
+     {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/foundry")).unwrap();
+        let add = format!("{}/skills", rig.dir().display());
+        let out = rig.launch(me, factory(&["--add-dir", &add]));
+        refused(&out, 1);
+        assert!(
+            text(&out).contains("the skills hub did not reach the Vims workspace"),
+            "{}",
+            text(&out)
+        );
+        assert!(rig.calls_of("new-session").is_empty());
+        assert!(!rig.dir().join(HOOKS).exists());
+    }
+
+    #[test]
+    fn a_launch_that_adds_the_skills_folder_when_the_hub_has_its_factory_build_is_launched() {
+        let rig = Rig::new();
+        let me = fenced(&rig);
+        fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+        fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
+        let add = format!("{}/skills", rig.dir().display());
+        passed(&rig.launch(me, factory(&["--add-dir", &add])));
+        assert_eq!(rig.calls_of("new-session").len(), 1);
+    }
+
+    #[test]
     fn a_claude_json_that_cannot_be_read_refuses_the_launch_before_tmux_starts() {
         let rig = Rig::new();
         let me = fenced(&rig);
-        fs::create_dir_all(rig.dir().join("skills/.claude")).unwrap();
+        fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+        fs::write(
+            rig.dir()
+                .join("skills/.claude/skills/factory-build/SKILL.md"),
+            "---\nname: factory-build\n---\n",
+        )
+        .unwrap();
         fs::write(claude_json(&rig), "[1]").unwrap();
         let out = rig.launch(me, factory(&[]));
         refused(&out, 1);

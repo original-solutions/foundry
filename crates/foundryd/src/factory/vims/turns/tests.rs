@@ -589,6 +589,17 @@ exec /bin/sleep "$1"
             builder
                 .append_data(&mut header, ".claude/skills/review/SKILL.md", &body[..])
                 .unwrap();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(
+                    &mut header,
+                    ".claude/skills/factory-build/SKILL.md",
+                    &body[..],
+                )
+                .unwrap();
             builder.into_inner().unwrap()
         }
 
@@ -661,6 +672,12 @@ exec /bin/sleep "$1"
 
         fn publish(rig: &Rig, prompt: Option<&str>) {
             fs::create_dir_all(rig.dir().join("skills/.claude/skills/factory-build")).unwrap();
+            fs::write(
+                rig.dir()
+                    .join("skills/.claude/skills/factory-build/SKILL.md"),
+                "---\nname: factory-build\n---\n",
+            )
+            .unwrap();
             if let Some(prompt) = prompt {
                 fs::write(rig.dir().join("skills/lessons-prompt.md"), prompt).unwrap();
             }
@@ -793,6 +810,44 @@ exec /bin/sleep "$1"
             let argv = argv(&rig);
             assert!(!argv.iter().any(|arg| arg == "--add-dir"));
             assert!(!argv.iter().any(|arg| arg == "--append-system-prompt"));
+        }
+
+        #[test]
+        fn turn_1_with_a_hub_folder_that_has_no_factory_build_is_refused_and_makes_no_turn_folder()
+        {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.dir().join("skills/.claude/skills/review")).unwrap();
+            fs::create_dir_all(rig.dir().join("skills/foundry")).unwrap();
+            let out = rig.launch(1, &[], "line", "ok");
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("the skills hub did not reach the Vims workspace"),
+                "{out:?}"
+            );
+            assert_ne!(out.status.code(), Some(3));
+            assert_ne!(out.status.code(), Some(4));
+            assert!(!rig.turn(1).exists());
+            assert!(!rig.fake("argv").exists());
+        }
+
+        #[test]
+        fn a_later_turn_is_not_refused_for_the_hub_turn_1_found() {
+            let rig = Rig::new();
+            publish(&rig, None);
+            assert!(rig.launch(1, &[], "line", "ok").status.success());
+            rig.wait_gone(1);
+            fs::remove_file(
+                rig.dir()
+                    .join("skills/.claude/skills/factory-build/SKILL.md"),
+            )
+            .unwrap();
+            turn_2(&rig);
+            assert!(has_dir_flag_of(&rig));
+        }
+
+        fn has_dir_flag_of(rig: &Rig) -> bool {
+            argv(rig).windows(2).any(|pair| pair == dir_flag(rig))
         }
 
         #[test]
