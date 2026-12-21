@@ -8666,7 +8666,7 @@ mod refusal_log {
     }
 
     #[tokio::test]
-    async fn a_turn_read_answered_not_written_yet_logs_no_warn_line_from_here() {
+    async fn a_turn_read_answered_not_written_yet_logs_one_warn_line_from_here() {
         let dir = tempfile::tempdir().unwrap();
         let (api, _) = owned(dir.path());
         let session = a_live_session_of_mine(&api);
@@ -8682,7 +8682,11 @@ mod refusal_log {
 
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
         assert!(said.contains("not written yet"), "{said}");
-        assert!(logged.warnings().is_empty(), "{}", logged.text());
+        let lines = from_here(&logged);
+        assert_eq!(lines.len(), 1, "{}", logged.text());
+        assert!(lines[0].contains("Turn("), "{}", lines[0]);
+        assert!(lines[0].contains("404"), "{}", lines[0]);
+        assert!(lines[0].contains("not written yet"), "{}", lines[0]);
     }
 
     #[tokio::test]
