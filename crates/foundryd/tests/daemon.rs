@@ -3403,6 +3403,75 @@ mod field_lessons {
         assert_eq!(lesson.text, "- 2026-12-05: wired through the daemon");
         assert_eq!(lesson.session.to_string(), session);
     }
+
+    #[test]
+    fn with_the_switch_in_its_data_dir_the_daemon_appends_a_held_lesson_to_the_users_skill_and_removes_it()
+     {
+        use foundry_proto::ids::{LessonId, SessionId};
+        use foundry_proto::settings::{Lesson, SettingKey, Stamp, StampKey};
+
+        let mut fixture = Fixture::new();
+        hold_skill(&fixture, "wired");
+        git(fixture.user.path(), &["init", "-q"]);
+        fs::write(fixture.home.path().join("lessons-write-here"), "").unwrap();
+        let id = LessonId([7; 16]);
+        fixture.seed(|settings| {
+            settings.lessons.insert(
+                id,
+                Lesson {
+                    id,
+                    skill: "wired".into(),
+                    text: "- 2026-12-22: appended by the daemon".into(),
+                    session: SessionId::random(),
+                    project: None,
+                    at: 1,
+                    exported: false,
+                },
+            );
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Lesson(id)),
+                Stamp {
+                    seq: settings.seq,
+                    by: MachineId(uuid::Uuid::nil()),
+                },
+            );
+        });
+
+        fixture.start();
+
+        let file = fixture
+            .user
+            .path()
+            .join(".claude/skills/wired/references/field-lessons.md");
+        wait_for("the lesson in the skill's lessons file", || {
+            fs::read_to_string(&file)
+                .ok()
+                .filter(|text| text.contains("- 2026-12-22: appended by the daemon"))
+        });
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# wired field lessons\n\n- 2026-12-22: appended by the daemon\n"
+        );
+        wait_for("the lesson removed from the held settings", || {
+            (!settings_of(&fixture).lessons.contains_key(&id)).then_some(())
+        });
+        let me = wait_for("a machine sample", || {
+            fixture
+                .state()?
+                .into_iter()
+                .find_map(|record| match record {
+                    AnyRecord::MachineSample(sample) => Some(sample.owner),
+                    _ => None,
+                })
+        });
+        let held = wait_for("this machine's held record", || {
+            Store::open(fixture.home.path().join("store.sqlite"))
+                .ok()?
+                .held(me)
+                .ok()?
+        });
+        assert!(held.writes_lessons, "{}", fixture.log());
+    }
 }
 
 mod settled_sessions {
