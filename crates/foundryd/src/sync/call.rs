@@ -804,6 +804,43 @@ mod tests {
     }
 
     #[test]
+    fn a_factory_resume_needs_factory_resume_since() {
+        use foundry_proto::messages::FACTORY_RESUME_SINCE;
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(
+            needs(&format!("/api/sessions/{id}/factory/resume"), b"{}"),
+            FACTORY_RESUME_SINCE
+        );
+        for other in [
+            format!("/api/sessions/{id}/factory/turn"),
+            format!("/api/sessions/{id}/factory/message"),
+        ] {
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_factory_resume_call_to_a_peer_below_factory_resume_since_is_older_and_never_dialled()
+    {
+        use foundry_proto::messages::FACTORY_RESUME_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, FACTORY_RESUME_SINCE - 1, link);
+
+        let path = format!("/api/sessions/{}/factory/resume", uuid::Uuid::new_v4());
+        match peers
+            .call(old, &path, Some("application/json"), b"{}")
+            .await
+        {
+            Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+            other => panic!("not refused as older: {other:?}"),
+        }
+        assert!(lock(&dialed).is_empty(), "a resume call was sent");
+    }
+
+    #[test]
     fn a_skill_bundles_chunk_needs_skills_since() {
         use foundry_proto::messages::SKILLS_SINCE;
         assert_eq!(needs("/api/skills/bundle", b"{}"), SKILLS_SINCE);

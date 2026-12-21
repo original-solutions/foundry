@@ -181,6 +181,7 @@ use crate::factory::worker::{
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
+use crate::sessions::FactoryResumed;
 use crate::sessions::SessionError;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -232,6 +233,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::DirectorState(id) => director_state(api, id, &body).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
+        Worker::Resume(id) => resume(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
     };
     answered.unwrap_or_else(|error| refused(worker, error))
@@ -507,6 +509,22 @@ struct Start {
     message: Sent,
     #[serde(default)]
     run: Option<RunId>,
+}
+
+async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
+    let _ = (api, id, body);
+    Err(ApiError::Rejected(
+        StatusCode::NOT_IMPLEMENTED,
+        "not implemented".into(),
+    ))
+}
+
+fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, ApiError> {
+    let _ = (id, resumed);
+    Err(ApiError::Rejected(
+        StatusCode::NOT_IMPLEMENTED,
+        "not implemented".into(),
+    ))
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
@@ -2663,6 +2681,83 @@ mod tests {
                 panic!("a start naming no run is read");
             };
             assert_eq!(start.run, None);
+        }
+    }
+
+    mod factory_resume {
+        use super::*;
+
+        fn status(answer: Result<Response, ApiError>) -> StatusCode {
+            match answer {
+                Ok(response) => response.status(),
+                Err(error) => error.unlogged().1.status(),
+            }
+        }
+
+        fn body(run: Option<&str>) -> Bytes {
+            let mut body = serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "login": "rawphp",
+                "model": "opus",
+                "effort": "high",
+                "message": {"line": "You were stopped as stuck."},
+            });
+            if let Some(run) = run {
+                body["run"] = run.into();
+            }
+            Bytes::from(body.to_string())
+        }
+
+        #[tokio::test]
+        async fn a_started_resume_answers_the_session_and_terminal() {
+            let (session, terminal) = (SessionId::random(), TerminalId::random());
+            let Ok(answer) = resume_answer(
+                SessionId::random(),
+                FactoryResumed::Started { session, terminal },
+            ) else {
+                panic!("a started resume is answered");
+            };
+            assert_eq!(answer.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["session"], session.to_string());
+            assert_eq!(value["terminal"], terminal.to_string());
+        }
+
+        #[test]
+        fn each_other_answer_has_its_own_status() {
+            let id = SessionId::random();
+            assert_eq!(
+                status(resume_answer(id, FactoryResumed::Gone)),
+                StatusCode::GONE
+            );
+            assert_eq!(
+                status(resume_answer(id, FactoryResumed::Unknown)),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                status(resume_answer(id, FactoryResumed::Unrestored("why".into()))),
+                StatusCode::CONFLICT
+            );
+        }
+
+        #[tokio::test]
+        async fn a_resume_naming_no_run_is_400() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = super::review_session::api(dir.path());
+            let answer = resume(&api, SessionId::random(), &body(None)).await;
+            assert_eq!(status(answer), StatusCode::BAD_REQUEST);
+        }
+
+        #[tokio::test]
+        async fn a_resume_of_a_session_the_machine_has_no_record_of_is_404() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = super::review_session::api(dir.path());
+            let run = Some("acme__widgets__2056__2");
+            let answer = resume(&api, SessionId::random(), &body(run)).await;
+            assert_eq!(status(answer), StatusCode::NOT_FOUND);
         }
     }
 
