@@ -7451,7 +7451,11 @@ mod ruling_in_flight_and_moved_owner {
 
     #[test]
     fn a_session_that_ends_while_a_ruling_is_in_flight_is_left_to_the_ruling() {
-        for state in [SessionState::Finished, SessionState::Failed] {
+        for state in [
+            SessionState::Finished,
+            SessionState::Failed,
+            SessionState::Unreachable,
+        ] {
             let mut rig = Rig::on_fake();
             let run = run_id(1);
             building(&rig, &run);

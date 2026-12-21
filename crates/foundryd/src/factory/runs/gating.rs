@@ -2299,7 +2299,7 @@ impl Gate<'_, '_> {
     // ----- ending the run's own workspaces -----
 
     /// The machine the build workspace is on: its session's owner as the view shows it, else
-    /// the machine the run was claimed on.
+    /// the machine the ledger places that workspace on.
     fn build_machine(&self, seen: &Seen, workspace: WorkspaceId) -> Option<MachineId> {
         self.ctx
             .view

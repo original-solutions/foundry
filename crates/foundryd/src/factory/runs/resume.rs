@@ -1009,10 +1009,15 @@ fn not_this_steps(
         || pending_relaunch(seen).is_some()
     {
         "has a relaunch or a rate limit decided, which are the runner's"
-    } else if !progress::resume_owed(seen) && super::ruling::owns(events) {
-        "has a ruling in flight, which the ruling step finishes"
     } else {
         return match seen.state {
+            Some(State::Triage | State::Building)
+                if !progress::resume_owed(seen) && super::ruling::owns(events) =>
+            {
+                Some(format!(
+                    "run {run} has a ruling in flight, which the ruling step finishes"
+                ))
+            }
             Some(State::Triage | State::Building) => None,
             // A stuck path cut short after its state change is finished here, or left to the
             // step that began it.
@@ -1283,7 +1288,7 @@ fn cut_off_at_work(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 }
 
 /// The machine a session shown in the fleet runs on: its build workspace's session's owner,
-/// else the machine the run was claimed on.
+/// else the machine the ledger places that workspace on.
 fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
     let workspace = seen
         .worktree
@@ -1292,14 +1297,11 @@ fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
     workspace
         .and_then(|workspace| ctx.view.session_of(workspace))
         .map(|record| record.owner)
-        .or_else(|| {
-            workspace
-                .and_then(|workspace| progress::workspace_machine(seen, workspace))
-                .or_else(|| {
-                    progress::run_machine(seen)
-                        .as_deref()
-                        .and_then(parse_machine)
-                })
+        .or_else(|| match workspace {
+            Some(workspace) => progress::workspace_machine(seen, workspace),
+            None => progress::run_machine(seen)
+                .as_deref()
+                .and_then(parse_machine),
         })
 }
 
@@ -1325,8 +1327,8 @@ const OWN_STUCK_CODES: [StuckCode; 11] = [
     StuckCode::EditsUnverifiable,
 ];
 
-/// The machine that owns the run's newest workspace: its record's owner, else the claim's
-/// machine.
+/// The machine that owns the run's newest workspace: its record's owner, else the machine the
+/// ledger places it on.
 fn old_owner(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1341,14 +1343,11 @@ fn old_owner(
     workspace
         .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id))
         .map(|record| record.owner)
-        .or_else(|| {
-            workspace
-                .and_then(|workspace| progress::workspace_machine(seen, workspace))
-                .or_else(|| {
-                    progress::run_machine(seen)
-                        .as_deref()
-                        .and_then(parse_machine)
-                })
+        .or_else(|| match workspace {
+            Some(workspace) => progress::workspace_machine(seen, workspace),
+            None => progress::run_machine(seen)
+                .as_deref()
+                .and_then(parse_machine),
         })
 }
 
