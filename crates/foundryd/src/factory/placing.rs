@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(
             place_run(&view, &settings, LOGIN, &mut reserved),
             Err(vec![
-                "mac: no token for rawphp, no factory-build skill".to_owned()
+                "mac: no token for rawphp, no factory-build skill; see docs/install.md".to_owned()
             ])
         );
     }
@@ -1849,7 +1849,9 @@ mod tests {
             assert!(place_gate(&free, &paused(settings.clone(), mac), LOGIN, true).is_err());
             assert_eq!(
                 place_gate(&free, &paused(settings, mac), LOGIN, false).map_err(|r| r.reasons),
-                Err(vec!["mac: no factory-build skill".to_owned()])
+                Err(vec![
+                    "mac: no factory-build skill; see docs/install.md".to_owned()
+                ])
             );
         }
 
@@ -2611,7 +2613,7 @@ mod tests {
             assert_eq!(
                 run,
                 Err(vec![
-                    "mac: no factory-build skill, Claude Code 2.1.300 is older than 2.1.322, the version the contract tests last passed on"
+                    "mac: no factory-build skill; see docs/install.md, Claude Code 2.1.300 is older than 2.1.322, the version the contract tests last passed on"
                         .to_owned()
                 ])
             );

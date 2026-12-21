@@ -540,4 +540,21 @@ mod tests {
             assert_eq!(hub.parses, 2);
         }
     }
+
+    mod factory_build_install {
+        use super::super::*;
+
+        #[test]
+        fn the_install_command_clones_rawphp_skills_and_installs_factory_build_into_the_hub() {
+            assert_eq!(
+                FACTORY_BUILD_INSTALL,
+                "git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+            );
+        }
+
+        #[test]
+        fn the_macro_the_box_scripts_read_says_the_same_command() {
+            assert_eq!(factory_build_install!(), FACTORY_BUILD_INSTALL);
+        }
+    }
 }
