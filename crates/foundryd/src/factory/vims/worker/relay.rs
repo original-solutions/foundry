@@ -589,10 +589,11 @@ impl VimsWorker<'_> {
             })?
         };
         let ready: Cell<Option<Ready>> = Cell::new(None);
-        let first = !self
-            .relay_of()?
-            .launched(run, session)
-            .map_err(|error| WorkerError::Unreachable(error.to_string()))?;
+        let first = entry.role == Role::Build
+            && !self
+                .relay_of()?
+                .launched(run, session)
+                .map_err(|error| WorkerError::Unreachable(error.to_string()))?;
         match self.carry_skills(vims, run, &entry, &folder, &ready, first)? {
             Skills::Carried(_) => Ok(vec![
                 "--add-dir".to_owned(),
