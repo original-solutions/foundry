@@ -65,7 +65,9 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
                     Some(RunActivity::Finishing)
                 }
             }
-            Step::ChecksSpent { .. } if !live_reviews.is_empty() => Some(RunActivity::Reviewing),
+            Step::ChecksSpent { .. } | Step::ChecksWaiting { .. } if !live_reviews.is_empty() => {
+                Some(RunActivity::Reviewing)
+            }
             Step::GatePassed { .. } => {
                 ci_pending = false;
                 if !live_reviews.is_empty() {
@@ -1176,6 +1178,13 @@ mod parallel_review_activity {
             ci_wait(10),
             review_req(20, 2),
             step(30, &Step::ReviewSessionStarted { k: 2 }),
+            step(
+                35,
+                &Step::ChecksWaiting {
+                    generation: 2,
+                    ms: 35,
+                },
+            ),
             step(40, &Step::ChecksSpent { ms: 30 }),
             step(
                 50,
@@ -1187,6 +1196,10 @@ mod parallel_review_activity {
         ];
         assert_eq!(
             activity_now(&events),
+            (Some(RunActivity::Reviewing), Some(20))
+        );
+        assert_eq!(
+            activity_now(&events[..4]),
             (Some(RunActivity::Reviewing), Some(20))
         );
         events.push(step(60, &Step::GateEnded { k: 2, code: 0 }));

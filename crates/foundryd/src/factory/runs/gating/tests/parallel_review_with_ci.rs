@@ -875,3 +875,272 @@ fn local_attempt_still_waits_for_setup_exit_0_before_receipt_and_review() {
     assert!(!has_step(&flow.rig, &flow.run, "review-session-requested"));
     assert!(flow.rig.worker.review_starts().is_empty());
 }
+
+fn attempt_2_passed_ci_then_ruling_2_wrong() -> Flow {
+    let mut flow = started_while_ci_pending();
+    assert_eq!(
+        flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0)))),
+        GateStep::SentBack { attempt: 1 }
+    );
+    flow.rig.step(
+        &flow.run,
+        &format!(
+            "ruling-requested 1 {HEAD} {} F1",
+            Target::Machine(machine())
+        ),
+    );
+    flow.rig.step(
+        &flow.run,
+        r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
+    );
+    flow.hub.set_tip(BRANCH, HEAD);
+    done_again(&mut flow.rig, &flow.run, 2);
+
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "ci-waiting 2 "));
+    flow.rig.worker.on_create(Ok(gate_ws(3)));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "review-session-started 4"));
+
+    green(&flow.hub);
+    flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
+
+    let state = format!("review-gate-state: round 1 head {HEAD} settled 1\n");
+    let open_text = result_with_state(10, "open", 2, (1, 0), &state);
+    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+    flow.rig.worker.on_factory_file(Ok(FileRead {
+        head: HEAD.into(),
+        text: Some(open_text),
+        ..FileRead::default()
+    }));
+    assert_eq!(flow.go(), GateStep::SentBack { attempt: 2 });
+
+    flow.rig.step(
+        &flow.run,
+        &format!(
+            "ruling-requested 2 {HEAD} {} F2",
+            Target::Machine(machine())
+        ),
+    );
+    flow.rig.step(
+        &flow.run,
+        r#"ruling-saved 2 https://github.com/rawphp/softfac/pull/12#issuecomment-89 [{"id":"F2","ruling":"wrong","reason":"already covered"}]"#,
+    );
+    done_again(&mut flow.rig, &flow.run, 3);
+    flow
+}
+
+fn finish_ruled_attempt_3(flow: &mut Flow) {
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        &format!("ruling-gate-requested 3 5 {HEAD} ")
+    ));
+    assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 3 "));
+    let events = flow.rig.events(&flow.run);
+    assert!(read_progress(&events).passed_attempts.contains(&3));
+
+    flow.rig.worker.on_create(Ok(gate_ws(5)));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        &format!("review-session-requested 3 6 {HEAD} ")
+    ));
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(&flow.rig, &flow.run, "review-session-started 6"));
+
+    let state = format!("review-gate-state: round 2 head {HEAD} settled 1\n");
+    let pass_text = result_with_state(0, "done", 3, (0, 0), &state);
+    flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+    flow.posts_pass();
+    flow.rig.worker.on_factory_file(Ok(FileRead {
+        head: HEAD.into(),
+        text: Some(pass_text),
+        ..FileRead::default()
+    }));
+    assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+    assert!(has_step(&flow.rig, &flow.run, "review-passed 6"));
+    assert!(has_step(&flow.rig, &flow.run, "gate-ready-marked 3"));
+    assert!(!has_step(&flow.rig, &flow.run, "ci-waiting 3 "));
+    assert!(ready(flow));
+    assert!(
+        flow.rig
+            .sim
+            .comments()
+            .iter()
+            .any(|c| c.contains("**Factory gate: passed**")
+                && c.contains("review-gate: round 3, 5/5")),
+        "{:?}",
+        flow.rig.sim.comments()
+    );
+}
+
+#[test]
+fn chained_ruling_reuses_intermediate_ci_pass_to_ready() {
+    let mut flow = attempt_2_passed_ci_then_ruling_2_wrong();
+    assert_eq!(flow.go(), GateStep::Running);
+    finish_ruled_attempt_3(&mut flow);
+}
+
+#[test]
+fn chained_ruling_interrupted_after_ruling_gate_requested_reuses_intermediate_ci_pass() {
+    let mut flow = attempt_2_passed_ci_then_ruling_2_wrong();
+    flow.rig
+        .ctx()
+        .record(
+            &flow.run,
+            Event::StepChanged {
+                step: Step::RulingGateRequested {
+                    attempt: 3,
+                    k: 5,
+                    head: HEAD.into(),
+                    target: Target::Machine(machine()).to_string(),
+                    from: 2,
+                }
+                .to_string(),
+            },
+            &Cause::new(CauseStep::Gate, "ruling-gate-requested").attempt(3),
+        )
+        .unwrap();
+    assert_eq!(flow.go(), GateStep::Running);
+    finish_ruled_attempt_3(&mut flow);
+}
+
+#[test]
+fn toggling_gate_in_ci_off_after_ruled_ci_waiting_transitions_to_local_without_looping() {
+    let mut flow = started_while_ci_pending();
+    assert_eq!(
+        flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0)))),
+        GateStep::SentBack { attempt: 1 }
+    );
+    flow.rig.step(
+        &flow.run,
+        &format!(
+            "ruling-requested 1 {HEAD} {} F1",
+            Target::Machine(machine())
+        ),
+    );
+    flow.rig.step(
+        &flow.run,
+        r#"ruling-saved 1 https://github.com/rawphp/softfac/pull/12#issuecomment-88 [{"id":"F1","ruling":"wrong","reason":"already covered"}]"#,
+    );
+    flow.hub.set_tip(BRANCH, HEAD);
+    done_again(&mut flow.rig, &flow.run, 2);
+
+    assert_eq!(flow.go(), GateStep::Running);
+    assert!(has_step(
+        &flow.rig,
+        &flow.run,
+        &format!("ruling-gate-requested 2 3 {HEAD} ")
+    ));
+    assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
+
+    flow.rig.config.gate_in_ci = false;
+    flow.rig.worker.on_create(Ok(gate_ws(4)));
+    for _ in 0..6 {
+        let step = flow.go();
+        if has_step(&flow.rig, &flow.run, "gate-requested 2 ") {
+            assert_eq!(step, GateStep::Running);
+            break;
+        }
+        assert_eq!(step, GateStep::NotReady);
+    }
+    assert_eq!(step_count(&flow.rig, &flow.run, "gate-requested 2 "), 1);
+    assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
+
+    assert_eq!(flow.go(), GateStep::Running);
+    assert_eq!(step_count(&flow.rig, &flow.run, "gate-requested 2 "), 1);
+    assert_eq!(step_count(&flow.rig, &flow.run, "ci-waiting 2 "), 1);
+}
+
+#[test]
+fn red_ci_during_parallel_review_while_builder_unreachable_persists_across_rerun() {
+    for mode in ["pending", "green"] {
+        let mut flow = started_while_ci_pending();
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Unreachable,
+            None,
+            None,
+            1,
+        );
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::NotReady, "{mode}");
+
+        match mode {
+            "pending" => pending(&flow.hub),
+            "green" => green(&flow.hub),
+            _ => unreachable!(),
+        }
+        assert_eq!(flow.go(), GateStep::NotReady, "{mode}");
+        assert_eq!(flow.rig.worker.review_starts().len(), 1, "{mode}");
+
+        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 1);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{mode}");
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-failing 1 checks"),
+            "{mode}"
+        );
+        assert!(!ready(&flow), "{mode}");
+        assert_eq!(flow.rig.worker.review_starts().len(), 1, "{mode}");
+        let events = flow.rig.events(&flow.run);
+        let tally = Log::read(&events).tally(2);
+        assert_eq!(tally.gate_retries, 1, "{mode}");
+        assert_eq!(tally.review_rounds, 0, "{mode}");
+    }
+}
+
+#[test]
+fn red_ci_on_reread_while_builder_working_persists_across_rerun() {
+    for mode in ["pending", "green"] {
+        let mut flow = started_while_ci_pending();
+        green(&flow.hub);
+        flow.rig.worker.on_review_state(Ok(ReviewState::Running));
+        assert_eq!(flow.go(), GateStep::Running, "{mode}");
+        assert!(has_step(&flow.rig, &flow.run, "gate-passed "), "{mode}");
+
+        red(&flow.hub);
+        flow.posts_pass();
+        flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text: Some(result(0, "done", 1, (0, 0))),
+            ..FileRead::default()
+        }));
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Working,
+            None,
+            None,
+            1,
+        );
+        assert_eq!(flow.go(), GateStep::NotReady, "{mode}");
+
+        match mode {
+            "pending" => pending(&flow.hub),
+            "green" => green(&flow.hub),
+            _ => unreachable!(),
+        }
+        assert_eq!(flow.go(), GateStep::NotReady, "{mode}");
+        assert_eq!(flow.rig.worker.review_starts().len(), 1, "{mode}");
+
+        view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 1);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 }, "{mode}");
+        assert!(
+            has_step(&flow.rig, &flow.run, "gate-failing 1 checks"),
+            "{mode}"
+        );
+        assert!(!ready(&flow), "{mode}");
+        assert_eq!(flow.rig.worker.review_starts().len(), 1, "{mode}");
+        let events = flow.rig.events(&flow.run);
+        let tally = Log::read(&events).tally(2);
+        assert_eq!(tally.gate_retries, 1, "{mode}");
+        assert_eq!(tally.review_rounds, 0, "{mode}");
+    }
+}

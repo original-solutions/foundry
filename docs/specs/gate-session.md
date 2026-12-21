@@ -123,7 +123,7 @@ With `review_gate` on, a local attempt does not also wait for `required_checks`.
 | review-gate | The review session, once per commit, after the receipt has passed (in parallel with pending CI on a CI attempt, or after setup exit 0 on a local attempt): the worker runs `pr-state`, `review` and `post`, the session watches | Build session, persona panel, the gate session's model |
 | Check-status read | The factory, on a CI attempt | Either session |
 
-A failed receipt does not get a review round. A red suite does not get a review round. The same commit does not get a second receipt or a second round, except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20).
+A failed receipt does not get a review round. A suite already red when the receipt passes starts no review round. If CI turns red during review, the factory stops the review and spends no `review_rounds` for that attempt. The same commit does not get a second receipt or a second round, except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20).
 
 ## The build session
 

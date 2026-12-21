@@ -1852,20 +1852,23 @@ impl Log {
         kept
     }
 
-    /// The checks attempt `attempt`, gated in CI, recorded as passed: the names its
-    /// `required check <name>` lines with exit code 0 give.
     fn passed_root(&self, attempt: u32) -> Option<(String, u32)> {
         let mut root = attempt;
         let mut visited = BTreeSet::from([attempt]);
-        while let Some(&from) = self.ruled_from.get(&root) {
+        loop {
+            if let Some(passed) = self.passed.get(&root) {
+                return Some(passed.clone());
+            }
+            let &from = self.ruled_from.get(&root)?;
             if !visited.insert(from) {
-                break;
+                return None;
             }
             root = from;
         }
-        self.passed.get(&root).cloned()
     }
 
+    /// The checks attempt `attempt`, gated in CI, recorded as passed: the names its
+    /// `required check <name>` lines with exit code 0 give.
     fn ci_passed_checks(&self, attempt: u32) -> Vec<String> {
         let own: Vec<String> = self
             .lines
@@ -2783,7 +2786,9 @@ impl Gate<'_, '_> {
                 )?;
                 return Ok(Some(GateStep::Running));
             }
-            if log.ci_of(ruled.attempt).is_none()
+            if self.gates_in_ci()
+                && !log.ci.iter().any(|(wait, _)| wait.attempt == ruled.attempt)
+                && log.setup_req(ruled.attempt).is_none()
                 && let Some(prev) = log.ci_of(ruled.from)
             {
                 let (generation, now) = self.reading()?;
@@ -3922,14 +3927,17 @@ impl Gate<'_, '_> {
             return self.stuck(StuckCode::SessionGone, Stop::new(SESSION_GONE));
         };
         let (seen, held) = self.fresh()?;
-        if !state.is_ended()
+        let waiting_for_builder = !state.is_ended()
             && !self.builder_out_of_reach(&seen, state)?
-            && (!can_take_a_message(state) || turn.is_none())
-        {
+            && (!can_take_a_message(state) || turn.is_none());
+        if waiting_for_builder && !self.ctx.config.review_gate {
             return Ok(GateStep::NotReady);
         }
         if let Some(read) = read {
             self.record(read, "required-checks-failed", attempt)?;
+        }
+        if waiting_for_builder {
+            return Ok(GateStep::NotReady);
         }
         if let Some(step) = self.drop_reviews_for(attempt, &held)? {
             return Ok(step);
