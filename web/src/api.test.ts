@@ -469,7 +469,7 @@ describe("setIssueLabels", () => {
   });
 
   it("passes the signal it is given to the request, so the caller can end a stalled write", async () => {
-    const fetched = vi.fn(async (_path: string, _init?: RequestInit) => json(200, {}));
+    const fetched = vi.fn<typeof fetch>(async () => json(200, {}));
     vi.stubGlobal("fetch", fetched);
     const stop = new AbortController();
 

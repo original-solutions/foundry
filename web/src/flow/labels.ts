@@ -67,25 +67,23 @@ function answered(id: number) {
   }, HOLD_MS);
 }
 
-function inTime(request: Promise<void>): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(LATE)), SEND_MS);
-    void request.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-}
-
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
   const before = queues.get(key);
-  const go = () => setIssueLabels(ask.project, ask.issue, ask.change);
+  const stop = new AbortController();
+  const late = new Promise<never>((_resolve, reject) => stop.signal.addEventListener("abort", () => reject(new Error(LATE))));
+  const timer = setTimeout(() => stop.abort(), SEND_MS);
+  const go = () => (stop.signal.aborted ? late : setIssueLabels(ask.project, ask.issue, ask.change, { signal: stop.signal }));
   const request = before === undefined ? go() : before.then(go);
   const tail = request.catch(() => undefined);
   const line = queues;
   line.set(key, tail);
   void tail.then(() => {
+    clearTimeout(timer);
     if (line.get(key) === tail) line.delete(key);
   });
-  return inTime(request);
+  late.catch(() => undefined);
+  return Promise.race([request, late]);
 }
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));

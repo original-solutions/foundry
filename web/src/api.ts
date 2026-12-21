@@ -482,8 +482,8 @@ export async function resolveConflictsRun(run: string): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
-export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
-  const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change);
+export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+  const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change, { signal });
   if (status !== 200) throw refused(status, json);
 }
 
