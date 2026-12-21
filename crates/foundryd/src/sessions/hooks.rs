@@ -1,18 +1,20 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
 use std::net::SocketAddr;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use axum::response::{IntoResponse as _, Response};
 use foundry_proto::factory::AtLimit;
 use foundry_proto::ids::SessionId;
 use tokio::time::Instant;
 
 use super::brief::acts_on;
-use super::claude::TurnEnd;
+use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
 use super::{Backoff, Inner, Live, lock};
 
@@ -33,10 +35,10 @@ pub(super) async fn hook(
     Path(session): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> StatusCode {
+) -> Response {
     if !peer.ip().to_canonical().is_loopback() {
         tracing::warn!(peer = %peer, "hook refused: not from this machine");
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     }
     let Some(live) = session
         .parse::<uuid::Uuid>()
@@ -44,19 +46,20 @@ pub(super) async fn hook(
         .and_then(|id| inner.live(SessionId(id)))
     else {
         tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     };
     let wanted = format!("Bearer {}", live.token);
     let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
     if !ct_eq(presented, wanted.as_bytes()) {
         tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     }
     let payload = serde_json::from_slice::<serde_json::Value>(&body).ok();
     let Some((payload, hook)) = payload.and_then(|p| Hook::from_payload(&p).map(|hook| (p, hook)))
     else {
-        return StatusCode::BAD_REQUEST;
+        return StatusCode::BAD_REQUEST.into_response();
     };
+    let decided = seat_decided(&inner, &live, hook, &payload).await;
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
     let ending = Ending::of(hook, &payload);
@@ -72,7 +75,9 @@ pub(super) async fn hook(
         api_error,
         prompted,
     };
-    tokio::spawn(async move {
+    let (applied_inner, applied_live) = (inner.clone(), live.clone());
+    let status = tokio::spawn(async move {
+        let (inner, live) = (applied_inner, applied_live);
         let give_up_at = Instant::now() + KEEP_TRYING_FOR;
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
         match ended {
@@ -86,7 +91,159 @@ pub(super) async fn hook(
     .unwrap_or_else(|error| {
         tracing::error!(session = %session, %error, "hook not recorded");
         StatusCode::INTERNAL_SERVER_ERROR
-    })
+    });
+    let Some(decided) = decided else {
+        return status.into_response();
+    };
+    if status != StatusCode::NO_CONTENT || decided.is_err() {
+        inner.seat_read_refused(live.id);
+        tracing::warn!(session = %session, "council seat read refused");
+    }
+    if status != StatusCode::NO_CONTENT {
+        return status.into_response();
+    }
+    let answer = match decided {
+        Ok(()) => claude::seat_allow(),
+        Err(reason) => claude::seat_deny(&reason),
+    };
+    (StatusCode::OK, axum::Json(answer)).into_response()
+}
+
+async fn seat_decided(
+    inner: &Inner,
+    live: &Live,
+    hook: Hook,
+    payload: &serde_json::Value,
+) -> Option<Result<(), String>> {
+    if hook != Hook::PreToolUse {
+        return None;
+    }
+    let worktree = inner.seat_worktree(live.id)?;
+    let folder = super::factory::folder(&inner.dir, live.id);
+    let payload = payload.clone();
+    Some(
+        super::blocking(move || seat_decision(&payload, &worktree, &folder))
+            .await
+            .unwrap_or_else(|_| Err(claude::SEAT_UNCHECKED.to_owned())),
+    )
+}
+
+pub(super) fn seat_decision(
+    payload: &serde_json::Value,
+    worktree: &FsPath,
+    folder: &FsPath,
+) -> Result<(), String> {
+    let tool = payload
+        .get("tool_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let input = payload
+        .get("tool_input")
+        .unwrap_or(&serde_json::Value::Null);
+    let within = Within::of(worktree, folder);
+    match tool {
+        "Read" => match input.get("file_path").and_then(serde_json::Value::as_str) {
+            Some(path) => within.check(path),
+            None => Err("A Read that names no file_path was refused.".to_owned()),
+        },
+        "Grep" => {
+            within.search(input.get("path"))?;
+            stays_inside("glob", input.get("glob"), false)
+        }
+        "Glob" => {
+            within.search(input.get("path"))?;
+            stays_inside("pattern", input.get("pattern"), true)
+        }
+        _ => Err(format!(
+            "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+        )),
+    }
+}
+
+struct Within {
+    worktree: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl Within {
+    fn of(worktree: &FsPath, folder: &FsPath) -> Self {
+        let worktree = std::fs::canonicalize(worktree).ok();
+        let roots = worktree
+            .iter()
+            .cloned()
+            .chain(std::fs::canonicalize(folder).ok())
+            .collect();
+        Self { worktree, roots }
+    }
+
+    fn search(&self, path: Option<&serde_json::Value>) -> Result<(), String> {
+        match path {
+            None | Some(serde_json::Value::Null) => match &self.worktree {
+                Some(_) => Ok(()),
+                None => Err(
+                    "The seat's workspace could not be resolved, so this search was refused."
+                        .to_owned(),
+                ),
+            },
+            Some(serde_json::Value::String(path)) => self.check(path),
+            Some(_) => Err("A search whose path is not text was refused.".to_owned()),
+        }
+    }
+
+    fn check(&self, given: &str) -> Result<(), String> {
+        let unresolved = || format!("{given} could not be resolved, so this read was refused.");
+        let Some(worktree) = &self.worktree else {
+            return Err(unresolved());
+        };
+        if given.starts_with('~') {
+            return Err(unresolved());
+        }
+        let real = resolve(&worktree.join(given)).ok_or_else(unresolved)?;
+        if self.roots.iter().any(|root| real.starts_with(root)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{given} is outside this seat's workspace and its message files, so this read was refused."
+            ))
+        }
+    }
+}
+
+fn resolve(path: &FsPath) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        match std::fs::canonicalize(at) {
+            Ok(mut real) => {
+                real.extend(missing.iter().rev());
+                return Some(real);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(at.file_name()?.to_owned());
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn stays_inside(
+    key: &str,
+    pattern: Option<&serde_json::Value>,
+    needed: bool,
+) -> Result<(), String> {
+    let pattern = match pattern {
+        None | Some(serde_json::Value::Null) if !needed => return Ok(()),
+        Some(serde_json::Value::String(pattern)) => pattern,
+        _ => return Err(format!("A search whose {key} is not text was refused.")),
+    };
+    let climbs = pattern.split(['/', '{', '}', ',']).any(|part| part == "..");
+    if pattern.starts_with(['/', '~']) || climbs {
+        return Err(format!(
+            "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
+        ));
+    }
+    Ok(())
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s or `StopFailure`'s
@@ -679,7 +836,10 @@ mod council_seat {
             "../secret".to_owned(),
             "src/../../secret".to_owned(),
             "/etc/passwd".to_owned(),
-            path(&s.root.join("sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl")),
+            path(
+                &s.root
+                    .join("sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl"),
+            ),
             path(&s.root.join("sessions")),
             path(&s.root),
         ] {
@@ -825,8 +985,8 @@ mod council_seat {
             "*.{rs,..}",
             "~/*",
         ] {
-            let reason = decided(&s, &call("Grep", json!({"pattern": "x", "glob": glob})))
-                .expect_err(glob);
+            let reason =
+                decided(&s, &call("Grep", json!({"pattern": "x", "glob": glob}))).expect_err(glob);
             assert!(reason.contains(glob), "{reason}");
         }
         assert!(decided(&s, &call("Grep", json!({"pattern": "x", "glob": 3}))).is_err());
@@ -850,12 +1010,15 @@ mod council_seat {
             "{src,..}/*",
             "~/.ssh/*",
         ] {
-            let reason = decided(&s, &call("Glob", json!({"pattern": pattern})))
-                .expect_err(pattern);
+            let reason =
+                decided(&s, &call("Glob", json!({"pattern": pattern}))).expect_err(pattern);
             assert!(reason.contains(pattern), "{reason}");
         }
         for input in [json!({}), json!({"pattern": ["*"]})] {
-            assert!(decided(&s, &call("Glob", input.clone())).is_err(), "{input}");
+            assert!(
+                decided(&s, &call("Glob", input.clone())).is_err(),
+                "{input}"
+            );
         }
     }
 
@@ -886,7 +1049,10 @@ mod council_seat {
         );
         assert_eq!(
             seat_decision(
-                &call("Read", json!({"file_path": path(&s.worktree.join("src/main.rs"))})),
+                &call(
+                    "Read",
+                    json!({"file_path": path(&s.worktree.join("src/main.rs"))})
+                ),
                 &linked,
                 &s.folder
             ),

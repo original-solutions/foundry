@@ -651,6 +651,7 @@ impl Inner {
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
+            let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
             let worktree = worktree.to_path_buf();
@@ -664,7 +665,9 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let mut json = if marked.is_some() {
+                let mut json = if council {
+                    claude::council_settings_json(&curl)
+                } else if marked.is_some() {
                     claude::factory_settings_json(&curl)
                 } else {
                     claude::settings_json(&curl)
@@ -710,6 +713,9 @@ impl Inner {
                             &hider,
                             gate,
                         )?;
+                        if council {
+                            factory::write_seat(&folder, &worktree)?;
+                        }
                         Ok((body_path, stage, lessons_prompt))
                     }
                     None => Ok((None, stage, lessons_prompt)),
@@ -805,6 +811,11 @@ impl Inner {
                     state.marks.insert(id, factory.project);
                     if gate {
                         state.gate.insert(id);
+                    }
+                    if factory.args == factory::FactoryArgs::Council {
+                        state
+                            .seats
+                            .insert(id, factory::Seat::new(worktree.to_path_buf()));
                     }
                     state.workspaces.insert(id, workspace);
                     // A new session has no record yet, so its counts are zeros.

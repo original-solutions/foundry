@@ -15,7 +15,8 @@
 //! the folder, mark included, once the session has ended and its workspace is archived.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
@@ -36,6 +38,7 @@ const MARK: &str = "factory";
 /// The name of the file beside the mark that holds the session's workspace.
 const WORKSPACE: &str = "workspace";
 const GATE: &str = "gate";
+const COUNCIL: &str = "council";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
 const MESSAGES: &str = "messages";
@@ -78,6 +81,27 @@ pub struct ArbiterStart {
     pub effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct CouncilStart {
+    pub project: ProjectId,
+    pub lens: CouncilLens,
+    pub model: String,
+    pub effort: String,
+}
+
+impl CouncilStart {
+    pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
+        let factory = settings.factory.clone().unwrap_or_default();
+        let (model, effort) = settings.council.model_and_effort(lens, &factory);
+        Self {
+            project,
+            lens,
+            model,
+            effort,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FactoryArgs {
     Local,
@@ -106,6 +130,21 @@ pub(super) struct FactoryState {
     /// The sweeper task, once started. It holds the daemon's state, so dropping the sessions
     /// aborts it.
     pub sweeper: Option<tokio::task::AbortHandle>,
+    pub seats: HashMap<SessionId, Seat>,
+}
+
+pub(super) struct Seat {
+    pub worktree: PathBuf,
+    pub refused: u32,
+}
+
+impl Seat {
+    pub fn new(worktree: PathBuf) -> Self {
+        Self {
+            worktree,
+            refused: 0,
+        }
+    }
 }
 
 impl FactoryState {
@@ -115,6 +154,7 @@ impl FactoryState {
         self.gate.remove(&id);
         self.workspaces.remove(&id);
         self.counts.remove(&id);
+        self.seats.remove(&id);
     }
 }
 
@@ -156,6 +196,10 @@ pub(super) fn write_files(
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
         .transpose()
+}
+
+pub(super) fn write_seat(folder: &Path, worktree: &Path) -> Result<(), SessionError> {
+    claude::write_new_private(&folder.join(COUNCIL), worktree.as_os_str().as_bytes())
 }
 
 /// Writes `body` to a new private file in the `messages` folder of session folder `folder`, and
@@ -852,6 +896,53 @@ impl Sessions {
             .await
     }
 
+    pub async fn start_council_session(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: CouncilStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        let start = GateStart {
+            project: start.project,
+            model: start.model,
+            effort: start.effort,
+        };
+        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Council)
+            .await
+    }
+
+    pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
+        lock(&self.inner.factory)
+            .seats
+            .get(&session)
+            .map_or(0, |seat| seat.refused)
+    }
+
+    pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
+        if !lock(&self.inner.factory).marks.contains_key(&session) {
+            return Ok(());
+        }
+        let Some(live) = self.inner.live(session) else {
+            return Ok(());
+        };
+        let terminal = {
+            let body = live.body.lock().await;
+            if !self.inner.is_live(&live) || body.terminal.0.is_nil() {
+                return Ok(());
+            }
+            body.terminal
+        };
+        let inner = self.inner.clone();
+        let closed = tokio::spawn(async move { inner.close_on_purpose(&live, terminal).await })
+            .await
+            .unwrap_or_else(|error| Err(error.into()));
+        match closed {
+            Ok(()) | Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
@@ -1030,6 +1121,19 @@ impl Sessions {
 }
 
 impl Inner {
+    pub(super) fn seat_worktree(&self, id: SessionId) -> Option<PathBuf> {
+        lock(&self.factory)
+            .seats
+            .get(&id)
+            .map(|seat| seat.worktree.clone())
+    }
+
+    pub(super) fn seat_read_refused(&self, id: SessionId) {
+        if let Some(seat) = lock(&self.factory).seats.get_mut(&id) {
+            seat.refused += 1;
+        }
+    }
+
     async fn close_on_purpose(
         &self,
         live: &Live,
@@ -1359,7 +1463,10 @@ impl Inner {
                             .ok()
                             .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
                             .map(WorkspaceId);
-                        found.push((session, project, workspace, gate));
+                        let seat = std::fs::read(entry.path().join(COUNCIL))
+                            .ok()
+                            .map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
+                        found.push((session, project, workspace, gate, seat));
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -1373,8 +1480,11 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, project, workspace, gate) in found {
+        for (session, project, workspace, gate, seat) in found {
             state.marks.insert(session, project);
+            if let Some(worktree) = seat {
+                state.seats.insert(session, Seat::new(worktree));
+            }
             if gate {
                 state.gate.insert(session);
             }
@@ -7354,7 +7464,11 @@ exec "$agent" "$@""#;
 
             let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
             let args = args(&seen);
-            assert_eq!(flag(&args, "--model").as_deref(), Some(SEAT_MODEL), "{args:?}");
+            assert_eq!(
+                flag(&args, "--model").as_deref(),
+                Some(SEAT_MODEL),
+                "{args:?}"
+            );
             assert_eq!(flag(&args, "--effort").as_deref(), Some(EFFORT), "{args:?}");
             assert_eq!(
                 flag(&args, "--tools").as_deref(),
@@ -7520,7 +7634,10 @@ exec "$agent" "$@""#;
 
             assert_eq!(start.project, project);
             assert_eq!(start.lens, CouncilLens::ShippingRisk);
-            assert_eq!((start.model.as_str(), start.effort.as_str()), ("sonnet", "low"));
+            assert_eq!(
+                (start.model.as_str(), start.effort.as_str()),
+                ("sonnet", "low")
+            );
         }
 
         #[test]
@@ -7554,7 +7671,8 @@ exec "$agent" "$@""#;
                 effort: Some("low".into()),
             };
 
-            let set = CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
+            let set =
+                CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
             settings.factory = None;
             let unset =
                 CouncilStart::for_seat(ProjectId::random(), CouncilLens::Correctness, &settings);
