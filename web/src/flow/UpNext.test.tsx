@@ -185,6 +185,27 @@ describe("Up next queue", () => {
     });
   });
 
+  describe("the J and K order", () => {
+    it("walks exactly the entries drawn, in the order drawn, on every width, cut and group choice", () => {
+      const cards = [...claimable(18), entry(40, { postponed: true }), entry(41, after(30)), entry(42, { postponed: true, ...after(1) }), entry(43, after(1)), entry(44, after(30))];
+      for (const phone of [false, true]) {
+        for (const open of [false, true]) {
+          for (const postponed of [false, true]) {
+            for (const waiting of [false, true]) {
+              localStorage.setItem("flow.upnext.postponed", postponed ? "shown" : "hidden");
+              localStorage.setItem("flow.upnext.waiting", waiting ? "shown" : "hidden");
+              show(cards, { phone, open });
+              const drawn = Array.from(document.querySelectorAll("article[data-card]")).map((node) => node.getAttribute("data-card"));
+              const walked = upNextOrder(cards, boardOf(cards), { phone, open, shown: { postponed, waiting } }).map((card) => card.key);
+              expect({ phone, open, postponed, waiting, walked }).toEqual({ phone, open, postponed, waiting, walked: drawn });
+              cleanup();
+            }
+          }
+        }
+      }
+    });
+  });
+
   describe("the unlocks badge", () => {
     it("counts the queued entries that name a claimable entry and gives none to an entry nothing names", () => {
       show([entry(1), entry(4), entry(2, after(1)), entry(3, after(1))]);
