@@ -59,7 +59,17 @@ pub(super) async fn hook(
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let started = std::time::Instant::now();
+    answered(inner, live, hook, payload, std::time::Instant::now()).await
+}
+
+pub(super) async fn answered(
+    inner: Arc<Inner>,
+    live: Arc<Live>,
+    hook: Hook,
+    payload: serde_json::Value,
+    started: std::time::Instant,
+) -> Response {
+    let session = live.id;
     let decided = seat_decided(&inner, &live, hook, &payload).await;
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);

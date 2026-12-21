@@ -7652,6 +7652,125 @@ exec "$agent" "$@""#;
             assert_eq!(f.sessions.seat_reads_refused(id), u32::MAX);
         }
 
+        const IDLE_SEAT: &str = "- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n";
+
+        struct Answer {
+            status: axum::http::StatusCode,
+            body: String,
+            after: Duration,
+        }
+
+        async fn asked(
+            f: &Fx,
+            id: SessionId,
+            tool: &str,
+            input: serde_json::Value,
+            ago: Duration,
+        ) -> Answer {
+            let inner = f.sessions.inner.clone();
+            let live = inner.live(id).unwrap();
+            let started = Instant::now().checked_sub(ago).unwrap();
+            let call = serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": tool,
+                "tool_input": input,
+            });
+            let response = crate::sessions::hooks::answered(
+                inner,
+                live,
+                crate::sessions::state::Hook::PreToolUse,
+                call,
+                started,
+            )
+            .await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            Answer {
+                status,
+                body: String::from_utf8(body.to_vec()).unwrap(),
+                after: started.elapsed(),
+            }
+        }
+
+        async fn idle_seat(f: &Fx) -> SessionId {
+            let id = start_seat(f, WorkspaceId::random(), ProjectId::random()).await;
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            id
+        }
+
+        fn check_gives_up() -> Duration {
+            Duration::from_secs(claude::SEAT_CHECK_SECONDS)
+        }
+
+        #[tokio::test]
+        async fn a_valid_read_is_allowed_before_the_check_gives_up_while_the_store_takes_no_write()
+        {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            {
+                let store = f.store.lock().unwrap();
+                store.fail(Op::Apply("session"), usize::MAX);
+                store.fail(Op::ApplyFactory, usize::MAX);
+            }
+
+            let answer = asked(
+                &f,
+                id,
+                "Read",
+                serde_json::json!({"file_path": "src/lib.rs"}),
+                Duration::from_millis(2800),
+            )
+            .await;
+
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.contains(ALLOW), "{}", answer.body);
+            assert!(answer.after < check_gives_up(), "{:?}", answer.after);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+        }
+
+        #[tokio::test]
+        async fn a_wildcard_check_that_runs_out_of_time_is_refused_in_time_and_not_counted() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            std::fs::create_dir_all(f.worktree.path().join("crate/tests")).unwrap();
+
+            let answer = asked(
+                &f,
+                id,
+                "Glob",
+                serde_json::json!({"pattern": "**/tests/*.rs"}),
+                check_gives_up() - Duration::from_millis(500),
+            )
+            .await;
+
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.contains(DENY), "{}", answer.body);
+            assert!(
+                answer.body.contains("took too long to check"),
+                "{}",
+                answer.body
+            );
+            assert!(answer.after < check_gives_up(), "{:?}", answer.after);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+        }
+
+        #[tokio::test]
+        async fn a_refusal_answered_after_the_check_gave_up_adds_no_line_to_the_refusals() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            let outside = serde_json::json!({"file_path": "/etc/passwd"});
+
+            let late = asked(&f, id, "Read", outside.clone(), check_gives_up()).await;
+            assert!(late.body.contains(DENY), "{}", late.body);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+
+            let in_time = asked(&f, id, "Read", outside, Duration::ZERO).await;
+            assert!(in_time.body.contains(DENY), "{}", in_time.body);
+            assert_eq!(f.sessions.seat_reads_refused(id), 1);
+        }
+
         #[tokio::test]
         async fn ending_one_seat_leaves_the_gate_session_and_the_other_seat_running() {
             let f = Fx::new("- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n").await;
