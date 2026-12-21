@@ -2305,10 +2305,7 @@ impl Gate<'_, '_> {
             .view
             .session_of(workspace)
             .map(|record| record.owner)
-            .or_else(|| {
-                let claimed = seen.machine.as_deref()?;
-                uuid::Uuid::parse_str(claimed).ok().map(MachineId)
-            })
+            .or_else(|| super::progress::workspace_machine(seen, workspace))
     }
 
     /// Whether the view shows the build machine unreachable for `progress::UNREACHABLE_FOR`.

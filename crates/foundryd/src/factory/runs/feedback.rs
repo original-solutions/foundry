@@ -8748,4 +8748,91 @@ mod tests {
             }
         }
     }
+
+    mod feedback_round_after_gate_send_back {
+        use foundry_proto::factory::SessionTurn;
+
+        use super::*;
+        use crate::factory::runs::{building, resume, stop};
+        use crate::sessions::turns::TurnText;
+
+        #[test]
+        fn a_gate_send_back_in_a_feedback_round_leaves_building_resume_stop_and_forward_working() {
+            let mut world = World::reviewed();
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            world.rig.write(
+                &world.run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            world.rig.step(&world.run, "turn-read 1");
+            world.rig.step(&world.run, "gate-failing 2 command");
+            world.rig.step(&world.run, "gate-sending 2 1");
+            world.rig.write(
+                &world.run,
+                Event::GateSentBack {
+                    attempt: 2,
+                    run_ordinal: 1,
+                },
+            );
+            assert_eq!(
+                crate::factory::runs::progress::pending_relaunch(&world.seen()),
+                None
+            );
+            assert!(!round_pending(&world.events()));
+
+            world.rig.view = fleet()
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1"))
+                .session(session_record(
+                    m1(),
+                    round_session(),
+                    fresh(),
+                    SessionState::Idle,
+                ))
+                .turn(SessionTurn {
+                    session: round_session(),
+                    workspace: fresh(),
+                    project: project_id(),
+                    turn: 2,
+                    prompts: 2,
+                    question: false,
+                })
+                .build();
+            world.rig.worker.on_turn(Ok(TurnText {
+                message: format!("Fixed.\nFACTORY-DONE: {URL12}"),
+                question: None,
+                api_error: None,
+            }));
+            world
+                .rig
+                .fake
+                .set_pull(REPO, pull("OPEN", true, BRANCH, "main"));
+
+            assert_eq!(
+                stop::reconcile(&world.ctx(), &world.run).unwrap(),
+                stop::ReconcileStep::Unchanged
+            );
+            let fwd = forward(&world.ctx(), &world.run).unwrap();
+            assert_ne!(fwd.skipped, Some(Skip::Relaunching));
+            let res = resume::advance(&world.ctx(), &world.run).unwrap();
+            assert!(
+                matches!(&res, resume::ResumeStep::Skipped { reason } if !reason.contains("relaunch")),
+                "{res:?}"
+            );
+            assert_eq!(
+                building::advance(&world.ctx(), &world.run).unwrap(),
+                building::BuildStep::ReadyForGate {
+                    pr: 12,
+                    url: URL12.into(),
+                }
+            );
+        }
+    }
 }

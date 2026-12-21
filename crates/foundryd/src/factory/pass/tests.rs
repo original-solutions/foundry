@@ -25973,3 +25973,167 @@ mod why_a_ready_issue_waits_on_both_hosts {
         assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
     }
 }
+
+mod feedback_relaunch_gate_send_back {
+    use super::*;
+
+    #[test]
+    fn a_feedback_relaunch_whose_first_gate_sent_back_is_not_relaunching_and_re_gates() {
+        let mut rig = Rig::new();
+        let run = RunId::new(REPO, 8, 1).unwrap();
+        let cause = Cause::new(CauseStep::Start, "test");
+        let step = |text: &str| Event::StepChanged { step: text.into() };
+        let build_ws = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        let build_session = SessionId(uuid::Uuid::from_u128(0x5e5));
+        let feedback_ws = WorkspaceId(uuid::Uuid::from_u128(0xf11));
+        let feedback_session = SessionId(uuid::Uuid::from_u128(0x5ef));
+        let url = format!("https://github.com/{REPO}/pull/12");
+        for event in [
+            step(&format!("approved {LABELED_AT}")),
+            Event::Claimed {
+                machine: builder_machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+            Event::StateChanged {
+                from: State::Ready,
+                to: State::Triage,
+            },
+            step("workspace-requested fac/8-1"),
+            step(&format!("workspace-created {build_ws}")),
+            step("approval-rechecked"),
+            Event::SessionLaunched {
+                thread_id: build_session.to_string(),
+                worktree: Some(build_ws.to_string()),
+                branch: Some("fac/8-1".into()),
+                model_instance: None,
+                model: Some("opus".into()),
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: Some("Issue 8".into()),
+            },
+            Event::StateChanged {
+                from: State::Triage,
+                to: State::Building,
+            },
+            Event::PrOpened {
+                pr: 12,
+                url: url.clone(),
+            },
+            step(&format!("gate-passed {SHA} 1")),
+            step("build-session-ended"),
+            step("build-archiving"),
+            step("build-archived"),
+            step("gate-results-posted"),
+            Event::StateChanged {
+                from: State::Building,
+                to: State::PrOpen,
+            },
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: "fac/8-1".into(),
+                items: vec!["review:1".into()],
+                message: "fix it".into(),
+            },
+            step(&format!("feedback-machine 1 {}", builder_machine())),
+            Event::StateChanged {
+                from: State::PrOpen,
+                to: State::Building,
+            },
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: "fac/8-1".into(),
+                items: vec!["review:1".into()],
+                message: "fix it".into(),
+            },
+            step("feedback-requested 1 fac/8-1-f1"),
+            step(&format!("feedback-workspace 1 {feedback_ws}")),
+            Event::SessionLaunched {
+                thread_id: feedback_session.to_string(),
+                worktree: Some(feedback_ws.to_string()),
+                branch: Some("fac/8-1".into()),
+                model_instance: None,
+                model: Some("opus".into()),
+                model_options: None,
+                resumed_from: Some(crate::factory::ledger::events::ResumedFrom {
+                    run: run.to_string(),
+                    branch: "fac/8-1".into(),
+                }),
+                base: Some("main".into()),
+                title: Some("Issue 8".into()),
+            },
+            Event::PrOpened {
+                pr: 12,
+                url: url.clone(),
+            },
+            step("turn-read 1"),
+            step("gate-failing 2 command"),
+            step("gate-sending 2 1"),
+            Event::GateSentBack {
+                attempt: 2,
+                run_ordinal: 1,
+            },
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        rig.hub.issue(8, &["factory:building"]);
+        rig.hub
+            .edit(8, |issue| issue.assignees = vec![LOGIN.into()]);
+        rig.hub.lock().pulls.insert(12, "fac/8-1".into());
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(
+                builder_machine(),
+                feedback_ws,
+                "fac/8-1-f1",
+            ))
+            .session(session_record(
+                builder_machine(),
+                feedback_session,
+                feedback_ws,
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: feedback_session,
+                workspace: feedback_ws,
+                project: project_id(),
+                turn: 2,
+                prompts: 2,
+                question: false,
+            })
+            .build();
+        rig.worker
+            .inner
+            .on_turn(Ok(crate::sessions::turns::TurnText {
+                message: format!("Fixed it.\nFACTORY-DONE: {url}"),
+                question: None,
+                api_error: None,
+            }));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let live = rig
+            .status()
+            .runs
+            .into_iter()
+            .find(|live| live.run == run)
+            .expect("the run in status");
+        assert!(!live.relaunching, "{live:?}");
+        let said: Vec<String> = report
+            .runs
+            .iter()
+            .filter(|(r, _)| *r == run)
+            .map(|(_, s)| s.clone())
+            .collect();
+        assert!(said.iter().any(|s| s.contains("ReadyForGate")), "{said:?}");
+    }
+}

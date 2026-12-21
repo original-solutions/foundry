@@ -391,6 +391,7 @@ pub struct Seen {
     pub relaunch: Option<Relaunch>,
     /// A `session_launched` line follows the newest `gate-sending` step or relaunch decision.
     pub launched_since_sending: bool,
+    pub relaunch_launched: bool,
     /// The branch the newest `session_launched` line says its worktree was made from (a relaunch
     /// for a failed re-gate or feedback, or an attempt resumed onto an earlier one's work);
     /// `None` for a first launch.
@@ -667,7 +668,7 @@ fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
 /// reached the worker.
 pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
-    if seen.launched_since_sending {
+    if seen.relaunch_launched {
         None
     } else {
         seen.relaunch.as_ref()
@@ -679,8 +680,7 @@ pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
 pub fn committing_feedback(seen: &Seen) -> Option<&Relaunch> {
     let relaunch = seen.relaunch.as_ref()?;
     let feedback = matches!(relaunch.fixes, Fixes::Feedback { .. });
-    (feedback && seen.launched_since_sending && seen.state == Some(State::PrOpen))
-        .then_some(relaunch)
+    (feedback && seen.relaunch_launched && seen.state == Some(State::PrOpen)).then_some(relaunch)
 }
 
 /// The wait markers of a run: the session is working until a run newer than `after` has ended.
@@ -1170,6 +1170,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 seen.state = to;
                 seen.relaunch = None;
+                seen.relaunch_launched = false;
                 seen.regating = false;
                 seen.regate_passed = false;
                 seen.regate_sent_back = false;
@@ -1178,6 +1179,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.questions_commenting = None;
                     seen.pr_reported = false;
                     seen.pr_reported_ms = None;
+                    seen.sent_back_kind = None;
                     // A run that comes back to `building` has no pass: its gate failed again on
                     // a moved base, and the session has to finish a new run for it to be decided.
                     seen.pass = None;
@@ -1218,6 +1220,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.worktree = worktree;
                 seen.worktree_done = false;
                 seen.launched_since_sending = true;
+                seen.relaunch_launched = true;
                 let (resumed_branch, resumed_run) =
                     resumed_from.map(|from| (from.branch, from.run)).unzip();
                 seen.resumed_from = resumed_branch;
@@ -1533,6 +1536,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     run_ordinal: 0,
                 });
                 seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Regate { attempt },
                     branch,
@@ -1552,6 +1556,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     continue;
                 };
                 seen.launched_since_sending = false;
+                seen.relaunch_launched = false;
                 seen.relaunch = Some(Relaunch {
                     fixes: Fixes::Feedback { n },
                     branch,
@@ -1884,6 +1889,15 @@ pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
         LedgerMachine::Round(machine) => machine.to_string(),
         LedgerMachine::Written(text) => text.to_owned(),
     })
+}
+
+pub(super) fn workspace_machine(seen: &Seen, workspace: WorkspaceId) -> Option<MachineId> {
+    seen.round_workspaces
+        .iter()
+        .rev()
+        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == Some(workspace))
+        .and_then(|round| round.machine.as_deref().and_then(parse_machine))
+        .or_else(|| run_machine(seen).as_deref().and_then(parse_machine))
 }
 
 enum LedgerMachine<'a> {
@@ -7486,6 +7500,111 @@ mod tests {
             assert_eq!(live.len(), 1, "{live:?}");
             assert_eq!(live[0].id, gate_ws());
             assert!(live[0].gate);
+        }
+    }
+
+    mod feedback_relaunch_and_round_resets {
+        use super::*;
+
+        const BASE: &str = "1111111111111111111111111111111111111111";
+        const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+        const URL: &str = "https://github.com/rawphp/softfac/pull/12";
+
+        fn pass() -> Vec<Line> {
+            vec![
+                launched(1),
+                line(2, "pr_opened", json!({"pr": 12, "url": URL})),
+                line(
+                    3,
+                    "gate_checkout",
+                    json!({"attempt": 1, "dir": "g", "sha": HEAD, "base_sha": BASE}),
+                ),
+                line(
+                    4,
+                    "gate_command",
+                    json!({"attempt": 1, "command": "cargo test", "exit_code": 0, "duration_ms": 100}),
+                ),
+                step(5, &format!("gate-passed {HEAD} 1")),
+                step(6, "gate-results-posted"),
+                moved(7, "building", "pr-open"),
+            ]
+        }
+
+        fn feedback_deciding(ms: u64, n: u32) -> Line {
+            line(
+                ms,
+                "feedback_relaunching",
+                json!({"n": n, "branch": "t3code/abc", "items": ["review:1"], "message": "fix it"}),
+            )
+        }
+
+        #[test]
+        fn a_feedback_relaunch_stays_consumed_after_a_later_gate_sending() {
+            let after_launch = plus(
+                &pass(),
+                vec![
+                    feedback_deciding(8, 1),
+                    moved(9, "pr-open", "building"),
+                    feedback_deciding(10, 1),
+                    launched(11),
+                    line(12, "pr_opened", json!({"pr": 12, "url": URL})),
+                ],
+            );
+            assert_eq!(pending_relaunch(&seen_of(&after_launch)), None);
+
+            let sending = plus(
+                &after_launch,
+                vec![
+                    step(13, "gate-failing 2 command"),
+                    step(14, "gate-sending 2 1"),
+                ],
+            );
+            let seen_sending = seen_of(&sending);
+            assert!(!seen_sending.launched_since_sending);
+            assert_eq!(pending_relaunch(&seen_sending), None);
+
+            let sent_back = plus(
+                &sending,
+                vec![line(
+                    15,
+                    "gate_sent_back",
+                    json!({"attempt": 2, "run_ordinal": 1}),
+                )],
+            );
+            let seen_sent_back = seen_of(&sent_back);
+            assert!(!seen_sent_back.launched_since_sending);
+            assert_eq!(pending_relaunch(&seen_sent_back), None);
+        }
+
+        #[test]
+        fn a_regate_relaunch_stays_consumed_after_a_later_gate_sending() {
+            let lines = plus(
+                &pass(),
+                vec![
+                    line(
+                        8,
+                        "regate_relaunching",
+                        json!({"attempt": 2, "branch": "t3code/abc", "message": "boom"}),
+                    ),
+                    launched(9),
+                    step(10, "gate-sending 3 1"),
+                ],
+            );
+            let seen = seen_of(&lines);
+            assert!(!seen.launched_since_sending);
+            assert_eq!(pending_relaunch(&seen), None);
+        }
+
+        #[test]
+        fn sent_back_kind_clears_when_a_run_returns_to_building() {
+            let lines = vec![
+                launched(1),
+                step(2, "gate-failing 1 review"),
+                line(3, "gate_sent_back", json!({"attempt": 1, "run_ordinal": 1})),
+                moved(4, "building", "pr-open"),
+                moved(5, "pr-open", "building"),
+            ];
+            assert_eq!(seen_of(&lines).sent_back_kind, None);
         }
     }
 }

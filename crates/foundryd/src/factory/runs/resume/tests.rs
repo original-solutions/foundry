@@ -7445,3 +7445,98 @@ mod director {
         assert_eq!(first_message(&rig), resumed_message(&run, BRANCH));
     }
 }
+
+mod ruling_in_flight_and_moved_owner {
+    use super::*;
+
+    #[test]
+    fn a_session_that_ends_while_a_ruling_is_in_flight_is_left_to_the_ruling() {
+        for state in [SessionState::Finished, SessionState::Failed] {
+            let mut rig = Rig::on_fake();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "turn-read 1");
+            rig.ctx()
+                .write_step(
+                    &run,
+                    &Step::RulingRequested {
+                        k: 1,
+                        head: SHA.into(),
+                        machine: m2().to_string(),
+                        ids: vec!["F1".into()],
+                    },
+                    &Cause::new(CauseStep::Gate, "ruling-requested").label("turn 2"),
+                )
+                .unwrap();
+            rig.view = fleet(Some(state))
+                .turn(turn_of(session(), old(), 2, 2))
+                .build();
+            rig.worker.on_turn(Ok(TurnText {
+                message: "F1 is wrong\nFACTORY-STUCK: disputed".into(),
+                question: None,
+                api_error: None,
+            }));
+            let step = advance(&rig.ctx(), &run).unwrap();
+            assert!(
+                matches!(step, ResumeStep::Skipped { .. }),
+                "{state:?}: {step:?}"
+            );
+            assert!(interruptions(&rig, &run).is_empty(), "{state:?}");
+            assert!(archive_calls(&rig).is_empty(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_session_whose_owner_record_is_absent_checks_its_round_machine_not_the_claim_machine()
+     {
+        let mut rig = Rig::on_fake();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.write(
+            &run,
+            Event::SessionInterrupted {
+                resumes: 1,
+                relaunch: false,
+                run_ordinal: Some(1),
+                branch: Some(BRANCH.into()),
+                t3_error: None,
+                ended_in_pass: 0,
+            },
+        );
+        rig.step(&run, &format!("resume-machine 1 {}", m2()));
+        rig.step(&run, &format!("resume-workspace 1 {}", fresh()));
+        rig.write(
+            &run,
+            Event::SessionLaunched {
+                thread_id: resumed_session().to_string(),
+                worktree: Some(fresh().to_string()),
+                branch: Some(BRANCH.into()),
+                model_instance: None,
+                model: Some("opus".into()),
+                model_options: None,
+                resumed_from: Some(ResumedFrom {
+                    run: run.to_string(),
+                    branch: BRANCH.into(),
+                }),
+                base: Some("main".into()),
+                title: None,
+            },
+        );
+        rig.fake.set_tip(REPO, BRANCH, SHA);
+        rig.view = StoreView::builder()
+            .online(m1())
+            .unreachable(m2(), UNREACHABLE_FOR)
+            .session(session_record(
+                m2(),
+                resumed_session(),
+                old(),
+                SessionState::Unreachable,
+            ))
+            .build();
+        let step = advance(&rig.ctx(), &run).unwrap();
+        assert!(
+            matches!(step, ResumeStep::Archiving { resumes: 2, .. }),
+            "{step:?}"
+        );
+    }
+}
