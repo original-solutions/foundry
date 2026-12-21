@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
-import type { FactoryStatus, FactoryWaiting } from "../api";
-import { labelled } from "./labels";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type FactoryStatus, type FactoryWaiting, setIssueLabels } from "../api";
+import { changeLabels, forgetLabels, labelled, settleLabels, useLabels } from "./labels";
+
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), setIssueLabels: vi.fn() }));
 
 const issue = (number: number, extra: Partial<FactoryWaiting> = {}): FactoryWaiting => ({ issue: number, title: `issue ${number}`, reason: "ready", run: null, ...extra });
 
@@ -50,5 +53,26 @@ describe("labelled", () => {
       { project: "p1", issue: 2, change: { priority: "normal" } },
     ]);
     expect(order(shown?.p1)).toEqual(["1", "2~"]);
+  });
+});
+
+describe("held asks", () => {
+  afterEach(() => {
+    act(() => forgetLabels());
+    vi.mocked(setIssueLabels).mockReset();
+  });
+
+  it("drops the field a later ask for the same issue sets, so a settled later change is not undone by the earlier one", async () => {
+    vi.mocked(setIssueLabels).mockResolvedValue();
+    const { result } = renderHook(() => useLabels());
+    await act(() => changeLabels([{ project: "p1", issue: 2, change: { priority: "high", postponed: true } }]));
+    await act(() => changeLabels([{ project: "p1", issue: 2, change: { priority: "normal" } }]));
+    expect(result.current.asks).toEqual([
+      { project: "p1", issue: 2, change: { postponed: true } },
+      { project: "p1", issue: 2, change: { priority: "normal" } },
+    ]);
+    act(() => settleLabels({ p1: statusOf("p1", [issue(2), issue(3)]) }));
+    expect(result.current.asks).toEqual([{ project: "p1", issue: 2, change: { postponed: true } }]);
+    expect(order(labelled({ p1: statusOf("p1", [issue(2), issue(3)]) }, result.current.asks)?.p1)).toEqual(["2~", "3"]);
   });
 });
