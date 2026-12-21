@@ -493,12 +493,22 @@ impl Repo {
     }
 
     fn set_label(&mut self, number: u64, label: &str, on: bool) -> Result<(), TrackerError> {
+        let known = self
+            .labels
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(label));
         let issue = self.issue_mut(number)?;
         let held = issue
             .labels
             .iter()
             .position(|name| name.eq_ignore_ascii_case(label));
         match (held, on) {
+            (None, true) if !known => {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: format!("'{label}' not found"),
+                });
+            }
             (None, true) => issue.labels.push(label.to_owned()),
             (Some(at), false) => {
                 issue.labels.remove(at);
@@ -980,6 +990,18 @@ impl FakeGitHub {
 
     pub fn labels(&self, repo: &str, issue: u64) -> Vec<String> {
         self.known_issue(repo, issue).labels
+    }
+
+    pub fn put_repo_label(&self, repo: &str, name: &str) {
+        self.edit(repo, |at| at.labels.push(name.to_owned()));
+    }
+
+    pub fn repo_labels(&self, repo: &str) -> Vec<String> {
+        self.lock()
+            .repos
+            .get(&key(repo))
+            .map(|at| at.labels.clone())
+            .unwrap_or_default()
     }
 
     pub fn assignees(&self, repo: &str, issue: u64) -> Vec<String> {
@@ -3310,6 +3332,8 @@ mod fake_github_issue_labels {
     fn hub_with(labels: &[&str]) -> FakeGitHub {
         let hub = FakeGitHub::new("foundry-bot", Arc::new(|text: &str| text.to_owned()));
         hub.add_repo(REPO, "main");
+        hub.put_repo_label(REPO, "priority:high");
+        hub.put_repo_label(REPO, "postponed");
         hub.put_issue(
             REPO,
             6,
@@ -3350,5 +3374,21 @@ mod fake_github_issue_labels {
             .unwrap();
         assert_eq!(hub.labels(REPO, 6), ["Postponed"]);
         assert_eq!(hub.label_writes(REPO), 0);
+    }
+
+    #[test]
+    fn adding_a_label_the_repo_lacks_is_refused_as_gh_refuses_it() {
+        let hub = hub_with(&["bug"]);
+        let error = hub.set_issue_label(REPO, 6, "phase:1", true).unwrap_err();
+        assert_eq!(error.to_string(), "'phase:1' not found");
+        assert_eq!(hub.labels(REPO, 6), ["bug"]);
+        assert_eq!(hub.label_writes(REPO), 0);
+    }
+
+    #[test]
+    fn a_repo_label_in_another_case_is_the_same_label() {
+        let hub = hub_with(&["bug"]);
+        hub.set_issue_label(REPO, 6, "Priority:High", true).unwrap();
+        assert_eq!(hub.labels(REPO, 6), ["bug", "Priority:High"]);
     }
 }
