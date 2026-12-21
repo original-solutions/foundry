@@ -3362,6 +3362,51 @@ mod tests {
         }
     }
 
+    mod council {
+        use super::*;
+        use foundry_proto::settings::{CouncilSeat, CouncilSettings};
+
+        #[test]
+        fn an_overwritten_council_setting_is_named_with_both_of_its_values() {
+            let mut world = World::new();
+            let by = world.peer;
+            let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+            };
+            world.settings.overwritten.insert(
+                SettingKey::Council,
+                Overwritten {
+                    kept: Some(SettingValue::Council(CouncilSettings {
+                        correctness: seat(Some("opus"), Some("high")),
+                        shipping_risk: seat(None, None),
+                        intent: seat(None, Some("low")),
+                    })),
+                    lost: Some(SettingValue::Council(CouncilSettings {
+                        correctness: seat(None, None),
+                        shipping_risk: seat(Some("sonnet"), None),
+                        intent: seat(None, None),
+                    })),
+                    lost_stamp: Stamp { seq: 2, by },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(items[0].id.ends_with("council"), "{items:?}");
+            let what = &items[0].what;
+            assert!(
+                what.contains(
+                    "edited the council setting: kept correctness: opus at high \u{b7} \
+                     shipping risk: Factory's model at Factory's effort \u{b7} intent: \
+                     Factory's model at low; replaced correctness: Factory's model at \
+                     Factory's effort \u{b7} shipping risk: sonnet at Factory's effort \u{b7} \
+                     intent: Factory's model at Factory's effort"
+                ),
+                "{what}"
+            );
+        }
+    }
+
     mod director {
         use super::*;
         use foundry_proto::settings::{

@@ -2697,97 +2697,115 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
-                ACCOUNTS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE,
+                MACHINE_PAUSE_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning or machine pause settings, so the edit was not sent; a host setting \
-                     can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, a \
-                     schedule once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks \
-                     protocol {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, \
-                     an account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
-                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
-                     it speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                     learning, machine pause or council settings, so the edit was not sent; a \
+                     host setting can be edited once the acting coordinator speaks protocol \
+                     {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE}, a \
+                     skill once it speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
+                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director, learning \
-                     or machine pause settings, so the edit was not sent; a schedule can be \
-                     edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}, a \
-                     skill once it speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
-                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry schedule, skill, lesson, account, director, learning, \
+                     machine pause or council settings, so the edit was not sent; a schedule \
+                     can be edited once the acting coordinator speaks protocol \
+                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
+                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
-                    "which does not carry skill, lesson, account, director, learning or machine \
-                     pause settings, so the edit was not sent; a skill can be edited once the \
-                     acting coordinator speaks protocol {SKILLS_SINCE}, a lesson once it speaks \
-                     protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry skill, lesson, account, director, learning, machine \
+                     pause or council settings, so the edit was not sent; a skill can be \
+                     edited once the acting coordinator speaks protocol {SKILLS_SINCE}, a \
+                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
+                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
+                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
-                    "which does not carry lesson, account, director, learning or machine pause \
-                     settings, so the edit was not sent; a lesson can be edited once the acting \
-                     coordinator speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry lesson, account, director, learning, machine pause or \
+                     council settings, so the edit was not sent; a lesson can be edited once \
+                     the acting coordinator speaks protocol {LESSONS_SINCE}, an account \
+                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once \
+                     it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks \
+                     protocol {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE} and a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account, director, learning or machine pause \
-                     settings, so the edit was not sent; an account setting can be edited once \
-                     the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a Director setting \
-                     once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
-                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                    "which does not carry account, director, learning, machine pause or \
+                     council settings, so the edit was not sent; an account setting can be \
+                     edited once the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a \
+                     Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
+                     it speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director, learning or machine pause settings, so the \
-                     edit was not sent; a Director setting can be edited once the acting \
-                     coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it \
-                     speaks protocol {LEARNINGS_SINCE} and a machine pause once it speaks \
-                     protocol {MACHINE_PAUSE_SINCE}"
+                    "which does not carry director, learning, machine pause or council \
+                     settings, so the edit was not sent; a Director setting can be edited once \
+                     the acting coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
+                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
+                     it speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning or machine pause settings, so the edit was \
-                     not sent; a learning can be edited once the acting coordinator speaks \
-                     protocol {LEARNINGS_SINCE} and a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry learning, machine pause or council settings, so the \
+                     edit was not sent; a learning can be edited once the acting coordinator \
+                     speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE} and a council setting once it speaks \
+                     protocol {COUNCIL_SETTINGS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause settings, so the edit was not sent; a \
-                     machine pause can be edited once the acting coordinator speaks protocol \
-                     {MACHINE_PAUSE_SINCE}"
+                    "which does not carry machine pause or council settings, so the edit was \
+                     not sent; a machine pause can be edited once the acting coordinator \
+                     speaks protocol {MACHINE_PAUSE_SINCE} and a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(MACHINE_PAUSE_SINCE),
+                format!(
+                    "which does not carry council settings, so the edit was not sent; a \
+                     council setting can be edited once the acting coordinator speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
         }
@@ -2820,6 +2838,7 @@ mod tests {
                     SettingKey::Learning(ProjectId::random(), 1),
                 ),
                 (Family::Pause, SettingKey::Paused(id(9))),
+                (Family::Council, SettingKey::Council),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -14102,6 +14121,121 @@ mod tests {
                     assert_eq!(returned.vouched, kept.vouched);
                 }
             }
+        }
+    }
+
+    mod council {
+        use foundry_proto::messages::COUNCIL_SETTINGS_SINCE;
+        use foundry_proto::settings::{CouncilSeat, CouncilSettings, Family};
+
+        use super::*;
+
+        const BEFORE_COUNCIL: u16 = COUNCIL_SETTINGS_SINCE - 1;
+
+        fn council(model: &str) -> CouncilSettings {
+            CouncilSettings {
+                intent: CouncilSeat {
+                    model: Some(model.to_owned()),
+                    effort: Some("high".to_owned()),
+                },
+                ..CouncilSettings::default()
+            }
+        }
+
+        fn set(settings: CouncilSettings) -> Edit {
+            Edit::SetCouncil { settings }
+        }
+
+        fn held() -> SharedSettings {
+            numbered(&base(), &set(council("opus")), id(A))
+        }
+
+        #[test]
+        fn a_copy_from_before_the_council_leaves_the_council_held_here_as_it_is() {
+            let held = held();
+            assert_eq!(held.council, council("opus"));
+            let mut copy = held.for_protocol(BEFORE_COUNCIL);
+            assert_ne!(copy, held);
+            assert!(copy.council.is_default());
+            keep_family(&held, &mut copy, Family::Council);
+            assert_eq!(copy, held);
+            assert_eq!(
+                with_copy(&held, BEFORE_COUNCIL, held.for_protocol(BEFORE_COUNCIL)),
+                held
+            );
+
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_COUNCIL);
+            let out = with_copy(&held, BEFORE_COUNCIL, theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.council, held.council);
+            assert_eq!(out.council_seen, held.council_seen);
+            let key = StampKey::Setting(SettingKey::Council);
+            assert_eq!(out.stamps.get(&key), held.stamps.get(&key));
+        }
+
+        #[test]
+        fn put_carries_the_council_and_none_puts_back_the_default() {
+            let stamp = Stamp { seq: 1, by: id(A) };
+            let key = StampKey::Setting(SettingKey::Council);
+            let mut settings = base();
+            crate::coordinator::put(
+                &mut settings,
+                &key,
+                Some(Value::Setting(SettingValue::Council(council("opus")))),
+                stamp,
+            );
+            assert_eq!(settings.council, council("opus"));
+            crate::coordinator::put(&mut settings, &key, None, stamp);
+            assert!(settings.council.is_default(), "{:?}", settings.council);
+        }
+
+        #[test]
+        fn a_split_that_sets_the_council_on_both_sides_keeps_the_later_and_leaves_an_overwritten_item()
+         {
+            let start = base();
+            let a = numbered(&start, &set(council("opus")), id(A));
+            let b = numbered(
+                &numbered(&start, &set_project(1, "one"), id(B)),
+                &set(council("sonnet")),
+                id(B),
+            );
+            let out = merged(&a, &b);
+            assert_eq!(out.council, council("sonnet"));
+            assert_eq!(project_named(&out, 1).as_deref(), Some("one"));
+            assert_eq!(
+                out.overwritten[&SettingKey::Council],
+                Overwritten {
+                    kept: Some(SettingValue::Council(council("sonnet"))),
+                    lost: Some(SettingValue::Council(council("opus"))),
+                    lost_stamp: Stamp { seq: 2, by: id(A) },
+                }
+            );
+        }
+
+        #[test]
+        fn the_family_names_council_and_the_constant_when_the_acting_machine_is_older() {
+            let text = older(BEFORE_COUNCIL);
+            assert!(text.contains("council"), "{text}");
+            assert!(text.contains("a council setting"), "{text}");
+            assert!(
+                text.contains(&format!("protocol {COUNCIL_SETTINGS_SINCE}")),
+                "{text}"
+            );
+            assert_eq!(older(foundry_proto::messages::PROTOCOL), older(BEFORE_COUNCIL));
+        }
+
+        #[test]
+        fn a_forwarded_council_edit_is_refused_with_its_name_and_protocol() {
+            let acting = id(B);
+            assert_eq!(
+                passed_on_refusal(&SettingKey::Council, acting, BEFORE_COUNCIL),
+                format!(
+                    "cannot pass a council setting on to {acting}, the acting coordinator, \
+                     which speaks protocol {BEFORE_COUNCIL}: council settings need protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
+                )
+            );
         }
     }
 

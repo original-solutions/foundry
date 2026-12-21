@@ -799,7 +799,17 @@ mod tests {
         #[test]
         fn a_schedule_effort_needs_the_protocol_after_machine_pause_and_this_build_speaks_it() {
             assert_eq!(SCHEDULE_EFFORT_SINCE, MACHINE_PAUSE_SINCE + 1);
-            assert_eq!(PROTOCOL, SCHEDULE_EFFORT_SINCE);
+            const { assert!(PROTOCOL >= SCHEDULE_EFFORT_SINCE) };
+        }
+    }
+
+    mod council {
+        use super::super::*;
+
+        #[test]
+        fn the_council_settings_need_the_protocol_after_schedule_effort_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_SETTINGS_SINCE, SCHEDULE_EFFORT_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_SETTINGS_SINCE);
         }
     }
 

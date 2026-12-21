@@ -393,6 +393,7 @@ mod setting_access {
             Family::Director => "DIRECTOR_SETTINGS_SINCE",
             Family::Learning => "LEARNINGS_SINCE",
             Family::Pause => "MACHINE_PAUSE_SINCE",
+            Family::Council => "COUNCIL_SETTINGS_SINCE",
         }
     }
 
