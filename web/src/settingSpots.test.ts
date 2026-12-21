@@ -173,6 +173,14 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
     expect(settingsToFind(base).filter((s) => s.where === "AI accounts").map((s) => s.value)).toEqual(["opus", "high"]);
   });
 
+  it("gives AI accounts' Effort the unknown-effort help when the fleet holds an effort Claude Code does not know", () => {
+    const all = settingsToFind({ ...base, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "extreme" } } });
+    const effort = named(all, "Effort", "AI accounts");
+    expect(effort?.value).toBe("extreme");
+    expect(effort?.help).toBe("Not a known effort, so a new session starts at high.");
+    expect(named(settingsToFind({ ...base, accounts: { defaults: { provider: "claude", model: "sonnet", effort: "low" } } }), "Effort", "AI accounts")?.help).toBe("The effort a new session starts with.");
+  });
+
   it("lists each listed machine's pause first on that machine's page, as Paused or Taking work", () => {
     const all = settingsToFind({ ...base, machines: [machine("m1", "studio", { paused: true }), machine("m2", "mini"), machine("m3", "joining", { listed: false })] });
     expect(all.filter((s) => s.label === "Pause this machine").map((s) => [s.where, s.value, s.href])).toEqual([
