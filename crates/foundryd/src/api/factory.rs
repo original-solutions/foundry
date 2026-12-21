@@ -9496,6 +9496,7 @@ mod refusal_log {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         });
         store.apply(&record, me).unwrap();

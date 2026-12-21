@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::factory::IdentityKey;
+use crate::factory::{IdentityKey, RunId};
 use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 use crate::units::Bytes;
@@ -76,6 +76,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub account: Option<SessionAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub run: Option<RunId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +317,7 @@ pub(crate) mod tests {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         }
     }
@@ -770,6 +774,7 @@ pub(crate) mod tests {
                         transcript: None,
                         resumed_from: None,
                         account: None,
+                        run: None,
                     },
                 }),
             ),
@@ -989,6 +994,7 @@ pub(crate) mod tests {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             }
         }

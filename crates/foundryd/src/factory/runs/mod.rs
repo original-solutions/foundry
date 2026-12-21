@@ -2469,6 +2469,7 @@ pub(crate) mod testing {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         }
     }

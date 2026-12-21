@@ -454,6 +454,7 @@ mod forget {
                 transcript: Some("/work/conv-a.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
                 account: None,
+                run: None,
             }
         }
 

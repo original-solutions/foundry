@@ -6713,6 +6713,7 @@ impl Setup {
                 transcript: None,
                 resumed_from: None,
                 account: None,
+                run: None,
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -7830,6 +7831,7 @@ mod tidy_workspaces {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8570,6 +8572,7 @@ mod settled_expiry {
                 transcript: Some("/work/transcript.jsonl".into()),
                 resumed_from: Some(SessionId::random()),
                 account: None,
+                run: None,
             }
         }
 
@@ -8897,6 +8900,7 @@ mod widened_archive {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -9481,6 +9485,7 @@ mod widened_archive {
                     transcript: None,
                     resumed_from: None,
                     account: None,
+                    run: None,
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();
