@@ -3201,7 +3201,12 @@ mod resume_asks {
             1,
             ask(stuck.clone(), 1, ResumeState::Starting),
         );
-        put(&mut store, owner, 2, ask(stuck.clone(), 1, ResumeState::Deleted));
+        put(
+            &mut store,
+            owner,
+            2,
+            ask(stuck.clone(), 1, ResumeState::Deleted),
+        );
         let read = store.resume_ask(&stuck).unwrap().unwrap();
         assert_eq!(read.record.state, ResumeState::Deleted);
     }

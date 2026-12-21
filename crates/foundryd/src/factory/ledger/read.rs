@@ -765,7 +765,11 @@ mod tests {
             let read = ledger.read(&run(8)).unwrap();
             assert_eq!(
                 read,
-                [at(0, "comment_floor", json!({"at": "2026-12-21T09:59:59Z"}))]
+                [at(
+                    0,
+                    "comment_floor",
+                    json!({"at": "2026-12-21T09:59:59Z"})
+                )]
             );
             assert_eq!(
                 Event::from_parts(&read[0].event, &read[0].data),
