@@ -123,7 +123,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
-        ["", "api", "sessions", _, "factory", "resume"] => FACTORY_RESUME_SINCE,
+        ["", "api", "sessions", _, "factory", "resume"]
+        | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
