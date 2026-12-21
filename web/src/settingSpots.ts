@@ -7,7 +7,7 @@ import { directorDefaults } from "./directorApi";
 import { factoryKey } from "./factory";
 import { factoryFields, factoryTexts } from "./factoryFields";
 import type { MachineView } from "./fleet";
-import type { AccountSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
+import type { AccountSettings, CouncilSettings, DirectorSettings, DisputedFindingMode, NeedsInfoMode, StuckRetryMode } from "./generated/wire";
 import { vimsFields, vimsSettings, vimsTexts } from "./integrations";
 import type { Spot } from "./landing";
 import { limitFields } from "./machineLimits";
@@ -35,6 +35,7 @@ export interface FindInput {
   machines: MachineView[];
   host?: SharedSettings["host"];
   director?: DirectorSettings;
+  council?: CouncilSettings;
   accounts?: AccountSettings;
   notify: Notify;
   desktop: DesktopStatus;
@@ -70,6 +71,27 @@ export const machinePauseCopy = {
     `A paused ${name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`,
 };
 
+export const councilLenses = [
+  { lens: "correctness", label: "Correctness", help: "Does the change work, and is it tested?" },
+  { lens: "shipping_risk", label: "Shipping risk", help: "What breaks if it is wrong, and how hard is it to undo?" },
+  { lens: "intent", label: "Intent", help: "Does the change do what the issue asked, and nothing else?" },
+] as const;
+
+export type CouncilLens = (typeof councilLenses)[number]["lens"];
+
+export type CouncilPart = "model" | "effort";
+
+export type CouncilKey = `${CouncilLens}_${CouncilPart}`;
+
+export const councilParts: { part: CouncilPart; label: string }[] = [
+  { part: "model", label: "model" },
+  { part: "effort", label: "effort" },
+];
+
+export const councilFields = councilLenses.flatMap((l) =>
+  councilParts.map((p) => ({ key: `${l.lens}_${p.part}` as CouncilKey, lens: l.lens, part: p.part, label: `${l.label} ${p.label}`, help: l.help })),
+);
+
 const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
 
 const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
@@ -80,6 +102,7 @@ const spots = {
   vims: vimsFields.map((f) => f.key),
   director: directorKeys,
   accounts: defaultsKeys,
+  council: councilFields.map((f) => f.key),
   machine: ["pause"],
 } satisfies Record<string, readonly string[]>;
 
@@ -121,6 +144,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   return [
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
     ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], key === "paused" || key === "answers_per_issue" ? "director drafts" : "director mode drafts")),
+    ...councilFields.map((f) => setting("/settings/council", "Council", f, input.council?.[f.lens]?.[f.part] || "Factory's", "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
     ...input.machines
@@ -150,6 +174,9 @@ export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme">): 
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false, retry: false });
   const theme = useThemeChoice();
   const factory = data?.settings;
-  const { machines, host, director, accounts, notify, desktop } = input;
-  return useMemo(() => settingsToFind({ factory, machines, host, director, accounts, notify, desktop, theme }), [factory, machines, host, director, accounts, notify, desktop, theme]);
+  const { machines, host, director, council, accounts, notify, desktop } = input;
+  return useMemo(
+    () => settingsToFind({ factory, machines, host, director, council, accounts, notify, desktop, theme }),
+    [factory, machines, host, director, council, accounts, notify, desktop, theme],
+  );
 }

@@ -10,11 +10,12 @@ import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 export interface NavInput {
   factory?: FactorySettings;
   director?: SharedSettings["director"];
+  council?: SharedSettings["council"];
   projects: Project[];
   projectFactory: Record<string, ProjectFactory>;
   machines: MachineView[];
@@ -44,6 +45,7 @@ export interface NavGroup {
 export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
   { category: "director", label: "Director" },
+  { category: "council", label: "Council" },
   { category: "projects", label: "Projects" },
   { category: "schedules", label: "Schedules" },
   { category: "skills", label: "Skills" },
@@ -108,6 +110,12 @@ function notifySummary(notify: Notify): string {
   return on.length > 0 ? on.join(" · ") : "all off";
 }
 
+export function councilSummary(council: SharedSettings["council"]): string {
+  const seats = [council?.correctness, council?.shipping_risk, council?.intent];
+  if (seats.every((seat) => !seat?.model)) return "Factory's model";
+  return seats.map((seat) => seat?.model || "Factory's").join(" · ");
+}
+
 export function navEntries(input: NavInput): NavGroup[] {
   const label = (category: Category) => categories.find((c) => c.category === category)!.label;
   const offline = offlineCount(input.machines);
@@ -118,6 +126,7 @@ export function navEntries(input: NavInput): NavGroup[] {
       entries: [
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
         { category: "director", label: label("director"), summary: directorSummary(input.director) },
+        { category: "council", label: label("council"), summary: councilSummary(input.council) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
         { category: "skills", label: label("skills"), summary: skillsSummary(input.skills, input.lessons) },

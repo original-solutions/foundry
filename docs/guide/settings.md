@@ -21,10 +21,10 @@ Settings takes the place of the Flow board, under the top bar. **Flow** or the F
 
 The list on the left has two groups:
 
-- **Fleet**: **Factory**, **Director**, **Projects**, **Schedules**, **Skills**, **Machines**, **AI accounts** and **Integrations**. A change here applies to every machine.
+- **Fleet**: **Factory**, **Director**, **Council**, **Projects**, **Schedules**, **Skills**, **Machines**, **AI accounts** and **Integrations**. A change here applies to every machine.
 - **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Keyboard** and **Integrations** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in lens order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Keyboard** and **Integrations** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
@@ -40,11 +40,11 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-Each field on **Factory** and **Director** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
+Each field on **Factory**, **Director** and **Council** ends its help with its default, such as `Default: opus`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Projects**, **Schedules**, **Skills** and their lessons, **AI accounts** and **Integrations**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, **Skills** and their lessons, **AI accounts** and **Integrations**.
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, **Pause Director** and a machine's **Pause this machine** switch. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, each project's factory switches and Vims's settings all go through the bar.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, **Pause Director** and a machine's **Pause this machine** switch. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, the council's seats, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -71,6 +71,18 @@ Beside **Run needs info** and **Stuck on a fault that is not the run's**, a line
 Under **Learnings**, the chosen project's learnings are listed, highest number first. A learning is a short rule you write for the Director, from 1 to 500 characters. Each Director session for the project is given the project's learnings, and an answer that rests on one cites it by number. Only a person writes a learning: no session, run or factory step adds or changes one. A learning never overrides an issue: where a learning and the issue's text or an instructor's comment disagree, the issue wins and the Director leaves the stop to you. **Add a learning** opens a field with **Save** and **Cancel**. **Edit** turns a row into the same field, and **Discard** asks once before it deletes. Each saves at once, not through the bar. A number is never given to another learning, even after its learning is discarded, and a draft keeps the text of each learning it cited, so a later edit or discard does not change what a past draft says it used. The list shows the 20 highest numbers, and **N more** shows the rest.
 
 Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** and **+** after it. A run that stops again after the Director answered that many times goes to you. The kinds and the number save through the bar.
+
+## Council
+
+Three read-only sessions review each pull request on their own, one per lens, and must all agree. Each lens is a seat with its own section:
+
+- **Correctness**: does the change work, and is it tested?
+- **Shipping risk**: what breaks if it is wrong, and how hard is it to undo?
+- **Intent**: does the change do what the issue asked, and nothing else?
+
+Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
+
+The page reads `One vendor: these seats can share blind spots.` when every seat's model runs on one provider. Every seat runs through Claude Code today, so the line always shows.
 
 ## Projects
 
