@@ -9,7 +9,7 @@
 #
 #   lint     cargo fmt --all --check, cargo clippy
 #   test     cargo nextest run --workspace, split over four runners (keeps total Linux jobs per run
-#            at eight so two concurrent runs fit inside GitHub's 20-runner cap without queueing);
+#            at eight so two concurrent runs fit inside GitHub's 20-runner cap with less queueing);
 #            the doc tests (cargo test --workspace --doc), which nextest does not run, are in e2e
 #   web      npm --prefix web run check
 #   macos-check  cargo clippy on the macOS targets, and the tests of the code that behaves
@@ -27,10 +27,12 @@
 # The release-cfg job runs the foundryd library tests that branch on debug_assertions
 # (daemon, tailscale and secrets) with debug assertions off, as in a release build, to prove such a
 # build ignores the test-only overrides FOUNDRY_SECRETS, FOUNDRY_TAILSCALE and FOUNDRY_CLOCK_AHEAD,
-# which a debug build cannot run. It uses the release-cfg profile in Cargo.toml: the release
-# profile's optimisation adds minutes and changes nothing those tests check. The factory gates on
-# macOS, where a release build ignores FOUNDRY_SECRETS, so a release test that reaches the secret
-# store would use the real login keychain.
+# which a debug build cannot run. A test in crates/foundryd/src/factory/config.rs fails when the
+# filter drifts from the foundryd/src modules that check debug_assertions. It keeps a one-element
+# matrix so its check name stays `release-cfg (1)` across active draft PRs. It uses the release-cfg
+# profile in Cargo.toml: the release profile's optimisation adds minutes and changes nothing those
+# tests check. The factory gates on macOS, where a release build ignores FOUNDRY_SECRETS, so a
+# release test that reaches the secret store would use the real login keychain.
 #
 # The e2e job runs the browser test, web/e2e/ui.spec.ts: the real terminal against a real daemon,
 # with the fake agent as `claude`. It needs Google Chrome, which ubuntu-latest ships. Its setup
@@ -38,13 +40,6 @@
 # step after it uploads web/test-results, where Playwright keeps the failed test's trace
 # (`trace: "retain-on-failure"` in web/playwright.config.ts): CI is the only place the test runs,
 # so the trace is the only record of a failure.
-#
-# Each job checks changed paths after checkout and exits 0 quickly when nothing in its scope
-# changed (e.g., pure docs PRs, or web on Rust-only PRs, or macos-check/lint/release-cfg on
-# pure web UI PRs). Jobs never use job-level `if:` skips because docs/specs/ci-gate.md treats a
-# skipped required check as missing. Paths read by tests (docs/adr/*, docs/code-map.md,
-# docs/install.md, web/src/*_cases.json, web/src/generated/*, .github/*, .dw/*) always trigger
-# their checks, and any unreadable diff fails open to running everything.
 #
 # The test runs use nextest's test groups in .config/nextest.toml.
 name: check
@@ -66,10 +61,6 @@ concurrency:
 env:
   # No debug info in CI's builds: no test reads it, and it makes compiling and linking slower.
   CARGO_PROFILE_DEV_DEBUG: '0'
-  # Swatinem/rust-cache sets CARGO_INCREMENTAL=0, which drops Cargo's default codegen-units from
-  # 256 to 16. Keeping 256 cuts peak LLVM memory and speeds up unoptimized foundryd compiles.
-  CARGO_PROFILE_DEV_CODEGEN_UNITS: '256'
-  CARGO_PROFILE_RELEASE_CFG_CODEGEN_UNITS: '256'
 
 jobs:
   lint:
@@ -78,47 +69,11 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: ./.github/actions/setup
-        if: steps.changes.outputs.rust == 'true'
       - name: cargo fmt --all --check
-        if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
-        if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -131,104 +86,37 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: ./.github/actions/setup
-        if: steps.changes.outputs.any_code == 'true'
         with:
           save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        if: steps.changes.outputs.any_code == 'true'
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
-        if: steps.changes.outputs.any_code == 'true'
         run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/4
 
   release-cfg:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: ./.github/actions/setup
-        if: steps.changes.outputs.rust == 'true'
+        with:
+          save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        if: steps.changes.outputs.rust == 'true'
         with:
           tool: cargo-nextest@0.9.151
       # The library tests start the holder and the fake agent built beside them.
       - name: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
-        if: steps.changes.outputs.rust == 'true'
         run: cargo build --profile release-cfg -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run --cargo-profile release-cfg on debug_assertions modules
-        if: steps.changes.outputs.rust == 'true'
         run: cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked -E 'test(/^(daemon|tailscale|secrets)::/)'
 
   e2e:
@@ -237,44 +125,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: ./.github/actions/setup
-        if: steps.changes.outputs.any_code == 'true'
       - name: npm --prefix web run e2e
-        if: steps.changes.outputs.any_code == 'true'
         run: npm --prefix web run e2e
       - name: upload the browser test's traces
         if: failure()
@@ -284,7 +137,6 @@ jobs:
           path: web/test-results
           if-no-files-found: ignore
       - name: cargo test --workspace --doc --locked
-        if: steps.changes.outputs.rust == 'true'
         run: cargo test --workspace --doc --locked
 
   web:
@@ -293,119 +145,39 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        if: steps.changes.outputs.web == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: npm --prefix web ci
-        if: steps.changes.outputs.web == 'true'
         run: npm --prefix web ci
       - name: npm --prefix web run build
-        if: steps.changes.outputs.web == 'true'
         run: npm --prefix web run build
       - name: npm --prefix web run check
-        if: steps.changes.outputs.web == 'true'
         run: npm --prefix web run check
 
   macos-check:
     runs-on: macos-15
     timeout-minutes: 30
-    env:
-      # macos-15 has 7 GB RAM; capping concurrent rustc processes at 2 avoids swap thrashing
-      # during foundryd compiles without restricting nextest's 3-core test execution.
-      CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Detect changed scopes
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" HEAD)
-          else
-            files="__ALL__"
-          fi
-          any_code=false; rust=false; web=false
-          if [ -z "$files" ] || [ "$files" = "__ALL__" ]; then
-            any_code=true; rust=true; web=true
-          else
-            while IFS= read -r f; do
-              case "$f" in
-                docs/adr/*|docs/code-map.md|docs/install.md) any_code=true; rust=true ;;
-                docs/*|README.md|AGENTS.md|CLAUDE.md|GEMINI.md|LICENSE) ;;
-                web/src/*_cases.json|web/src/generated/*) any_code=true; rust=true; web=true ;;
-                web/*) any_code=true; web=true ;;
-                .github/*|.dw/*) any_code=true; rust=true; web=true ;;
-                *) any_code=true; rust=true ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "any_code=$any_code" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "Changed scopes: any_code=$any_code rust=$rust web=$web"
       - uses: ./.github/actions/setup
-        if: steps.changes.outputs.rust == 'true'
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        if: steps.changes.outputs.rust == 'true'
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo clippy on the macOS targets
-        if: steps.changes.outputs.rust == 'true'
         run: >-
           cargo clippy -p foundryd -p foundry-holder --lib --bins
-          --test daemon --test cli --test service --test update --test module_graph --test holder
+          --test daemon --test cli --test service --test update --test holder
           --locked -- -D warnings
-      # Build foundryd (lib + bin) and the helper binaries before nextest compiles the large
-      # foundryd lib-test binary so they do not compete for the 7 GB RAM on macos-15.
-      - name: cargo build -p foundryd -p foundry-holder -p foundry-fake-agent --locked
-        if: steps.changes.outputs.rust == 'true'
-        run: cargo build -p foundryd -p foundry-holder -p foundry-fake-agent --locked
+      # The tests start the holder and the fake agent built beside them.
+      - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
+        run: cargo build -p foundry-holder -p foundry-fake-agent --locked
       - name: cargo nextest run on the macOS-sensitive tests
-        if: steps.changes.outputs.rust == 'true'
         env:
           MACOS_MODULES: secrets|service|clock|update|tailscale|dashboard|daemon|workspaces|terminals|process|sessions|skills
         run: >-
