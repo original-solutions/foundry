@@ -899,6 +899,12 @@ mod skills {
             let state: Arc<VimsState> = Arc::default();
             for _ in 0..3 {
                 rig.on("templates show", &template());
+                say(&rig, "exec", "foundry:body", OP_BODY1);
+                say(&rig, "operation show", "op_body1", BODY1_DONE);
+                say(&rig, "exec", MARKER, OP_SKILLS);
+                say(&rig, "operation show", "op_skills", SKILLS_DONE);
+                turn_1(&rig);
+                rig.on("show", RUNNING);
             }
             let taker = rig.worker_with(state.clone());
             let _ = taker.start_session(feedback, start(), first());
