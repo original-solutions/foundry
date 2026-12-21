@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use foundry_proto::factory::{FactoryBody, ResumeAsk, ResumeAsker, ResumeState, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 
-use crate::factory::ledger::Hide;
+use crate::factory::ledger::{Hide, Ledger};
 use crate::store::factory::StoredResumeAsk;
 use crate::store::{Applied, Store, StoreError};
 
@@ -102,6 +102,23 @@ impl ResumeAsks {
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+pub fn count_starting(ledger: &Ledger, repo: &str) -> u32 {
+    let Ok(asks) = ledger.resume_asks().of_project(repo) else {
+        return 0;
+    };
+    let started = asks
+        .iter()
+        .filter(|held| held.record.starting())
+        .filter(|held| {
+            let run = &held.record.run;
+            ledger
+                .next_attempt(run.repo(), run.issue())
+                .is_ok_and(|next| next <= run.attempt() + 1)
+        })
+        .count();
+    u32::try_from(started).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -208,7 +225,9 @@ mod resume_asks {
         let other = ResumeAsks::new(store.clone(), asks.me, 2, asks.hide.clone());
         other.write(new(run(7, 1), None)).unwrap();
         match asks.write(new(run(7, 1), None)) {
-            Err(ResumeAskError::Superseded { held: 2, mine: 1, .. }) => {}
+            Err(ResumeAskError::Superseded {
+                held: 2, mine: 1, ..
+            }) => {}
             other => panic!("not superseded: {other:?}"),
         }
     }

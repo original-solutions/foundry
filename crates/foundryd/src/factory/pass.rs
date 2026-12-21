@@ -219,6 +219,7 @@ use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
+use super::resume_asks;
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::directing::{self, Checks, Director, Drafter, Room, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
@@ -642,6 +643,7 @@ fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
                     &world.ledger.director_records(),
                     &world.project.repo,
                 )),
+                resume_asks::count_starting(world.ledger, &world.project.repo),
             ),
         ),
         Err(error) => tracing::warn!(
@@ -779,6 +781,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         Some(world.view),
                         Some(world.worker),
                         directing::count_drafting(&one.drafts.borrow()),
+                        resume_asks::count_starting(world.ledger, &world.project.repo),
                     ),
                 );
             }
@@ -800,6 +803,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                         Some(world.view),
                         Some(world.worker),
                         directing::count_drafting(&one.drafts.borrow()),
+                        resume_asks::count_starting(world.ledger, &world.project.repo),
                     ),
                 );
             }
@@ -1224,7 +1228,14 @@ pub fn seed(
     login: &str,
 ) -> Result<(), StoreError> {
     let known = known_of(ledger, repo)?;
-    let mut held = Pass::holding(&known, project, None, None, 0);
+    let mut held = Pass::holding(
+        &known,
+        project,
+        None,
+        None,
+        0,
+        resume_asks::count_starting(ledger, repo),
+    );
     held.queued = known
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
@@ -1325,6 +1336,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(self.world.view),
             Some(self.world.worker),
             directing::count_drafting(&self.drafts.borrow()),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1354,6 +1366,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         view: Option<&dyn FleetView>,
         worker: Option<&dyn Worker>,
         drafting: u32,
+        starting: u32,
     ) -> Held {
         let place = |k: &Known| worker.and_then(|worker| k.place(worker));
         Held {
@@ -1361,7 +1374,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 known
                     .iter()
                     .filter(|k| holds_run_slot(&k.info, place(k).as_ref()))
-                    .count(),
+                    .count()
+                    + usize::try_from(starting).unwrap_or(usize::MAX),
             ),
             gates: count(
                 known
@@ -1416,6 +1430,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(world.view),
             Some(world.worker),
             directing::count_drafting(&self.drafts.borrow()),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1555,6 +1570,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Some(world.view),
                 Some(world.worker),
                 directing::count_drafting(&self.drafts.borrow()),
+                resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
