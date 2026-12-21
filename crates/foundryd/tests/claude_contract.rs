@@ -2322,6 +2322,117 @@ mod resume {
     }
 }
 
+mod factory_resume {
+    use super::*;
+    use foundry_proto::factory::RunId;
+    use foundryd::sessions::Resume;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    async fn a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt() {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let word = format!(
+            "foundry-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let body = format!(
+            "This is a check of the session, not a build. Run no tool and change no file. The \
+             codeword is {word}. Reply with exactly {RESULT_LINE} and nothing else."
+        );
+        let run = FactoryRun::start(&body, &[]).await;
+        let posted = &run.posted;
+        let submitted = posted.arrived(0, "UserPromptSubmit", TURN).await;
+        let (conversation, transcript) = assert_conversation_named(&posted.all()[submitted]);
+        posted.arrived(submitted, "Stop", REPLY).await;
+        run.sessions.end_factory(run.workspace).await.unwrap();
+
+        let mark = posted.len();
+        let resume = Resume {
+            workspace: run.workspace,
+            model: model(),
+            from: run.id,
+            name: None,
+            folder: Some(run.worktree.to_string_lossy().into_owned()),
+            conversation: conversation.clone(),
+            transcript: Some(transcript.to_string_lossy().into_owned()),
+            account: None,
+        };
+        let start = FactoryStart {
+            project: ProjectId::random(),
+            login: LOGIN.into(),
+            model: model(),
+            effort: EFFORT.into(),
+            run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
+        };
+        let again = format!(
+            "This is a check of the session, not a build. Run no tool and change no file. Reply \
+             with the codeword you were given earlier in this conversation on its own line, then \
+             {RESULT_LINE} as the last line."
+        );
+        let (id, _terminal) = run
+            .sessions
+            .start_factory_resumed(
+                &run.worktree,
+                &resume,
+                start,
+                Message::new(FIRST_LINE.into(), again),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the factory resume failed: {error}"));
+        assert_ne!(id, run.id, "the resumed attempt is a session of its own");
+
+        let started = posted.arrived(mark, "SessionStart", STARTUP).await;
+        let start = &posted.all()[started];
+        eprintln!("resumed SessionStart: {start}");
+        assert_eq!(
+            start["source"], "resume",
+            "the SessionStart says it resumed"
+        );
+        assert_eq!(
+            start["session_id"], conversation,
+            "the resumed SessionStart names the earlier conversation"
+        );
+        let typed = posted.arrived(started, "UserPromptSubmit", TURN).await;
+        let submitted = posted.all()[typed].clone();
+        let prompt = submitted["prompt"].as_str().unwrap_or_default();
+        assert!(
+            prompt.starts_with("Read the file ") && !prompt.contains(BODY_PATH),
+            "the first prompt was not typed with its body's path: {prompt:?}"
+        );
+        let (resumed, resumed_transcript) = assert_conversation_named(&submitted);
+        assert_eq!(resumed, conversation, "a resumed conversation keeps its id");
+        assert_eq!(
+            resumed_transcript, transcript,
+            "a resumed conversation keeps its transcript"
+        );
+        let stopped = posted.arrived(typed, "Stop", REPLY).await;
+        let said = posted.all()[stopped]["last_assistant_message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            said.contains(&word),
+            "the resumed turn did not see the earlier one: it said {said:?}\n{}",
+            run.screen().await
+        );
+        assert_eq!(
+            said.trim_end().lines().next_back().map(str::trim),
+            Some(RESULT_LINE),
+            "the resumed reply does not end in the result line: {said:?}"
+        );
+        assert_eq!(
+            posted.refused(),
+            0,
+            "every hook presented the session's token"
+        );
+
+        run.sessions.end_factory(run.workspace).await.unwrap();
+    }
+}
+
 mod hub {
     use std::future::Future;
 
