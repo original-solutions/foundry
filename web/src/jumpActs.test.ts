@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord, FoundIssue } from "./api";
-import { fleet, type MachineView } from "./fleet";
+import { fleet, withFactory, type MachineView } from "./fleet";
 import { destinations, type Destination } from "./jump";
 import { actsName, foundActs, rowActs } from "./jumpActs";
 import type { Context } from "./TerminalMenu";
-import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const at = (): Context =>
   ({
@@ -101,6 +101,23 @@ describe("an ended session's acts", () => {
     const machines = view(records(true));
     const acts = rowActs(ended(machines), { ...at(), machines, here: ME }, machines, [])!;
     expect(acts.map((a) => a.label)).toEqual(["Resume", "Open its page"]);
+  });
+});
+
+describe("factory build session", () => {
+  const RUN = "o__r__12__1";
+  const built = (): AnyRecord => {
+    const r = session(ME, "s5", "w1", "t5", "failed", { since: Date.now() });
+    return { ...r, body: { ...r.body, conversation: "c-s5", run: RUN } } as AnyRecord;
+  };
+  const records = [sample(ME, 1), workspace(ME, "w1", "fac/12-1", { deleted: true }), terminal(ME, "t5", "w1", "exited", { deleted: true }), built()];
+
+  it("offers a stuck run's ended build session its page and no Resume", () => {
+    const machines = withFactory(fleet(records, settings(), {}, [ME], undefined, { now: Date.now() }), factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } }));
+    const ended = destinations(machines).find((d): d is Extract<Destination, { kind: "settled" }> => d.kind === "settled")!;
+    expect(ended.ended.run).toBe(RUN);
+    const acts = rowActs(ended, { ...at(), machines, here: ME }, machines, [])!;
+    expect(acts.map((a) => a.label)).toEqual(["Open its page"]);
   });
 });
 

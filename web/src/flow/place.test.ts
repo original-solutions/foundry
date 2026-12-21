@@ -787,6 +787,49 @@ describe("terminals and lead", () => {
   });
 });
 
+describe("a stuck run's ended build session", () => {
+  const built = (id: string, terminalId: string, run: string, extra: { version?: number } = {}): AnyRecord => {
+    const record = session(ME, id, "w1", terminalId, "failed", { version: extra.version ?? 5, since: 1000 });
+    return { ...record, body: { ...record.body, conversation: `c-${id}`, run } };
+  };
+  const ended = (archived = false) => [workspace(ME, "w1", "fac/12-1", { deleted: archived }), terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }), built("s1", "t1", RUN)];
+  const stuck = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["w1"] })] }));
+
+  it("is a settled session row on the stuck run's card, among its sessions in version order", () => {
+    const records = [...ended(), session(ME, "s2", "w1", "t2", "idle", { version: 9 }), terminal(ME, "t2", "w1"), terminal(ME, "sh1", "w1", "running", { version: 2 })];
+    const c = card(build({ records, statuses: stuck }), RUN);
+    expect(c.terminals.map((t) => [t.kind, t.terminal])).toEqual([
+      ["session", "t1"],
+      ["session", "t2"],
+      ["shell", "sh1"],
+    ]);
+    expect(c.terminals[0]).toMatchObject({ kind: "session", session: "s1", state: "failed", since: 1000, model: "opus", workspace: "w1", settled: true });
+    expect(c.terminals[0].machine?.id).toBe(ME);
+    expect(c.terminals[1]).not.toHaveProperty("settled");
+  });
+
+  it("is on the card when its workspace is archived", () => {
+    const c = card(build({ records: ended(true), statuses: stuck }), RUN);
+    expect(c.workspaces).toEqual([]);
+    expect(c.terminals.map((t) => [t.terminal, t.kind === "session" && t.settled])).toEqual([["t1", true]]);
+  });
+
+  it.each([
+    ["pr-open", statuses(status("p1", { runs: [liveRun({ run: RUN, step: "pr-open", workspaces: ["w1"] })] }))],
+    ["needs-info", statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "needs_info", workspaces: ["w1"] })] }))],
+  ])("is not on a %s run's card", (_, said) => {
+    expect(card(build({ records: ended(), statuses: said }), RUN).terminals).toEqual([]);
+  });
+
+  it("is not on another stuck run's card", () => {
+    const other = "o__r__13__1";
+    const said = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck" }), heldUp({ run: other, kind: "stuck", workspaces: ["w1"] })] }));
+    const board = build({ records: [...ended(), built("s9", "t9", other), terminal(ME, "t9", "w1", "exited", { deleted: true })], statuses: said });
+    expect(card(board, RUN).terminals.map((t) => t.terminal)).toEqual(["t1"]);
+    expect(card(board, other).terminals.map((t) => t.terminal)).toEqual(["t9"]);
+  });
+});
+
 describe("ended gate session row", () => {
   const RUN2 = "o__r__13__1";
   const build1 = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t1", "w1"), terminal(ME, "sh1", "w1", "exited", { exit_code: 0 })];
