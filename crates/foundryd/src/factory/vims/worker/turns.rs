@@ -943,15 +943,14 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let entry =
-            match self.carry_skills(vims, run, entry, &dir, &ready, entry.role == Role::Build)? {
-                Skills::Carried(carried) => carried.entry,
-                Skills::Waiting => return Ok(()),
-                Skills::Failed(why) => {
-                    self.state.see_turn(workspace, n, TurnSeen::Refused(why));
-                    return Ok(());
-                }
-            };
+        let entry = match self.carry_skills(vims, run, entry, &dir, &ready, true)? {
+            Skills::Carried(carried) => carried.entry,
+            Skills::Waiting => return Ok(()),
+            Skills::Failed(why) => {
+                self.state.see_turn(workspace, n, TurnSeen::Refused(why));
+                return Ok(());
+            }
+        };
         let entry = &entry;
         let step = Step::Turn(n);
         let key = key_of(run, entry, &step);
@@ -1027,6 +1026,7 @@ impl VimsWorker<'_> {
             }
         }
         if first
+            && entry.role == Role::Build
             && self
                 .placed_by(run)
                 .is_some_and(|placed| placed != self.scope.me)
