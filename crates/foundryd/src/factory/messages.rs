@@ -1273,13 +1273,50 @@ pub fn checks_failure_text(sha: &str, failed: &[FailedCheck]) -> String {
 const MAX_NEEDS_PERSON: usize = 10;
 
 fn needs_person_field(text: &str) -> String {
-    check_field(text)
+    let text = check_field(text)
         .replace('\\', "\\\\")
+        .replace('&', "&amp;")
         .replace('[', "\\[")
         .replace(']', "\\]")
         .replace('<', "&lt;")
         .replace('@', "@\u{200b}")
         .replace("://", ":\u{200b}//")
+        .replace('#', "#\u{200b}");
+    break_word(&break_word(&text, "www."), "gh-")
+}
+
+fn break_word(text: &str, word: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (at, _) in lower.match_indices(word) {
+        let split = at + word.len() - 1;
+        out.push_str(&text[last..split]);
+        out.push('\u{200b}');
+        last = split;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+pub fn needs_person_kept(items: Vec<NeedsPerson>) -> Vec<NeedsPerson> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(at, item)| {
+            if at < MAX_NEEDS_PERSON {
+                NeedsPerson {
+                    criterion: check_field(&item.criterion),
+                    what: check_field(&item.what),
+                }
+            } else {
+                NeedsPerson {
+                    criterion: String::new(),
+                    what: String::new(),
+                }
+            }
+        })
+        .collect()
 }
 
 pub fn needs_person_section(sha: &str, items: &[NeedsPerson]) -> String {
@@ -1337,7 +1374,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` for a result the project's configured checks give on this commit: the checks `factory.required_checks` names in `.dw/config.yml` when `factory.gate_in_ci` is on there, else the commands under `factory.gate`. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a command those checks do not run. When you cannot tell which it is, write `needs a person`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part those checks do not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` for a result the project's configured checks give on this commit: the checks `factory.required_checks` names in `.dw/config.yml` when `factory.gate_in_ci` is on there, else the commands under `factory.gate`. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a command those checks do not run. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part those checks do not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
         ),
     )
 }
