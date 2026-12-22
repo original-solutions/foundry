@@ -1530,7 +1530,7 @@ impl Inner {
             // Wakes the stuck timer, which ends.
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
-                self.limit_ended(&body).await;
+                self.limit_ended(body).await;
                 let hider = live
                     .given
                     .iter()
