@@ -12318,6 +12318,41 @@ mod settling {
     }
 
     #[tokio::test]
+    async fn an_old_copy_left_in_removing_does_not_stop_an_archive() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "both").await;
+        let worktree = setup.folder_of(remote.project, id);
+        put_aside(&setup, id);
+
+        setup.workspaces.archive(id, false).await.unwrap();
+
+        assert!(setup.record(id).unwrap().deleted);
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+    }
+
+    #[tokio::test]
+    async fn a_forced_archive_goes_on_when_the_only_copy_cannot_be_put_back() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "only-copy").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+        moved_aside(&setup, id, &worktree);
+        let home = worktree.parent().unwrap();
+        chmod(home, 0o555);
+
+        let archived = setup.workspaces.archive(id, true).await;
+        chmod(home, 0o755);
+
+        archived.unwrap();
+        assert!(setup.record(id).unwrap().deleted);
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+    }
+
+    #[tokio::test]
     async fn a_workspace_whose_folder_is_named_for_its_branch_gets_it_back_there() {
         for by in BOTH {
             let setup = Setup::new();
