@@ -4,8 +4,6 @@ Product: Foundry. A change to P2's gate.
 
 Status: approved 2026-12-03 after three council rounds (Claude, Gemini, Grok), from a chat about factory pull requests that arrive at `factory:pr-open` and then fail review-gate. Tom settled R1, R2, R3 and R11 in that chat. Tracking issue: #948. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (approved) changes this spec (the council as a review, the effective `review` key, its send-back and stop codes); see its Amends.
-
 ## Why
 
 `P1-core.md` deferred "the review loop to 5 out of 5" to P2b. P2b was never written, so the gate only runs tests and CI. The only review a factory pull request gets is the persona panel inside the `factory-build` skill. The session that wrote the change runs that panel, drops and settles its findings, and writes the score into the pull request body.
@@ -29,13 +27,15 @@ The two reviews disagree for four reasons:
 
 A factory pull request reaches `factory:pr-open` only with a saved review-gate round of 5/5 on its head, posted on the pull request, in which no finding was settled by the factory, except by the project's Director login on a ruling (`arbiter.md`). It is the round `babysit-prs` and a person would run, by the same tool, so nobody reviews it again before merging.
 
+This goal and the acceptance criteria below (a saved review-gate round of 5/5 before ready) apply when the effective `review` ([council.md](council.md), CN11) is `review-gate` or `shadow`. Under `review: council` a council pass on the head takes the round's place (council.md, CN4).
+
 Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr-open` through the review stage after `babysit-prs` reads Foundry's review (see "Foundry's own config"), none gets a code commit after `pr-open` other than a merge of the base, before it merges.
 
 ## Scope
 
 In:
 
-- A `review_gate` key in `.dw/config.yml` that adds the review stage, and `limits.review_rounds`.
+- A `review_gate` key in `.dw/config.yml` that adds the review stage, and `limits.review_rounds`. A `review` key, one of `off`, `review-gate`, `council` and `shadow`, wins over it when both are set, and `review_gate: true` with no `review` key reads as `review-gate` ([council.md](council.md), CN11). The review is review-gate under `review-gate` and `shadow`, and the council under `council`.
 - The review stage: after a gate attempt passes, Foundry runs one review-gate round on the gated head, in a workspace on a fleet machine that can run one. With `review_gate` on, that workspace is the gate workspace (`gate-session.md`, G1).
 - Open findings sent back to the build session, the way a gate failure is.
 - The stops: rounds spent, no progress, an unchanged head, a changed `.review.md`, review state changed under the run, a round handed to a person, a round that cannot run.
@@ -47,7 +47,6 @@ In:
 Out:
 
 - Any settle by a factory session, or by Foundry under any login but the project's Director login on a ruling (R2, `arbiter.md`).
-- The council, in any form. Its seats exist on one machine only.
 - Reviews on a Vims host. A Vims project's review runs on a fleet machine.
 - A new lane on the board. A run under review stays in the "gate" lane.
 - Turning the key on for any repo but foundry. Each repo does that in its own config change, with its own `.review.md` and its own factory login.
@@ -82,7 +81,7 @@ factory:
 
 The coordinator reads both from the default branch's `.dw/config.yml`, like every other key, so a pull request cannot turn the stage off. Without `review_gate` nothing changes. With it, every launch message (a new run, a resume and a feedback round) gains this line, and the session reads that line, not the worktree's config:
 
-> The factory's gate session checks the acceptance criteria. The suite and review-gate run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
+> The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
 
 The line tells the session to skip the persona panel and the `factory.gate` list. The gate session checks the acceptance criteria instead (`gate-session.md`, "The build session").
 
@@ -140,11 +139,15 @@ It goes as a gate failure goes (F12): a typed line, `The factory review found op
 
 The open findings from the tail follow, cut as a failed check's lines are cut (`messages.rs`).
 
+A council review's send-back takes the same path, with the same typed line `The factory review found open findings. Read <path>` and the same send-back step, so a council send-back is a review send-back to `director.md` D2 and `arbiter.md` A1. Its file says "council review <n>" where this one gives a score, and names each open finding by its id ([council.md](council.md), CN5).
+
 It takes the gate failure's path, interruptions and resumes included. A head the session pushes in answer is gated again. That gate spends nothing from `gate_retries`: a send-back is counted in `review_rounds` alone. A reply with no new head is reviewed on an unchanged head, which `review-round` refuses (exit 14). With the gate session, the counting rule under "Send-back" in `gate-session.md` applies instead: a red suite on the new head spends one of `gate_retries`, and a later `FACTORY-DONE` on the same commit sticks `gate-no-change`.
 
 ### Stops
 
 Each stop makes the run stuck. When a saved round exists, the stuck comment names its open finding ids and links review-gate's comment.
+
+A council review stops with four of these codes, `review-rounds-spent`, `review-no-progress`, `review-no-change` and `review-could-not-run`. Its no-progress comparison is on council finding ids and also starts again with each feedback round ([council.md](council.md), CN5, CN6). The other stops below are review-gate's.
 
 - **Rounds spent.** The `review_rounds`-th round of this run round ends `open`: `review-rounds-spent`.
 - **No progress.** A saved round whose set of open finding ids is exactly the set of the last round of the same run round that went back to the build session: `review-no-progress`. Order does not matter. A round with other ids, fewer ids or ids added to the earlier set is sent back, a new blocker included. A round's ids are the first ` | ` field of each `finding: ` line in its result, and its `review-saved` step records them. When either round has no ids recorded, such as a `review-saved` step written before ids were recorded, the round is not stuck for no progress; `review-rounds-spent` still bounds it. A round saved for a head that moved never reached the session, so it is no baseline. The comparison rests on review-gate's ids being stable: across the rounds of one pull request it keeps a finding's id when it rewords the title or changes its severity, marks a fixed finding `fixed` so it leaves the open set, and numbers a new finding after the highest id it has used. The posted state of pull requests 1390, 1409 and 1431 shows each of these, and `workspaces/review.rs` tests the comparison on their rounds.
@@ -256,8 +259,8 @@ On foundry, the canary runs are read from their run records: one run with findin
 
 ## Acceptance criteria
 
-- A project without `review_gate` gates exactly as before.
-- With `review_gate`, no pull request is marked ready or labelled `factory:pr-open` without a saved review-gate round of 5/5 on its head, posted on the pull request by the factory's login.
+- A project whose effective `review` is `off` gates exactly as before.
+- With the effective `review` at `review-gate` or `shadow`, no pull request is marked ready or labelled `factory:pr-open` without a saved review-gate round of 5/5 on its head, posted on the pull request by the factory's login.
 - Open findings reach the build session, and every stop with a saved round names its open ids.
 - A settle from the factory's login is never counted. A settle from the project's Director login on a ruling is counted, and is posted only by the worker's arbiter step.
 - No round runs on a head already reviewed while findings are open on it.
