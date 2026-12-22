@@ -135,6 +135,8 @@ The daemon runs without them, and the machine still takes manual sessions and ta
 
 A machine on a `foundryd` from before this check, a Mac included, takes no factory build and no gate session either. Its reason is "its foundryd does not say whether it can start the sandbox: update foundryd on it".
 
+A machine below `SANDBOX_SINCE`, the build that checks each tool call of a factory session, also takes no council, arbiter or Director session. Its reason says it is below `SANDBOX_SINCE`. Update foundryd on it.
+
 To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
 
 ```sh

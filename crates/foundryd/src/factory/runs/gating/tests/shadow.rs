@@ -1,6 +1,5 @@
 use super::council::{
-    BOT, Flow, NEXT, begin, begin_speaking, checks, done_with, finds, passed, poster, tracker,
-    verdict,
+    BOT, Flow, NEXT, begin, checks, done_with, finds, passed, poster, tracker, verdict,
 };
 use super::gate_sessions::gate_session_in_ci::built_at;
 use super::review_sessions::review_session::result;
@@ -523,7 +522,7 @@ mod placed {
 
     #[test]
     fn a_machine_below_the_council_protocol_takes_no_shadow() {
-        let mut side = Side::asked_of(begin_speaking(Review::Shadow, COUNCIL_REVIEW_SINCE - 1));
+        let mut side = Side::asked();
         side.flow.rig.view = StoreView::builder()
             .online(builder())
             .sample(sample(machine(), 0))

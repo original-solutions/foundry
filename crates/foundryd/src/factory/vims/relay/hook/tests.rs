@@ -252,10 +252,18 @@ mod settings_files {
     #[test]
     fn a_machine_session_s_settings_are_unchanged() {
         assert_eq!(claude::settings_json(Path::new(CURL)), plain(POST));
-        assert_eq!(
-            claude::factory_settings_json(Path::new(CURL), None),
-            factory(POST)
-        );
+        let mut settings = claude::factory_settings_json(Path::new(CURL), None);
+        let hooks = settings["hooks"].as_object_mut().unwrap();
+        for event in ["PreToolUse", "PreSkillShellCommand"] {
+            let check = hooks.remove(event).unwrap();
+            assert_eq!(check[0]["hooks"][0]["onFailure"], "block", "{event}");
+        }
+        let mut wanted = factory(POST);
+        wanted["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        assert_eq!(settings, wanted);
     }
 
     #[test]
