@@ -26559,6 +26559,8 @@ mod a_starting_ask {
     use crate::factory::resume_asks::New;
     use foundry_proto::factory::{ResumeAsker, ResumeFailure, ResumeState};
 
+    mod stuck_comments;
+
     fn taken_over(rig: &mut Rig) {
         rig.me = MachineId(uuid::Uuid::from_u128(0xe1));
         rig.ledger = Ledger::new(
