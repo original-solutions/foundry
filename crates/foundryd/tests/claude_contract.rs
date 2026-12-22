@@ -4301,17 +4301,10 @@ exit 0
         fn settings(&self) -> Value {
             let f = &self.f;
             let denied = f.denied_paths();
-            let read_rules: Vec<String> = denied
-                .iter()
-                .flat_map(|p| {
-                    let transcripts = p.ends_with("projects");
-                    let p = text(p);
-                    if transcripts {
-                        return vec![format!("Read(/{p}/**/*.jsonl)")];
-                    }
-                    vec![format!("Read(/{p})"), format!("Read(/{p}/**)")]
-                })
-                .collect();
+            let mut read = json!({});
+            for path in &denied {
+                claude::deny_read(&mut read, path, &f.worktree);
+            }
             let mut deny_read: Vec<String> = denied.iter().map(|p| text(p)).collect();
             deny_read.push(text(&f.home));
             let record = json!({"type": "command", "command": record_command(&self.curl)});
@@ -4334,7 +4327,7 @@ exit 0
             let worktrees = f.common.join("worktrees").join("w");
             json!({
                 "skipDangerousModePermissionPrompt": true,
-                "permissions": {"deny": read_rules},
+                "permissions": read["permissions"],
                 "hooks": hooks,
                 "sandbox": {
                     "enabled": true,

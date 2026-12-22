@@ -732,7 +732,10 @@ impl Inner {
                     claude::settings_json(&curl)
                 };
                 for path in &credentials {
-                    claude::deny_read(&mut json, path);
+                    claude::deny_read(&mut json, path, &worktree);
+                }
+                if marked.is_some() {
+                    claude::deny_foundry(&mut json, &data);
                 }
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);

@@ -181,8 +181,8 @@ pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
 }
 
 pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
-    if let Some(link) = claude::tmp_link(folder) {
-        claude::unlink_tmp(&link, folder);
+    if let Some(short) = claude::short_tmp(folder) {
+        claude::remove_short_tmp(&short)?;
     }
     match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -406,7 +406,7 @@ fn factory_env(
 
 fn local_env(data: &Path, folder: &Path) -> Vec<(String, String)> {
     let cache = data.join(claude::CACHE);
-    let tmp = claude::tmp_link(folder).unwrap_or_else(|| folder.join(claude::TMP));
+    let tmp = claude::short_tmp(folder).unwrap_or_else(|| folder.join(claude::TMP));
     let mut env = vec![("TMPDIR", tmp)];
     env.extend(
         [

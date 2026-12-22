@@ -2,10 +2,12 @@
 //! a folder is marked trusted so the trust prompt does not stop a session, and the keys that
 //! type a session's first prompt.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -188,15 +190,76 @@ pub fn deny_edit(settings: &mut Value, path: &Path) {
     add_permission(settings, "deny", permission_rule("Edit", path, "/**"));
 }
 
-pub fn deny_read(settings: &mut Value, path: &Path) {
-    let ends: &[&str] = if path.ends_with(PROJECTS) {
-        &["/**/*.jsonl"]
+pub fn deny_read(settings: &mut Value, path: &Path, worktree: &Path) {
+    let ends = if path.ends_with(PROJECTS) {
+        let mut ends = vec!["/**/*.jsonl".to_owned()];
+        ends.extend(other_projects(path, worktree));
+        ends
     } else {
-        &["", "/**"]
+        vec![String::new(), "/**".to_owned()]
     };
     for path in [path.to_path_buf(), resolved(path)] {
-        for end in ends {
+        for end in &ends {
             add_permission(settings, "deny", permission_rule("Read", &path, end));
+        }
+    }
+}
+
+fn other_projects(projects: &Path, worktree: &Path) -> BTreeSet<String> {
+    let all = || BTreeSet::from(["/**".to_owned()]);
+    let entries = match std::fs::read_dir(projects) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return BTreeSet::new(),
+        Err(_) => return all(),
+    };
+    let own = project_name(worktree);
+    let cut = own.len() > PROJECT_NAME_MAX;
+    let own = &own[..own.len().min(PROJECT_NAME_MAX)];
+    let mut ends = BTreeSet::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return all() };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let shared = name
+            .chars()
+            .zip(own.chars())
+            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+            .count();
+        if shared == own.len() && (cut || name.len() == own.len()) {
+            continue;
+        }
+        let mut end = "/".to_owned();
+        let differing: String = name.chars().take(shared + 1).collect();
+        push_escaped(&mut end, &differing);
+        end.push_str(if differing.len() > shared {
+            "*/**"
+        } else {
+            "/**"
+        });
+        ends.insert(end);
+    }
+    ends
+}
+
+fn project_name(worktree: &Path) -> String {
+    resolved(worktree)
+        .to_string_lossy()
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect()
+}
+
+pub fn deny_foundry(settings: &mut Value, data: &Path) {
+    for data in [data.to_path_buf(), resolved(data)] {
+        for end in FOUNDRY_SECRETS {
+            for tool in ["Read", "Edit"] {
+                add_permission(settings, "deny", permission_rule(tool, &data, end));
+            }
+        }
+        for end in FOUNDRY_MACHINERY {
+            add_permission(settings, "deny", permission_rule("Edit", &data, end));
         }
     }
 }
@@ -515,8 +578,9 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
     for made in [folder.join(GH), folder.join(TMP)] {
         writes.push(private_dir(&made)?);
     }
-    if let Some(link) = tmp_link(folder) {
-        link_tmp(&link, &resolved(&folder.join(TMP)))?;
+    if let Some(short) = short_tmp(folder) {
+        make_short_tmp(&short)?;
+        writes.push(resolved(&short));
     }
     let mut shared = vec![cache.clone()];
     if own.is_some() {
@@ -692,45 +756,71 @@ pub(super) const CACHE: &str = "cache";
 pub(super) const GH: &str = "gh";
 pub(super) const TMP: &str = "tmp";
 const PROJECTS: &str = "projects";
+const PROJECT_NAME_MAX: usize = 200;
+const FOUNDRY_SECRETS: [&str; 5] = [
+    "/secrets.json*",
+    "/store.sqlite*",
+    "/sessions/*.curl",
+    "/sessions/*.given",
+    "/terminals/**",
+];
+const FOUNDRY_MACHINERY: [&str; 5] = [
+    "/sessions/*.json",
+    "/clones/*/hooks/**",
+    "/clones/*/config",
+    "/versions/**",
+    "/git-askpass",
+];
 const SOCKET_PATH_MAX: usize = 107;
 const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";
 
-pub(super) fn tmp_link(folder: &Path) -> Option<PathBuf> {
+pub(super) fn short_tmp(folder: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
-        short_tmp(folder, Path::new("/tmp"))
+        short_tmp_in(folder, Path::new("/tmp"))
     } else {
         None
     }
 }
 
-fn short_tmp(folder: &Path, root: &Path) -> Option<PathBuf> {
+fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     let socket = folder.join(TMP).as_os_str().len() + SANDBOX_SOCKET.len();
     let id = folder.file_name().filter(|_| socket > SOCKET_PATH_MAX)?;
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
-fn link_tmp(link: &Path, target: &Path) -> Result<(), SessionError> {
-    match std::os::unix::fs::symlink(target, link) {
+fn make_short_tmp(short: &Path) -> Result<(), SessionError> {
+    match std::fs::DirBuilder::new().mode(0o700).create(short) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && is_own_private(short) => {
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if std::fs::read_link(link).is_ok_and(|held| held == target) {
-                return Ok(());
-            }
             Err(SessionError::Refused(format!(
-                "{} is there already and is not this session's temporary folder.",
-                link.display()
+                "{} is there already and is not a private folder of this user, so it cannot be \
+                 the session's temporary folder.",
+                short.display()
             )))
         }
         made => made.map_err(|source| SessionError::Io {
-            what: format!("{}: link the temporary folder", link.display()),
+            what: format!("{}: create the folder", short.display()),
             source,
         }),
     }
 }
 
-pub(super) fn unlink_tmp(link: &Path, folder: &Path) {
-    if std::fs::read_link(link).is_ok_and(|held| held == resolved(&folder.join(TMP))) {
-        let _ = std::fs::remove_file(link);
+pub(super) fn remove_short_tmp(short: &Path) -> io::Result<()> {
+    if is_own_private(short) {
+        std::fs::remove_dir_all(short)
+    } else {
+        Ok(())
     }
+}
+
+fn is_own_private(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|held| {
+        held.is_dir()
+            && held.uid() == nix::unistd::geteuid().as_raw()
+            && held.permissions().mode() & 0o777 == 0o700
+    })
 }
 
 const HOME_CREDENTIALS: [&str; 23] = [
