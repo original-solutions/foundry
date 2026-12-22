@@ -209,15 +209,8 @@ pub(crate) fn why_not(
     machine: MachineId,
 ) -> Result<Option<String>, StoreError> {
     let newest = store
-        .since(machine, 0)?
-        .into_iter()
-        .filter_map(|record| match record {
-            AnyRecord::MachineSample(sample) if !sample.deleted && sample.owner == machine => {
-                Some(sample)
-            }
-            _ => None,
-        })
-        .max_by_key(|sample| sample.version);
+        .machine_sample(machine)?
+        .filter(|sample| !sample.deleted);
     let why = match newest {
         Some(sample) => passed_over(&sample, &settings.limits, online, &settings.paused, None),
         None if !online.contains(&machine) => Some(Why::Offline),
