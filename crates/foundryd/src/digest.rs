@@ -681,6 +681,8 @@ mod digest {
                 pr_url: None,
                 retryable: false,
                 approved_at: None,
+                raised_at: None,
+                sentence: None,
             }
         }
 
