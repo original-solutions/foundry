@@ -28,11 +28,11 @@ use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
+use super::message::Message;
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
-use crate::factory::github::app::{Http, Method, Request};
-use crate::factory::held::{SANDBOX_REASON, SandboxCheck};
-use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
+use crate::github_http::{Http, Method, Request};
+use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
@@ -6833,7 +6833,7 @@ exec "$agent" "$@""#;
 
     mod sandbox {
         use super::*;
-        use crate::factory::held::{SANDBOX_REASON, SandboxCheck};
+        use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
 
         fn script(path: &Path, text: &str) -> PathBuf {
             std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
@@ -9363,7 +9363,7 @@ exec "$agent" "$@""#;
         use std::collections::VecDeque;
 
         use super::*;
-        use crate::factory::github::app::{Method, Reply, Request as Call};
+        use crate::github_http::{Method, Reply, Request as Call};
 
         pub const NAME: &str = "Mona Octocat";
         pub const EMAIL: &str = "583231+Factory-Bot@users.noreply.github.com";

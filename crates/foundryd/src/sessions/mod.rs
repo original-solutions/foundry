@@ -39,9 +39,9 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::factory::held::SandboxCheck;
 use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
+use crate::sandbox::SandboxCheck;
 use crate::secrets::{GATEWAY, Secrets};
 #[cfg(test)]
 use crate::store::Op;
@@ -56,6 +56,8 @@ pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
 mod limit;
+pub mod message;
+pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ use std::path::Path;
 pub(crate) use deliver::hub_not_reached;
 pub use deliver::{
     HUB_NOT_REACHED, HubRefusal, HubSkillText, HubTar, TarLessons, end, folder,
-    hub_has_factory_build, hub_tar, tar_folder, vims_exec,
+    hub_has_factory_build, hub_tar, tar_folder,
 };
 
 pub fn sweep_library(data_dir: &Path) {

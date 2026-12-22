@@ -17,7 +17,6 @@ use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
-use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{self, prepare_session_text};
 use crate::factory::placing::{self, Slots};
 use crate::factory::receipt;
@@ -26,6 +25,7 @@ use crate::factory::worker::{
 };
 use crate::secrets::is_login;
 use crate::sessions::factory::BODY_PATH;
+use crate::sessions::result_line::{self, SessionResult};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 const NOT_ON_RECORD: &str = "The Director could not rule: the disputed findings are not on record.";
