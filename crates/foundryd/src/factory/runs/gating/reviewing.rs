@@ -725,7 +725,10 @@ impl Gate<'_, '_> {
             self.ctx.clock.now(),
             super::COUNCIL_START_EVERY,
         ) {
-            return Ok(GateStep::Waiting { reason });
+            let fault = self.ctx.reads().council_fault(self.run);
+            return Ok(GateStep::Waiting {
+                reason: fault.unwrap_or(reason),
+            });
         }
         self.keep_council_start();
         let start = match self.council_start(req) {
@@ -734,7 +737,9 @@ impl Gate<'_, '_> {
             Err(RunError::Tracker(error)) => {
                 let error = self.ctx.hide(&error.to_string());
                 tracing::warn!(run = %self.run, k = req.k, %error, "a waiting council was not started again");
-                return Ok(GateStep::Waiting { reason });
+                let fault = format!("the council could not be started again: {error}");
+                self.ctx.reads().keep_council_fault(self.run, &fault);
+                return Ok(GateStep::Waiting { reason: fault });
             }
             Err(error) => return Err(error),
         };

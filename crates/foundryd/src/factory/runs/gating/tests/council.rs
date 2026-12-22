@@ -791,6 +791,14 @@ mod state {
         }
     }
 
+    fn not_started_again() -> GateStep {
+        GateStep::Waiting {
+            reason:
+                "the council could not be started again: `TypedComments` failed: injected failure"
+                    .into(),
+        }
+    }
+
     fn due(flow: &Flow) {
         flow.rig.clock.advance(COUNCIL_START_EVERY);
     }
@@ -833,8 +841,9 @@ mod state {
         flow.rig.fake.fail(Op::TypedComments, 1);
         let logged = crate::test_log::Logged::default();
         let guard = logged.capture();
-        assert_eq!(waits(&flow), at_its_limit());
-        assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(waits(&flow), not_started_again());
+        flow.rig.clock.advance(COUNCIL_START_EVERY / 2);
+        assert_eq!(waits(&flow), not_started_again());
         drop(guard);
         let text = logged.text();
         assert_eq!(
@@ -846,7 +855,48 @@ mod state {
         assert_eq!(flow.starts().len(), 1);
         due(&flow);
         assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(waits(&flow), at_its_limit());
         assert_eq!(flow.starts().len(), 2);
+    }
+
+    #[test]
+    fn a_waiting_council_that_cannot_name_its_poster_says_so_with_the_secret_hidden() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        due(&flow);
+        let fake = flow.rig.fake.clone();
+        flow.rig.tracker = hides_hunter2(&fake).with_poster(Arc::new(|| {
+            Err(NoPoster::Later(
+                crate::factory::github::TrackerError::Other {
+                    kind: crate::factory::github::OtherKind::NoAnswer,
+                    message: "no answer for hunter2".into(),
+                },
+            ))
+        }));
+        let logged = crate::test_log::Logged::default();
+        let guard = logged.capture();
+        for _ in 0..2 {
+            assert_eq!(
+                waits(&flow),
+                GateStep::Waiting {
+                    reason: "the council could not be started again: no answer for [hidden]".into(),
+                }
+            );
+        }
+        drop(guard);
+        let text = logged.text();
+        assert!(text.contains("no answer for [hidden]"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(flow.starts().len(), 1);
+    }
+
+    fn hides_hunter2(fake: &Arc<FakeGitHub>) -> Hiding {
+        Hiding::new(
+            fake.clone(),
+            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+        )
+        .with_poster(poster())
+        .with_council_poster(fake.council_posting())
     }
 
     #[test]
@@ -855,12 +905,7 @@ mod state {
         let hiding = || {
             let mut flow = begin(Review::Council);
             let fake = flow.rig.fake.clone();
-            flow.rig.tracker = Hiding::new(
-                fake.clone(),
-                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
-            )
-            .with_poster(poster())
-            .with_council_poster(fake.council_posting());
+            flow.rig.tracker = hides_hunter2(&fake);
             flow
         };
         let hidden = |flow: &Flow| {
@@ -927,7 +972,7 @@ mod state {
         assert_eq!(waits(&flow), at_its_limit());
         flow.rig.fake.fail(Op::TypedComments, 1);
         due(&flow);
-        assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(waits(&flow), not_started_again());
         assert_eq!(flow.steps(), before);
         assert_eq!(flow.starts().len(), 2);
     }
