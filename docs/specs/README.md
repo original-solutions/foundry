@@ -26,7 +26,7 @@ A status is one of:
 | [The gate session](gate-session.md) | built | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
 | [Flow board](flow-board.md) | building | none | `web/src/App.tsx`, `web/src/flow/`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
-| [Machine storage](machine-storage.md) | approved | none | `crates/foundryd/src/workspaces/`, `crates/foundryd/src/store/`, `crates/foundryd/src/machine.rs`, `web/src/Machines.tsx` |
+| [Machine storage](machine-storage.md) | building | none | `crates/foundryd/src/workspaces/`, `crates/foundryd/src/store/`, `crates/foundryd/src/machine.rs`, `web/src/Machines.tsx` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
 | [AI accounts](ai-accounts.md) | built | none | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `web/src/NewSession.tsx` |
 | [Optional gateway](optional-gateway.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/daemon.rs` |
@@ -44,6 +44,7 @@ A status is one of:
 | [Machine skills](machine-skills.md) | approved | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
 | [The council](council.md) | approved | none | `crates/foundryd/src/factory/runs/gating/`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/factory.rs` |
 | [Onboarding personas](onboarding-personas.md) | approved | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
+| [Agent providers](agent-providers.md) | draft | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 
 Steps that are not code and are still open:
 

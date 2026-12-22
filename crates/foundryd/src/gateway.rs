@@ -361,7 +361,7 @@ pub struct Reader {
     pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Option<Kept>>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
-    pool_reading: Mutex<Option<PoolReading>>,
+    pool_reading: Mutex<Option<(String, PoolReading)>>,
     pool_source: Option<PoolSource>,
     clock: Arc<dyn Clock>,
 }
@@ -405,10 +405,19 @@ impl Reader {
         self.pool_reading
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|(_, reading)| reading.clone())
     }
 
-    fn keep_reading(&self, reading: Option<PoolReading>) {
+    pub fn pool_epoch(&self) -> Option<(String, u64)> {
+        self.pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(url, reading)| (url.clone(), reading.keys_epoch))
+    }
+
+    fn keep_reading(&self, reading: Option<(String, PoolReading)>) {
         *self
             .pool_reading
             .lock()
@@ -531,7 +540,7 @@ impl Reader {
         let health = match read {
             Ok((reading, health)) => {
                 let keys_epoch = reading.keys_epoch;
-                self.keep_reading(Some(reading));
+                self.keep_reading(Some((url.to_owned(), reading)));
                 source
                     .session_keys
                     .pool_read(url, keys_epoch, read_at + STALE_AFTER);
@@ -739,6 +748,78 @@ impl Reader {
             ),
             None => fleet.item(Kind::GatewayUnhealthy, fleet.me, fleet.me, title, todo),
         })
+    }
+}
+
+const STATIC_KEY_RISK: &str = "a key in a session's environment can be copied and spends the whole \
+                               pool until it is replaced everywhere";
+
+pub struct SessionKeyItems {
+    keys: Arc<crate::session_keys::SessionKeys>,
+    gateway: Arc<Reader>,
+}
+
+impl SessionKeyItems {
+    pub fn new(keys: Arc<crate::session_keys::SessionKeys>, gateway: Arc<Reader>) -> Self {
+        Self { keys, gateway }
+    }
+}
+
+fn refusal_told(why: crate::session_keys::Refusal) -> (String, String) {
+    use crate::session_keys::Refusal;
+    let (detail, todo) = match why {
+        Refusal::NotEnrolled => (
+            "this machine is not enrolled with the gateway",
+            "Run `foundryd keys show` on this machine and enroll the line it prints on the gateway",
+        ),
+        Refusal::Revoked => (
+            "the gateway has revoked this machine",
+            "If this machine should run sessions, enroll it on the gateway again",
+        ),
+        Refusal::StaleRequest => (
+            "this machine's clock is more than 2 minutes off the gateway's",
+            "Set this machine's clock right, or the gateway's if that is the one that is wrong",
+        ),
+        other => {
+            return (
+                format!("the gateway did not issue a session key: {other}"),
+                "See the daemon log, and check the gateway".to_owned(),
+            );
+        }
+    };
+    (detail.to_owned(), todo.to_owned())
+}
+
+impl Source for SessionKeyItems {
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        let last = self
+            .gateway
+            .url()
+            .and_then(|url| self.keys.last_refusal(&url));
+        let refused = last.map(|why| {
+            let (detail, todo) = refusal_told(why);
+            fleet.item_detailed(
+                Kind::GatewayRefusesKeys,
+                fleet.me,
+                fleet.me,
+                "Gateway refuses session keys".to_owned(),
+                detail,
+                todo,
+            )
+        });
+        let in_use = self.keys.static_key_in_use().then(|| {
+            fleet.item_detailed(
+                Kind::StaticKeyInUse,
+                fleet.me,
+                fleet.me,
+                "Sessions use the static gateway key".to_owned(),
+                STATIC_KEY_RISK.to_owned(),
+                "Fix what stops the gateway issuing session keys to this machine, then end the \
+                 sessions that started with the static key"
+                    .to_owned(),
+            )
+        });
+        refused.into_iter().chain(in_use).collect()
     }
 }
 
@@ -1518,6 +1599,7 @@ mod tests {
         use crate::session_keys::Http;
 
         const TITLE: &str = "Removed machine not revoked at the gateway";
+        const GATEWAY: &str = "https://gw.example";
 
         struct Rig {
             reader: Reader,
@@ -1579,10 +1661,13 @@ mod tests {
             }
 
             fn enrolled(&self, machines: &[MachineId]) {
-                *self.reader.pool_reading.lock().unwrap() = Some(PoolReading {
-                    keys_epoch: 7,
-                    enrolled_machines: machines.iter().map(ToString::to_string).collect(),
-                });
+                *self.reader.pool_reading.lock().unwrap() = Some((
+                    GATEWAY.to_owned(),
+                    PoolReading {
+                        keys_epoch: 7,
+                        enrolled_machines: machines.iter().map(ToString::to_string).collect(),
+                    },
+                ));
             }
 
             fn health(&self, health: Option<Health>, at: Duration) {
@@ -1710,14 +1795,17 @@ mod tests {
                 StampKey::Setting(SettingKey::Machine(other)),
                 Stamp { seq: 1, by: rig.me },
             );
-            *rig.reader.pool_reading.lock().unwrap() = Some(PoolReading {
-                keys_epoch: 7,
-                enrolled_machines: vec![
-                    rig.removed.to_string(),
-                    "not-a-uuid".to_owned(),
-                    other.to_string(),
-                ],
-            });
+            *rig.reader.pool_reading.lock().unwrap() = Some((
+                GATEWAY.to_owned(),
+                PoolReading {
+                    keys_epoch: 7,
+                    enrolled_machines: vec![
+                        rig.removed.to_string(),
+                        "not-a-uuid".to_owned(),
+                        other.to_string(),
+                    ],
+                },
+            ));
             let raised: BTreeSet<String> = rig
                 .reader
                 .items(&fleet)
@@ -1733,10 +1821,13 @@ mod tests {
         fn the_id_the_gateway_wrote_in_capitals_still_names_the_removed_machine() {
             let rig = Rig::new();
             rig.health(Some(Health::Healthy), rig.clock.now());
-            *rig.reader.pool_reading.lock().unwrap() = Some(PoolReading {
-                keys_epoch: 7,
-                enrolled_machines: vec![rig.removed.to_string().to_uppercase()],
-            });
+            *rig.reader.pool_reading.lock().unwrap() = Some((
+                GATEWAY.to_owned(),
+                PoolReading {
+                    keys_epoch: 7,
+                    enrolled_machines: vec![rig.removed.to_string().to_uppercase()],
+                },
+            ));
             assert_eq!(rig.raised(true).len(), 1);
         }
 
@@ -2411,6 +2502,247 @@ mod tests {
         assert!(reader.items(&machine.fleet()).is_empty());
     }
 
+    mod session_key_items {
+        use super::*;
+        use crate::clock::FakeClock;
+        use crate::join::Keys;
+        use crate::secrets::MemorySecrets;
+        use crate::session_keys::{Answer, BACK_OFF, Refusal, SessionKeys, Transport, Unreached};
+
+        const URL: &str = "https://user:pass-word-9c1@gw.example";
+        const RISK: &str = "a key in a session's environment can be copied and spends the whole \
+                            pool until it is replaced everywhere";
+
+        type Answered = Result<(u16, String), Unreached>;
+
+        struct Answers(Mutex<Option<Answered>>);
+
+        impl Transport for Answers {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<Answer, Unreached> {
+                let answer = self.0.lock().unwrap().clone().expect("an answer set");
+                answer.map(|(status, body)| Answer {
+                    status,
+                    retry_after: None,
+                    body: body.into_bytes(),
+                })
+            }
+        }
+
+        struct Rig {
+            answers: Arc<Answers>,
+            clock: Arc<FakeClock>,
+            keys: Arc<SessionKeys>,
+            source: SessionKeyItems,
+            machine: Machine,
+        }
+
+        fn rig() -> Rig {
+            rig_at(Arc::new(Reader::new(
+                Some(URL.to_owned()),
+                Arc::new(MemorySecrets::default()),
+            )))
+        }
+
+        fn rig_at(gateway: Arc<Reader>) -> Rig {
+            let answers = Arc::new(Answers(Mutex::new(None)));
+            let clock = Arc::new(FakeClock::new());
+            let keys = Arc::new(SessionKeys::new(
+                clock.clone(),
+                answers.clone(),
+                Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+            ));
+            Rig {
+                answers,
+                clock,
+                source: SessionKeyItems::new(keys.clone(), gateway),
+                keys,
+                machine: Machine::new(None),
+            }
+        }
+
+        impl Rig {
+            fn items(&self) -> Vec<Item> {
+                self.source.items(&self.machine.fleet())
+            }
+
+            fn refused(&self, answer: Result<(u16, &str), Unreached>) -> Refusal {
+                *self.answers.0.lock().unwrap() = Some(answer.map(|(status, code)| {
+                    let body = serde_json::json!({ "error": code, "message": "body-text-4e" });
+                    (status, body.to_string())
+                }));
+                self.clock.advance(BACK_OFF);
+                self.keys.start(URL, "s-1", None).unwrap_err().why
+            }
+
+            fn answers_a_key_at_epoch_one(&self) {
+                let body = serde_json::json!({
+                    "key": format!("fsk_{}", "a".repeat(43)),
+                    "expires_at": "2026-12-22T12:00:00Z",
+                    "ttl_seconds": 3000,
+                    "epoch": 1,
+                });
+                *self.answers.0.lock().unwrap() = Some(Ok((200, body.to_string())));
+            }
+
+            fn issued(&self) {
+                self.answers_a_key_at_epoch_one();
+                self.clock.advance(BACK_OFF);
+                self.keys.start(URL, "s-1", None).unwrap();
+            }
+        }
+
+        #[test]
+        fn nothing_is_raised_before_the_first_answer() {
+            assert_eq!(rig().items(), Vec::new());
+        }
+
+        #[test]
+        fn a_refused_key_raises_the_item_with_its_reason_until_a_key_is_issued() {
+            let rig = rig();
+            rig.refused(Ok((403, "not-enrolled")));
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            let me = rig.machine.me;
+            assert_eq!(item.kind, Kind::GatewayRefusesKeys);
+            assert_eq!(item.id, format!("gateway_refuses_keys:{me}"));
+            assert_eq!(item.machine, me);
+            assert_eq!(item.title.as_deref(), Some("Gateway refuses session keys"));
+            assert!(item.todo.contains("foundryd keys show"), "{}", item.todo);
+            rig.clock.advance(BACK_OFF * 100);
+            assert_eq!(rig.items(), items);
+            rig.issued();
+            assert_eq!(rig.items(), Vec::new());
+        }
+
+        #[test]
+        fn each_refusal_names_its_reason_and_what_to_do_and_nothing_secret() {
+            type Case<'a> = (Result<(u16, &'a str), Unreached>, &'a str, &'a str);
+            let cases: [Case; 10] = [
+                (Ok((401, "bad-signature")), "bad-signature", "daemon log"),
+                (Ok((401, "stale-request")), "clock", "clock"),
+                (Ok((401, "nonce-reused")), "nonce-reused", "daemon log"),
+                (
+                    Ok((403, "not-enrolled")),
+                    "not enrolled",
+                    "foundryd keys show",
+                ),
+                (Ok((403, "revoked")), "revoked this machine", "enroll"),
+                (Ok((429, "rate-limited")), "rate limiting", "daemon log"),
+                (Ok((503, "unavailable")), "unavailable", "daemon log"),
+                (Err(Unreached::TimedOut), "did not answer", "daemon log"),
+                (Err(Unreached::Failed), "could not be reached", "daemon log"),
+                (Ok((500, "unheard-of")), "answered 500", "daemon log"),
+            ];
+            for (answer, reason, todo) in cases {
+                let rig = rig();
+                let why = rig.refused(answer);
+                let items = rig.items();
+                assert_eq!(items.len(), 1, "{why:?}");
+                let detail = items[0].detail.clone().unwrap();
+                assert!(detail.contains(reason), "{why:?}: {detail}");
+                assert!(items[0].todo.contains(todo), "{why:?}: {}", items[0].todo);
+                assert_eq!(
+                    items[0].what,
+                    format!("Gateway refuses session keys: {detail}")
+                );
+                let named_clock = format!("{detail} {}", items[0].todo).contains("clock");
+                assert_eq!(named_clock, why == Refusal::StaleRequest, "{why:?}");
+                let shown = serde_json::to_string(&items).unwrap();
+                for hidden in ["pass-word-9c1", "gw.example", "body-text-4e", "unheard-of"] {
+                    assert!(!shown.contains(hidden), "{shown}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_key_from_before_the_last_revoke_names_the_revoke_and_the_daemon_log() {
+            let rig = rig();
+            rig.keys
+                .pool_read(URL, 2, rig.clock.now() + Duration::from_secs(3600));
+            rig.answers_a_key_at_epoch_one();
+            let why = rig.keys.start(URL, "s-1", None).unwrap_err().why;
+            assert_eq!(why, Refusal::BelowEpoch);
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::GatewayRefusesKeys);
+            let detail = items[0].detail.clone().unwrap();
+            assert!(detail.contains("before the last revoke"), "{detail}");
+            assert!(items[0].todo.contains("daemon log"), "{}", items[0].todo);
+            let shown = serde_json::to_string(&items).unwrap();
+            for hidden in ["clock", "fsk_", "pass-word-9c1", "gw.example"] {
+                assert!(!shown.contains(hidden), "{hidden}: {shown}");
+            }
+        }
+
+        #[test]
+        fn a_refusal_is_raised_only_while_its_own_gateway_is_in_use() {
+            let secrets = Arc::new(MemorySecrets::default());
+            let gateway = Arc::new(Reader::new(None, secrets.clone()));
+            let rig = rig_at(gateway.clone());
+            rig.refused(Ok((403, "revoked")));
+            for (stored, raised) in [(URL, 1), ("", 0), ("https://other.example/gw", 0), (URL, 1)] {
+                secrets.set(GATEWAY_URL, stored).unwrap();
+                gateway.read_url().unwrap();
+                assert_eq!(rig.items().len(), raised, "{stored}");
+            }
+        }
+
+        #[test]
+        fn the_reason_follows_the_last_failed_issue() {
+            let rig = rig();
+            rig.refused(Ok((401, "stale-request")));
+            rig.refused(Ok((503, "unavailable")));
+            let items = rig.items();
+            assert_eq!(items.len(), 1);
+            let detail = items[0].detail.clone().unwrap();
+            assert!(detail.contains("unavailable"), "{detail}");
+            assert!(!detail.contains("clock"), "{detail}");
+        }
+
+        #[test]
+        fn the_static_key_item_stands_from_the_first_session_to_the_last_one_ended() {
+            let rig = rig();
+            rig.keys.static_key_began("s-1");
+            rig.keys.static_key_began("round-1");
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            let me = rig.machine.me;
+            assert_eq!(item.kind, Kind::StaticKeyInUse);
+            assert_eq!(item.id, format!("static_key_in_use:{me}"));
+            assert_eq!(item.machine, me);
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Sessions use the static gateway key")
+            );
+            assert_eq!(item.detail.as_deref(), Some(RISK));
+            rig.keys.static_key_ended("s-1");
+            assert_eq!(rig.items(), items);
+            rig.keys.static_key_ended("round-1");
+            assert_eq!(rig.items(), Vec::new());
+        }
+
+        #[test]
+        fn both_items_stand_at_once_and_a_key_issued_clears_only_the_refusal() {
+            let rig = rig();
+            rig.refused(Ok((503, "unavailable")));
+            rig.keys.static_key_began("s-1");
+            let kinds = |items: Vec<Item>| items.iter().map(|item| item.kind).collect::<Vec<_>>();
+            assert_eq!(
+                kinds(rig.items()),
+                [Kind::GatewayRefusesKeys, Kind::StaticKeyInUse]
+            );
+            rig.issued();
+            assert_eq!(kinds(rig.items()), [Kind::StaticKeyInUse]);
+        }
+    }
+
     mod signed_pool {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2958,6 +3290,7 @@ mod tests {
             rig.store.set(GATEWAY_URL, &refusing()).unwrap();
             assert!(matches!(rig.read().await, Health::Unanswered(_)));
             assert_eq!(rig.reader.pool_reading(), None);
+            assert_eq!(rig.reader.pool_epoch(), None);
         }
 
         #[tokio::test]
