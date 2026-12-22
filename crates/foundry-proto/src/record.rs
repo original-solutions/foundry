@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::factory::{IdentityKey, RunId};
-use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
-use crate::units::Bytes;
+use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(rename = "Rec"))]
@@ -79,6 +79,21 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub origin: Option<Origin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    Scheduled {
+        schedule: ScheduleId,
+        slot: EpochMs,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +333,7 @@ pub(crate) mod tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         }
     }
@@ -537,6 +553,48 @@ pub(crate) mod tests {
         fn a_session_with_no_run_writes_no_run_key() {
             let json = serde_json::to_value(session().body).unwrap();
             assert!(json.get("run").is_none());
+        }
+    }
+
+    mod away {
+        use super::*;
+        use crate::ids::ScheduleId;
+        use crate::units::EpochMs;
+
+        #[test]
+        fn a_session_with_an_origin_round_trips_with_its_kind_schedule_and_slot() {
+            let schedule = ScheduleId::random();
+            let mut record = session();
+            record.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: EpochMs(1_700_172_800_000),
+            });
+            assert_round_trip(&record);
+            assert_eq!(
+                serde_json::to_value(&record.body).unwrap()["origin"],
+                serde_json::json!({
+                    "kind": "scheduled",
+                    "schedule": schedule,
+                    "slot": 1_700_172_800_000_u64,
+                })
+            );
+        }
+
+        #[test]
+        fn a_session_without_an_origin_round_trips_and_writes_no_origin_key() {
+            let record = session();
+            assert_eq!(record.body.origin, None);
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert!(json.get("origin").is_none(), "{json}");
+        }
+
+        #[test]
+        fn an_origin_this_build_does_not_know_parses_as_unknown() {
+            let mut json = serde_json::to_value(session().body).unwrap();
+            json["origin"] = serde_json::json!({ "kind": "webhook", "from": "ci" });
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(read.origin, Some(Origin::Unknown));
         }
     }
 
@@ -775,6 +833,7 @@ pub(crate) mod tests {
                         resumed_from: None,
                         account: None,
                         run: None,
+                        origin: None,
                     },
                 }),
             ),
@@ -995,6 +1054,7 @@ pub(crate) mod tests {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             }
         }
