@@ -32,7 +32,7 @@ import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
-import { MachinesRoute, SettingsRoute, Shell } from "./pages";
+import { MachinesRoute, SettingsRoute, Shell, StorageRoute } from "./pages";
 import { PageError, WindowError } from "./PageError";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
@@ -328,6 +328,7 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute, errorComponent: PageError });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute, errorComponent: PageError });
+const storageRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines/$machine/storage", component: StorageRoute, errorComponent: PageError });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute, errorComponent: PageError });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
@@ -338,6 +339,7 @@ export const routeTree = rootRoute.addChildren([
   indexRoute,
   terminalRoute,
   machinesRoute,
+  storageRoute,
   settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]),
 ]);
 export const router = createRouter({ routeTree });

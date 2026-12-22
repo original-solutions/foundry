@@ -142,7 +142,7 @@ describe("Machines", () => {
     expect(await within(laptop).findByText("it sent nothing for 15 s")).toBeDefined();
     expect(within(laptop).getByText(/3 s ago/)).toBeDefined();
     expect(within(card("studio")).queryByRole("button", { name: "Check now" })).toBeNull();
-    expect(sent().some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
+    expect(sent().some((s) => s.includes(ME) && !s.endsWith("/usage") && !s.endsWith("/storage"))).toBe(false);
 
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
     expect(await within(laptop).findByText(/Still not reached/)).toBeDefined();
