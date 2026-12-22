@@ -473,10 +473,10 @@ describe("ended gate session row", () => {
 });
 
 describe("factory build session", () => {
-  const STUCK = "Stuck. Set factory:ready to start a fresh run.";
+  const STUCK = "Stuck. Resume it, or retry for a fresh run.";
   const ended = sessionRow("failed", { terminal: "t9", session: "s9", settled: true });
   const stuck = (extra: Partial<Placed>): Placed =>
-    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, ...extra });
+    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }), held: "stuck" }, ...extra });
 
   it("shows a stuck run's ended build session as a row that says how to start a fresh run, counted with the others", async () => {
     const lead = sessionRow("idle");
@@ -487,12 +487,37 @@ describe("factory build session", () => {
     expect(within(drawer).getByText("3 sessions · foundry-studio · login-fix")).toBeDefined();
   });
 
+  it("names only Resume on a stuck run that offers no Retry", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
+    await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
+    expect(within(rows()[0]).getByText("Stuck. Resume it.")).toBeDefined();
+    expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
+  });
+
+  it("says a stuck run that offers neither Resume nor Retry needs factory:ready", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], code: "text-changed-during-build", approved_at: "2026-12-01T00:00:00Z" });
+    await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
+    expect(within(rows()[0]).getByText("Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
+    expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
+  });
+
   it("shows the row when the run has no workspace on the fleet, and counts it", async () => {
     const { drawer } = await peek(stuck({ workspaces: [], terminals: [ended], lead: ended }));
     expect(rows()).toHaveLength(1);
     expect(within(rows()[0]).getByText(STUCK)).toBeDefined();
     expect(within(drawer).getByText("1 session")).toBeDefined();
     expect(within(drawer).queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("offers Resume with a message box once, and posts it to the run's resume route", async () => {
+    const daemon = fakeDaemon({ "POST /api/factory/runs/:id/resume": () => json(200, { asked: true }) });
+    const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
+    const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" }, resumable: true }));
+    fireEvent.click(within(drawer).getByTestId("resume-run"));
+    fireEvent.change(within(drawer).getByRole("textbox", { name: "Message for the resumed session" }), { target: { value: "go on" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
+    await within(drawer).findByText("Resume asked. The factory takes it up on its next pass.");
+    expect(daemon.reads.filter((r) => /resume|settle/.test(r.url))).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
   });
 
   it("counts no rows it does not show", async () => {
