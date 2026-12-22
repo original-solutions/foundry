@@ -476,6 +476,94 @@ mod tests {
         assert_ne!(rows(&store)[0].at, kept, "the 60th tick deletes it");
     }
 
+    mod away {
+        use foundry_proto::away::{AwayPost, Posted, ScheduleEvent, TrailEvent};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        use foundry_proto::ids::{MachineId, ScheduleId};
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        const OWNER: MachineId = MachineId(uuid::Uuid::from_u128(1));
+
+        fn days_back(days: i64) -> EpochMs {
+            EpochMs(u64::try_from(TEN - days * 86_400).unwrap() * 1_000)
+        }
+
+        fn hold(store: &Mutex<Store>, version: u64, body: FactoryBody) {
+            let record = FactoryRecord {
+                owner: OWNER,
+                version,
+                body,
+            };
+            store.lock().unwrap().apply_factory(&record, OWNER).unwrap();
+        }
+
+        fn event(at: EpochMs) -> FactoryBody {
+            FactoryBody::ScheduleEvent(ScheduleEvent {
+                schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+                slot: at,
+                at,
+                event: TrailEvent::Prompted,
+            })
+        }
+
+        fn post(at: EpochMs) -> FactoryBody {
+            FactoryBody::AwayPost(AwayPost {
+                at,
+                post: Posted::Digest { slot: at },
+                delivered: true,
+                retry_at: None,
+            })
+        }
+
+        fn versions(store: &Mutex<Store>) -> Vec<u64> {
+            store
+                .lock()
+                .unwrap()
+                .factory_since(OWNER, 0, 100)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        #[test]
+        fn trail_and_webhook_records_go_after_90_days_on_the_first_tick_and_every_60th() {
+            let (_dir, store) = open();
+            hold(&store, 1, event(days_back(91)));
+            hold(&store, 2, post(days_back(91)));
+            hold(&store, 3, event(days_back(89)));
+            hold(&store, 4, post(days_back(89)));
+            hold(&store, 9, event(days_back(0)));
+            let now = Arc::new(AtomicI64::new(TEN));
+            let mut recorder = Recorder::new(Given::new(Vec::new()), clock(&now));
+
+            recorder.tick(&store);
+            assert_eq!(versions(&store), vec![3, 4, 9]);
+
+            now.store(TEN + 2 * 86_400, Ordering::SeqCst);
+            for _ in 1..60 {
+                recorder.tick(&store);
+            }
+            assert_eq!(versions(&store), vec![3, 4, 9]);
+            recorder.tick(&store);
+            assert_eq!(versions(&store), vec![9]);
+        }
+
+        #[test]
+        fn a_clock_before_the_first_90_days_of_1970_drops_nothing() {
+            let (_dir, store) = open();
+            hold(&store, 1, event(EpochMs(0)));
+            hold(&store, 2, event(EpochMs(1)));
+            let now = Arc::new(AtomicI64::new(0));
+
+            Recorder::new(Given::new(Vec::new()), clock(&now)).tick(&store);
+
+            assert_eq!(versions(&store), vec![1, 2]);
+        }
+    }
+
     /// A reader that counts its reads and always reads cpu 10, memory 20.
     struct Counting(Arc<std::sync::atomic::AtomicUsize>);
 
