@@ -1939,6 +1939,18 @@ describe("resume a scheduled session its limit stopped", () => {
     expect(resumed[0]).toContain("/api/sessions/s8/unsettle");
   });
 
+  it.each<[string, AttentionItem, string]>([
+    ["another scheduled session still running past its limit", over("s9", { detail: "hourly-sync on foundry-studio: still running past 120 minutes" }), "hourly-sync on foundry-studio: still running past 120 minutes"],
+    ["a session waiting for an answer", item("session_waiting", { what: "Which branch should I use?" }), "Which branch should I use?"],
+  ])("names the session on Resume when the card's reason is about %s", async (_, first, reason) => {
+    fakeDaemon({});
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [first, over()]), machine);
+    expectReason(card, reason, "warn");
+    expect(within(card).getByRole("button", { name: "Resume nightly-deps" }).title).toBe("nightly-deps, ended 1h ago");
+    expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
   it("numbers two stopped sessions that share a name", async () => {
     fakeDaemon({});
     const machine = fleetWith([settled({ name: "nightly" }), settled({ id: "s8", terminal: "t8", name: "nightly" })]);
@@ -1996,5 +2008,17 @@ describe("resume a scheduled session its limit stopped", () => {
     answer(json(409, { code: "conflict", error: "the workspace is gone" }));
     await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).toBeDefined());
     expect(document.activeElement).toBe(open);
+  });
+
+  it("does not take the focus when Resume comes back after a resume that worked", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t8" }) });
+    const machine = fleetWith([settled()]);
+    const { card, onOpen } = await show(workspaceCard(machine, [over()]), machine);
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).not.toBe(button));
+    expect(document.activeElement).toBe(document.body);
   });
 });
