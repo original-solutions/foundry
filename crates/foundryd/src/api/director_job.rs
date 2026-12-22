@@ -1049,6 +1049,38 @@ mod director_thread {
     }
 
     #[tokio::test]
+    async fn a_transcript_past_the_last_turn_is_not_read_at_rest_and_is_after_the_end() {
+        let f = Fx::new(TURN).await;
+        let session = f.started(conversation(&[])).await;
+        f.until_rest(&session, 1).await;
+        let next = ENTRY
+            .replace("the answer", "a later answer")
+            .replace(r#""id":"m1""#, r#""id":"m2""#)
+            .replace("6000", "7000");
+        std::fs::write(f.data.path().join("t.jsonl"), format!("{ENTRY}\n{next}\n")).unwrap();
+        let seen = f.seen(&session).await;
+        assert!(matches!(seen.state, ThreadState::Rest { .. }), "{seen:?}");
+        assert_eq!(seen.transcript, None);
+
+        let (status, said) = f
+            .call(
+                "end",
+                json!({"kind": session.kind, "workspace": session.workspace, "session": session.session}),
+            )
+            .await;
+        assert_eq!(status, 204, "{said}");
+        let seen = f.seen(&session).await;
+        assert!(matches!(seen.state, ThreadState::Ended { .. }), "{seen:?}");
+        assert_eq!(
+            seen.transcript,
+            Some(ThreadTranscript {
+                tokens: 7543,
+                compacted: false
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn nothing_is_typed_or_written_to_a_session_that_does_not_rest() {
         let f = Fx::new(
             "- hook: {event: SessionStart}\n- hook: {event: UserPromptSubmit}\n- wait_input\n- exit: 0\n",
