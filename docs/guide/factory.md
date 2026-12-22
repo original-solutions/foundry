@@ -150,9 +150,9 @@ While an issue is held, the factory comments on it once for its newest stuck att
 
 Under `review: council`, a run that stops with council findings still open lists them in its peek, under **Council findings**, each with its id, where it is and what it says. To close the ones that need no fix, tick them, type one reason in **Reason**, and click **Settle**. You need no GitHub login for this, and nothing is posted on the pull request. The next council review is told that a person settled those findings, and does not raise them again. A reason keeps its first 500 characters, and any secret Foundry knows is hidden in it.
 
-Once none is open, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If Foundry refuses a settle, the reason shows and what you typed stays. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
+Once none is open, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If Foundry refuses a settle, the reason shows and what you typed stays. Every machine in the fleet must run a Foundry that knows these settles: until then a settle is refused, and the refusal names the machine to update. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
 
-An instructor can still settle a finding with a comment on the pull request, `settle c3: the reason`.
+An instructor can still settle a finding with a comment on the pull request, `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that.
 
 A pull request with a finding settled by a person, either way, is never merged by the factory: you merge it.
 
