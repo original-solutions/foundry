@@ -50,7 +50,7 @@ impl Shadows {
     pub fn made(&self) -> BTreeSet<String> {
         self.kept
             .iter()
-            .filter(|(_, kept)| kept.created)
+            .filter(|(_, kept)| kept.asked())
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -76,6 +76,7 @@ impl Shadows {
             run: run.clone(),
             start,
             created: true,
+            machine: None,
             sent: None,
             refused: None,
         };
@@ -88,8 +89,15 @@ struct Kept {
     run: RunId,
     start: CouncilReviewStart,
     created: bool,
+    machine: Option<MachineId>,
     sent: Option<Sent>,
     refused: Option<String>,
+}
+
+impl Kept {
+    fn asked(&self) -> bool {
+        self.created || self.refused.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -111,6 +119,7 @@ struct Put {
     workspace: String,
     base: String,
     given: Vec<String>,
+    machine: Option<MachineId>,
     started: bool,
 }
 
@@ -142,15 +151,15 @@ pub fn drive(
     for shadow in &live {
         driver.settled(&shadow.name, driver.step(shadow))?;
     }
-    for shadow in driver.hidden(&live) {
-        driver.settled(&shadow.name, driver.unshown(&shadow))?;
-    }
     let unfinished: Vec<RunId> = ctx
         .ledger
         .runs(ctx.repo())?
         .into_iter()
         .map(|info| info.id)
         .collect();
+    for shadow in driver.hidden(&live, &unfinished) {
+        driver.settled(&shadow.name, driver.unshown(&shadow))?;
+    }
     driver.forget_ended(&live, &unfinished);
     if ctx.config.review == Review::Shadow {
         for run in &unfinished {
@@ -190,11 +199,13 @@ fn put(events: &[RunEvent], k: u32) -> Option<Put> {
                 workspace,
                 base,
                 given,
+                machine,
             } if of == k => {
                 last = Some(Put {
                     workspace,
                     base,
                     given,
+                    machine,
                     started: false,
                 });
             }
@@ -305,7 +316,7 @@ impl Driver<'_, '_> {
         let shown: BTreeSet<&str> = live.iter().map(|shadow| shadow.name.as_str()).collect();
         let shadows = &mut self.ctx.reads().shadows;
         shadows.kept.retain(|name, kept| {
-            kept.created || shown.contains(name.as_str()) || unfinished.contains(&kept.run)
+            kept.asked() || shown.contains(name.as_str()) || unfinished.contains(&kept.run)
         });
         let kept = &shadows.kept;
         shadows.faults.retain(|about, _| {
@@ -327,13 +338,18 @@ impl Driver<'_, '_> {
             .retain(|name, _| shown.contains(name.as_str()));
     }
 
-    fn hidden(&self, live: &[Shadow]) -> Vec<Shadow> {
+    fn hidden(&self, live: &[Shadow], unfinished: &[RunId]) -> Vec<Shadow> {
+        let asked_again =
+            |run: &RunId| self.ctx.config.review == Review::Shadow && unfinished.contains(run);
         self.ctx
             .reads()
             .shadows
             .kept
             .iter()
-            .filter(|(name, kept)| kept.created && !live.iter().any(|shadow| shadow.name == **name))
+            .filter(|(name, kept)| {
+                (kept.created || kept.asked() && !asked_again(&kept.run))
+                    && !live.iter().any(|shadow| shadow.name == **name)
+            })
             .filter_map(|(name, kept)| {
                 let (run, k) = named(self.ctx.repo(), name)?;
                 Some(Shadow {
@@ -342,14 +358,23 @@ impl Driver<'_, '_> {
                     k,
                     head: kept.start.head.clone(),
                     workspace: None,
-                    machine: None,
+                    machine: kept.machine,
                 })
             })
             .collect()
     }
 
+    fn away(&self, machine: MachineId) -> bool {
+        !self.ctx.view.online(Target::Machine(machine))
+            && self.shared.machines.iter().any(|known| known.id == machine)
+    }
+
     fn unshown(&self, shadow: &Shadow) -> Result<(), RunError> {
-        {
+        let gone = self.machine_gone(shadow);
+        if gone.is_none() {
+            if shadow.machine.is_some_and(|machine| self.away(machine)) {
+                return Ok(());
+            }
             let mut reads = self.ctx.reads();
             let missing = reads
                 .shadows
@@ -369,7 +394,7 @@ impl Driver<'_, '_> {
         self.incomplete(
             shadow,
             &read_progress(&events),
-            refused.as_deref().unwrap_or(NOT_SHOWN),
+            refused.or(gone).as_deref().unwrap_or(NOT_SHOWN),
         )
     }
 
@@ -465,6 +490,7 @@ impl Driver<'_, '_> {
             run: shadow.run.clone(),
             start: self.start(shadow, pr, &seen, put(events, shadow.k).map(|put| put.base))?,
             created: true,
+            machine: shadow.machine,
             sent: None,
             refused: None,
         })
@@ -500,6 +526,7 @@ impl Driver<'_, '_> {
         mut kept: Kept,
     ) -> Result<(), RunError> {
         kept.created = true;
+        kept.machine = shadow.machine.or(kept.machine);
         self.keep(&shadow.name, kept.clone());
         let given = open_in(&kept.start);
         let last =
@@ -510,6 +537,7 @@ impl Driver<'_, '_> {
                 workspace: workspace.to_string(),
                 base: kept.start.base.clone(),
                 given,
+                machine: kept.machine,
             };
             self.write(&shadow.run, &asked)?;
         }
@@ -551,13 +579,14 @@ impl Driver<'_, '_> {
         let requests = reviewed_by_review_gate(&events);
         let newest = requests.last().map(|asked| asked.k);
         for asked in requests {
+            let put = put(&events, asked.k);
             let shadow = Shadow {
                 name: gate::shadow_name(run, asked.k),
                 run: run.clone(),
                 k: asked.k,
                 head: asked.head,
                 workspace: None,
-                machine: None,
+                machine: put.as_ref().and_then(|put| put.machine),
             };
             if taken
                 .iter()
@@ -566,7 +595,7 @@ impl Driver<'_, '_> {
                 continue;
             }
             let kept = self.kept(&shadow.name);
-            let asked = put(&events, shadow.k).is_some();
+            let asked = put.is_some();
             if kept.is_none() && !asked && !self.chosen(&shadow, &events, newest, pr)? {
                 continue;
             }
@@ -630,12 +659,14 @@ impl Driver<'_, '_> {
         }
         let marker = council::shadow_marker(&shadow.run, shadow.k, &shadow.head);
         if let Some(comment) = poster.marked(ctx.repo(), pr, &marker)? {
-            return self.record(shadow, seen, Vec::new(), false, comment);
+            self.record(shadow, seen, Vec::new(), false, comment)?;
+            return self.archive(shadow);
         }
         let mut kept = Kept {
             run: shadow.run.clone(),
             start: self.start(shadow, pr, seen, None)?,
             created: false,
+            machine: Some(machine),
             sent: None,
             refused: None,
         };

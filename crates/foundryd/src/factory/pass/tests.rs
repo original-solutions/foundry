@@ -8677,7 +8677,7 @@ mod a_pass_that_panics {
         }
     }
 
-    fn panicking(rig: &mut Rig) {
+    pub(super) fn panicking(rig: &mut Rig) {
         rig.tracker = Hiding::new(Arc::new(Panics), Arc::new(|text: &str| text.to_string()));
     }
 
@@ -21787,10 +21787,15 @@ mod gate_queue {
 
     #[test]
     fn a_shadow_that_is_placed_is_held_however_its_project_s_next_pass_ends() {
-        let ends: [fn(&mut Rig); 3] = [
+        let ends: [fn(&mut Rig); 5] = [
             |_| {},
             |rig| rig.lease = LeaseState::NoToken,
             |rig| rig.hub.fail("factory:ready", 1),
+            |rig| {
+                rig.hub.ready(5);
+                rig.guard_for(1);
+            },
+            super::a_pass_that_panics::panicking,
         ];
         for (n, end) in ends.into_iter().enumerate() {
             let mut rig = Rig::new();
@@ -21805,9 +21810,38 @@ mod gate_queue {
                 .making(project_id(), &gate(5), 2);
             end(&mut rig);
             let report = rig.pass();
-            assert_eq!(report.failed.is_some(), n == 2, "{:?}", report.failed);
+            let failed = report.failed.as_ref().map(|failed| failed.to_string());
+            assert_eq!(failed.is_some(), n == 2 || n == 4, "case {n}: {failed:?}");
+            assert_eq!(
+                failed.is_some_and(|failed| failed.contains("panicked")),
+                n == 4
+            );
+            assert_eq!(report.lease_lost, n == 3, "case {n}");
             assert_eq!(on_builder(&rig.book, &view), Some(1), "case {n}");
         }
+    }
+
+    #[test]
+    fn a_shadow_placed_again_does_not_count_against_itself() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = [builder_machine(), reviewer_machine()]
+            .into_iter()
+            .fold(StoreView::builder().online(me()), |view, machine| {
+                view.online(machine)
+                    .sample(sample(machine, 0))
+                    .held(machine, holding(true))
+                    .speaks(machine, foundry_proto::messages::PROTOCOL)
+            })
+            .build();
+        let first = place_shadow_of(&book, a, &view, &gate(5), 3).unwrap();
+        for _ in 0..3 {
+            let again = place_shadow_of(&book, a, &view, &gate(5), 3).unwrap();
+            assert_eq!(again, first);
+        }
+        let beside = place_shadow_of(&book, a, &view, &gate(5), 4).unwrap();
+        assert_ne!(beside, first);
+        assert_eq!(book.lock().counted(&view), [(first, 1), (beside, 1)].into());
     }
 
     #[test]

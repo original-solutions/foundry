@@ -323,7 +323,11 @@ mod asked {
             after[steps.len()..],
             [
                 "council-shadow-chosen 2".to_owned(),
-                format!("council-shadow-asked 2 {} {BASE_TIP} -", shadow_ws(2)),
+                format!(
+                    "council-shadow-asked 2 {} {BASE_TIP} - {}",
+                    shadow_ws(2),
+                    machine()
+                ),
                 "council-shadow-started 2".to_owned(),
             ]
         );
@@ -672,11 +676,179 @@ mod placed {
         let mut side = Side::asked();
         side.flow.rig.worker.on_create(unreachable());
         side.drives();
-        assert!(side.holds().is_empty());
+        assert_eq!(side.holds(), ["fac/8-1-s2"]);
         side.starts();
         assert_eq!(side.holds(), ["fac/8-1-s2"]);
         side.reads(passed());
         assert!(side.holds().is_empty());
+    }
+
+    #[test]
+    fn a_shadow_whose_create_went_unanswered_keeps_its_machine_when_its_workspace_shows() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.holds(), ["fac/8-1-s2"]);
+        side.shows_up(shadow_ws(2));
+        side.drives();
+        assert_eq!(side.flow.starts().len(), 1);
+        assert_eq!(side.created().len(), 1);
+        assert_eq!(side.holds(), ["fac/8-1-s2"]);
+        side.reads(passed());
+        assert!(side.holds().is_empty());
+    }
+
+    #[test]
+    fn a_shadow_whose_create_is_not_sent_again_gives_its_machine_back() {
+        for finishes in [false, true] {
+            let mut side = Side::asked();
+            side.flow.rig.worker.on_create(unreachable());
+            side.drives();
+            if finishes {
+                side.finishes_run(true);
+            } else {
+                side.flow.rig.config.review = Review::ReviewGate;
+            }
+            for _ in 0..UNSEEN_PASSES {
+                assert_eq!(side.holds(), ["fac/8-1-s2"]);
+                assert!(side.comments().is_empty());
+                side.drives();
+            }
+            assert!(side.holds().is_empty());
+            assert!(side.only_comment().contains(NOT_SHOWN));
+            assert_eq!(side.created().len(), 1);
+            side.drives();
+            assert_eq!(side.comments().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_create_that_keeps_going_unanswered_is_sent_again_and_never_counted_missing() {
+        let mut side = Side::asked();
+        let passes = UNSEEN_PASSES as usize * 2;
+        for sent in 1..=passes {
+            side.flow.rig.worker.on_create(unreachable());
+            side.drives();
+            assert_eq!(side.created().len(), sent);
+            assert!(side.comments().is_empty());
+            assert_eq!(side.holds(), ["fac/8-1-s2"]);
+        }
+        side.starts();
+        side.reads(passed());
+        assert!(!side.only_comment().contains(NOT_SHOWN));
+        assert!(side.holds().is_empty());
+    }
+
+    #[test]
+    fn a_shadow_whose_comment_is_found_before_its_create_is_answered_gives_its_machine_back() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.holds(), ["fac/8-1-s2"]);
+        let marker = shadow_marker(&side.flow.run, 2, HEAD);
+        side.flow
+            .rig
+            .ctx()
+            .council_poster()
+            .unwrap()
+            .unwrap()
+            .post(REPO, 12, &format!("{HEADING}\n"), &marker)
+            .unwrap();
+        side.drives();
+        assert!(side.holds().is_empty());
+        assert_eq!(side.comments().len(), 1);
+        assert_eq!(side.shadow_steps().len(), 1);
+        assert_eq!(side.created().len(), 1);
+    }
+
+    const AWAY: Option<Duration> = Some(Duration::from_secs(60));
+
+    #[test]
+    fn a_workspace_is_not_missed_while_its_machine_is_offline() {
+        for restarts in [false, true] {
+            let mut side = Side::asked();
+            side.starts();
+            let hidden = side.live.remove(0);
+            side.gone = AWAY;
+            if restarts {
+                side.restarts();
+            }
+            for _ in 0..UNSEEN_PASSES * 2 {
+                side.drives();
+            }
+            assert!(side.comments().is_empty());
+            side.gone = None;
+            for _ in 1..UNSEEN_PASSES {
+                side.drives();
+            }
+            assert!(side.comments().is_empty());
+            side.live.push(hidden);
+            side.reads(passed());
+            assert!(would(&side.only_comment()).ends_with(" yes."));
+            assert_eq!(side.created().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_hidden_shadow_whose_machine_is_gone_could_not_run() {
+        for restarts in [false, true] {
+            let mut side = Side::asked();
+            side.starts();
+            side.live.clear();
+            if restarts {
+                side.restarts();
+            }
+            side.gone = Some(gate::MACHINE_GONE_AFTER - Duration::from_secs(1));
+            side.drives();
+            assert!(side.comments().is_empty());
+            side.gone = Some(gate::MACHINE_GONE_AFTER);
+            side.drives();
+            let name = side.flow.rig.ctx().target_name(Target::Machine(machine()));
+            side.incomplete(&format!(
+                "the shadow review's machine {name} was unreachable for 5 minutes"
+            ));
+            assert!(side.holds().is_empty());
+            side.drives();
+            assert_eq!(side.comments().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_hidden_shadow_whose_machine_left_the_settings_could_not_run() {
+        let mut side = Side::asked();
+        side.starts();
+        side.live.clear();
+        side.gone = Some(Duration::ZERO);
+        side.flow.settings.machines.clear();
+        for _ in 0..UNSEEN_PASSES {
+            assert!(side.comments().is_empty());
+            side.drives();
+        }
+        side.incomplete(NOT_SHOWN);
+    }
+
+    #[test]
+    fn a_shadow_recorded_with_no_machine_is_missed_whatever_is_offline() {
+        let mut side = Side::asked();
+        side.flow
+            .rig
+            .ctx()
+            .write_step(
+                &side.flow.run,
+                &Step::parse(&format!(
+                    "council-shadow-asked 2 {} {BASE_TIP} -",
+                    shadow_ws(2)
+                )),
+                &Cause::new(CauseStep::Gate, "asked-before"),
+            )
+            .unwrap();
+        side.gone = AWAY;
+        for _ in 0..UNSEEN_PASSES {
+            assert!(side.comments().is_empty());
+            side.drives();
+        }
+        side.incomplete(NOT_SHOWN);
+        assert!(side.created().is_empty());
     }
 
     const NOT_SHOWN: &str = "its workspace is not in the fleet";
@@ -800,6 +972,7 @@ mod placed {
         side.drives();
         assert!(side.flow.starts().is_empty());
         side.incomplete("the council's workspace could not be made: the disk is full");
+        assert!(side.holds().is_empty());
         side.restarts();
         side.drives();
         assert_eq!(side.created().len(), 1);
@@ -1537,6 +1710,50 @@ mod kept_apart {
         side.reads(finds(&["c1"]));
         assert_eq!(side.comments().len(), 2);
         assert_eq!(side.flow.count("council-shadow "), 2);
+    }
+
+    fn asked_for(side: &Side, k: u32) -> Vec<(String, String)> {
+        side.flow
+            .steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilShadowAsked {
+                    k: of, base, given, ..
+                } if of == k => Some((base, given.join(","))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_start_sent_again_after_a_restart_closes_what_an_older_shadow_found_since() {
+        let mut side = Side::running();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let k = side.k();
+        let newer = side.live.pop().unwrap();
+        side.reads(finds(&["c1"]));
+        assert_eq!(open_in_the_record(&side), ["c1"]);
+        side.flow.rig.fake.set_tip(REPO, "main", MOVED_TIP);
+        side.live = vec![newer];
+        side.restarts();
+        side.reads(CouncilReviewRead::Waits {
+            reason: "no room".into(),
+        });
+        assert_eq!(side.flow.starts().len(), 3);
+        assert_eq!(
+            asked_for(&side, k),
+            [
+                (BASE_TIP.to_owned(), String::new()),
+                (BASE_TIP.to_owned(), "c1".to_owned())
+            ]
+        );
+        side.restarts();
+        side.reads(passed());
+        assert_eq!(side.comments().len(), 2);
+        assert!(open_in_the_record(&side).is_empty());
     }
 }
 

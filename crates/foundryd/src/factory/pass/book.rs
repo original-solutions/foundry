@@ -267,8 +267,19 @@ impl placing::GateRoom for Queueing<'_> {
         name: &str,
     ) -> Result<MachineId, placing::Refused> {
         let mut state = self.book.lock();
-        let on = state.counted(view);
+        let mut on = state.counted(view);
         let shadow = gate::is_shadow(run, name);
+        if shadow {
+            let project = self.ticket.project;
+            for hold in state.holds.get(&project).into_iter().flatten() {
+                if hold.gate.as_deref() == Some(name)
+                    && hold.counts(view)
+                    && let Some(n) = on.get_mut(&hold.machine)
+                {
+                    *n = n.saturating_sub(1);
+                }
+            }
+        }
         let kept = state.for_gates(
             view,
             &settings.paused,

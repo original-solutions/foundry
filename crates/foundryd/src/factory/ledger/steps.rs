@@ -5,7 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use foundry_proto::factory::RunId;
-use foundry_proto::ids::SessionId;
+use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
 
@@ -178,6 +178,11 @@ pub(crate) fn council_number(id: &str) -> Option<u64> {
 }
 
 const NONE_GIVEN: &str = "-";
+
+fn canonical_machine(text: &str) -> Option<MachineId> {
+    let machine = MachineId(Uuid::parse_str(text).ok()?);
+    (machine.to_string() == text).then_some(machine)
+}
 
 fn shadow_given(text: &str) -> Option<Vec<String>> {
     if text == NONE_GIVEN {
@@ -475,6 +480,7 @@ pub enum Step {
         workspace: String,
         base: String,
         given: Vec<String>,
+        machine: Option<MachineId>,
     },
     CouncilShadowChosen {
         k: u32,
@@ -1461,8 +1467,12 @@ fn parse_gate(text: &str) -> Option<Step> {
         }
         ("council-shadow-asked", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
-            let [k, workspace, base, given] = part[..] else {
-                return None;
+            let (k, workspace, base, given, machine) = match part[..] {
+                [k, workspace, base, given] => (k, workspace, base, given, None),
+                [k, workspace, base, given, machine] => {
+                    (k, workspace, base, given, Some(canonical_machine(machine)?))
+                }
+                _ => return None,
             };
             if workspace.is_empty() || !is_commit_id(base) {
                 return None;
@@ -1472,6 +1482,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 workspace: workspace.to_owned(),
                 base: base.to_owned(),
                 given: shadow_given(given)?,
+                machine,
             })
         }
         ("council-shadow-chosen", Some(k)) => Some(Step::CouncilShadowChosen { k: canonical(k)? }),
@@ -2028,13 +2039,15 @@ impl fmt::Display for Step {
                 workspace,
                 base,
                 given,
+                machine,
             } => {
                 let given = if given.is_empty() {
                     NONE_GIVEN.to_owned()
                 } else {
                     given.join(",")
                 };
-                write!(f, "council-shadow-asked {k} {workspace} {base} {given}")
+                write!(f, "council-shadow-asked {k} {workspace} {base} {given}")?;
+                machine.map_or(Ok(()), |machine| write!(f, " {machine}"))
             }
             Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
             Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
@@ -2394,12 +2407,14 @@ mod tests {
                     workspace: "workspace".into(),
                     base: "b".repeat(40),
                     given: vec!["c1".into(), "c12".into()],
+                    machine: Some(foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5a))),
                 },
                 Step::CouncilShadowAsked {
                     k: 3,
                     workspace: "workspace".into(),
                     base: "b".repeat(40),
                     given: Vec::new(),
+                    machine: None,
                 },
                 Step::CouncilShadowChosen { k: 3 },
                 Step::CouncilShadowStarted { k: 3 },
@@ -5333,6 +5348,10 @@ pub(crate) mod council_forms {
         ),
         (
             "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005a"#,
+        ),
+        (
+            "CouncilShadowAsked",
             r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
         ),
         ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
@@ -5426,6 +5445,14 @@ pub(crate) mod council_forms {
         (
             "CouncilShadowAsked",
             r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 1"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005A"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005a 1"#,
         ),
         ("CouncilShadowChosen", r#"council-shadow-chosen"#),
         ("CouncilShadowChosen", r#"council-shadow-chosen 02"#),
