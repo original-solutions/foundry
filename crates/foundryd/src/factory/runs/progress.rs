@@ -288,6 +288,7 @@ pub struct Seen {
     /// The `stuck-commenting` step: the stuck comment may be on the issue with no `stuck` line.
     /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub stuck_commenting: Option<u64>,
+    pub resume_by_comment: bool,
     /// The text after the `stuck-stop` step: the recorded decision to go stuck, with no `stuck`
     /// line yet when `stuck` is `None`.
     pub stuck_stop: Option<String>,
@@ -818,6 +819,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     Step::ApprovalRechecked => seen.rechecked = true,
                     Step::ApprovalWithdrawn => seen.withdrawn = true,
+                    Step::ResumeByComment => seen.resume_by_comment = true,
                     Step::StuckCommenting { above } => {
                         seen.stuck_commenting = Some(above.unwrap_or(0));
                     }
@@ -6914,6 +6916,7 @@ mod tests {
                 "Approved" => seen.approved_at = Some(rest),
                 "ApprovalWithdrawn" => seen.withdrawn = true,
                 "ApprovalRechecked" => seen.rechecked = true,
+                "ResumeByComment" => seen.resume_by_comment = true,
                 "StuckCommenting" => seen.stuck_commenting = Some(rest.parse().unwrap_or(0)),
                 "StuckStop" => seen.stuck_stop = Some(rest),
                 "StuckDetail" => seen.stuck_detail = Some(rest),

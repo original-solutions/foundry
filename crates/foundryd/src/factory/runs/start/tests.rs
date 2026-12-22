@@ -9009,6 +9009,8 @@ mod guarding_a_resumed_run {
                 },
                 message: None,
                 state,
+                used: Vec::new(),
+                public_reason: false,
             },
         );
     }

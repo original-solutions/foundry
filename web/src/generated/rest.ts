@@ -1,10 +1,10 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, TerminalId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "webhook_failing";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "webhook_failing";
 
 export type AwaySaved = { settings: AwaySettings, };
 
@@ -18,6 +18,12 @@ export type Checks = "none" | "pending" | "passing" | "failing";
 
 export type Chosen<T> = { machine: MachineId, } & T;
 
+export type CleanupRow = { id: number, at: number, ended: number | null, project: ProjectId | null, workspace: WorkspaceId | null, name: string | null, kind: string, reason: string, state: CleanupState, bytes: number | null, tries: number, error: string | null, };
+
+export type CleanupState = "waiting" | "failed" | "done";
+
+export type CleanupsAnswer = { rows: Array<CleanupRow>, freed?: number, };
+
 export type Commit = { hash: string, subject: string, };
 
 export type ConfigLimit = { key: string, value: number, default: boolean, };
@@ -29,6 +35,18 @@ export type ConfigProposed = { url: string, number: number, };
 export type CouncilFindingState = "open" | "settled";
 
 export type CouncilSaved = { settings: CouncilSettings, };
+
+export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
+
+export type DigestHeld = { project: ProjectId, project_name: string, issue: number, title: string, reason: string, };
+
+export type DigestNeed = { item: AttentionItem, waiting_for?: string, };
+
+export type DigestRun = { project: ProjectId, project_name: string, run: RunId, issue: number, title?: string, issue_url: string, pr_url?: string, code?: string, reason?: string, squash?: string, };
+
+export type DigestSlot = { schedule: ScheduleId, name: string, project?: ProjectId, project_name?: string, slot: EpochMs, machine?: MachineId, machine_name?: string, session?: SessionId, terminal?: TerminalId, end: SlotEnd, last_state?: TrailState, waiting_for?: string, code?: number, place_failed?: string, limit?: SlotLimit, fired_at?: EpochMs, started_at?: EpochMs, ended_at?: EpochMs, };
+
+export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
 export type DirectorCount = { decided: number, unchanged: number, };
 
@@ -74,6 +92,10 @@ export type Made = { id: string, error?: string, warning?: string, };
 
 export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
+export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
+
+export type NamedSize = { name: string, bytes: number, };
+
 export type Phase = "waiting" | "placing" | "failed";
 
 export type Placement = { id: string, project: ProjectId, name: string, state: Phase, waiting_since: number, reasons: Array<string>, error: string | null, };
@@ -106,6 +128,10 @@ export type ScheduleAsk = { project: ProjectId, base?: string, name: string, mod
 
 export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
 
+export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
+
+export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
+
 export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
@@ -116,9 +142,23 @@ export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: 
 
 export type SkippedProject = { project: string, reason: string, };
 
+export type SlotEnd = "not_started" | "place_failed" | "running" | "ended" | "archived";
+
+export type SlotEvent = { writer: MachineId, writer_name: string, at: EpochMs, event: TrailEvent, };
+
+export type SlotLimit = "over" | "stopped" | "stop_failed";
+
+export type SlotWedged = "stuck" | "failed" | "over_limit";
+
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type StorageAnswer = { measured: Measured | null, workspaces: Array<StoredWorkspace>, unclaimed: Array<NamedSize>, outside: Array<NamedSize>, };
+
+export type StoredWorkspace = { id: WorkspaceId, project: ProjectId, name: string, worktree: number | null, build_files: number | null, reason: string, large: boolean, };
+
+export type TranscriptKept = "kept" | "gone" | "elsewhere";
 
 export type UsageAnswer = { bucket_seconds: number, from: number, to: number, points: Array<UsagePoint>, };
 

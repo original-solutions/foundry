@@ -1,6 +1,7 @@
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
 
 use super::db::Touched;
 use super::{Store, StoreError};
@@ -23,7 +24,9 @@ pub struct Cleaned {
     pub reason: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum CleanupState {
     Waiting,
     Failed,

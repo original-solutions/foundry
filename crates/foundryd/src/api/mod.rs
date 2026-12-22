@@ -166,6 +166,7 @@ pub(crate) use carry::{answered, not_carried};
 mod changes;
 mod council_review;
 pub mod council_settings;
+pub mod digest;
 mod director;
 mod director_job;
 pub mod director_settings;
@@ -185,6 +186,7 @@ pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
 pub mod machine_settings;
+pub(crate) mod machine_storage;
 pub mod machine_update;
 mod machine_usage;
 mod placements;
@@ -321,6 +323,7 @@ pub(crate) struct AppParts {
     pub attention: Router,
     pub projects: Router,
     pub schedules: Router,
+    pub digest: Router,
     pub skills: Router,
     pub lessons: Router,
     pub machine_names: Router,
@@ -345,6 +348,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.attention)
         .merge(parts.projects)
         .merge(parts.schedules)
+        .merge(parts.digest)
         .merge(parts.skills)
         .merge(parts.lessons)
         .merge(parts.machine_names)
@@ -373,6 +377,11 @@ fn routes(api: Api) -> Router {
         .route("/api/machines/{id}/link", get(machine_link::link))
         .route("/api/machines/{id}/check", post(machine_link::check))
         .route("/api/machines/{id}/usage", post(machine_usage::usage))
+        .route("/api/machines/{id}/storage", post(machine_storage::storage))
+        .route(
+            "/api/machines/{id}/cleanups",
+            post(machine_storage::cleanups),
+        )
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))

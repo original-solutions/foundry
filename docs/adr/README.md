@@ -139,3 +139,6 @@
 - [137. A folder in removing/ is settled under the workspace's lock and deleted under a new name](0137-a-folder-in-removing-is-settled-under-one-lock-and-deleted-under-a-new-name.md)
 - [138. Each machine measures its own disk, from a plan made before the walk](0138-each-machine-measures-its-own-disk.md)
 - [139. A cleanup is logged by the deletion, and the log never decides one](0139-a-cleanup-is-logged-by-the-deletion-and-never-decides-one.md)
+- [140. Session keys are issued per session and renewed through the helper](0140-session-keys-are-issued-per-session-and-renewed-through-the-helper.md)
+- [141. Unattended work is owned by the reader of the digest](0141-unattended-work-is-owned-by-the-digest-reader.md)
+- [142. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new](0142-why-a-workspace-is-still-here-is-what-the-last-tidy-decided.md)

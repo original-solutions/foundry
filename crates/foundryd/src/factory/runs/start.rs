@@ -2207,7 +2207,7 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let message = match super::resumed::from(run, events) {
-        Some(from) => super::resumed::first_message(ctx, &from)?,
+        Some(from) => super::resumed::first_message(ctx, &from, events)?,
         None => {
             let (base, resumed) = recorded_decision(ctx, run, seen)?;
             launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?
