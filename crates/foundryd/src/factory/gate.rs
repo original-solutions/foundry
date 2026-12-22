@@ -25,7 +25,7 @@ use foundry_proto::state::TerminalState;
 use crate::factory::config::ProjectConfig;
 use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
-use crate::factory::runs::progress::build_name;
+use crate::factory::runs::progress::{build_name, names_a_factory_workspace};
 use crate::factory::text::{command_line, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
@@ -73,6 +73,16 @@ pub fn worker_run(run: &RunId, k: u32) -> String {
 
 pub fn director_name(run: &RunId) -> String {
     format!("{}-d1", build_name(run))
+}
+
+pub fn is_directors(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(build, kind)| {
+        names_a_factory_workspace(build)
+            && (kind == "d1"
+                || kind
+                    .strip_prefix('a')
+                    .is_some_and(|k| k.parse::<u32>().is_ok()))
+    })
 }
 
 pub fn review_line(round: u64, score: &str, comment: &str) -> String {
@@ -1468,6 +1478,36 @@ mod tests {
             assert_ne!(director_name(&run), arbiter_name(&run, 1));
             assert_ne!(director_name(&run), name(&run, 1));
             assert_ne!(director_name(&run), review_name(&run, 1));
+        }
+
+        #[test]
+        fn only_a_draft_and_a_ruling_run_in_a_directors_workspace() {
+            let run = RunId::new("rawphp/softfac", 1304, 3).unwrap();
+            for its in [
+                director_name(&run),
+                arbiter_name(&run, 1),
+                arbiter_name(&run, 12),
+            ] {
+                assert!(is_directors(&its), "{its}");
+            }
+            for other in [
+                build_name(&run),
+                name(&run, 1),
+                review_name(&run, 1),
+                shadow_name(&run, 1),
+            ] {
+                assert!(!is_directors(&other), "{other}");
+            }
+            for typed in [
+                "",
+                "my-branch",
+                "notes-d1",
+                "fac/8-1-d2",
+                "fac/8-1-a",
+                "fac/8-1-ax",
+            ] {
+                assert!(!is_directors(typed), "{typed}");
+            }
         }
     }
 }

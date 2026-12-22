@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, ErrorKind};
 use std::path::{Component, Path, PathBuf};
@@ -14,14 +15,16 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessageId, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, Provider, RunId};
-use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::settings::Stamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::fmt::Hyphenated;
 
 use super::{ApiError, on_store, parse_id};
+use crate::factory::gate::is_directors;
 use crate::secrets::{Hider, Secrets};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 
 const REMOVED_PROJECT: &str = "a removed project";
 const PROJECTS: &str = "projects";
@@ -274,16 +277,24 @@ async fn work(
         )
             .into_response());
     };
-    let (thread, accounts) = on_store(&held.store, |store| {
-        Ok((store.director_thread()?, store.accounts()?))
+    let me = held.me;
+    let found = on_store(&held.store, move |store| {
+        let Some(kept) = store
+            .director_thread()?
+            .into_iter()
+            .find(|entry| entry.place() == Some(stamp))
+            .and_then(work_of)
+            .filter(|work| work.machine == me)
+        else {
+            return Ok(None);
+        };
+        let Some(session) = director_folder(store, me, &kept.transcript)? else {
+            return Ok(None);
+        };
+        Ok(Some((kept, session, store.accounts()?)))
     })
     .await?;
-    let Some(kept) = thread
-        .into_iter()
-        .find(|entry| entry.place() == Some(stamp))
-        .and_then(work_of)
-        .filter(|work| work.machine == held.me)
-    else {
+    let Some((kept, session, accounts)) = found else {
         return Err(not_held());
     };
     let folders = accounts
@@ -294,10 +305,41 @@ async fn work(
         .map(|claude| claude.join(PROJECTS))
         .collect::<Vec<_>>();
     let secrets = held.secrets.clone();
-    let shown = tokio::task::spawn_blocking(move || shown(&kept, &folders, &*secrets))
+    let shown = tokio::task::spawn_blocking(move || shown(&kept, &folders, &session, &*secrets))
         .await
         .map_err(|error| unread(&io::Error::other(error)))??;
     Ok(Json(shown).into_response())
+}
+
+fn director_folder(
+    store: &Store,
+    me: MachineId,
+    transcript: &str,
+) -> Result<Option<String>, StoreError> {
+    let Some(folder) = Path::new(transcript)
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+    else {
+        return Ok(None);
+    };
+    let Some(id) = folder
+        .len()
+        .checked_sub(Hyphenated::LENGTH)
+        .and_then(|start| folder.get(start..))
+        .and_then(|id| id.parse().ok())
+    else {
+        return Ok(None);
+    };
+    let its = store.workspace(WorkspaceId(id))?.is_some_and(|held| {
+        held.owner == me
+            && is_directors(&held.body.name)
+            && folder.ends_with(&format!(
+                "-worktrees-{}-{}",
+                held.body.project, held.body.id
+            ))
+    });
+    Ok(its.then(|| folder.to_owned()))
 }
 
 fn not_held() -> ApiError {
@@ -319,9 +361,10 @@ fn unread(error: &io::Error) -> ApiError {
 fn shown(
     work: &DirectorWork,
     folders: &[PathBuf],
+    session: &str,
     secrets: &dyn Secrets,
 ) -> Result<DirectorWorkShown, ApiError> {
-    let steps = match find(work, folders).map_err(|error| unread(&error))? {
+    let steps = match find(work, folders, session).map_err(|error| unread(&error))? {
         Found::Outside => return Err(not_held()),
         Found::Gone => None,
         Found::At(file) => read_steps(&file, work).map_err(|error| unread(&error))?,
@@ -374,12 +417,14 @@ enum Found {
     Outside,
 }
 
-fn find(work: &DirectorWork, folders: &[PathBuf]) -> io::Result<Found> {
+fn find(work: &DirectorWork, folders: &[PathBuf], session: &str) -> io::Result<Found> {
     let named = Path::new(&work.transcript);
     if !named.is_absolute()
         || named.extension().is_none_or(|kind| kind != "jsonl")
         || named.components().any(|part| part == Component::ParentDir)
-        || !folders.iter().any(|folder| named.starts_with(folder))
+        || !folders
+            .iter()
+            .any(|folder| named.starts_with(folder.join(session)))
     {
         return Ok(Found::Outside);
     }
@@ -391,7 +436,7 @@ fn find(work: &DirectorWork, folders: &[PathBuf]) -> io::Result<Found> {
     let inside = folders
         .iter()
         .filter_map(|folder| folder.canonicalize().ok())
-        .any(|folder| real.starts_with(folder));
+        .any(|folder| real.starts_with(folder.join(session)));
     Ok(match inside {
         false => Found::Outside,
         true if real.is_file() => Found::At(real),
@@ -1089,13 +1134,15 @@ mod tests {
 
         #[tokio::test]
         async fn a_missing_file_is_no_longer_kept() {
+            const CLEARED: u128 = 0xd3;
             let served = Served::new().await;
             let me = served.me;
+            served.workspace(me, CLEARED, "fac/12-3-d1", false);
             let folder = served.sessions().join("folder.jsonl");
             std::fs::create_dir(&folder).unwrap();
             for (seq, path) in [
                 (1, served.sessions().join("gone.jsonl")),
-                (2, served.dir.path().join(".claude/projects/x/gone.jsonl")),
+                (2, served.ran_in(CLEARED).join("gone.jsonl")),
                 (3, folder),
             ] {
                 let place = Stamp { seq, by: me };
