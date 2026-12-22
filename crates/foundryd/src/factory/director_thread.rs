@@ -1,3 +1,5 @@
+pub mod sessions;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{

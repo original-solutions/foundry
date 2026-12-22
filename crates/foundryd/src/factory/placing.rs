@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE,
-    REVIEW_SESSION_SINCE,
+    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -351,6 +351,7 @@ pub enum Need {
     Arbiter,
     Director,
     Council,
+    Thread { slot: bool },
 }
 
 pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
@@ -388,6 +389,18 @@ pub fn place_check(
     on: &Count<'_>,
     kept: &ForGates,
 ) -> Result<MachineId, Refused> {
+    place_avoiding(view, settings, login, need, on, kept, &[])
+}
+
+fn place_avoiding(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    need: Need,
+    on: &Count<'_>,
+    kept: &ForGates,
+    avoid: &[MachineId],
+) -> Result<MachineId, Refused> {
     let limits = settings
         .limits
         .iter()
@@ -395,7 +408,11 @@ pub fn place_check(
             let mut limits = limits.clone();
             if !matches!(
                 need,
-                Need::GateSession | Need::Arbiter | Need::Director | Need::Council
+                Need::GateSession
+                    | Need::Arbiter
+                    | Need::Director
+                    | Need::Council
+                    | Need::Thread { .. }
             ) || limits.max_sessions > 0
             {
                 limits.max_sessions = u32::MAX;
@@ -403,7 +420,45 @@ pub fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, on, &limits, &[], &[], kept, need)
+    pick(view, settings, login, on, &limits, &[], avoid, kept, need)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadRefused {
+    pub reasons: Vec<String>,
+    pub paused: bool,
+}
+
+pub fn place_thread(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    coordinator: MachineId,
+    slot: bool,
+    on: &Count<'_>,
+    kept: &ForGates,
+) -> Result<MachineId, ThreadRefused> {
+    let need = Need::Thread { slot };
+    let none = ForGates::default();
+    let kept = if slot { kept } else { &none };
+    if !slot {
+        let others: Vec<MachineId> = view
+            .samples()
+            .iter()
+            .map(|sample| sample.owner)
+            .filter(|machine| *machine != coordinator)
+            .collect();
+        if let Ok(machine) = place_avoiding(view, settings, "", need, on, kept, &others) {
+            return Ok(machine);
+        }
+    }
+    place_check(view, settings, "", need, on, kept).map_err(|refused| {
+        let able = could_take(view, &BTreeSet::new(), "", need);
+        let paused = paused(settings);
+        ThreadRefused {
+            reasons: refused.reasons,
+            paused: !able.is_empty() && able.iter().all(|machine| paused.contains(machine)),
+        }
+    })
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -641,6 +696,9 @@ fn not_held(
     login: &str,
     need: Need,
 ) -> Option<String> {
+    if let Need::Thread { .. } = need {
+        return below(speaks, DIRECTOR_THREAD_SINCE, "DIRECTOR_THREAD_SINCE");
+    }
     let Some(held) = held else {
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
@@ -665,7 +723,7 @@ fn not_held(
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
-        Need::Run | Need::Gate => {}
+        Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
     if matches!(
         need,
