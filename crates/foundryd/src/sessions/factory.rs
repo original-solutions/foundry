@@ -34,13 +34,13 @@ use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
-const MARK: &str = "factory";
+pub(super) const MARK: &str = "factory";
 
 /// The name of the file beside the mark that holds the session's workspace.
-const WORKSPACE: &str = "workspace";
-const GATE: &str = "gate";
-const COUNCIL: &str = "council";
-const SEAT_REFUSALS: &str = "council-refused";
+pub(super) const WORKSPACE: &str = "workspace";
+pub(super) const GATE: &str = "gate";
+pub(super) const COUNCIL: &str = "council";
+pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.

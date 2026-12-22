@@ -25,13 +25,15 @@ use serde_json::{Map, Value, json};
 use crate::accounts::{live_here, removed_claude};
 use crate::claude_auth::{LoggedOut, logged_in};
 use crate::file_stamp::FileStamp;
+use crate::git_auth::ASKPASS;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
+use crate::terminals::HELD;
 
-use super::SessionError;
-use super::factory::FactoryArgs;
+use super::factory::{COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
 use super::state::Hook;
+use super::{GIVEN, SessionError};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -253,15 +255,52 @@ fn project_name(worktree: &Path) -> String {
 
 pub fn deny_foundry(settings: &mut Value, data: &Path) {
     for data in [data.to_path_buf(), resolved(data)] {
-        for end in FOUNDRY_SECRETS {
+        for end in foundry_secrets() {
             for tool in ["Read", "Edit"] {
-                add_permission(settings, "deny", permission_rule(tool, &data, end));
+                add_permission(settings, "deny", permission_rule(tool, &data, &end));
             }
         }
-        for end in FOUNDRY_MACHINERY {
-            add_permission(settings, "deny", permission_rule("Edit", &data, end));
+        for end in foundry_machinery() {
+            add_permission(settings, "deny", permission_rule("Edit", &data, &end));
         }
     }
+}
+
+fn foundry_secrets() -> Vec<String> {
+    vec![
+        "/secrets.json*".to_owned(),
+        "/store.sqlite*".to_owned(),
+        "/sessions/*.curl".to_owned(),
+        format!("/sessions/*{GIVEN}"),
+        "/terminals/*.sock".to_owned(),
+        "/terminals/*.lock".to_owned(),
+        "/terminals/*.env".to_owned(),
+        format!("/terminals/{HELD}/**"),
+    ]
+}
+
+fn foundry_machinery() -> Vec<String> {
+    let marks = [MARK, WORKSPACE, GATE, COUNCIL, SEAT_REFUSALS];
+    [
+        "/sessions/*.json",
+        "/clones/*/config*",
+        "/clones/*/commondir",
+        "/clones/*/hooks/**",
+        "/clones/*/info/**",
+        "/clones/*/objects/info/**",
+        "/clones/*/refs/replace/**",
+        "/clones/*/worktrees/*/commondir",
+        "/clones/*/worktrees/*/gitdir",
+        "/clones/*/worktrees/*/config.worktree",
+        "/worktrees/*/*/.git",
+        "/update.json*",
+        "/versions/**",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .chain(marks.map(|mark| format!("/sessions/*/{mark}")))
+    .chain([format!("/{ASKPASS}")])
+    .collect()
 }
 
 fn permission_rule(tool: &str, path: &Path, end: &str) -> String {
@@ -756,20 +795,6 @@ pub(super) const GH: &str = "gh";
 pub(super) const TMP: &str = "tmp";
 const PROJECTS: &str = "projects";
 const PROJECT_NAME_MAX: usize = 200;
-const FOUNDRY_SECRETS: [&str; 5] = [
-    "/secrets.json*",
-    "/store.sqlite*",
-    "/sessions/*.curl",
-    "/sessions/*.given",
-    "/terminals/**",
-];
-const FOUNDRY_MACHINERY: [&str; 5] = [
-    "/sessions/*.json",
-    "/clones/*/hooks/**",
-    "/clones/*/config",
-    "/versions/**",
-    "/git-askpass",
-];
 const SOCKET_PATH_MAX: usize = 107;
 const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";
 
