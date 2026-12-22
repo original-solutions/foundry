@@ -155,7 +155,7 @@ A prefix matches whole path segments, without regard to case: `src/auth` covers 
 While the factory has not merged a run, its card says why, above **Merge**:
 
 - `Not merged by the factory: ` and the reason, such as `a seat rated the risk medium.` The factory will not merge that commit. **Merge** stays for you.
-- `The factory will merge this once <wait> clears.`, while a required check is still running, GitHub is still working out whether the pull request can be merged, or something is paused. The factory keeps looking until it does.
+- `The factory will merge this once <wait> clears.`, while a required check is still running, GitHub is still working out whether the pull request can be merged, or something is paused. Only a pause is waited on for as long as it lasts. A check still running after `limits.checks_minutes` (30 by default), or a pull request GitHub still cannot say is mergeable after three more looks, becomes a `Not merged by the factory` reason, and that is final for the commit even if the check passes later.
 
 The merge is a squash of the commit the council reviewed. The factory then comments on the pull request with the squash commit and the command that undoes it, `git revert <sha>`.
 

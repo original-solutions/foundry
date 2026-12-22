@@ -6,12 +6,12 @@ use super::gate_sessions::gate_session_in_ci::built_at;
 use super::review_sessions::review_session::result;
 use super::*;
 use crate::factory::config::Review;
-use crate::factory::council::shadow_marker;
+use crate::factory::council::{RUNS_BRANCH_GONE, shadow_marker};
 use crate::factory::github::NoPoster;
 use crate::factory::github::fake::{FakePull, Op};
 use crate::factory::github::read::{
-    BranchRules, CheckState, CheckStatus, ChecksRule, Mergeable, ReviewState as PullReviews,
-    RulesetView, RunPull, WorkflowRun,
+    BranchRules, CheckState, CheckStatus, ChecksRule, Mergeable, PullHead,
+    ReviewState as PullReviews, RulesetView, RunPull, WorkflowRun,
 };
 use crate::factory::placing::Alone;
 use crate::factory::runs::gating::UNSEEN_PASSES;
@@ -1426,6 +1426,30 @@ mod told {
             );
             assert!(would(&text).starts_with(&format!("{WOULD} no.")), "{text}");
         }
+    }
+
+    #[test]
+    fn a_branch_deleted_during_the_review_is_said_at_once_and_is_no_failed_read() {
+        let mut side = Side::running();
+        side.flow.rig.fake.put_pull_head(
+            REPO,
+            12,
+            PullHead {
+                branch: String::new(),
+                retargeted: false,
+                shared: false,
+                gone: true,
+            },
+        );
+        side.reads(passed());
+        let text = side.only_comment();
+        assert_eq!(would(&text), format!("{WOULD} yes."));
+        assert!(text.contains(RUNS_BRANCH_GONE), "{text}");
+        assert!(
+            text.contains("branch was deleted, so GitHub can no longer show"),
+            "{text}"
+        );
+        assert!(!text.contains("could not be read"), "{text}");
     }
 
     #[test]

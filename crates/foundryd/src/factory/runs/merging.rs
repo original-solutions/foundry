@@ -193,6 +193,10 @@ impl Merging<'_> {
             Ok(BeforeMerge::Found | BeforeMerge::Closed | BeforeMerge::NotOpen) => {
                 Ok(Some(self.leaves(None)))
             }
+            Ok(BeforeMerge::Undelivered) => Ok(Some(self.fails(
+                10,
+                &format!("{}{}", council::NOT_MERGED, council::NOT_DELIVERED),
+            )?)),
             Err(RunError::Tracker(error)) => Ok(Some(self.leaves(Some(format!(
                 "error: the instructors' feedback could not be read, so nothing was merged: {error}"
             ))))),
@@ -201,31 +205,48 @@ impl Merging<'_> {
     }
 
     fn decide(&self, past: &Past) -> Result<Next, RunError> {
-        for again in [false, true] {
-            if again && let Some(next) = self.feedback()? {
-                return Ok(next);
+        if let Some(next) = self.stops(past)? {
+            return Ok(next);
+        }
+        let message = match self.ctx.tracker()?.squash_message(self.ctx.repo(), self.pr) {
+            Ok(message) => message,
+            Err(error) => {
+                return Ok(self.leaves(Some(format!(
+                    "error: the squash message could not be read, so nothing was merged: {error}"
+                ))));
             }
-            let Some(facts) = self.facts(past.unknown)? else {
-                return Ok(self.leaves(None));
-            };
-            match decide(&facts) {
-                Decision::GateGone => return Ok(self.leaves(None)),
-                Decision::Waits { wait } => {
-                    self.wait(past, &wait, &facts)?;
-                    self.look(false, Some(self.ctx.clock.now()));
-                    return Ok(Next::Later(None));
-                }
-                Decision::Fails { condition, words } => {
-                    let words = self.one_line(&words);
-                    self.held(MergeHeld::Condition { condition, words })?;
-                    self.ctx.reads().keep_merge_look(self.run, None);
-                    return Ok(Next::Later(None));
-                }
-                Decision::Merge => {}
-            }
+        };
+        if let Some(next) = self.feedback()? {
+            return Ok(next);
+        }
+        if let Some(next) = self.stops(past)? {
+            return Ok(next);
         }
         self.ctx.reads().keep_merge_look(self.run, None);
-        self.send()
+        self.send(&message)
+    }
+
+    fn stops(&self, past: &Past) -> Result<Option<Next>, RunError> {
+        let Some(facts) = self.facts(past.unknown)? else {
+            return Ok(Some(self.leaves(None)));
+        };
+        Ok(match decide(&facts) {
+            Decision::GateGone => Some(self.leaves(None)),
+            Decision::Waits { wait } => {
+                self.wait(past, &wait, &facts)?;
+                self.look(false, Some(self.ctx.clock.now()));
+                Some(Next::Later(None))
+            }
+            Decision::Fails { condition, words } => Some(self.fails(condition, &words)?),
+            Decision::Merge => None,
+        })
+    }
+
+    fn fails(&self, condition: usize, words: &str) -> Result<Next, RunError> {
+        let words = self.one_line(words);
+        self.held(MergeHeld::Condition { condition, words })?;
+        self.ctx.reads().keep_merge_look(self.run, None);
+        Ok(Next::Later(None))
     }
 
     fn wait(&self, past: &Past, wait: &str, facts: &MergeFacts) -> Result<(), RunError> {
@@ -243,20 +264,12 @@ impl Merging<'_> {
         Ok(())
     }
 
-    fn send(&self) -> Result<Next, RunError> {
+    fn send(&self, message: &str) -> Result<Next, RunError> {
         let head = &self.pass.head;
         let repo = self.ctx.repo();
-        let message = match self.ctx.tracker()?.squash_message(repo, self.pr) {
-            Ok(message) => message,
-            Err(error) => {
-                return Ok(Next::Later(Some(format!(
-                    "error: the squash message could not be read, so nothing was merged: {error}"
-                ))));
-            }
-        };
         let tracker = self.ctx.tracker()?;
         self.write(&Step::MergeSent { head: head.clone() })?;
-        match tracker.squash_merge(repo, self.pr, head, &message) {
+        match tracker.squash_merge(repo, self.pr, head, message) {
             Ok(SquashMerge::Merged { sha }) => {
                 self.recorded(&sha)?;
                 self.comment(&sha)
@@ -645,6 +658,7 @@ fn bound<G: Tracker + ?Sized>(
         name: check.name,
         state,
         bound,
+        branch_gone: from.is_some_and(|from| from.gone),
     }
 }
 
@@ -654,6 +668,7 @@ impl Of<'_> {
             && run.head_sha.eq_ignore_ascii_case(self.head)
             && !from.retargeted
             && !from.shared
+            && !from.gone
             && run.head_branch.as_deref() == Some(from.branch.as_str())
             && run
                 .head_repo
@@ -676,8 +691,8 @@ mod merging {
     use crate::factory::council::{MERGE_LOST, Risk};
     use crate::factory::github::fake::{Op, SQUASHED_AS};
     use crate::factory::github::read::{
-        Activity, Actor, BranchRules, ChecksRule, Comment, Feedback, FeedbackKind, LatestReview,
-        ReviewState, RulesetView, RunPull, WorkflowRun,
+        Activity, Actor, BodyEdit, BranchRules, ChecksRule, Comment, DropReason, Dropped, Feedback,
+        FeedbackKind, LatestReview, ReviewState, RulesetView, RunPull, WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
     use crate::factory::ledger::events::{Event, names};
@@ -1102,6 +1117,7 @@ mod merging {
         );
         assert!(flow.merge_steps().is_empty());
         assert!(flow.merges().is_empty());
+        flow.rig.clock.advance(PR_EVERY);
         assert_eq!(flow.step(), LATER);
         assert_eq!(flow.merges().len(), 1);
     }
@@ -1295,12 +1311,13 @@ mod merging {
             Box::new(move |flow| flow.rig.fake.put_review_state(REPO, PR, state.clone()))
         };
         let fails = |op: Op| -> Change { Box::new(move |flow| flow.rig.fake.fail(op, 1)) };
-        let from = |retargeted: bool, shared: bool| -> Change {
+        let from = |retargeted: bool, shared: bool, gone: bool| -> Change {
             Box::new(move |flow| {
                 let head = PullHead {
                     branch: BRANCH.into(),
                     retargeted,
                     shared,
+                    gone,
                 };
                 flow.rig.fake.put_pull_head(REPO, PR, head);
             })
@@ -1336,8 +1353,14 @@ mod merging {
                 run(|run| run.head_repo = Some("other/repo".into())),
             ),
             (3, UNBOUND, run(|run| run.head_repo = None)),
-            (3, ALL_UNBOUND, from(true, false)),
-            (3, ALL_UNBOUND, from(false, true)),
+            (3, ALL_UNBOUND, from(true, false, false)),
+            (3, ALL_UNBOUND, from(false, true, false)),
+            (
+                3,
+                "the pull request's branch was deleted, so GitHub can no longer show that the \
+                 required check test ran on it.",
+                from(false, false, true),
+            ),
             (
                 3,
                 "the required checks could not be read.",
@@ -1377,6 +1400,11 @@ mod merging {
                 3,
                 "the required checks could not be read.",
                 fails(Op::ActionsChecks),
+            ),
+            (
+                4,
+                "the pull request's findings could not be read.",
+                fails(Op::TypedComments),
             ),
             (
                 3,
@@ -1902,6 +1930,77 @@ mod merging {
         }
 
         #[test]
+        fn a_pause_set_while_the_squash_message_is_read_stops_the_send() {
+            let flow = ready();
+            let asked = |op: Op| {
+                flow.rig
+                    .fake
+                    .calls()
+                    .iter()
+                    .any(|(called, _)| *called == op)
+            };
+            let settings = || {
+                let mut shared = flow.settings.clone();
+                if asked(Op::SquashMessage) {
+                    shared.factory.get_or_insert_default().paused = true;
+                }
+                Ok(Arc::new(shared))
+            };
+            let events = flow.rig.events(&flow.run);
+            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+            assert_eq!(next.unwrap(), LATER);
+            assert!(asked(Op::SquashMessage));
+            assert_eq!(
+                flow.merge_steps(),
+                [format!("merge-waiting {HEAD} the factory pause")]
+            );
+            assert!(flow.merges().is_empty());
+        }
+
+        #[test]
+        fn a_squash_message_that_cannot_be_read_rests_the_merge_and_ends_the_wait() {
+            let mut flow = ready();
+            flow.rig.settings.fleet.paused = true;
+            assert_eq!(flow.step(), LATER);
+            assert!(!left(&flow));
+            flow.rig.settings.fleet.paused = false;
+            waits(&flow);
+            flow.rig.fake.fail(Op::SquashMessage, 1);
+            let Next::Later(Some(note)) = flow.step() else {
+                panic!("the failed read was not said");
+            };
+            assert!(
+                note.starts_with(
+                    "error: the squash message could not be read, so nothing was merged: "
+                ),
+                "{note}"
+            );
+            assert!(left(&flow));
+            let before = calls(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(calls(&flow), before);
+            assert!(flow.merges().is_empty());
+
+            waits(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        #[test]
+        fn a_head_left_alone_then_held_shows_why_it_was_held() {
+            let flow = ready();
+            flow.rig.fake.fail(Op::PrFeedback, 1);
+            assert!(matches!(flow.step(), Next::Later(Some(_))));
+            assert!(left(&flow));
+
+            flow.rig.fake.fail(Op::ReviewState, 1);
+            waits(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert!(flow.has(&format!("merge-held {HEAD} 10 ")));
+            assert!(!left(&flow));
+        }
+
+        #[test]
         fn a_pause_that_lasts_asks_github_nothing_until_the_next_look() {
             let mut flow = ready();
             flow.rig.settings.fleet.paused = true;
@@ -2053,6 +2152,194 @@ mod merging {
                 &flow,
                 "a finding on this pull request was settled by a person or a ruling.",
             );
+        }
+    }
+
+    mod feedback_no_session_was_given {
+        use super::*;
+
+        const EARLY: &str = "1970-01-01T00:00:01Z";
+        const WORDS: &str = "an instructor's comment or review has not reached a build session.";
+
+        fn commented() -> FeedbackKind {
+            FeedbackKind::Review {
+                state: "COMMENTED".into(),
+            }
+        }
+
+        fn on_the_pull_request(flow: &Flow, kind: FeedbackKind, body: &str) {
+            let feedback = Feedback {
+                id: "900".into(),
+                author: "tom".into(),
+                kind,
+                created_at: EARLY.into(),
+                body: body.into(),
+                inline: Vec::new(),
+                inline_unread: 0,
+            };
+            flow.rig.fake.set_feedback(REPO, PR, vec![feedback]);
+        }
+
+        fn nothing() -> Activity {
+            Activity {
+                comments: Vec::new(),
+                body_edit: None,
+                dropped: Vec::new(),
+            }
+        }
+
+        fn on_the_issue() -> Activity {
+            let comment = Comment {
+                id: "901".into(),
+                author: "tom".into(),
+                created_at: EARLY.into(),
+                body: "do not merge this".into(),
+            };
+            Activity {
+                comments: vec![comment],
+                ..nothing()
+            }
+        }
+
+        fn unread() -> Activity {
+            let dropped = Dropped {
+                id: "901".into(),
+                reason: DropReason::EditedByOther,
+            };
+            Activity {
+                dropped: vec![dropped],
+                ..nothing()
+            }
+        }
+
+        fn edited() -> Activity {
+            let edit = BodyEdit {
+                edited_at: EARLY.into(),
+                editor: "tom".into(),
+                body: "do not merge this".into(),
+            };
+            Activity {
+                body_edit: Some(edit),
+                ..nothing()
+            }
+        }
+
+        fn sent() -> Event {
+            Event::FeedbackForwarding {
+                n: 1,
+                run_ordinal: None,
+                items: vec!["900".into()],
+                message: "do not merge this".into(),
+            }
+        }
+
+        fn step(step: &Step) -> Event {
+            Event::StepChanged {
+                step: step.to_string(),
+            }
+        }
+
+        fn holds(flow: &Flow) {
+            held_for(10, flow, WORDS);
+            assert!(!flow.has("feedback-read "), "{:?}", flow.steps());
+        }
+
+        fn merges(flow: &Flow) {
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merges().len(), 1, "{:?}", flow.steps());
+        }
+
+        #[test]
+        fn a_pull_request_comment_or_review_written_before_the_pass_holds_the_head() {
+            for kind in [FeedbackKind::PrComment, commented()] {
+                let flow = ready();
+                on_the_pull_request(&flow, kind.clone(), "do not merge this");
+                holds(&flow);
+
+                let flow = ready();
+                on_the_pull_request(&flow, kind, "do not merge this");
+                flow.rig.write(&flow.run, sent());
+                merges(&flow);
+            }
+        }
+
+        #[test]
+        fn a_post_of_review_gate_holds_nothing() {
+            let flow = ready();
+            let body = format!("{} 5/5", crate::factory::review::POSTED_MARKER);
+            on_the_pull_request(&flow, FeedbackKind::PrComment, &body);
+            merges(&flow);
+        }
+
+        #[test]
+        fn an_issue_comment_no_session_was_given_holds_the_head() {
+            let dropped = Step::CommentDropped { id: "901".into() };
+            for (activity, event) in [
+                (on_the_issue(), None),
+                (unread(), None),
+                (on_the_issue(), Some(step(&dropped))),
+                (nothing(), Some(step(&dropped))),
+            ] {
+                let flow = ready();
+                flow.rig.fake.set_activity(REPO, 8, activity.clone());
+                if let Some(event) = event {
+                    flow.rig.write(&flow.run, event);
+                }
+                holds(&flow);
+            }
+            for activity in [on_the_issue(), unread()] {
+                let flow = ready();
+                flow.rig.fake.set_activity(REPO, 8, activity);
+                let forwarded = Event::CommentForwarded {
+                    comment_id: "901".into(),
+                };
+                flow.rig.write(&flow.run, forwarded);
+                merges(&flow);
+            }
+        }
+
+        #[test]
+        fn a_body_edit_no_session_was_given_holds_the_head() {
+            let refused = Step::BodyEditDropped {
+                edited_at: EARLY.into(),
+            };
+            for event in [None, Some(step(&refused))] {
+                let flow = ready();
+                flow.rig.fake.set_activity(REPO, 8, edited());
+                if let Some(event) = event {
+                    flow.rig.write(&flow.run, event);
+                }
+                holds(&flow);
+            }
+            let flow = ready();
+            flow.rig.fake.set_activity(REPO, 8, edited());
+            flow.wrote(&Step::BodyEditForwarded {
+                edited_at: EARLY.into(),
+            });
+            merges(&flow);
+        }
+
+        #[test]
+        fn what_an_earlier_run_sent_is_counted_and_what_it_only_meant_to_send_is_not() {
+            let owed = Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec!["900".into()],
+                message: "do not merge this".into(),
+            };
+            for (event, delivered) in [(sent(), true), (owed, false)] {
+                let flow = begin(Review::Council);
+                flow.rig.write(&flow.run, event);
+                let mut flow = flow.second_run(HEAD);
+                assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+                let flow = allowed(flow);
+                on_the_pull_request(&flow, FeedbackKind::PrComment, "do not merge this");
+                if delivered {
+                    merges(&flow);
+                } else {
+                    holds(&flow);
+                }
+            }
         }
     }
 }

@@ -1678,6 +1678,7 @@ impl Tracker for FakeGitHub {
                 branch: pull.head_ref.clone(),
                 retargeted: false,
                 shared: false,
+                gone: false,
             })
         })
     }

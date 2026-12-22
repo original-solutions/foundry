@@ -1648,6 +1648,7 @@ pub struct PullHead {
     pub branch: String,
     pub retargeted: bool,
     pub shared: bool,
+    pub gone: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -1697,17 +1698,16 @@ pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead
     let Some(pull) = answer.data.repository.pull_request else {
         return Err(parse_error(&args, expected));
     };
-    let Some(head) = pull.head_ref else {
-        return Err(parse_error(&args, "a head branch that is still there"));
-    };
     Ok(PullHead {
         branch: pull.head_ref_name,
         retargeted: !pull.timeline_items.nodes.is_empty(),
-        shared: head
-            .associated_pull_requests
-            .nodes
-            .iter()
-            .any(|other| other.number != pr),
+        gone: pull.head_ref.is_none(),
+        shared: pull.head_ref.is_some_and(|head| {
+            head.associated_pull_requests
+                .nodes
+                .iter()
+                .any(|other| other.number != pr)
+        }),
     })
 }
 
@@ -11761,19 +11761,24 @@ mod tests {
                     branch: "fac/7-1".into(),
                     retargeted,
                     shared,
+                    gone: false,
                 };
                 assert_eq!(head(moved, pulls), expected);
             }
         }
 
         #[test]
-        fn a_pull_request_with_no_head_branch_is_an_error_never_a_head_of_its_own() {
-            for pull in [
-                Value::Null,
-                json!({"headRefName": "fac/7-1", "timelineItems": {"nodes": []}, "headRef": null}),
-            ] {
-                pull_head(&head_answer(pull), REPO, 7).unwrap_err();
-            }
+        fn a_pull_request_whose_branch_was_deleted_says_so_and_a_missing_one_is_an_error() {
+            let deleted =
+                json!({"headRefName": "fac/7-1", "timelineItems": {"nodes": []}, "headRef": null});
+            let expected = PullHead {
+                branch: "fac/7-1".into(),
+                retargeted: false,
+                shared: false,
+                gone: true,
+            };
+            assert_eq!(pull_head(&head_answer(deleted), REPO, 7).unwrap(), expected);
+            pull_head(&head_answer(Value::Null), REPO, 7).unwrap_err();
         }
 
         fn state_call(query: &str, after: Option<&str>) -> Vec<String> {

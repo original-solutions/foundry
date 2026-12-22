@@ -1138,6 +1138,8 @@ pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
 const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
 const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
 const UNREAD: &str = "could not be read";
+pub(super) const RUNS_BRANCH_GONE: &str =
+    "not known, because the pull request's branch was deleted";
 
 pub fn merged_marker(run: &RunId, sha: &str) -> String {
     format!(
@@ -1284,6 +1286,9 @@ fn runs_as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> Stri
     if checks.is_empty() {
         return "none is set".to_owned();
     }
+    if checks.iter().any(|check| check.branch_gone) {
+        return RUNS_BRANCH_GONE.to_owned();
+    }
     let others: Vec<String> = checks
         .iter()
         .filter(|check| !check.bound)
@@ -1351,6 +1356,7 @@ pub const BUILT_ON_VIMS: &str = "the run was built on Vims.";
 pub const NO_REQUIRED_CHECK: &str = "no required check is set for the default branch.";
 pub const CHECK_NOT_BOUND: &str =
     "the required check <name> is not from a workflow run of this pull request.";
+pub const CHECK_BRANCH_GONE: &str = "the pull request's branch was deleted, so GitHub can no longer show that the required check <name> ran on it.";
 pub const CHECK_TIMED_OUT: &str = "the required check <name> did not finish in time.";
 pub const CHECK_FAILED: &str = "the required check <name> failed.";
 pub const SETTLED: &str = "a finding on this pull request was settled by a person or a ruling.";
@@ -1374,6 +1380,8 @@ pub const MERGEABLE_UNKNOWN: &str =
     "GitHub did not say the pull request is mergeable after three reads.";
 pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review thread.";
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
+pub const NOT_DELIVERED: &str =
+    "an instructor's comment or review has not reached a build session.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
@@ -1423,6 +1431,7 @@ pub struct RequiredCheck {
     pub name: String,
     pub state: Option<CheckState>,
     pub bound: bool,
+    pub branch_gone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1576,6 +1585,9 @@ fn condition_3(facts: &MergeFacts) -> Condition {
     for check in checks {
         match (&check.state, check.bound) {
             (None, _) => return unread(&with_name(WAIT_CHECK, &check.name)),
+            (_, false) if check.branch_gone => {
+                return fail(&with_name(CHECK_BRANCH_GONE, &check.name));
+            }
             (_, false) => return fail(&with_name(CHECK_NOT_BOUND, &check.name)),
             (Some(CheckState::Red), _) => return fail(&with_name(CHECK_FAILED, &check.name)),
             (
@@ -3714,6 +3726,7 @@ mod tests {
                 name: name.to_owned(),
                 state,
                 bound,
+                branch_gone: false,
             }
         }
 
@@ -5254,6 +5267,7 @@ mod tests {
             RequiredCheck {
                 name: name.to_owned(),
                 bound: state.is_some(),
+                branch_gone: false,
                 state,
             }
         }
@@ -5483,6 +5497,7 @@ mod tests {
                     name: "lint".to_owned(),
                     state: Some(state),
                     bound,
+                    branch_gone: false,
                 }])
             };
             let mut bound = facts();
@@ -5495,6 +5510,14 @@ mod tests {
             assert!(line(&text(&bound, &[]), "- 3.").ends_with(
                 "The checks' workflow runs: not from this pull request for lint. It fails: the \
                  required check lint is not from a workflow run of this pull request."
+            ));
+            for check in bound.checks.iter_mut().flatten() {
+                check.branch_gone = true;
+            }
+            assert!(line(&text(&bound, &[]), "- 3.").ends_with(
+                "The checks' workflow runs: not known, because the pull request's branch was \
+                 deleted. It fails: the pull request's branch was deleted, so GitHub can no \
+                 longer show that the required check lint ran on it."
             ));
             let told: [(Change, &str, &str); 9] = [
                 (

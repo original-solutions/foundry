@@ -29404,7 +29404,10 @@ mod a_council_pass_the_factory_may_merge {
         pass_reviewed, reviewed_pr_open,
     };
     use super::*;
+    use crate::factory::council::Comment;
     use crate::factory::council::{Risk, Win};
+    use crate::factory::github::write::SquashMerge;
+    use crate::factory::github::{Actor, Commenting, Tracker, TrackerError, forward_tracker, read};
     use crate::factory::ledger::steps::{
         CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
     };
@@ -29412,7 +29415,7 @@ mod a_council_pass_the_factory_may_merge {
 
     const LOST: &str = "could not be read after its merge was sent";
 
-    fn council_passed(autonomy: &str, last: Step) -> (Rig, RunId) {
+    fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
         let mut rig = Rig::new();
         let council = format!(
             "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"
@@ -29427,13 +29430,25 @@ mod a_council_pass_the_factory_may_merge {
             win: Some(Win::High),
             risk: Some(Risk::Low),
         };
+        let one_small_change =
+            b":100644 100644 1111111 2222222 M\x00src/lib.rs\x003\t1\tsrc/lib.rs\x00"
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
         let end = CouncilEnd {
             seats: CouncilLens::ALL.into_iter().map(seat).collect(),
             clean: true,
-            diff_facts: None,
+            diff_facts: Some(one_small_change),
             diff_facts_failed: String::new(),
         };
-        for step in [
+        let steps = [
+            Step::CiWaiting {
+                attempt: 1,
+                head: SHA.into(),
+                generation: 1,
+                ms: 0,
+                base: "main".into(),
+            },
             Step::CouncilRequested {
                 attempt: 1,
                 k: 1,
@@ -29457,8 +29472,8 @@ mod a_council_pass_the_factory_may_merge {
             },
             Step::CouncilPosted { k: 1, comment: 1 },
             Step::GateReadyMarked { attempt: 1 },
-            last,
-        ] {
+        ];
+        for step in steps.into_iter().chain(last.into()) {
             let event = Event::StepChanged {
                 step: step.to_string(),
             };
@@ -29499,6 +29514,236 @@ mod a_council_pass_the_factory_may_merge {
             !not_merging.iter().any(|line| line.contains(LOST)),
             "{not_merging:?}"
         );
+    }
+
+    struct AllHolds {
+        hub: Arc<Hub>,
+        store: Arc<Mutex<Store>>,
+        during_the_pass: Option<fn(&mut SharedSettings)>,
+        merges: Mutex<Vec<String>>,
+    }
+
+    impl AllHolds {
+        fn hub(&self) -> &Hub {
+            &self.hub
+        }
+    }
+
+    impl Tracker for AllHolds {
+        forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+
+        fn pr_feedback(
+            &self,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<Vec<read::Feedback>, TrackerError> {
+            Ok(vec![])
+        }
+
+        fn activity_since(
+            &self,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &[String],
+        ) -> Result<read::Activity, TrackerError> {
+            Ok(read::Activity {
+                comments: vec![],
+                body_edit: None,
+                dropped: vec![],
+            })
+        }
+
+        fn typed_comments(&self, _: &str, _: u64) -> Result<Vec<Comment>, TrackerError> {
+            Ok(vec![])
+        }
+
+        fn branch_rules(&self, _: &str, _: &str) -> Result<read::BranchRules, TrackerError> {
+            if let Some(change) = self.during_the_pass {
+                stored(&self.store, change);
+            }
+            Ok(read::BranchRules {
+                rulesets: vec![7],
+                checks: vec![read::ChecksRule {
+                    ruleset: 7,
+                    contexts: vec!["test".into()],
+                    strict: true,
+                }],
+            })
+        }
+
+        fn ruleset(&self, _: &str, _: u64) -> Result<read::RulesetView, TrackerError> {
+            Ok(read::RulesetView {
+                name: "main".into(),
+                current_user_can_bypass: Some("never".into()),
+            })
+        }
+
+        fn actions_checks(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<Vec<read::CheckStatus>, TrackerError> {
+            Ok(vec![read::CheckStatus {
+                name: "test".into(),
+                state: read::CheckState::Passed,
+                conclusion: String::new(),
+                url: Some("https://github.com/rawphp/softfac/actions/runs/1/job/1".into()),
+            }])
+        }
+
+        fn workflow_run(&self, _: &str, _: &str) -> Result<read::WorkflowRun, TrackerError> {
+            Ok(read::WorkflowRun {
+                event: "pull_request".into(),
+                head_sha: SHA.into(),
+                head_branch: Some("fac/8-1".into()),
+                head_repo: Some(REPO.into()),
+                pulls: vec![read::RunPull {
+                    number: 12,
+                    base_ref: "main".into(),
+                }],
+            })
+        }
+
+        fn pull_head(&self, _: &str, _: u64) -> Result<read::PullHead, TrackerError> {
+            Ok(read::PullHead {
+                branch: "fac/8-1".into(),
+                retargeted: false,
+                shared: false,
+                gone: false,
+            })
+        }
+
+        fn pull_to_merge(&self, _: &str, _: u64) -> Result<read::PullToMerge, TrackerError> {
+            Ok(read::PullToMerge {
+                author: Some(Actor {
+                    typename: Some("User".into()),
+                    login: LOGIN.into(),
+                }),
+                open: true,
+                draft: false,
+                merged: false,
+                merged_by: None,
+                merge_commit_sha: None,
+                head_sha: SHA.into(),
+                head_repo: Some(REPO.into()),
+                base_ref: "main".into(),
+                mergeable: read::Mergeable::Mergeable,
+            })
+        }
+
+        fn review_state(&self, _: &str, _: u64) -> Result<read::ReviewState, TrackerError> {
+            Ok(read::ReviewState::default())
+        }
+
+        fn squash_message(&self, _: &str, _: u64) -> Result<String, TrackerError> {
+            Ok("* Make it faster".into())
+        }
+
+        fn squash_merge(
+            &self,
+            _: &str,
+            pr: u64,
+            head: &str,
+            _: &str,
+        ) -> Result<SquashMerge, TrackerError> {
+            self.merges.lock().unwrap().push(format!("{pr} {head}"));
+            Ok(SquashMerge::Merged {
+                sha: "5151515151515151515151515151515151515151".into(),
+            })
+        }
+    }
+
+    impl Commenting for AllHolds {
+        fn hide(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    fn stored(store: &Arc<Mutex<Store>>, change: fn(&mut SharedSettings)) {
+        let mut store = store.lock().unwrap();
+        let mut next = store.settings_shared().unwrap().as_ref().clone();
+        change(&mut next);
+        next.seq += 1;
+        store.apply_settings(next).unwrap();
+    }
+
+    fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
+        let (mut rig, live) = council_passed("merge", None);
+        rig.project_settings(|factory| factory.on = true);
+        let mut first = rig.shared.clone();
+        first.seq = 1;
+        rig.store.lock().unwrap().apply_settings(first).unwrap();
+        let tracker = AllHolds {
+            hub: rig.hub.clone(),
+            store: rig.store.clone(),
+            during_the_pass,
+            merges: Mutex::new(Vec::new()),
+        };
+        let world = World {
+            director: "",
+            credential: None,
+            project: &rig.project,
+            lease: &rig.lease,
+            guard: rig.guard.as_ref(),
+            tracker: &tracker,
+            worker: &rig.worker,
+            view: &rig.view,
+            ledger: &rig.ledger,
+            store: &rig.store,
+            me: me(),
+            sending: &rig.sending,
+            shared: &rig.shared,
+            book: &rig.book,
+            clock: &*rig.clock,
+            pool: &rig.pool,
+            zone: &rig.zone,
+        };
+        for _ in 0..2 {
+            let report = run(&world, &mut rig.memo);
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+        let steps = rig
+            .ledger
+            .read(&live)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
+            .filter(|step| step.starts_with("merge-"))
+            .collect();
+        (tracker.merges.into_inner().unwrap(), steps)
+    }
+
+    #[test]
+    fn a_pass_reads_the_pauses_the_store_holds_at_the_send() {
+        let (merges, steps) = merges_when(None);
+        assert_eq!(merges, [format!("12 {SHA}")], "{steps:?}");
+        let pauses: [fn(&mut SharedSettings); 3] = [
+            |shared| {
+                shared.project_factory.get_mut(&project_id()).unwrap().on = false;
+            },
+            |shared| shared.factory.as_mut().unwrap().paused = true,
+            |shared| {
+                shared
+                    .project_factory
+                    .get_mut(&project_id())
+                    .unwrap()
+                    .paused = true;
+            },
+        ];
+        for pause in pauses {
+            let (merges, steps) = merges_when(Some(pause));
+            assert!(merges.is_empty(), "{merges:?}");
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert!(
+                steps[0].starts_with(&format!("merge-waiting {SHA} ")),
+                "{steps:?}"
+            );
+        }
     }
 
     #[test]
