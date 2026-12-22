@@ -744,6 +744,73 @@ describe("Composer skill suggestions", () => {
   });
 });
 
+describe("Composer skills follow the machine", () => {
+  const hub = (name: string) => ({ name, description: `${name} does its job` });
+  const heldWith = (hubSkills?: ReturnType<typeof hub>[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, hub: hubSkills });
+  const held = { m1: heldWith([hub("bold-ux-loop"), hub("weekly-deps")]), m2: heldWith([hub("weekly-deps"), hub("deps-audit")]) };
+  const fleet = [
+    { id: "m1", name: "mac", online: true },
+    { id: "m2", name: "foundry-w3", online: true },
+  ];
+  function OnFleet() {
+    const launch = useCreateWorkspace();
+    return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={settings()} />, {
+      state: { ...emptyState, synced: true, held },
+      here: "m1",
+    });
+  }
+  const type = (value: string) => fireEvent.change(taskBox(), { target: { value } });
+  const offered = () => within(screen.getByRole("listbox", { name: "Skills" })).getAllByRole("option").map((o) => o.querySelector("code")?.textContent);
+  const pick = async (value: string) => fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value } });
+  const start = () => screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+  const lacks = "foundry-w3 has no bold-ux-loop skill. Pick a machine that has it, or let Foundry choose.";
+
+  it("suggests this machine's hub, a named machine's hub, or every machine's when Foundry chooses", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }) });
+    await renderApp(<OnFleet />);
+    await screen.findByRole("combobox", { name: "Machine" });
+
+    type("/");
+    expect(offered()).toEqual(["/bold-ux-loop", "/weekly-deps"]);
+
+    await pick("m2");
+    type("/d");
+    type("/");
+    expect(offered()).toEqual(["/deps-audit", "/weekly-deps"]);
+
+    await pick("choose");
+    type("/d");
+    type("/");
+    expect(offered()).toEqual(["/bold-ux-loop", "/deps-audit", "/weekly-deps"]);
+  });
+
+  it("keeps Start off under a line saying so when the machine picked lacks the skill the prompt names, and not when Foundry chooses", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }) });
+    await renderApp(<OnFleet />);
+    type("/bold-ux-loop --rounds 25");
+    expect(start().disabled).toBe(false);
+
+    await pick("m2");
+    expect(start().disabled).toBe(true);
+    expect(start().title).toBe(lacks);
+    expect(screen.getByText(lacks)).toBeDefined();
+
+    await pick("choose");
+    expect(start().disabled).toBe(false);
+    expect(screen.queryByText(lacks)).toBeNull();
+  });
+
+  it("never holds back a command no hub holds", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }) });
+    await renderApp(<OnFleet />);
+    type("/code-review");
+    for (const machine of ["", "m2", "choose"]) {
+      await pick(machine);
+      expect(start().disabled, machine).toBe(false);
+    }
+  });
+});
+
 describe("Composer and the fleet's Vims login in the Projects dialog", () => {
   const foundry = { id: "p2", name: "foundry", repo: "https://github.com/acme/foundry.git" };
   const shown = settings({
