@@ -1411,6 +1411,7 @@ fn write_held(daemon: &Daemon, token: bool, builds: bool) {
                 Vec::new()
             },
             skill: builds,
+            sandbox: Some(true),
             ..Default::default()
         }),
     };
@@ -1510,6 +1511,7 @@ impl Machine {
                         Some(_) => None,
                         None => Some("http://127.0.0.1:9/gateway".into()),
                     },
+                    sandbox: None,
                 },
             )
             .with_secrets(held),

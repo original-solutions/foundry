@@ -174,6 +174,7 @@ impl Served {
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             },
         );
         let secrets = match factory {

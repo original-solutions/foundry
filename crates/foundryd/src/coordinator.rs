@@ -4387,6 +4387,7 @@ mod tests {
                     body: FactoryBody::Held(MachineHeld {
                         agents: Vec::new(),
                         writes_lessons: false,
+                        sandbox: None,
                         vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                         skill: false,

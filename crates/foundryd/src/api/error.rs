@@ -8,6 +8,7 @@ use foundry_proto::ids::SessionId;
 use serde::Serialize;
 
 use crate::coordinator::CoordinatorError;
+use crate::factory::held::SANDBOX_REFUSED;
 use crate::placement::Refusal;
 use crate::secrets::redact;
 use crate::sessions::SessionError;
@@ -151,9 +152,9 @@ impl ApiError {
             Self::Session(e) => (
                 match e {
                     SessionError::Terminal(e) => terminal_status(e),
-                    SessionError::Refused(_) | SessionError::Account { .. } => {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }
+                    SessionError::Refused(_)
+                    | SessionError::Sandbox(_)
+                    | SessionError::Account { .. } => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },
                 e.to_string(),
@@ -176,6 +177,7 @@ impl ApiError {
             Self::Session(SessionError::Account { reason, .. }) => {
                 (Some((*reason).to_owned()), None)
             }
+            Self::Session(SessionError::Sandbox(_)) => (Some(SANDBOX_REFUSED.to_owned()), None),
             Self::MayHaveRun(..) => (Some("may_have_run".to_owned()), None),
             Self::Refused {
                 field: Some(field), ..
@@ -286,6 +288,16 @@ mod account_refusal {
                 "{reason}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_for_the_sandbox_is_503_with_the_sentence_and_the_reason() {
+        let (status, body) = answered(ApiError::Session(SessionError::Sandbox("no".into()))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "no", "reason": "sandbox_refused" })
+        );
     }
 
     #[tokio::test]

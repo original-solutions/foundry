@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::away::ScheduleEvent;
+use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
     HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId,
@@ -74,6 +74,13 @@ pub struct StoredDirector {
     pub owner: MachineId,
     pub version: u64,
     pub record: DirectorRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredAwayPost {
+    pub owner: MachineId,
+    pub version: u64,
+    pub body: AwayPost,
 }
 
 /// The first key above every id that starts with `prefix/`: `0` is the character after `/`.
@@ -345,6 +352,29 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
+
+const AWAY_POSTS_FOR: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS ?1 \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS ?2 \
+     UNION SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS NULL \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS NULL";
+
+const AWAY_DIGESTS: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END >= 0 \
+     UNION ALL SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS NULL \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS NULL";
+
+const NEWEST_AWAY_POST: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_owner WHERE kind = 'away_post' AND owner = ?1 \
+     AND version = (SELECT MAX(version) FROM factory_records \
+     INDEXED BY factory_records_away_by_owner \
+     WHERE kind = 'away_post' AND owner = ?1 AND version < ?2)";
 
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
@@ -936,6 +966,81 @@ impl Store {
             return Ok(Vec::new());
         };
         self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
+    }
+
+    pub fn away_posts_for(&self, post: &Posted) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let (slot, raised_at) = match post {
+            Posted::Digest { slot } => (Some(slot), None),
+            Posted::Item { raised_at, .. } => (None, Some(raised_at)),
+            Posted::Unknown => (None, None),
+        };
+        let mut tries = self.away_posts(
+            AWAY_POSTS_FOR,
+            params![
+                slot.map(|at| to_sql("slot", at.0)).transpose()?,
+                raised_at.map(|at| to_sql("raised_at", at.0)).transpose()?
+            ],
+        )?;
+        tries.retain(|held| held.body.post == *post);
+        tries.sort_by_key(|held| (held.owner, held.version));
+        Ok(tries)
+    }
+
+    pub fn last_delivered_digest(&self) -> Result<Option<EpochMs>, StoreError> {
+        let tries = self.away_posts(AWAY_DIGESTS, params![])?;
+        let slots = tries.into_iter().filter_map(|held| match held.body.post {
+            Posted::Digest { slot } if held.body.delivered => Some(slot),
+            _ => None,
+        });
+        Ok(slots.max_by_key(|slot| slot.0))
+    }
+
+    pub fn away_posts_by(
+        &self,
+        writer: MachineId,
+        limit: usize,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut below = i64::MAX;
+        let mut tries = Vec::new();
+        while tries.len() < limit {
+            let newest = self.away_posts(NEWEST_AWAY_POST, params![writer.to_string(), below])?;
+            let Some(newest) = newest.into_iter().next() else {
+                break;
+            };
+            below = to_sql("version", newest.version)?;
+            tries.push(newest);
+        }
+        Ok(tries)
+    }
+
+    fn away_posts(
+        &self,
+        sql: &str,
+        with: impl rusqlite::Params,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut query = self.db.read(sql)?;
+        let rows = query.query_map(with, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut tries = Vec::new();
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let body = match decode_row("away_post", &id, &json)? {
+                FactoryBody::AwayPost(body) => body,
+                other => return Err(wrong_kind_of("away_post", &id, &other)),
+            };
+            tries.push(StoredAwayPost {
+                owner,
+                version,
+                body,
+            });
+        }
+        Ok(tries)
     }
 
     pub fn director_record(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
@@ -2250,6 +2355,33 @@ mod run_read_tests {
                 .any(|step| step.contains("factory_records_by_owner (owner=? AND version>?)")),
             "{steps:?}"
         );
+    }
+
+    mod away_posts {
+        use super::super::{AWAY_DIGESTS, AWAY_POSTS_FOR, NEWEST_AWAY_POST};
+        use super::*;
+
+        #[test]
+        fn a_read_of_the_tries_seeks_an_index_of_the_tries_alone() {
+            let (_dir, store) = open();
+            for (sql, index) in [
+                (AWAY_POSTS_FOR, "factory_records_away_by_post"),
+                (AWAY_DIGESTS, "factory_records_away_by_post"),
+                (NEWEST_AWAY_POST, "factory_records_away_by_owner"),
+            ] {
+                let steps = plan(&store, sql);
+                let reads: Vec<_> = steps
+                    .iter()
+                    .filter(|step| step.contains("factory_records"))
+                    .collect();
+                assert!(!reads.is_empty(), "{sql}: {steps:?}");
+                for read in reads {
+                    let read = read.replace("USING COVERING INDEX", "USING INDEX");
+                    let seek = format!("SEARCH factory_records USING INDEX {index} (");
+                    assert!(read.starts_with(&seek), "{sql}: {steps:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1316,6 +1316,7 @@ pub(crate) mod review_base_fetch {
                     claude_json: root.join(".claude.json"),
                     hook_port: 9,
                     gateway_url: None,
+                    sandbox: None,
                 },
             ));
             let workspace = workspaces

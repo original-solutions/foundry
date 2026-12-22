@@ -280,6 +280,7 @@ mod tests {
                 claude_json: home.path().join(".claude.json"),
                 hook_port: port,
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             };
             let secrets = Arc::new(MemorySecrets::default());
             secrets.set(crate::secrets::GATEWAY, "gw-key").unwrap();

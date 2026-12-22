@@ -2077,6 +2077,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<AgentHeld>>"))]
     pub agents: Vec<AgentHeld>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3083,6 +3086,7 @@ pub(crate) mod tests {
         MachineHeld {
             agents: Vec::new(),
             writes_lessons: false,
+            sandbox: None,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3876,6 +3880,7 @@ pub(crate) mod tests {
             MachineHeld {
                 agents: Vec::new(),
                 writes_lessons: false,
+                sandbox: None,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,
@@ -4073,6 +4078,30 @@ pub(crate) mod tests {
             };
             assert_round_trip(&held);
             assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
+        }
+    }
+
+    mod held_sandbox {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_sandbox_parses_as_not_said() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.sandbox, None);
+        }
+
+        #[test]
+        fn a_sandbox_not_said_is_left_out_of_the_wire_form_and_each_answer_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("sandbox").is_none(), "{json}");
+            for able in [true, false] {
+                let held = MachineHeld {
+                    sandbox: Some(able),
+                    ..MachineHeld::default()
+                };
+                assert_round_trip(&held);
+                assert_eq!(serde_json::to_value(&held).unwrap()["sandbox"], able);
+            }
         }
     }
 

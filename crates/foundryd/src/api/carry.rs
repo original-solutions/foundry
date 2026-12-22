@@ -1585,6 +1585,7 @@ mod tests {
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
                     gateway_url: None,
+                    sandbox: None,
                 },
             ));
             let api = Api::new(

@@ -248,6 +248,7 @@ impl Daemon {
             gateway_url: gateway_url.map(str::to_owned),
             gateway_keys: foundry_proto::factory::KeysMode::Static,
             clock: crate::clock::system(),
+            sandbox: None,
             seams: crate::daemon::Seams {
                 codex: None,
                 claude: Some(vec![
@@ -914,6 +915,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         agents: Vec::new(),
         writes_lessons: false,
+        sandbox: Some(true),
         vims: None,
         logins: vec![login.into()],
         skill: true,

@@ -8847,6 +8847,7 @@ mod settled_expiry {
                         claude_json: setup.data.path().join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
+                        sandbox: None,
                     },
                 )
                 .with_wall(wall.clone()),

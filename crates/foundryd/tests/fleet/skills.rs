@@ -146,6 +146,7 @@ mod hub_lessons {
                     claude_json: home.join(".claude.json"),
                     hook_port: hooks.local_addr().unwrap().port(),
                     gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    sandbox: None,
                 },
             )
             .with_secrets(Arc::new(secrets))
