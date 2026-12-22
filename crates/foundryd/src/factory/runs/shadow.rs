@@ -12,7 +12,7 @@ use super::gating::{
     COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
     reviewed_by_review_gate,
 };
-use super::progress::{Seen, read_progress, step_text};
+use super::progress::{Seen, read_progress, run_of_build_name, step_text};
 use super::{RunContext, RunError};
 use crate::factory::config::Review;
 use crate::factory::council::{self, MergeFacts, RequiredCheck, SeatVerdict};
@@ -121,9 +121,8 @@ fn worker_run(run: &RunId, k: u32) -> String {
 }
 
 fn named(repo: &str, name: &str) -> Option<(RunId, u32)> {
-    let (build, k) = name.strip_prefix("fac/")?.rsplit_once("-s")?;
-    let (issue, attempt) = build.rsplit_once('-')?;
-    let run = RunId::new(repo, issue.parse().ok()?, attempt.parse().ok()?).ok()?;
+    let (build, k) = name.rsplit_once("-s")?;
+    let run = run_of_build_name(repo, build)?;
     let k = k.parse().ok()?;
     (gate::shadow_name(&run, k) == name).then_some((run, k))
 }

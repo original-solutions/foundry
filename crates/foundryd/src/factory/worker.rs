@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -1078,7 +1079,9 @@ impl FleetView for StoreView {
     fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
         self.workspaces
             .iter()
-            .filter(|r| !r.deleted && r.body.project == project && r.body.name.starts_with("fac/"))
+            .filter(|r| {
+                !r.deleted && r.body.project == project && names_a_factory_workspace(&r.body.name)
+            })
             .collect()
     }
 
