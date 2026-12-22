@@ -53,6 +53,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
       <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
+      <NotifyWebhook machine={machine} held={held} editable={access.editable} />
     </Section>
   );
 }
@@ -253,6 +254,26 @@ function HostTokens({ machine, held, capabilities, here }: { machine: MachineVie
   );
 }
 
+function NotifyWebhook({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
+  const flag = held?.notify_webhook;
+  const reported = typeof flag === "boolean";
+  return (
+    <Sub title="Notification webhook">
+      <div className="mt-1">
+        <KeyRow
+          machine={machine}
+          title="Notification webhook"
+          name="notify-webhook"
+          flag={reported ? flag : undefined}
+          editable={editable && reported}
+          lock={editable && !reported ? <Older machine={machine} /> : undefined}
+          stored="Stored. Only the acting coordinator posts."
+        />
+      </div>
+    </Sub>
+  );
+}
+
 function Older({ machine }: { machine: MachineView }) {
   return (
     <p className="mt-1 text-xs text-amber-200">{olderText(machine)}</p>
@@ -273,7 +294,7 @@ async function clearKey(machine: MachineView, name: string) {
 const clearWarning = (lower: string, machine: string, name: string) =>
   `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean }) {
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; stored?: string }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
@@ -310,7 +331,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
           async () => {
             const { healthCheckNext } = await storeSecret(machine.id, name, sent);
             if (name === gatewayKeys.key) return SESSIONS;
-            return healthCheckNext ? "The next health check uses the new key." : "Stored.";
+            return healthCheckNext ? "The next health check uses the new key." : stored;
           },
         );
       }}

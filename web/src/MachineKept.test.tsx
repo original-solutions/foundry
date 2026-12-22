@@ -222,9 +222,9 @@ describe("MachineKept", () => {
     noSecret(client, "ghp_secret");
   });
 
-  it("reads unknown for both keys and the Vims token when the record has no gateway", async () => {
+  it("reads unknown for both keys, the Vims token and the notification webhook when the record has none of them", async () => {
     await show({ held: { logins: [], skill: false, default: null, gateway: null, vims: null } });
-    expect(screen.getAllByText("unknown")).toHaveLength(3);
+    expect(screen.getAllByText("unknown")).toHaveLength(4);
   });
 
   it("reads the logins as unknown when there is no held record", async () => {
