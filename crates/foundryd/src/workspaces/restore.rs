@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use foundry_proto::ids::WorkspaceId;
 use foundry_proto::record::Workspace;
 
+use super::cleanups::Cause;
 use super::{
     Inner, ONE_WORKER_PER_CORE, WorkspaceError, as_worktree, fold, holds_project, legacy_able,
     same_folder, settle::Settled, worktrees_in,
@@ -126,7 +127,7 @@ impl Inner {
                 return Ok(Restored::Refused(Refusal::FolderTaken));
             }
         }
-        if let Settled::Left(why) = self.settle(id).await {
+        if let Settled::Left(why) = self.settle(id, Cause::Left).await {
             return Err(WorkspaceError::Unsettled { workspace: id, why });
         }
         if !half_done {
