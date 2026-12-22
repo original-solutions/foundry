@@ -27017,11 +27017,13 @@ mod a_starting_ask {
     fn a_gate_failure_owed_to_run_n_is_in_the_resume_first_prompt() {
         let mut rig = Rig::new();
         let run = stuck_after_a_pull_request_with(&rig, 7, owing_a_gate_failure());
+        rig.hub.lock().pulls.insert(12, "fac/7-1".into());
         ask_with(&rig, &run, Some("carry on"));
         replacement_runs(&mut rig, 7, SessionState::Working);
         rig.worker.inner.on_resume_session(resumed());
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
+
         let firsts = resume_calls(&rig);
         assert_eq!(firsts.len(), 1, "{firsts:?}");
         let body = firsts[0].body.clone().unwrap_or_default();

@@ -3,6 +3,7 @@ use foundry_proto::factory::{
     ResumeState, RunEvent, RunId, Target,
 };
 
+use super::gating;
 use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place};
 use super::round::model_of;
 use super::start::record_approval;
@@ -56,10 +57,26 @@ pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunE
         .resume_asks()
         .read_any(from)
         .map_err(|error| RunError::Invalid(error.to_string()))?;
-    Ok(messages::resume_first(
+    first_for(
+        ctx,
+        from,
         ask.as_ref()
             .and_then(|stored| stored.record.message.as_deref()),
-    ))
+    )
+}
+
+fn first_for(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    message: Option<&str>,
+) -> Result<Message, RunError> {
+    let first = messages::resume_first(message);
+    let events = ctx.ledger.read(run)?;
+    let room = messages::gate_failure_room(&first);
+    Ok(match gating::owed_failure(ctx, run, &events, room)? {
+        Some(failure) => messages::with_gate_failure(first, failure),
+        None => first,
+    })
 }
 
 fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(), RunError> {
@@ -101,7 +118,7 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
         match ctx.worker()?.resume_session(
             ask.session,
             start,
-            messages::resume_first(ask.message.as_deref()),
+            first_for(ctx, run, ask.message.as_deref())?,
         ) {
             Ok(resumed) => Some(resumed),
             Err(refused) if refused.answered() => {
