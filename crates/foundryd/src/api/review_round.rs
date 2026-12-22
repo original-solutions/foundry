@@ -3058,6 +3058,28 @@ mod tests {
             assert!(issuer.revokes().is_empty());
         }
 
+        #[test]
+        fn a_round_let_go_or_stopped_ends_its_own_static_key_use_alone() {
+            let (live, issuer) = live(KeysMode::IssuedOrStatic, Some(URL));
+            for round in ["let-go", "stopped"] {
+                live.keys.static_key_began(round);
+            }
+
+            let_go(
+                live.found(),
+                RoundKey::Static {
+                    round: "let-go".to_owned(),
+                    base_url: URL.to_owned(),
+                    key: GATEWAY_SECRET.to_owned(),
+                },
+            );
+            assert!(live.keys.static_key_in_use());
+
+            stop_round(live.found(), "stopped".to_owned());
+            assert!(!live.keys.static_key_in_use());
+            assert!(issuer.calls().is_empty(), "{:?}", issuer.calls());
+        }
+
         #[tokio::test]
         async fn in_static_key_mode_a_round_asks_the_issuer_nothing_and_runs_as_today() {
             let (rig, issuer, _) = rigged(KeysMode::Static);

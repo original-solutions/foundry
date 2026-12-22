@@ -270,7 +270,7 @@ fn foundry_secrets() -> Vec<String> {
     vec![
         "/secrets.json*".to_owned(),
         "/store.sqlite*".to_owned(),
-        "/sessions/*.curl".to_owned(),
+        "/sessions/*.curl*".to_owned(),
         format!("/sessions/*{KEYCURL}*"),
         format!("/sessions/*{GIVEN}"),
         "/terminals/*.sock".to_owned(),
@@ -3671,7 +3671,7 @@ mod tests {
             let reads = [
                 "secrets.json*",
                 "store.sqlite*",
-                "sessions/*.curl",
+                "sessions/*.curl*",
                 "sessions/*.keycurl*",
                 "sessions/*.given",
                 "terminals/*.sock",
