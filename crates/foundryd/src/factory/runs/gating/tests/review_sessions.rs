@@ -8194,6 +8194,341 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             }
                         }
 
+                        mod could_not_rule {
+                            use super::*;
+                            use crate::factory::arbiter::{Failure, Posted, could_not_rule_text};
+                            use crate::factory::github::NoPoster;
+
+                            fn reads(flow: &Flow, state: RulingState, result: Option<&str>) {
+                                flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                    state,
+                                    result: result.map(str::to_owned),
+                                    head: HEAD.into(),
+                                    status: Vec::new(),
+                                    transcript: Some(TRANSCRIPT.into()),
+                                }));
+                            }
+
+                            fn work() -> Option<DirectorWork> {
+                                Some(DirectorWork {
+                                    machine: machine(),
+                                    transcript: TRANSCRIPT.into(),
+                                    turn: None,
+                                })
+                            }
+
+                            fn closes(flow: &Flow, text: &str, work: Option<DirectorWork>) {
+                                let events = events(flow);
+                                assert_eq!(
+                                    kinds(flow),
+                                    [DirectorEventKind::RulingAsked, ended(None)]
+                                );
+                                assert_eq!(events[1].text, text);
+                                assert_eq!(events[1].work, work);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+
+                            fn sticks(flow: &Flow) {
+                                let step = pass(flow);
+                                stuck_as(flow, &step, "arbiter-could-not-rule");
+                            }
+
+                            #[test]
+                            fn a_ruling_that_timed_out_closes_with_its_failure_and_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TimedOut, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_result_with_no_ruling_in_it_closes_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, None);
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkerLost, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_head_that_moved_closes_the_ruling_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                pushed(&flow.hub, 7);
+                                reads(&flow, RulingState::Running, None);
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::HeadMoved, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_commit_in_its_workspace_closes_the_ruling_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                    state: RulingState::Running,
+                                    result: None,
+                                    head: format!("{:040x}", 9),
+                                    status: Vec::new(),
+                                    transcript: Some(TRANSCRIPT.into()),
+                                }));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkspaceWritten, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_lost_ruling_found_by_its_comment_is_saved_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                commented(&flow);
+                                reads(&flow, RulingState::Lost, None);
+                                pass(&flow);
+                                let events = events(&flow);
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        DirectorEventKind::RulingSaved
+                                    ]
+                                );
+                                assert_eq!(events[1].work, work());
+                            }
+
+                            #[test]
+                            fn a_lost_ruling_with_no_comment_closes_naming_where_to_look() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Lost, None);
+                                sticks(&flow);
+                                let posted = Posted {
+                                    logins: vec![ARB.into()],
+                                    pull_request: URL12.into(),
+                                };
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkerLost, Some(&posted)),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn six_unseen_reads_close_the_ruling_once_on_the_last() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                for _ in 1..UNSEEN_PASSES {
+                                    flow.arbiter
+                                        .on_arbiter_read(Err(WorkerError::Failed("no".into())));
+                                    assert_eq!(pass(&flow), GateStep::Running);
+                                    assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                }
+                                flow.arbiter
+                                    .on_arbiter_read(Err(WorkerError::Failed("no".into())));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::StateUnreadable, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_machine_gone_during_the_ruling_closes_it_naming_the_machine() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                                flow.arbiter
+                                    .on_arbiter_read(Err(WorkerError::Unreachable("down".into())));
+                                sticks(&flow);
+                                let machine = Target::Machine(machine()).to_string();
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::MachineGone { machine }, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_refused_workspace_closes_the_ruling() {
+                                let mut flow = arbitrated();
+                                sent_back(&mut flow);
+                                let BuildStep::Ruling(asked) = stops(&mut flow, STOP) else {
+                                    panic!("the stop did not ask for a ruling");
+                                };
+                                flow.rig
+                                    .worker
+                                    .on_create(Err(WorkerError::Failed("refused".into())));
+                                let step = rule_on(&flow, &asked);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::NoMachine, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_refused_start_closes_the_ruling_with_what_the_worker_said() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.arbiter
+                                    .on_start_arbiter(Err(WorkerError::Failed("no room".into())));
+                                sticks(&flow);
+                                let said = "no room".to_owned();
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::Refused { said }, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_start_sent_again_with_no_token_closes_the_ruling() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.rig.tracker = Hiding::new(
+                                    flow.hub.clone(),
+                                    Arc::new(|text: &str| text.to_string()),
+                                )
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Err(NoPoster::Never("no secret".into()))
+                                }));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TokenMissing, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_ruling_whose_findings_are_gone_closes_saying_so() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.rig
+                                    .ctx()
+                                    .write_step(
+                                        &flow.run,
+                                        &Step::RulingRequested {
+                                            k: 1,
+                                            head: HEAD.into(),
+                                            machine: Target::Machine(machine()).to_string(),
+                                            ids: vec!["F9".into()],
+                                        },
+                                        &Cause::new(CauseStep::Gate, "ruling-requested")
+                                            .label("turn 1"),
+                                    )
+                                    .unwrap();
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    "The Director could not rule: the disputed findings are not on record.",
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_ruling_not_sent_again_closes_with_the_reason() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.rig.settings.project.director = String::new();
+                                let step = pass(&flow);
+                                stuck_as(&flow, &step, "session-stuck");
+                                let text = events(&flow)[1].text.clone();
+                                assert!(
+                                    text.starts_with(
+                                        "the ruling asked earlier was not sent again: "
+                                    ),
+                                    "{text}"
+                                );
+                                closes(&flow, &text, None);
+                            }
+
+                            #[test]
+                            fn a_ruling_that_was_never_asked_closes_nothing() {
+                                let mut flow = arbitrated();
+                                sent_back(&mut flow);
+                                let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP)
+                                else {
+                                    panic!("the stop did not ask for a ruling");
+                                };
+                                let asked = Asked {
+                                    ids: vec!["F9".into()],
+                                    ..asked
+                                };
+                                let step = rule(&flow, &asked);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                assert_eq!(kinds(&flow), []);
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            }
+
+                            #[test]
+                            fn a_paused_ruling_that_fails_in_the_same_pass_or_a_later_one_closes_once()
+                             {
+                                for later in [false, true] {
+                                    let mut flow = arbitrated();
+                                    running(&mut flow);
+                                    paused(&mut flow);
+                                    if later {
+                                        stops_with(&flow, Ok(RulingStop::Posting));
+                                        reads(&flow, RulingState::Running, None);
+                                        assert_eq!(pass(&flow), GateStep::Running);
+                                        flow.rig.settings.director.paused = false;
+                                    } else {
+                                        stops_with(&flow, Ok(RulingStop::Posting));
+                                    }
+                                    reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                    sticks(&flow);
+                                    assert_eq!(
+                                        kinds(&flow),
+                                        [
+                                            DirectorEventKind::RulingAsked,
+                                            ended(Some(RulingEnd::Posting)),
+                                        ],
+                                        "{later}"
+                                    );
+                                }
+                            }
+
+                            #[test]
+                            fn a_close_that_was_not_stored_leaves_the_run_to_the_next_pass() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                untold(&flow);
+                                assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TimedOut, None),
+                                    work(),
+                                );
+                            }
+                        }
+
                         #[test]
                         fn a_pause_with_no_workspace_in_view_ends_the_ruling_on_the_last_unseen_pass()
                          {

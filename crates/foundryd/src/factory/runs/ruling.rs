@@ -855,6 +855,22 @@ impl Arbiter<'_, '_> {
         self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
+    fn asked_could_not_rule(
+        &self,
+        log: &Log,
+        k: u32,
+        stopping: Option<&str>,
+        failure: &Failure,
+        posted: Option<&Posted>,
+        work: Option<DirectorWork>,
+    ) -> Result<GateStep, RunError> {
+        if stopping.is_none() {
+            let text = arbiter::could_not_rule_text(failure, posted);
+            self.tell_ended(log, k, None, &text, work)?;
+        }
+        self.could_not_rule(failure, posted)
+    }
+
     fn ask(
         &self,
         seen: &Seen,
@@ -922,7 +938,7 @@ impl Arbiter<'_, '_> {
         if findings.is_empty() {
             return self.not_on_record();
         }
-        match self.poster(log.waiting, log.next_k(), GateStep::NotReady)? {
+        match self.poster(None, log.waiting, log.next_k(), GateStep::NotReady)? {
             Ok(_) => {}
             Err(GateStep::NotReady) => {
                 self.tell_waiting(log)?;
@@ -993,7 +1009,16 @@ impl Arbiter<'_, '_> {
             },
             "ruling-base",
         )?;
-        self.launch(seen, None, k, target, &pull.head_sha, Some(base), findings)
+        self.launch(
+            seen,
+            log,
+            None,
+            k,
+            target,
+            &pull.head_sha,
+            Some(base),
+            findings,
+        )
     }
 
     fn earlier(
@@ -1080,6 +1105,7 @@ impl Arbiter<'_, '_> {
     fn launch(
         &self,
         seen: &Seen,
+        log: &Log,
         waiting: Option<u32>,
         k: u32,
         target: Target,
@@ -1087,7 +1113,7 @@ impl Arbiter<'_, '_> {
         base: Option<String>,
         findings: Vec<String>,
     ) -> Result<GateStep, RunError> {
-        let poster = match self.poster(waiting, k, GateStep::Running)? {
+        let poster = match self.poster(Some(log), waiting, k, GateStep::Running)? {
             Ok(poster) => poster,
             Err(step) => return Ok(step),
         };
@@ -1114,10 +1140,12 @@ impl Arbiter<'_, '_> {
         let workspace = match self.ctx.create(target, request) {
             Ok(workspace) => workspace,
             Err(RunError::Worker(WorkerError::Unreachable(_))) => return Ok(GateStep::Running),
-            Err(RunError::Worker(_)) => return self.could_not_rule(&Failure::NoMachine, None),
+            Err(RunError::Worker(_)) => {
+                return self.asked_could_not_rule(log, k, None, &Failure::NoMachine, None, None);
+            }
             Err(error) => return Err(error),
         };
-        self.start(k, target, workspace, head, base, findings, poster)
+        self.start(log, k, target, workspace, head, base, findings, poster)
     }
 
     fn recorded_or_tip(&self, seen: &Seen, base: Option<String>) -> Result<String, RunError> {
@@ -1139,6 +1167,7 @@ impl Arbiter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
+        log: &Log,
         k: u32,
         target: Target,
         workspace: foundry_proto::ids::WorkspaceId,
@@ -1171,27 +1200,37 @@ impl Arbiter<'_, '_> {
                 self.write(&Step::RulingStarted { k }, "ruling-started")?;
                 Ok(GateStep::Running)
             }
-            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => self.unanswered(target),
+            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => {
+                self.unanswered(log, k, target)
+            }
             Err(WorkerError::Failed(said)) if said == arbiter::RULING_STOPPED => {
                 self.write(&Step::RulingRefused { k }, "ruling-refused")?;
                 self.ctx.archive(workspace)?;
                 Ok(GateStep::Running)
             }
-            Err(error) => self.could_not_rule(
+            Err(error) => self.asked_could_not_rule(
+                log,
+                k,
+                None,
                 &Failure::Refused {
                     said: self.ctx.hide(&error.into_reason()),
                 },
+                None,
                 None,
             ),
         }
     }
 
-    fn unanswered(&self, target: Target) -> Result<GateStep, RunError> {
+    fn unanswered(&self, log: &Log, k: u32, target: Target) -> Result<GateStep, RunError> {
         if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
-            return self.could_not_rule(
+            return self.asked_could_not_rule(
+                log,
+                k,
+                None,
                 &Failure::MachineGone {
                     machine: target.to_string(),
                 },
+                None,
                 None,
             );
         }
@@ -1242,6 +1281,7 @@ impl Arbiter<'_, '_> {
 
     fn poster(
         &self,
+        asked: Option<&Log>,
         waiting: Option<u32>,
         k: u32,
         waits: GateStep,
@@ -1271,7 +1311,13 @@ impl Arbiter<'_, '_> {
                 }
                 Ok(Err(waits))
             }
-            Err(NoPoster::Never(_)) => Ok(Err(self.could_not_rule(&Failure::TokenMissing, None)?)),
+            Err(NoPoster::Never(_)) => {
+                let failure = Failure::TokenMissing;
+                Ok(Err(match asked {
+                    Some(log) => self.asked_could_not_rule(log, k, None, &failure, None, None)?,
+                    None => self.could_not_rule(&failure, None)?,
+                }))
+            }
             Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
         }
     }
@@ -1289,14 +1335,24 @@ impl Arbiter<'_, '_> {
             log,
             ask,
             &format!("the ruling asked earlier was not sent again: {why}"),
+            false,
         )
     }
 
-    fn searched_or_stuck(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
+    fn searched_or_stuck(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        why: &str,
+        told: bool,
+    ) -> Result<GateStep, RunError> {
         let (logins, found) = self.marked(ask)?;
         if let Some((id, rulings)) = found {
             let url = format!("{}#issuecomment-{id}", self.url);
             return self.save(log, ask, Some(url), rulings, None);
+        }
+        if !told {
+            self.tell_ended(log, ask.k, None, why, None)?;
         }
         let posted = arbiter::posted_text(&Posted {
             logins,
@@ -1319,6 +1375,11 @@ impl Arbiter<'_, '_> {
             ..Stop::default()
         };
         self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
+    }
+
+    fn asked_not_on_record(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+        self.tell_ended(log, ask.k, None, NOT_ON_RECORD, None)?;
+        self.not_on_record()
     }
 
     fn found_owned(
@@ -1371,10 +1432,11 @@ impl Arbiter<'_, '_> {
             }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
-                return self.not_on_record();
+                return self.asked_not_on_record(log, ask);
             }
             return self.launch(
                 seen,
+                log,
                 log.waiting,
                 ask.k,
                 target,
@@ -1394,14 +1456,16 @@ impl Arbiter<'_, '_> {
             }
             let findings = self.findings(&ask.ids)?;
             if findings.is_empty() {
-                return self.not_on_record();
+                return self.asked_not_on_record(log, ask);
             }
-            let poster = match self.poster(log.waiting, ask.k, GateStep::Running)? {
+            let poster = match self.poster(Some(log), log.waiting, ask.k, GateStep::Running)? {
                 Ok(poster) => poster,
                 Err(step) => return Ok(step),
             };
             let base = self.recorded_or_tip(seen, ask.base.clone())?;
-            return self.start(ask.k, target, workspace, &ask.head, base, findings, poster);
+            return self.start(
+                log, ask.k, target, workspace, &ask.head, base, findings, poster,
+            );
         }
         self.read(log, ask, target, workspace, None)
     }
@@ -1446,7 +1510,7 @@ impl Arbiter<'_, '_> {
                 Err(error) => return Err(error),
             },
         };
-        self.tell_ended(log, ask, answer, why)?;
+        self.tell_ended(log, ask.k, answer, why, None)?;
         if stop == RulingStop::BeforePost {
             return self.unposted(log, ask, why);
         }
@@ -1472,7 +1536,7 @@ impl Arbiter<'_, '_> {
         if absent < UNSEEN_PASSES {
             return Ok(GateStep::Running);
         }
-        self.tell_ended(log, ask, None, why)?;
+        self.tell_ended(log, ask.k, None, why, None)?;
         self.unposted(log, ask, why)
     }
 
@@ -1482,7 +1546,7 @@ impl Arbiter<'_, '_> {
 
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {
         if self.is_gone(target) {
-            self.tell_ended(log, ask, None, why)?;
+            self.tell_ended(log, ask.k, None, why, None)?;
             return self.unposted(log, ask, why);
         }
         Ok(GateStep::Running)
@@ -1491,18 +1555,19 @@ impl Arbiter<'_, '_> {
     fn tell_ended(
         &self,
         log: &Log,
-        ask: &Ask,
+        k: u32,
         answer: Option<RulingEnd>,
         why: &str,
+        work: Option<DirectorWork>,
     ) -> Result<(), RunError> {
-        if log.ended.contains(&ask.k) {
+        if log.ended.contains(&k) {
             return Ok(());
         }
         self.ctx.write_step_telling(
             self.run,
-            &Step::RulingEnded { k: ask.k },
+            &Step::RulingEnded { k },
             &self.cause("ruling-ended"),
-            self.happened(DirectorEventKind::RulingEnded { answer }, why.into(), None),
+            self.happened(DirectorEventKind::RulingEnded { answer }, why.into(), work),
         )
     }
 
@@ -1531,7 +1596,7 @@ impl Arbiter<'_, '_> {
         if moved {
             return self.could_not_rule(&Failure::HeadMoved, None);
         }
-        self.searched_or_stuck(log, ask, why)
+        self.searched_or_stuck(log, ask, why, true)
     }
 
     fn read(
@@ -1548,25 +1613,40 @@ impl Arbiter<'_, '_> {
                 return match stopping {
                     Some(why) if self.is_gone(target) => self.unposted(log, ask, why),
                     Some(_) => Ok(GateStep::Running),
-                    None => self.unanswered(target),
+                    None => self.unanswered(log, ask.k, target),
                 };
             }
-            Err(_) => return self.unseen(log, ask),
+            Err(_) => return self.unseen(log, ask, stopping),
         };
         if read.state == RulingState::Unknown {
-            return self.unseen(log, ask);
+            return self.unseen(log, ask, stopping);
         }
+        let work = work_of(target, read.transcript.clone());
         let tracker = self.ctx.tracker()?;
         let moved = tracker
             .pull_request(self.ctx.repo(), self.pr)?
             .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&ask.head));
         if moved {
             self.ctx.end_sessions(workspace)?;
-            return self.could_not_rule(&Failure::HeadMoved, None);
+            return self.asked_could_not_rule(
+                log,
+                ask.k,
+                stopping,
+                &Failure::HeadMoved,
+                None,
+                work,
+            );
         }
         if wrote(&read, &ask.head) {
             self.ctx.end_sessions(workspace)?;
-            return self.could_not_rule(&Failure::WorkspaceWritten, None);
+            return self.asked_could_not_rule(
+                log,
+                ask.k,
+                stopping,
+                &Failure::WorkspaceWritten,
+                None,
+                work,
+            );
         }
         match (read.state, stopping) {
             (RulingState::Running | RulingState::Unknown, _) => Ok(GateStep::Running),
@@ -1575,20 +1655,20 @@ impl Arbiter<'_, '_> {
                 ask,
                 read.result.as_deref().unwrap_or_default(),
                 stopping,
-                work_of(target, read.transcript),
+                work,
             ),
             (RulingState::Lost, Some(why)) => self.unposted(log, ask, why),
-            (RulingState::Lost, None) => self.lost(log, ask),
+            (RulingState::Lost, None) => self.lost(log, ask, work),
         }
     }
 
-    fn unseen(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+    fn unseen(&self, log: &Log, ask: &Ask, stopping: Option<&str>) -> Result<GateStep, RunError> {
         self.write(&Step::RulingUnseen { k: ask.k }, "ruling-unseen")?;
         let unseen = log.unseen.get(&ask.k).copied().unwrap_or(0) + 1;
         if unseen < UNSEEN_PASSES {
             return Ok(GateStep::Running);
         }
-        self.could_not_rule(&Failure::StateUnreadable, None)
+        self.asked_could_not_rule(log, ask.k, stopping, &Failure::StateUnreadable, None, None)
     }
 
     fn done(
@@ -1606,7 +1686,7 @@ impl Arbiter<'_, '_> {
                 let failure = failure(code.trim());
                 return match stopping {
                     Some(why) if failure == Failure::CommentRefused => self.unposted(log, ask, why),
-                    _ => self.could_not_rule(&failure, None),
+                    _ => self.asked_could_not_rule(log, ask.k, stopping, &failure, None, work),
                 };
             }
             if let Some(url) = line.strip_prefix("comment ") {
@@ -1625,7 +1705,9 @@ impl Arbiter<'_, '_> {
         if rulings.is_empty() || (comment.is_none() && !unsure) {
             return match stopping {
                 Some(why) => self.unposted(log, ask, why),
-                None => self.could_not_rule(&Failure::WorkerLost, None),
+                None => {
+                    self.asked_could_not_rule(log, ask.k, None, &Failure::WorkerLost, None, work)
+                }
             };
         }
         self.save(log, ask, comment, rulings, work)
@@ -1674,19 +1756,23 @@ impl Arbiter<'_, '_> {
         Ok((logins, found))
     }
 
-    fn lost(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+    fn lost(&self, log: &Log, ask: &Ask, work: Option<DirectorWork>) -> Result<GateStep, RunError> {
         let (logins, found) = self.marked(ask)?;
         match found {
             Some((id, rulings)) => {
                 let url = format!("{}#issuecomment-{id}", self.url);
-                self.save(log, ask, Some(url), rulings, None)
+                self.save(log, ask, Some(url), rulings, work)
             }
-            None => self.could_not_rule(
+            None => self.asked_could_not_rule(
+                log,
+                ask.k,
+                None,
                 &Failure::WorkerLost,
                 Some(&Posted {
                     logins,
                     pull_request: self.url.clone(),
                 }),
+                work,
             ),
         }
     }
