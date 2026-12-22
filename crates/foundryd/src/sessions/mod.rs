@@ -181,6 +181,7 @@ pub struct Config {
     /// The command that starts Claude Code, e.g. `["claude"]`. The settings and the model are
     /// added to it.
     pub claude: Vec<String>,
+    pub codex: Vec<String>,
     /// Claude Code's state file, where a worktree is marked trusted.
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
@@ -269,6 +270,11 @@ struct Live {
 }
 
 impl Sessions {
+    #[cfg(test)]
+    pub(crate) fn codex(&self) -> &[String] {
+        &self.inner.config.codex
+    }
+
     /// The sessions of machine `me`, whose settings files live under `data_dir`, started in
     /// `terminals` as `config` says.
     pub fn new(
@@ -2457,6 +2463,7 @@ mod adopt_tests {
             data.path().join("no-holder"),
         ));
         let config = Config {
+            codex: vec!["codex".into()],
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,

@@ -965,6 +965,7 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = Config {
+            codex: vec!["codex".into()],
             claude: claude_command,
             claude_json,
             hook_port: port,

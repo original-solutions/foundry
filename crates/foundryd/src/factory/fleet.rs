@@ -1343,6 +1343,7 @@ mod tests {
                     terminals.clone(),
                     dir,
                     sessions::Config {
+                        codex: vec!["codex".into()],
                         claude: vec!["claude".into()],
                         claude_json: dir.join(".claude.json"),
                         hook_port: 9,

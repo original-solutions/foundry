@@ -81,6 +81,7 @@ fn api_of(daemon: &Daemon) -> (TempDir, Api) {
         terminals.clone(),
         &data,
         sessions::Config {
+            codex: vec!["codex".into()],
             claude: vec!["false".into()],
             claude_json: data.join(".claude.json"),
             hook_port: 9,

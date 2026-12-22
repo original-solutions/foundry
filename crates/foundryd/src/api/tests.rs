@@ -249,6 +249,7 @@ impl Daemon {
             gateway_keys: foundry_proto::factory::KeysMode::Static,
             clock: crate::clock::system(),
             seams: crate::daemon::Seams {
+                codex: None,
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),

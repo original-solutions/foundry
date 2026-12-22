@@ -3514,6 +3514,7 @@ mod review_session {
             terminals.clone(),
             dir,
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,
@@ -3991,6 +3992,7 @@ mod arbiter {
             terminals.clone(),
             dir,
             crate::sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,

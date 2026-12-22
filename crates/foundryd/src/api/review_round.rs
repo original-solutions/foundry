@@ -1973,6 +1973,7 @@ mod tests {
                 terminals,
                 scratch,
                 crate::sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: scratch.join(".claude.json"),
                     hook_port: 9,

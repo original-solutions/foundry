@@ -820,6 +820,7 @@ mod factory_events {
             terminals.clone(),
             dir.path(),
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: dir.path().join(".claude.json"),
                 hook_port: 9,

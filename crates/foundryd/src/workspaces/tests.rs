@@ -8508,6 +8508,7 @@ mod settled_expiry {
                     setup.terminals.clone(),
                     setup.data.path(),
                     Config {
+                        codex: vec!["codex".into()],
                         claude: vec!["false".into()],
                         claude_json: setup.data.path().join(".claude.json"),
                         hook_port: 9,
