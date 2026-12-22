@@ -253,6 +253,8 @@ pub struct RulingRead {
     pub head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 impl From<RulingState> for RulingRead {
@@ -262,6 +264,7 @@ impl From<RulingState> for RulingRead {
             result: None,
             head: String::new(),
             status: Vec::new(),
+            transcript: None,
         }
     }
 }
@@ -556,6 +559,8 @@ pub enum DirectorResult {
         citations: Vec<DirectorCitation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         learnings: Vec<foundry_proto::factory::DirectorLearning>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
     },
     Person {
         reason: String,
@@ -1904,6 +1909,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::turn`].
     pub fn on_turn(&self, answer: Result<TurnText, WorkerError>) -> &Self {
         self.lock().turn.push_back(answer);
+        self
+    }
+
+    pub fn fail_next_turn(&self, error: WorkerError) -> &Self {
+        self.lock().turn.push_front(Err(error));
         self
     }
 
@@ -5076,9 +5086,28 @@ mod tests {
                     text: "Turn it.".into(),
                     citations: vec![DirectorCitation::Learning(3)],
                     learnings: Vec::new(),
+                    transcript: None,
                 }
             );
             assert!(!serde_json::to_string(&read).unwrap().contains("learnings"));
+            assert!(!serde_json::to_string(&read).unwrap().contains("transcript"));
+        }
+
+        #[test]
+        fn an_answer_carries_its_sessions_transcript_and_reads_back_the_same() {
+            let sent = serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [],
+                "transcript": "/t/a.jsonl",
+            });
+            let read: DirectorResult = serde_json::from_value(sent.clone()).unwrap();
+            assert!(
+                matches!(&read, DirectorResult::Answer { transcript, .. }
+                    if transcript.as_deref() == Some("/t/a.jsonl")),
+                "{read:?}"
+            );
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
         }
 
         #[test]
@@ -5109,6 +5138,7 @@ mod tests {
                         number: 3,
                         text: "Clockwise.".into(),
                     }],
+                    transcript: Some("/t/a.jsonl".into()),
                 },
                 DirectorResult::Person {
                     reason: "a product call".into(),
@@ -5455,6 +5485,29 @@ mod tests {
             assert_eq!(
                 WorkerError::NotRouted("not yet".into()).into_reason(),
                 "not yet"
+            );
+        }
+    }
+
+    mod ruling_transcript {
+        use super::*;
+
+        #[test]
+        fn a_ruling_state_carries_its_sessions_transcript_and_writes_none_when_it_has_none() {
+            let read: RulingRead =
+                serde_json::from_str(r#"{"state":"done","transcript":"/t/r.jsonl"}"#).unwrap();
+            assert_eq!(read.transcript.as_deref(), Some("/t/r.jsonl"));
+            assert_eq!(
+                serde_json::from_str::<RulingRead>(&serde_json::to_string(&read).unwrap()).unwrap(),
+                read
+            );
+
+            let older: RulingRead = serde_json::from_str(r#"{"state":"done"}"#).unwrap();
+            assert_eq!(older.transcript, None);
+            assert!(
+                !serde_json::to_string(&older)
+                    .unwrap()
+                    .contains("transcript")
             );
         }
     }

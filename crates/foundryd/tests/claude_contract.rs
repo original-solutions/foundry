@@ -7066,6 +7066,85 @@ mod council_review_seats {
     }
 }
 
+mod director_thread {
+    use foundryd::sessions::factory::ArbiterStart;
+
+    use super::*;
+
+    fn transcript_path(hook: &Value) -> String {
+        let path = hook["transcript_path"].as_str().unwrap_or_default();
+        assert!(!path.is_empty(), "a hook with no transcript_path: {hook}");
+        path.to_owned()
+    }
+
+    async fn type_line(h: &Harness, terminal: TerminalId, line: &str) {
+        h.terminals
+            .input(terminal, Bytes::copy_from_slice(line.as_bytes()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        h.terminals
+            .input(terminal, Bytes::from_static(b"\r"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    async fn a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear() {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let h = Harness::start(&[], &[]).await;
+        let id = h
+            .sessions
+            .start_director_session(
+                WorkspaceId::random(),
+                &h.worktree,
+                ArbiterStart {
+                    project: ProjectId::random(),
+                    effort: EFFORT.into(),
+                },
+                Message::new(FIRST_LINE.into(), "Reply with the one word ready.".into()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the Director session did not start: {error}"));
+        let terminal = terminal_of(&h.store, h.me, id);
+
+        let submitted = h.posted.arrived(0, "UserPromptSubmit", STARTUP).await;
+        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+        let before = h.posted.all()[..=stopped].to_vec();
+        for hook in &before {
+            eprintln!("{} {}", hook["hook_event_name"], transcript_path(hook));
+        }
+        let first = transcript_path(&before[stopped]);
+        assert_eq!(h.sessions.transcript(id).as_deref(), Some(first.as_str()));
+        assert!(Path::new(&first).exists(), "{first} is not on disk");
+
+        let from = h.posted.len();
+        type_line(&h, terminal, "/clear").await;
+        let ended = h.posted.arrived(from, "SessionEnd", TURN).await;
+        assert_eq!(h.posted.all()[ended]["reason"], "clear");
+        let cleared = h.posted.arrived(ended, "SessionStart", TURN).await;
+        assert_eq!(h.posted.all()[cleared]["source"], "clear");
+        type_line(&h, terminal, "Reply with the one word again.").await;
+        let submitted = h.posted.arrived(cleared, "UserPromptSubmit", TURN).await;
+        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+        let after = h.posted.all()[from..=stopped].to_vec();
+        for hook in &after {
+            eprintln!("{} {}", hook["hook_event_name"], transcript_path(hook));
+        }
+        let newest = transcript_path(&after[stopped - from]);
+        assert_eq!(transcript_path(&after[cleared - from]), newest);
+        assert_ne!(newest, first, "/clear kept the transcript");
+        assert_eq!(h.sessions.transcript(id).as_deref(), Some(newest.as_str()));
+        assert!(Path::new(&newest).exists(), "{newest} is not on disk");
+
+        h.sessions.end_factory_session(id).await.unwrap();
+    }
+}
+
 mod provider_keys {
     use super::optional_gateway::contract;
     use super::*;
