@@ -1,7 +1,3 @@
-pub mod hand_off;
-pub mod sessions;
-pub mod tokens;
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{
@@ -14,6 +10,11 @@ use foundry_proto::settings::Stamp;
 
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::store::{Applied, Store, StoreError};
+
+pub mod body;
+pub mod hand_off;
+pub mod sessions;
+pub mod tokens;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirectorThreadError {

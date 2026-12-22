@@ -1,27 +1,29 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
-use std::sync::PoisonError;
 
 use foundry_proto::factory::{
     DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
     ResumeFailure, ResumeState, RunEvent, RunId, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-use foundry_proto::messages::FACTORY_RESUME_SINCE;
+use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
+use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
 use super::directing::known_apps;
 use super::gating;
 use super::progress::{
     Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
-    step_text, workspace_machine,
+    step_text, text_stop, workspace_machine,
 };
 use super::round::model_of;
-use super::start::approval;
-use super::{RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, recorded_code};
+use super::start::{approval, claims_paused};
+use super::{
+    RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
+};
 use crate::factory::config;
 use crate::factory::director_records::Move;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{OwnComment, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -31,8 +33,8 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{self, Message};
 use crate::factory::pass::{Book, launched};
-use crate::factory::resume_asks::{New, ResumeAskError};
-use crate::factory::worker::Resumed;
+use crate::factory::resume_asks::{New, ResumeAskError, used_by};
+use crate::factory::worker::{ResumeRefused, Resumed};
 use crate::placement::why_not;
 use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
@@ -41,12 +43,27 @@ use crate::store::{Store, StoreError};
 
 const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResumedStep {
     Left,
+    Withdrawn(String),
     Failed(ResumeFailure),
     Waiting,
     Resumed,
+}
+
+pub(crate) fn build_record(
+    store: &Store,
+    run: &RunId,
+    workspace: WorkspaceId,
+    session: SessionId,
+) -> Result<Option<Record<Session>>, StoreError> {
+    if let Ok(next) = next_of(run)
+        && let Some(replacement) = store.replacement_in(workspace, session, &next)?
+    {
+        return Ok(Some(replacement));
+    }
+    Ok(store.session(session)?.filter(|record| !record.deleted))
 }
 
 pub fn build_session(
@@ -56,24 +73,14 @@ pub fn build_session(
     session: SessionId,
     now: u64,
 ) -> Result<Result<MachineId, String>, StoreError> {
-    let replacement = match next_of(run) {
-        Ok(next) => store.replacement_in(workspace, session, &next)?,
-        Err(_) => None,
+    let Some(record) = build_record(store, run, workspace, session)? else {
+        return Ok(Err(format!("the session of run {run} is no longer stored")));
     };
-    let record = match replacement {
-        Some(record) => record,
-        None => {
-            let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
-                return Ok(Err(format!("the session of run {run} is no longer stored")));
-            };
-            if record.body.run.as_ref() != Some(run) {
-                return Ok(Err(format!(
-                    "session of run {run} is not marked with it, so it is not resumed"
-                )));
-            }
-            record
-        }
-    };
+    if record.body.id == session && record.body.run.as_ref() != Some(run) {
+        return Ok(Err(format!(
+            "session of run {run} is not marked with it, so it is not resumed"
+        )));
+    }
     if record.body.conversation.is_none() {
         return Ok(Err(format!(
             "session of run {run} has no conversation to resume"
@@ -100,6 +107,7 @@ pub struct Asking<'a> {
 pub enum NotAsked {
     NoRun,
     Refused(String),
+    LeaseLost(String),
     NoRoom(String),
     NoTracker,
     Tracker(TrackerError),
@@ -154,15 +162,25 @@ where
     )?;
     issue_allows(&*tracker, run, &found.approved_at, &bots)?;
     let online = (asking.online)();
+    let asks = asking.ledger.resume_asks();
+    let by_comment = matches!(asking.asked_by, ResumeAsker::Comment { .. })
+        || asks
+            .read_any(run)?
+            .is_some_and(|held| !used_by(held.record).is_empty());
+    let since = if by_comment {
+        RESUME_COMMENTS_SINCE
+    } else {
+        FACTORY_RESUME_SINCE
+    };
     machine_allows(
         &asking.ledger.lock(),
         &settings,
         &online,
         asking.ledger.me(),
         found.owner,
+        since,
         run,
     )?;
-    let asks = asking.ledger.resume_asks();
     if asks.read(run)?.is_some_and(|held| held.record.starting()) {
         return Err(already(run));
     }
@@ -187,7 +205,7 @@ where
     };
     asking.book.give_run(ticket);
     Err(match error {
-        ResumeAskError::Superseded { .. } => NotAsked::Refused(format!(
+        ResumeAskError::Superseded { .. } => NotAsked::LeaseLost(format!(
             "the lease was lost before the resume was asked, so it was not: {error}"
         )),
         ResumeAskError::Starting { .. } => already(run),
@@ -238,6 +256,15 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
     })
 }
 
+fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
+    if closed {
+        return Some(format!("issue {issue} is closed"));
+    }
+    let stuck = State::Stuck.label();
+    (!labels.iter().any(|label| label == stuck))
+        .then(|| format!("issue {issue} no longer carries {stuck}"))
+}
+
 fn issue_allows<T: Tracker + ?Sized>(
     tracker: &T,
     run: &RunId,
@@ -250,19 +277,13 @@ fn issue_allows<T: Tracker + ?Sized>(
     let Some(card) = labels.get(&issue) else {
         return refused(format!("issue {issue} is not on GitHub"));
     };
-    if card.closed {
-        return refused(format!("issue {issue} is closed"));
-    }
-    let stuck = State::Stuck.label();
-    if !card.labels.iter().any(|label| label == stuck) {
-        return refused(format!("issue {issue} no longer carries {stuck}"));
+    if let Some(why) = left_stuck(issue, card.closed, &card.labels) {
+        return refused(why);
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
     match tracker.text_check(repo, issue, approved_at, &instructors, bots)? {
         TextCheck::Unchanged => Ok(()),
-        _ => refused(format!(
-            "the text of issue {issue} changed since it was approved"
-        )),
+        _ => refused(text_changed(issue)),
     }
 }
 
@@ -272,6 +293,7 @@ fn machine_allows(
     online: &BTreeSet<MachineId>,
     me: MachineId,
     owner: MachineId,
+    since: u16,
     run: &RunId,
 ) -> Result<(), NotAsked> {
     if let Some(why) = why_not(store, settings, online, owner)? {
@@ -280,14 +302,14 @@ fn machine_allows(
              once it is"
         )));
     }
-    let Some((machine, speaks)) = store.fleet_behind(me, FACTORY_RESUME_SINCE)? else {
+    let Some((machine, speaks)) = store.fleet_behind(me, since)? else {
         return Ok(());
     };
     let name = settings.machine_name(machine);
     Err(NotAsked::Refused(match speaks {
         Some(speaks) => format!(
-            "machine {name} speaks protocol {speaks}, below {FACTORY_RESUME_SINCE}, so run {run} \
-             is not resumed"
+            "machine {name} speaks protocol {speaks}, below {since}, so run {run} is not \
+             resumed"
         ),
         None => {
             format!("the protocol of machine {name} is not known, so run {run} is not resumed")
@@ -315,12 +337,43 @@ pub fn from(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
     resumed_in_place(run, &seen)
 }
 
-pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunError> {
-    let ask = ctx.ledger.resume_asks().read_any(from)?;
-    Ok(messages::resume_first(
-        ask.as_ref()
-            .and_then(|stored| stored.record.message.as_deref()),
-    ))
+pub fn first_message(
+    ctx: &RunContext<'_>,
+    from: &RunId,
+    events: &[RunEvent],
+) -> Result<Message, RunError> {
+    let started_by = started_by(events);
+    let ask = ctx
+        .ledger
+        .resume_asks()
+        .read_any(from)?
+        .map(|stored| stored.record);
+    if let Some(ask) = &ask
+        && asking_comment(ask) == started_by
+    {
+        return Ok(messages::resume_first(ask.message.as_deref()));
+    }
+    let Some(id) = started_by else {
+        return Ok(messages::resume_first(None));
+    };
+    let (repo, issue) = (from.repo(), from.issue());
+    let said = ctx
+        .tracker()?
+        .issue_comments(repo, issue)?
+        .into_iter()
+        .find(|comment| comment.id == id)
+        .map(|comment| messages::asking_comment(repo, issue, &comment.body));
+    Ok(messages::resume_first(said.as_deref()))
+}
+
+fn started_by(events: &[RunEvent]) -> Option<u64> {
+    events
+        .iter()
+        .take_while(|event| event.event != names::SESSION_LAUNCHED)
+        .find_map(|event| match Event::from_parts(&event.event, &event.data) {
+            Some(Event::CommentForwarded { comment_id }) => comment_id.parse().ok(),
+            _ => None,
+        })
 }
 
 const OWED_FAILURE: &str = "owed-gate-failure ";
@@ -435,27 +488,59 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
         None
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-        if detail.closed
-            || !detail
-                .labels
-                .iter()
-                .any(|label| label == State::Stuck.label())
-        {
+        if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
             finish(ctx, ask, ResumeState::Deleted)?;
-            return Ok(ResumedStep::Left);
+            return Ok(ResumedStep::Withdrawn(why));
         }
-        let start = FactoryStart {
-            project: ctx.project.id,
-            login: ctx.acting_login(&before).to_owned(),
-            model: model_of(ctx, &before),
-            effort: ctx.settings.fleet.effort.clone(),
-            run: Some(next.clone()),
+        let paused = asking_comment(ask).is_some() && claims_paused(ctx.settings).is_some();
+        if paused {
+            ctx.reads().forget_unanswered(run);
+        }
+        let mut stops = None;
+        if let ResumeAsker::Comment { login, .. } = &ask.asked_by
+            && !already_started(ctx, ask, &next)?
+        {
+            if paused {
+                return Ok(ResumedStep::Waiting);
+            }
+            stops = no_longer_allowed(ctx, run, login, &before)?;
+        }
+        let answer = if let Some(why) = stops {
+            match ctx.worker()?.already_resumed(ask.session, &next) {
+                Ok(Some(resumed)) => Ok(resumed),
+                Ok(None) | Err(ResumeRefused::Refused(_)) => {
+                    let refused = ResumeAsk {
+                        public_reason: true,
+                        ..ask.clone()
+                    };
+                    finish(
+                        ctx,
+                        &refused,
+                        ResumeState::Failed {
+                            cause: ResumeFailure::Refused,
+                            reason: Some(why),
+                        },
+                    )?;
+                    return Ok(ResumedStep::Failed(ResumeFailure::Refused));
+                }
+                Err(unsure) => Err(ResumeRefused::Unreachable(unsure.reason().to_owned())),
+            }
+        } else {
+            let start = FactoryStart {
+                project: ctx.project.id,
+                login: ctx.acting_login(&before).to_owned(),
+                model: model_of(ctx, &before),
+                effort: ctx.settings.fleet.effort.clone(),
+                run: Some(next.clone()),
+            };
+            ctx.worker()?.resume_session(
+                ask.session,
+                start,
+                messages::resume_first(ask.message.as_deref()),
+                asking_comment(ask),
+            )
         };
-        match ctx.worker()?.resume_session(
-            ask.session,
-            start,
-            messages::resume_first(ask.message.as_deref()),
-        ) {
+        match answer {
             Ok(resumed) => Some(resumed),
             Err(refused) if refused.answered() => {
                 let cause = refused.failure();
@@ -469,8 +554,10 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 )?;
                 return Ok(ResumedStep::Failed(cause));
             }
+            Err(_) if paused => return Ok(ResumedStep::Waiting),
             Err(refused) => {
-                if lost_for_long(ctx, &before) || unanswered_for_long(ctx, held) {
+                let lost = asking_comment(ask).is_none() && lost_for_long(ctx, &before);
+                if lost || unanswered_for_long(ctx, held) {
                     finish(
                         ctx,
                         ask,
@@ -491,16 +578,51 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
     Ok(ResumedStep::Resumed)
 }
 
+fn asking_comment(ask: &ResumeAsk) -> Option<u64> {
+    match ask.asked_by {
+        ResumeAsker::Comment { id, .. } => Some(id),
+        ResumeAsker::Card { .. } => None,
+    }
+}
+
+fn already_started(ctx: &RunContext<'_>, ask: &ResumeAsk, next: &RunId) -> Result<bool, RunError> {
+    let Some((workspace, _)) = launched(&ctx.ledger.read(&ask.run)?).1 else {
+        return Ok(false);
+    };
+    let started = ctx
+        .ledger
+        .lock()
+        .replacement_in(workspace, ask.session, next)?;
+    Ok(started.is_some())
+}
+
+fn no_longer_allowed(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    login: &str,
+    before: &Seen,
+) -> Result<Option<String>, RunError> {
+    let instructs = |name: &String| name.eq_ignore_ascii_case(login);
+    if !ctx.config.instructors.iter().any(instructs) {
+        return Ok(Some(format!(
+            "{login} is no longer an instructor of {}",
+            run.repo()
+        )));
+    }
+    let changed = text_stop(ctx, run.issue(), before)?.is_some();
+    Ok(changed.then(|| text_changed(run.issue())))
+}
+
+fn text_changed(issue: u64) -> String {
+    format!("the text of issue {issue} changed since it was approved")
+}
+
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
 }
 
 fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
-    ctx.reads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .unanswered_for(held, ctx.clock.now())
-        >= UNREACHABLE_FOR
+    ctx.reads().unanswered_for(held, ctx.clock.now()) >= UNREACHABLE_FOR
 }
 
 fn placed_on(seen: &Seen) -> Option<Target> {
@@ -580,6 +702,12 @@ fn missing(
                 cause.clone(),
             ));
         }
+        if let Some(id) = resumed.comment {
+            let comment_id = id.to_string();
+            if !at.forwarded.contains(&comment_id) {
+                missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
+            }
+        }
         let old = launched_of(ctx, &ask.run)?;
         missing.push((
             Event::SessionLaunched {
@@ -658,16 +786,60 @@ fn floored(at: &str) -> Option<String> {
     Some(earlier.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
-    if let Some(own) = newest_own(ctx, issue)?.filter(|own| own.body.starts_with(STUCK_HEADER))
-        && let Some(at) = floored(&own.created_at)
-    {
-        return Ok(at);
-    }
-    let ms = before.stuck_ms.or(before.claimed_ms).unwrap_or_default();
+pub(crate) fn stuck_comment(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    seen: &Seen,
+) -> Result<Option<OwnComment>, RunError> {
+    let is_stuck = |own: &OwnComment| own.body.starts_with(STUCK_HEADER);
+    let Some(above) = seen.stuck_commenting else {
+        return Ok(newest_own(ctx, issue)?.filter(is_stuck));
+    };
+    Ok(own_comments(ctx, issue)?
+        .into_iter()
+        .filter(|own| own.id > above && is_stuck(own))
+        .max_by_key(|own| own.id))
+}
+
+fn floored_ms(ms: u64) -> Result<String, RunError> {
     let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or_default())
         .map_err(|error| RunError::Invalid(error.to_string()))?;
     Ok(floored(&at.to_string()).unwrap_or_else(|| at.to_string()))
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StuckAt {
+    pub comment: Option<u64>,
+    pub floor: String,
+}
+
+pub(crate) fn stuck_at(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    seen: &Seen,
+) -> Result<Option<StuckAt>, RunError> {
+    if let Some(own) = stuck_comment(ctx, issue, seen)?
+        && let Some(floor) = floored(&own.created_at)
+    {
+        return Ok(Some(StuckAt {
+            comment: Some(own.id),
+            floor,
+        }));
+    }
+    let Some(ms) = seen.stuck_ms else {
+        return Ok(None);
+    };
+    Ok(Some(StuckAt {
+        comment: None,
+        floor: floored_ms(ms)?,
+    }))
+}
+
+fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
+    match stuck_at(ctx, issue, before)? {
+        Some(stuck) => Ok(stuck.floor),
+        None => floored_ms(before.claimed_ms.unwrap_or_default()),
+    }
 }
 
 fn finish_on_github(

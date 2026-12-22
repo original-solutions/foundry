@@ -21,11 +21,13 @@ use crate::schedule::{GAP, HOLD};
 use crate::secrets::{NOTIFY_WEBHOOK, Secrets};
 use crate::store::{Store, StoreError};
 use crate::sync::{Peers, on_store};
+use crate::usage;
 use crate::wall::WallClock;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 const MINUTE: u64 = 60_000;
 const DAY: u64 = 24 * 60 * MINUTE;
+const POSTED_FOR: u64 = usage::KEEP.unsigned_abs() * 1_000 - DAY;
 const WAITS: [u64; 4] = [MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE];
 const TRIES: usize = WAITS.len() + 1;
 const FAILURES: usize = 3;
@@ -177,7 +179,8 @@ impl Poster {
             let (Some(raised_at), Some(sentence)) = (item.raised_at, &item.sentence) else {
                 continue;
             };
-            if !chosen.contains(&kind) {
+            let oldest = self.parts.wall.now().saturating_sub(POSTED_FOR);
+            if !chosen.contains(&kind) || raised_at.0 < oldest {
                 continue;
             }
             let posted = Posted::Item {
@@ -1308,7 +1311,9 @@ mod webhook {
             let stub = Stub::ok().await;
             let world = World::answered(&stub, FakeWall::at(noon()));
             world.settings(|held| held.machines[0].address = address.to_owned());
-            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world
+                .given
+                .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
             world.poster.tick().await;
             assert_eq!(stub.bodies()[0]["link"], link, "{address}");
         }
@@ -1332,20 +1337,20 @@ mod webhook {
         let stub = Stub::ok().await;
         let world = World::answered(&stub, FakeWall::at(noon()));
         world.given.set(vec![
-            raised(Kind::GateInfra, "one", 1),
-            raised(Kind::DirectorTokenMissing, "one", 1),
-            raised(Kind::PlacementWaiting, "one", 1),
-            raised(Kind::GatewayUnhealthy, "one", 1),
+            raised(Kind::GateInfra, "one", noon() - 1),
+            raised(Kind::DirectorTokenMissing, "one", noon() - 1),
+            raised(Kind::PlacementWaiting, "one", noon() - 1),
+            raised(Kind::GatewayUnhealthy, "one", noon() - 1),
             item(Kind::SessionWaiting, "one"),
             item(Kind::SessionStuck, "one"),
             item(Kind::SessionFailed, "one"),
             Item {
                 raised_at: None,
-                ..raised(Kind::SessionFailed, "two", 1)
+                ..raised(Kind::SessionFailed, "two", noon() - 1)
             },
             Item {
                 sentence: None,
-                ..raised(Kind::SessionFailed, "three", 1)
+                ..raised(Kind::SessionFailed, "three", noon() - 1)
             },
         ]);
         world.poster.tick().await;
@@ -1359,9 +1364,9 @@ mod webhook {
         let world = World::answered(&stub, FakeWall::at(noon()));
         world.settings(|held| held.away = Some(away([AwayKind::RunNeedsInfo])));
         world.given.set(vec![
-            raised(Kind::RunStuck, "one", 1),
-            raised(Kind::RunNeedsInfo, "one", 1),
-            raised(Kind::SessionWaiting, "one", 1),
+            raised(Kind::RunStuck, "one", noon() - 1),
+            raised(Kind::RunNeedsInfo, "one", noon() - 1),
+            raised(Kind::SessionWaiting, "one", noon() - 1),
         ]);
         world.poster.tick().await;
         assert_eq!(stub.count(), 1);
@@ -1372,7 +1377,9 @@ mod webhook {
     async fn a_machine_that_is_not_acting_posts_and_writes_nothing() {
         let stub = Stub::ok().await;
         let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         world.yields_to(MachineId::random()).await;
         world.poster.tick().await;
         assert_eq!(stub.count(), 0);
@@ -1384,8 +1391,8 @@ mod webhook {
         let stub = Stub::always(Reply::Never).await;
         let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_secs(2));
         world.given.set(vec![
-            raised(Kind::RunStuck, "one", 1),
-            raised(Kind::RunStuck, "two", 2),
+            raised(Kind::RunStuck, "one", noon() - 1),
+            raised(Kind::RunStuck, "two", noon()),
         ]);
         let handing_over = async {
             tokio::time::timeout(Duration::from_secs(60), async {
@@ -1409,7 +1416,9 @@ mod webhook {
         let stub = Stub::ok().await;
         let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
         world.settings(|held| held.away = None);
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         world.poster.tick().await;
         assert_eq!(stub.count(), 0);
         assert_eq!(world.tries(), []);
@@ -1422,7 +1431,9 @@ mod webhook {
     async fn nothing_is_posted_with_no_secret_or_an_empty_one() {
         let stub = Stub::ok().await;
         let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         for empty in ["", "  \n"] {
             world.secrets.set(NOTIFY_WEBHOOK, empty).unwrap();
             world.poster.tick().await;
@@ -1433,7 +1444,8 @@ mod webhook {
         };
         let mut poster = bare.poster;
         poster.parts.secrets = bare.secrets.clone();
-        bare.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        bare.given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         poster.tick().await;
         assert_eq!(stub.count(), 0);
         assert_eq!(world.tries(), []);
@@ -1474,6 +1486,86 @@ mod webhook {
         first.poster.tick().await;
         assert_eq!(stub.count(), 3);
         assert_eq!(stub.bodies()[2]["at"], "2026-07-01T12:02:00Z");
+    }
+
+    mod old_raises {
+        use super::*;
+
+        const NINETY_DAYS: u64 = 90 * DAY;
+
+        #[tokio::test(start_paused = true)]
+        async fn an_item_that_outlasts_the_record_of_its_delivery_is_not_posted_again() {
+            let stub = Stub::ok().await;
+            let wall = FakeWall::at(noon());
+            let world = World::answered(&stub, wall.clone());
+            let waits = raised(Kind::RunStuck, "one", noon());
+            world.given.set(vec![waits.clone()]);
+            world.poster.tick().await;
+            wall.pass(DAY);
+            let later = raised(Kind::RunStuck, "two", wall.now());
+            world.given.set(vec![waits.clone(), later.clone()]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 2);
+            let tries = world.tries();
+            assert_eq!(tries.len(), 2);
+            assert_eq!(tries[0].body.post, post_of(&waits));
+            assert!(tries[0].body.delivered);
+            assert_eq!(tries[1].body.post, post_of(&later));
+            assert!(tries[0].version < tries[1].version);
+
+            wall.set(noon() + NINETY_DAYS + SECOND);
+            let before = EpochMs(wall.now() - NINETY_DAYS);
+            let forgotten = world
+                .store
+                .lock()
+                .unwrap()
+                .forget_away_records_before(before)
+                .unwrap();
+            assert_eq!(forgotten, 1);
+            assert_eq!(world.tries(), tries[1..]);
+
+            world.given.set(vec![waits]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 2);
+            assert_eq!(world.tries(), tries[1..]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_item_raised_89_days_ago_is_posted_and_one_a_millisecond_older_is_not() {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(noon()));
+            let oldest = raised(Kind::RunStuck, "two", noon() - 89 * DAY);
+            world.given.set(vec![
+                raised(Kind::RunStuck, "one", noon() - 89 * DAY - 1),
+                oldest.clone(),
+            ]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+            let tries = world.tries();
+            assert_eq!(tries.len(), 1);
+            assert_eq!(tries[0].body.post, post_of(&oldest));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_clock_near_zero_still_posts() {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(5));
+            world.given.set(vec![raised(Kind::RunStuck, "one", 0)]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_item_too_old_to_post_is_still_listed_in_the_digest() {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(noon())).digesting(full_digest);
+            let waits = raised(Kind::RunStuck, "one", noon() - NINETY_DAYS);
+            world.given.set(vec![waits.clone()]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+            let what = &digests(&stub)[0].1;
+            assert!(what.contains(&waits.sentence.unwrap()), "{what}");
+        }
     }
 
     async fn tried_at(stub: Arc<Stub>, within: Duration) -> (Vec<u64>, World) {
@@ -1537,7 +1629,9 @@ mod webhook {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let stub = Stub::always(Reply::Elsewhere(elsewhere)).await;
         let world = World::answered(&stub, FakeWall::at(noon()));
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         world.poster.tick().await;
         assert_eq!(stub.count(), 1);
         assert_eq!(*followed.lock().unwrap(), 0);
@@ -1658,7 +1752,9 @@ mod webhook {
         let stub = Stub::always(Reply::Later(503, "60".to_owned())).await;
         let wall = FakeWall::at(noon());
         let world = World::answered(&stub, wall.clone());
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         for _ in 0..8 {
             world.poster.tick().await;
             wall.pass(10 * MINUTE);
@@ -1666,7 +1762,9 @@ mod webhook {
         assert_eq!(stub.count(), 5);
         assert_eq!(world.tries()[4].body.retry_at, None);
         stub.now_always(Reply::Later(200, "3600".to_owned()));
-        world.given.set(vec![raised(Kind::RunStuck, "two", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "two", noon() - 1)]);
         world.poster.tick().await;
         let last = world.tries().pop().unwrap().body;
         assert!(last.delivered);
@@ -1678,7 +1776,9 @@ mod webhook {
         let stub = Stub::always(Reply::Status(500)).await;
         let wall = FakeWall::at(noon());
         let world = World::answered(&stub, wall.clone());
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         for _ in 0..2 {
             world.poster.tick().await;
             assert_eq!(world.failing().await, None);
@@ -1710,7 +1810,7 @@ mod webhook {
         assert_eq!(world.failing().await, None);
 
         stub.now_always(Reply::Status(500));
-        world.given.set(vec![raised(Kind::RunStuck, "two", 2)]);
+        world.given.set(vec![raised(Kind::RunStuck, "two", noon())]);
         for _ in 0..2 {
             world.poster.tick().await;
             assert_eq!(world.failing().await, None);
@@ -1724,7 +1824,9 @@ mod webhook {
         let stub = Stub::always(Reply::Status(500)).await;
         let wall = FakeWall::at(noon());
         let world = World::answered(&stub, wall.clone());
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         for _ in 0..3 {
             world.poster.tick().await;
             wall.pass(10 * MINUTE);
@@ -1816,12 +1918,14 @@ mod webhook {
             world.poster.parts.clock = clock.clone();
             world.poster.tick().await;
             clock.advance(GAP);
-            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world
+                .given
+                .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
             world.poster.tick().await;
             assert_eq!(stub.count(), 1);
 
             clock.advance(GAP + Duration::from_millis(1));
-            world.given.set(vec![raised(Kind::RunStuck, "two", 2)]);
+            world.given.set(vec![raised(Kind::RunStuck, "two", noon())]);
             world.poster.tick().await;
             assert_eq!(stub.count(), 1);
             tokio::time::sleep(HOLD).await;
@@ -1838,7 +1942,9 @@ mod webhook {
             world.poster.tick().await;
             clock.advance(3 * GAP);
             tokio::time::sleep(3 * GAP).await;
-            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world
+                .given
+                .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
             world.poster.tick().await;
             assert_eq!(stub.count(), 1);
         }
@@ -1848,7 +1954,9 @@ mod webhook {
             let stub = Stub::ok().await;
             let mut world = World::answered(&stub, FakeWall::at(noon()));
             world.poster.parts.clock = Arc::new(SleepsAfterItsFirstReading(AtomicU64::new(0)));
-            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world
+                .given
+                .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
             world.poster.tick().await;
             assert_eq!(stub.count(), 0);
             world.poster.tick().await;
@@ -1864,7 +1972,9 @@ mod webhook {
         let stub = Stub::always(Reply::Status(500)).await;
         let wall = FakeWall::at(noon());
         let mut world = World::answered(&stub, wall.clone());
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         for _ in 0..3 {
             world.poster.tick().await;
             wall.pass(10 * MINUTE);
@@ -1917,7 +2027,9 @@ mod webhook {
             };
             let wall = FakeWall::at(noon());
             let world = World::new(url, wall.clone(), within);
-            world.given.set(vec![raised(Kind::RunStuck, "logged", 1)]);
+            world
+                .given
+                .set(vec![raised(Kind::RunStuck, "logged", noon() - 1)]);
             for _ in 0..3 {
                 world.poster.tick().await;
                 wall.pass(10 * MINUTE);
@@ -1942,7 +2054,9 @@ mod webhook {
         let _capturing = logged.capture();
         let stub = Stub::ok().await;
         let world = World::answered(&stub, FakeWall::at(noon()));
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         rusqlite::Connection::open(&world.path)
             .unwrap()
             .execute(
@@ -1965,10 +2079,10 @@ mod webhook {
         let stub = Stub::ok().await;
         let wall = FakeWall::at(noon());
         let world = World::answered(&stub, wall.clone());
-        let one = raised(Kind::RunStuck, "one", 1);
+        let one = raised(Kind::RunStuck, "one", noon() - 1);
         world
             .given
-            .set(vec![one.clone(), raised(Kind::RunStuck, "two", 1)]);
+            .set(vec![one.clone(), raised(Kind::RunStuck, "two", noon() - 1)]);
         world.store.lock().unwrap().refuse_writes(true);
         for _ in 0..3 {
             world.poster.tick().await;
@@ -2455,7 +2569,9 @@ mod webhook {
     async fn the_store_answers_while_a_receiver_holds_its_answer() {
         let stub = Stub::always(Reply::Never).await;
         let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_secs(2));
-        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world
+            .given
+            .set(vec![raised(Kind::RunStuck, "one", noon() - 1)]);
         let posting = world.poster.tick();
         let reading = async {
             tokio::time::timeout(Duration::from_secs(60), async {

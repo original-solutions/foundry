@@ -1381,6 +1381,8 @@ mod tests {
                     },
                     message: None,
                     state: foundry_proto::factory::ResumeState::Starting,
+                    used: Vec::new(),
+                    public_reason: false,
                 }),
                 super::away::schedule_event(7).body,
                 super::away::away_post(8).body,
