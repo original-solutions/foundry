@@ -382,14 +382,11 @@ pub(super) fn passed_on_refusal_of(
     passed_on_refusal(setting.setting(), acting, speaks)
 }
 
-const SCHEDULE_LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
-const LIMIT_OUT_OF_RANGE: &str = "a schedule's limit is 1 to 1440 minutes";
-
 fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
     let holds = |schedule: Schedule| Some(Verdict::Holds(Edit::CreateSchedule { schedule }));
     let limit_breaks = |minutes: Option<u32>| {
-        minutes.is_some_and(|minutes| !SCHEDULE_LIMIT_MINUTES.contains(&minutes))
+        minutes.is_some_and(|minutes| !Schedule::LIMIT_MINUTES.contains(&minutes))
     };
     match edit {
         Edit::CreateSchedule { schedule } => {
@@ -426,7 +423,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 });
             }
             if limit_breaks(schedule.limit_minutes) {
-                return breaks(LIMIT_OUT_OF_RANGE);
+                return breaks(Schedule::LIMIT_OUT_OF_RANGE);
             }
             holds(Schedule {
                 armed: EpochMs(facts.now),
@@ -489,7 +486,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 return breaks("holds no schedule with that id");
             };
             if limit_breaks(*limit_minutes) {
-                return breaks(LIMIT_OUT_OF_RANGE);
+                return breaks(Schedule::LIMIT_OUT_OF_RANGE);
             }
             let armed = if *when == held.when {
                 held.armed

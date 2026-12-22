@@ -10079,6 +10079,9 @@ mod tests {
                     model: "opus".into(),
                     prompt: None,
                     effort: None,
+                    origin: None,
+                    limit_minutes: None,
+                    on_limit: None,
                 },
                 vec![],
             );
