@@ -784,6 +784,22 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         #[test]
+        fn a_reason_longer_than_the_ledger_keeps_is_still_recorded_and_listed() {
+            let long = NEEDS.replace("a person opens the page", &"x".repeat(70_000));
+            let mut flow = Flow::ci();
+            flow.started_with(&long);
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert_eq!(req.needs_person.len(), 1);
+            let comment = passed_comment(&mut flow);
+            assert!(
+                comment.ends_with(&format!("- [ ] It works.: {}\u{2026}", "x".repeat(200))),
+                "{comment}"
+            );
+        }
+
+        #[test]
         fn a_list_recorded_before_a_crash_and_read_again_is_listed_once() {
             let mut flow = Flow::ci();
             flow.hub.set_runs(
