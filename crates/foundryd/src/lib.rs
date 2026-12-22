@@ -34,6 +34,7 @@ pub mod session_keys;
 pub mod sessions;
 pub mod skills;
 pub mod status;
+pub mod storage;
 pub mod store;
 pub mod sync;
 pub mod tailscale;

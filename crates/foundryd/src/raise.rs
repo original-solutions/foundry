@@ -160,3 +160,81 @@ impl Fleet {
 pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
 }
+
+#[cfg(test)]
+mod notify_webhook {
+    use super::*;
+
+    const TITLES: [(Kind, &str); 21] = [
+        (Kind::MachineOffline, "Machine offline"),
+        (Kind::SessionStuck, "Session stuck"),
+        (Kind::SessionWaiting, "Session waiting for you"),
+        (Kind::SessionFailed, "Session failed"),
+        (Kind::SetupFailed, "Setup failed"),
+        (Kind::GatewayUnhealthy, "Gateway unhealthy"),
+        (Kind::DiskLow, "Disk low"),
+        (Kind::PlacementWaiting, "Waiting for a machine"),
+        (Kind::SettingOverwritten, "Setting overwritten"),
+        (Kind::UpdateRefused, "Update rolled back"),
+        (Kind::RunStuck, "Run stuck"),
+        (Kind::RunNeedsInfo, "Run needs info"),
+        (Kind::FactoryIdle, "Factory idle"),
+        (Kind::ForeignClaim, "Claimed outside Foundry"),
+        (Kind::GateInfra, "Gate could not run"),
+        (Kind::ClaudeLoggedOut, "Claude Code logged out"),
+        (Kind::KeyboardHeld, "Keyboard held"),
+        (Kind::DirectorTokenMissing, "Director's token is missing"),
+        (Kind::GatewayRefusesKeys, "Gateway refuses session keys"),
+        (Kind::StaticKeyInUse, "Sessions use the static gateway key"),
+        (
+            Kind::RemovedMachineNotRevoked,
+            "Removed machine not revoked at the gateway",
+        ),
+    ];
+
+    fn fleet() -> Fleet {
+        let me = MachineId::random();
+        Fleet {
+            me,
+            records: Vec::new(),
+            settings: SharedSettings::default(),
+            online: BTreeSet::from([me]),
+        }
+    }
+
+    #[test]
+    fn title_gives_each_kinds_words() {
+        for (kind, words) in TITLES {
+            assert_eq!(title(kind), words, "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_item_has_no_raise_time_and_no_sentence_until_its_source_gives_them() {
+        let fleet = fleet();
+        for (kind, _) in TITLES {
+            let plain = fleet.item(kind, "x", fleet.me, "what".into(), "todo".into());
+            assert_eq!((plain.raised_at, plain.sentence), (None, None), "{kind}");
+            let detailed =
+                fleet.item_detailed(kind, "x", fleet.me, "t".into(), "d".into(), "todo".into());
+            assert_eq!(
+                (detailed.raised_at, detailed.sentence),
+                (None, None),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_items_json_is_the_same_with_and_without_them() {
+        let fleet = fleet();
+        let bare = fleet.item(Kind::RunStuck, "x", fleet.me, "what".into(), "todo".into());
+        let mut given = bare.clone();
+        given.raised_at = Some(EpochMs(4_000));
+        given.sentence = Some("unique-sentence-mark".into());
+        let json = serde_json::to_string(&given).unwrap();
+        assert_eq!(json, serde_json::to_string(&bare).unwrap());
+        assert!(!json.contains("raised_at"), "{json}");
+        assert!(!json.contains("sentence"), "{json}");
+    }
+}
