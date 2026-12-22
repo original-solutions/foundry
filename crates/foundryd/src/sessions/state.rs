@@ -3,7 +3,7 @@
 
 use foundry_proto::state::SessionState;
 
-use crate::factory::lifecycle::result_line;
+use super::result_line;
 
 /// What Claude Code says in the notice it sends a minute after a turn ends, once no background
 /// agent of the session is at work. It asks nothing.

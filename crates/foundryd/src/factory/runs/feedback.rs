@@ -5522,13 +5522,10 @@ mod tests {
             world.rig.view = round_view();
             for _ in 0..3 {
                 world.rig.worker.on_start_session(Err(WorkerError::Held(
-                    crate::factory::held::SANDBOX_REASON.into(),
+                    crate::sandbox::SANDBOX_REASON.into(),
                 )));
                 let error = world.try_go().unwrap_err().to_string();
-                assert!(
-                    error.contains(crate::factory::held::SANDBOX_REASON),
-                    "{error}"
-                );
+                assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
             }
             assert!(!world.rig.finished(&world.run));
             assert!(!world.labels().contains(&"factory:stuck".to_owned()));
@@ -5541,7 +5538,7 @@ mod tests {
             use std::sync::atomic::Ordering;
 
             use super::*;
-            use crate::factory::held::SANDBOX_REASON;
+            use crate::sandbox::SANDBOX_REASON;
 
             #[test]
             fn a_round_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
