@@ -3375,6 +3375,42 @@ mod tests {
             }
         }
 
+        mod settle_from_foundry {
+            use super::*;
+
+            fn saved_by(login: &str) -> Step {
+                Step::CouncilSaved {
+                    pr: 7,
+                    kind: CouncilKind::Review,
+                    review: 2,
+                    head: HEAD.to_owned(),
+                    base: BASE.to_owned(),
+                    clean: true,
+                    open: Vec::new(),
+                    closed: Vec::new(),
+                    settled: vec![CouncilSettle {
+                        id: "c1".to_owned(),
+                        login: login.to_owned(),
+                        reason: "out of scope".to_owned(),
+                    }],
+                }
+            }
+
+            #[test]
+            fn a_finding_settled_from_foundry_round_trips_in_a_saved_step() {
+                let step = saved_by("person@foundry");
+                assert_eq!(Step::parse(&step.to_string()), step);
+            }
+
+            #[test]
+            fn no_other_text_that_is_no_login_is_read_as_one() {
+                for login in ["person@foundr", "Person@Foundry", "x@foundry", "@", ""] {
+                    let text = saved_by(login).to_string();
+                    assert_eq!(Step::parse(&text), Step::Unknown(text.clone()), "{login:?}");
+                }
+            }
+        }
+
         #[test]
         fn a_council_step_in_another_key_order_or_spacing_still_parses() {
             let finding = format!(

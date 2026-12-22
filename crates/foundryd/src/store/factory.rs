@@ -3482,3 +3482,79 @@ mod arrived_as_sent {
         assert_eq!(ToStore::record(&record), &record);
     }
 }
+
+#[cfg(test)]
+mod settle_from_foundry {
+    use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::ids::MachineId;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn settle(repo: &str, issue: u64, attempt: u32, finding: &str) -> CouncilSettleRecord {
+        CouncilSettleRecord {
+            run: RunId::new(repo, issue, attempt).unwrap(),
+            repo: repo.to_owned(),
+            pr: 41,
+            finding: finding.to_owned(),
+            reason: "out of scope".to_owned(),
+            ms: 1,
+        }
+    }
+
+    fn read(store: &Store, repo: &str, issue: u64) -> Vec<(String, String)> {
+        store
+            .council_settles_of_issue(repo, issue)
+            .unwrap()
+            .into_iter()
+            .map(|settle| (settle.run.to_string(), settle.finding))
+            .collect()
+    }
+
+    #[test]
+    fn an_issues_settles_are_read_across_its_attempts_and_no_other_issues_or_repos() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        for settle in [
+            settle("acme/app", 7, 2, "c2"),
+            settle("acme/app", 7, 1, "c1"),
+            settle("acme/app", 70, 1, "c3"),
+            settle("acme/app", 8, 1, "c4"),
+            settle("acme/apps", 7, 1, "c5"),
+        ] {
+            let (_, applied) = store
+                .write_own_factory(me, FactoryBody::CouncilSettle(settle))
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+        }
+        let expected = [("acme__app__7__1", "c1"), ("acme__app__7__2", "c2")]
+            .map(|(run, finding)| (run.to_owned(), finding.to_owned()));
+        assert_eq!(read(&store, "acme/app", 7), expected);
+        assert_eq!(read(&store, "ACME/App", 7), expected);
+        assert_eq!(read(&store, "acme/app", 9), []);
+        assert_eq!(read(&store, "not a repo", 7), []);
+    }
+
+    #[test]
+    fn two_machines_settles_of_one_finding_are_both_kept() {
+        let (_dir, mut store) = open();
+        for owner in [MachineId::random(), MachineId::random()] {
+            let record = FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::CouncilSettle(settle("acme/app", 7, 1, "c1")),
+            };
+            assert_eq!(
+                store.apply_factory(&record, owner).unwrap(),
+                Applied::Stored
+            );
+        }
+        assert_eq!(read(&store, "acme/app", 7).len(), 2);
+    }
+}

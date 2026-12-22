@@ -802,6 +802,21 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn only_the_settle_of_a_runs_findings_needs_the_constant() {
+            let run = "/api/factory/runs/rawphp__softfac__8__1";
+            assert_eq!(needs(&format!("{run}/settle"), b"{}"), COUNCIL_SETTLE_SINCE);
+            for other in ["stop", "merge", "findings"] {
+                assert_eq!(needs(&format!("{run}/{other}"), b"{}"), MIN_PROTOCOL);
+            }
+        }
+    }
+
     #[test]
     fn no_skill_route_needs_more_than_the_minimum_protocol() {
         let id = uuid::Uuid::new_v4();

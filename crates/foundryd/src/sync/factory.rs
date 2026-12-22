@@ -1762,6 +1762,82 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use foundry_proto::factory::{CouncilSettleRecord, RunId};
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+
+        use super::*;
+
+        fn settle(owner: MachineId, version: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::CouncilSettle(CouncilSettleRecord {
+                    run: RunId::new("acme/app", 7, 1).unwrap(),
+                    repo: "acme/app".into(),
+                    pr: 41,
+                    finding: format!("c{version}"),
+                    reason: "out of scope".into(),
+                    ms: 1,
+                }),
+            }
+        }
+
+        fn peers(
+            records: impl FnOnce(MachineId) -> Vec<FactoryRecord>,
+        ) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records(me) {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        fn by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            FactoryRecord { owner, ..record }
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_no_settle_and_its_cursor_moves_past() {
+            let (_data, peers) =
+                peers(|me| vec![by(me, event(1, 10)), settle(me, 2), by(me, event(3, 10))]);
+            assert_eq!(
+                sent_to(&peers, COUNCIL_SETTLE_SINCE - 1).await,
+                (vec![1, 3], 3)
+            );
+            assert_eq!(
+                sent_to(&peers, COUNCIL_SETTLE_SINCE).await,
+                (vec![1, 2, 3], 3)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_settle_that_arrives_on_a_link_below_the_constant_is_dropped() {
+            let (_data, peers) = peers(|_| Vec::new());
+            let peer = MachineId::random();
+            let held = || {
+                lock(&peers.inner.store)
+                    .council_settles_of_issue("acme/app", 7)
+                    .unwrap()
+                    .into_iter()
+                    .map(|settle| settle.finding)
+                    .collect::<Vec<_>>()
+            };
+            for (speak, version, expected) in [
+                (COUNCIL_SETTLE_SINCE - 1, 1, vec![]),
+                (COUNCIL_SETTLE_SINCE, 2, vec!["c2"]),
+            ] {
+                take(&peers.inner, peer, speak, vec![settle(peer, version)])
+                    .await
+                    .unwrap();
+                assert_eq!(held(), expected, "{speak}");
+            }
+        }
+    }
+
     mod arrived_as_sent {
         use crate::store::factory::Arrived;
         use foundry_proto::factory::AccountStatus;

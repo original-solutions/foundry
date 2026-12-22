@@ -932,6 +932,25 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use super::*;
+
+        #[test]
+        fn a_settle_is_taken_from_a_peer_and_carried_by_its_handler() {
+            let path = "/api/factory/runs/rawphp__softfac__8__1/settle";
+            assert!(carries(path));
+            assert!(matches!(target(path), Some(Target::View)));
+            assert!(worker(path).is_none());
+            for path in [
+                "/api/factory/runs/not-a-run/settle",
+                "/api/factory/runs/rawphp__softfac__8__1/settle/more",
+                "/api/factory/runs/rawphp__softfac__8__1/findings",
+            ] {
+                assert!(!carries(path), "{path}");
+            }
+        }
+    }
+
     #[test]
     fn no_skill_route_is_taken_from_a_peer() {
         let id = uuid::Uuid::new_v4();

@@ -2813,6 +2813,161 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use foundry_proto::factory::CouncilSettleRecord;
+
+        use super::*;
+        use crate::factory::ledger::steps::PERSON_AT_FOUNDRY;
+
+        fn asked(id: &str, reason: &str) -> CouncilSettleRecord {
+            CouncilSettleRecord {
+                run: attempt(1),
+                repo: REPO.to_owned(),
+                pr: PR,
+                finding: id.to_owned(),
+                reason: reason.to_owned(),
+                ms: T0,
+            }
+        }
+
+        fn by_a_person(id: &str, reason: &str) -> Settle {
+            Settle {
+                id: id.to_owned(),
+                login: PERSON_AT_FOUNDRY.to_owned(),
+                reason: reason.to_owned(),
+            }
+        }
+
+        fn stuck_on(open: &[&str]) -> (TempDir, Ledger) {
+            let (dir, ledger) = open_ledger();
+            let mut steps: Vec<Step> = open.iter().map(|id| raised(id, "text")).collect();
+            steps.push(saved(1, open, &[], &[]));
+            write(&ledger, &attempt(1), &steps);
+            finish(&ledger, &attempt(1));
+            (dir, ledger)
+        }
+
+        fn next_saved(record: &Record, still_open: &[&str]) -> Step {
+            complete(
+                record,
+                &Completed {
+                    review: 2,
+                    head: NEXT.to_owned(),
+                    base: BASE.to_owned(),
+                    passed_in_turn_one: true,
+                    seats: vec![verdict(Vec::new(), Some(still_open))],
+                },
+            )
+            .pop()
+            .unwrap()
+        }
+
+        #[test]
+        fn a_finding_of_a_stuck_run_settled_from_foundry_is_settled_in_the_record() {
+            let (_dir, ledger) = stuck_on(&["c1", "c2"]);
+            let written = ledger
+                .settle_council(&[asked("c2", "out of scope")])
+                .unwrap();
+            assert_eq!(written, 1);
+            let record = read(&ledger, CouncilKind::Review);
+            assert_eq!(record.get("c1").unwrap().state, State::Open);
+            assert_eq!(record.get("c2").unwrap().state, State::Settled);
+            assert_eq!(record.open(), owned(&["c1"]));
+            let states: Vec<(String, CouncilFindingState)> = record
+                .standing()
+                .into_iter()
+                .map(|held| (held.id, held.state))
+                .collect();
+            assert_eq!(
+                states,
+                [
+                    ("c1".to_owned(), CouncilFindingState::Open),
+                    ("c2".to_owned(), CouncilFindingState::Settled),
+                ]
+            );
+        }
+
+        #[test]
+        fn the_next_saved_step_holds_the_settle_and_no_seat_opens_the_finding_again() {
+            let (_dir, ledger) = stuck_on(&["c1"]);
+            ledger
+                .settle_council(&[asked("c1", "out of scope")])
+                .unwrap();
+            let record = read(&ledger, CouncilKind::Review);
+            let step = next_saved(&record, &["c1"]);
+            let Step::CouncilSaved {
+                open,
+                closed,
+                settled,
+                ..
+            } = &step
+            else {
+                panic!("{step:?}");
+            };
+            assert!(open.is_empty() && closed.is_empty(), "{step:?}");
+            assert_eq!(settled, &[by_a_person("c1", "out of scope")]);
+            write(&ledger, &attempt(2), std::slice::from_ref(&step));
+            let after = read(&ledger, CouncilKind::Review);
+            assert_eq!(after.get("c1").unwrap().state, State::Settled);
+            let Step::CouncilSaved { settled, .. } = next_saved(&after, &[]) else {
+                panic!("no saved step");
+            };
+            assert!(settled.is_empty(), "{settled:?}");
+        }
+
+        #[test]
+        fn a_finding_already_settled_from_foundry_gets_no_second_record() {
+            let (_dir, ledger) = stuck_on(&["c1", "c2"]);
+            ledger.settle_council(&[asked("c1", "first")]).unwrap();
+            let again = [
+                asked("c1", "second"),
+                asked("c2", "other"),
+                asked("c2", "twice"),
+            ];
+            assert_eq!(ledger.settle_council(&again).unwrap(), 1);
+            let (_, settles) = ledger.council_history(REPO, ISSUE).unwrap();
+            let held: Vec<(&str, &str)> = settles
+                .iter()
+                .map(|settle| (settle.finding.as_str(), settle.reason.as_str()))
+                .collect();
+            assert_eq!(held, [("c1", "first"), ("c2", "other")]);
+        }
+
+        #[test]
+        fn a_settle_of_another_pull_request_or_issue_or_of_a_shadow_review_settles_nothing() {
+            let (_dir, ledger) = stuck_on(&["c1"]);
+            write(
+                &ledger,
+                &attempt(2),
+                &[
+                    raised_on(PR, CouncilKind::Shadow, "c1", "text"),
+                    saved_on(PR, CouncilKind::Shadow, 1, &["c1"], &[], &[]),
+                ],
+            );
+            let other_pr = CouncilSettleRecord {
+                pr: PR + 1,
+                ..asked("c1", "no")
+            };
+            let other_issue = CouncilSettleRecord {
+                run: RunId::new(REPO, ISSUE + 1, 1).unwrap(),
+                ..asked("c1", "no")
+            };
+            assert_eq!(ledger.settle_council(&[other_pr, other_issue]).unwrap(), 2);
+            assert_eq!(read(&ledger, CouncilKind::Review).open(), owned(&["c1"]));
+            assert_eq!(ledger.settle_council(&[asked("c1", "yes")]).unwrap(), 1);
+            assert!(read(&ledger, CouncilKind::Review).open().is_empty());
+            assert_eq!(read(&ledger, CouncilKind::Shadow).open(), owned(&["c1"]));
+        }
+
+        #[test]
+        fn a_reason_is_trimmed_and_cut_as_a_comments_is() {
+            assert_eq!(settle_reason("  fine\n"), "fine");
+            assert_eq!(settle_reason(" \n\t "), "");
+            let long = "é".repeat(TEXT_LIMIT + 1);
+            assert_eq!(settle_reason(&long), "é".repeat(TEXT_LIMIT));
+        }
+    }
+
     mod settling {
         use super::*;
 
