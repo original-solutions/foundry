@@ -2125,6 +2125,61 @@ fn read_history<G: Gh + ?Sized>(
     Ok(found)
 }
 
+#[derive(serde::Deserialize)]
+struct TypedCommentRow {
+    #[serde(default)]
+    user: Option<TypedUserRow>,
+    #[serde(default)]
+    body: Option<String>,
+    created_at: String,
+}
+
+#[derive(serde::Deserialize)]
+struct TypedUserRow {
+    login: String,
+    #[serde(rename = "type")]
+    typename: String,
+}
+
+pub fn typed_comments<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Vec<crate::factory::council::Comment>, TrackerError> {
+    let args = super::write::comments_call(repo, issue);
+    let rows: Vec<TypedCommentRow> =
+        gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
+    rows.into_iter()
+        .map(|row| {
+            let at_ms = utc_ms(&args, "created_at", &row.created_at)?;
+            let (author, typename) = match row.user {
+                Some(user) => (Some(user.login), user.typename),
+                None => (None, String::new()),
+            };
+            Ok(crate::factory::council::Comment {
+                author,
+                typename,
+                at_ms,
+                body: row.body.unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn utc_ms(args: &[String], name: &str, value: &str) -> Result<u64, TrackerError> {
+    require_utc_second(args, name, value)?;
+    value
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .and_then(|at| u64::try_from(at.as_millisecond()).ok())
+        .ok_or_else(|| {
+            parse_error(
+                args,
+                &format!("{name} as a time since 1970, got {}", quoted(value)),
+            )
+        })
+}
+
 /// `value`, which `name` names in the message, as a check that it is GitHub's
 /// `YYYY-MM-DDTHH:MM:SSZ`, else a parse error of the call with `args`.
 fn require_utc_second(args: &[String], name: &str, value: &str) -> Result<(), TrackerError> {
@@ -11183,6 +11238,70 @@ mod tests {
                 judge_claimed_approval(&issue, READY, &stranger, &names(&["tom"])),
                 approved(LABELED, "tom")
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod council {
+    use super::typed_comments;
+    use crate::factory::council::Comment;
+    use crate::factory::github::{Answer, FakeTracker};
+
+    fn read(answer: &str) -> Result<Vec<Comment>, crate::factory::github::TrackerError> {
+        let gh = FakeTracker::new();
+        gh.on(
+            [
+                "api",
+                "repos/rawphp/softfac/issues/12/comments?per_page=100",
+                "--paginate",
+            ],
+            Answer::ok(answer),
+        );
+        typed_comments(&gh, "rawphp/softfac", 12)
+    }
+
+    #[test]
+    fn every_page_gives_the_authors_login_its_type_and_the_time_in_milliseconds() {
+        let read = read(
+            r#"[{"id":1,"user":{"login":"tom","type":"User"},"created_at":"2026-10-04T10:00:01Z","body":"settle c1: known"}][{"id":2,"user":{"login":"app[bot]","type":"Bot"},"created_at":"1970-01-01T00:00:02Z","body":null},{"id":3,"user":null,"created_at":"1970-01-01T00:00:03Z","body":"gone"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read,
+            [
+                Comment {
+                    author: Some("tom".into()),
+                    typename: "User".into(),
+                    at_ms: 1_791_108_001_000,
+                    body: "settle c1: known".into(),
+                },
+                Comment {
+                    author: Some("app[bot]".into()),
+                    typename: "Bot".into(),
+                    at_ms: 2_000,
+                    body: String::new(),
+                },
+                Comment {
+                    author: None,
+                    typename: String::new(),
+                    at_ms: 3_000,
+                    body: "gone".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_without_a_type_or_with_a_time_that_is_no_utc_second_is_an_error() {
+        for row in [
+            r#"[{"user":{"login":"tom"},"created_at":"2026-10-04T10:00:01Z","body":"x"}]"#,
+            r#"[{"user":{"login":"tom","type":"User"},"created_at":"yesterday","body":"x"}]"#,
+            r#"[{"user":{"login":"tom","type":"User"},"created_at":"2026-13-41T10:00:01Z","body":"x"}]"#,
+            r#"[{"user":{"login":"tom","type":"User"},"created_at":"1969-12-31T23:59:59Z","body":"x"}]"#,
+            r#"[{"user":{"login":"tom","type":"User"},"body":"x"}]"#,
+        ] {
+            read(row).unwrap_err();
         }
     }
 }

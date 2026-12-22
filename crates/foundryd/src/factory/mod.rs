@@ -1682,7 +1682,8 @@ impl Host for Daemon {
                 github::Hiding::new(Arc::new(gh), self.hide())
                     .with_poster(poster)
                     .with_arbiter_poster(arbiter)
-                    .with_director_poster(director),
+                    .with_director_poster(director)
+                    .with_council_poster(self.trackers.council_posting()),
             ),
             acting,
         ))
@@ -7886,6 +7887,23 @@ mod tests {
                     assert_eq!(poster.login(), "foundry-director");
                     let shown = format!("{poster:?}");
                     assert!(!shown.contains("ghp_directorTokenValue01234567"), "{shown}");
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn the_daemons_tracker_posts_a_council_record_as_the_review_poster() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched(""))
+                        .expect("a tracker for the held login");
+                    let poster = tracker.council_poster().unwrap();
+                    assert_eq!(poster.login(), tracker.review_poster().unwrap().login);
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
                 })
                 .await
                 .unwrap();
