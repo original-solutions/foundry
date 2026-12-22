@@ -8808,30 +8808,52 @@ mod view_tests {
             machine.hub.set_tip(REPO, "main", TIP);
         }
 
-        fn the_session(machine: &Served, since: Option<u64>, conversation: Option<&str>) {
+        fn a_session(since: Option<u64>, conversation: Option<&str>) -> Session {
+            Session {
+                id: session_id(),
+                workspace: workspace_id(),
+                terminal: TerminalId::random(),
+                model: "claude-opus-5-5".into(),
+                state: SessionState::Idle,
+                name: None,
+                since,
+                folder: None,
+                conversation: conversation.map(str::to_owned),
+                transcript: None,
+                resumed_from: None,
+                account: None,
+                run: Some(run_id()),
+            }
+        }
+
+        fn stored(machine: &Served, body: Session, deleted: bool) {
             let mut store = machine.store.lock().unwrap();
             let version = store.own_next_version().unwrap();
             let record = AnyRecord::Session(Record {
                 owner: machine.me,
                 version,
-                deleted: false,
-                body: Session {
-                    id: session_id(),
-                    workspace: workspace_id(),
-                    terminal: TerminalId::random(),
-                    model: "claude-opus-5-5".into(),
-                    state: SessionState::Idle,
-                    name: None,
-                    since,
-                    folder: None,
-                    conversation: conversation.map(str::to_owned),
-                    transcript: None,
-                    resumed_from: None,
-                    account: None,
-                    run: Some(run_id()),
-                },
+                deleted,
+                body,
             });
             store.apply(&record, machine.me).unwrap();
+        }
+
+        fn the_session(machine: &Served, since: Option<u64>, conversation: Option<&str>) {
+            stored(machine, a_session(since, conversation), false);
+        }
+
+        fn a_replacement(since: Option<u64>, conversation: Option<&str>) -> Session {
+            Session {
+                id: SessionId(uuid::Uuid::from_u128(0x5e56)),
+                resumed_from: Some(session_id()),
+                run: Some(RunId::new(REPO, ISSUE, 2).unwrap()),
+                ..a_session(since, conversation)
+            }
+        }
+
+        fn handed_over(machine: &Served, replacement: Session) {
+            stored(machine, replacement, false);
+            stored(machine, a_session(None, Some("conversation-1")), true);
         }
 
         fn ready(machine: &Served) {
@@ -9018,6 +9040,68 @@ mod view_tests {
             refused(holder, "seven days").await;
             the_session(holder, None, None);
             refused(holder, "conversation").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_build_session_not_marked_with_the_stuck_run_is_refused() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            for run in [None, Some(RunId::new(REPO, ISSUE + 1, 1).unwrap())] {
+                let unmarked = Session {
+                    run,
+                    ..a_session(None, Some("conversation-1"))
+                };
+                stored(holder, unmarked, false);
+                refused(holder, "not marked").await;
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_replacement_a_lost_reply_left_behind_is_run_ns_build_session() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            handed_over(holder, a_replacement(None, Some("conversation-1")));
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            let ask = ask_of(holder).expect("the ask is written");
+            assert_eq!(ask.session, session_id(), "the ask names run N's session");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_replacement_is_held_to_the_conversation_and_the_window() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            handed_over(holder, a_replacement(Some(1), Some("conversation-1")));
+            refused(holder, "seven days").await;
+            stored(holder, a_replacement(None, None), false);
+            refused(holder, "conversation").await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_session_that_is_not_the_replacement_of_the_next_attempt_does_not_stand_in() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            let replacement = a_replacement(None, Some("conversation-1"));
+            for other in [
+                Session {
+                    run: Some(RunId::new(REPO, ISSUE, 3).unwrap()),
+                    ..replacement.clone()
+                },
+                Session {
+                    resumed_from: None,
+                    ..replacement.clone()
+                },
+            ] {
+                handed_over(holder, other);
+                refused(holder, "no longer stored").await;
+            }
+            handed_over(holder, replacement.clone());
+            stored(holder, replacement, true);
+            refused(holder, "no longer stored").await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
