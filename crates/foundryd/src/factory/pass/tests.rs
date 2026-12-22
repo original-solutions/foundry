@@ -16392,8 +16392,6 @@ mod the_held_up_runs_of_the_status {
     }
 }
 
-/// A held-up run whose issue a person parked with `postponed` is not held up: it leaves
-/// `status.held_up`, and the Director lets it go as it does when the label leaves.
 mod postponed_held_up {
     use super::director::{
         DIRECTOR, LEFT_LABEL, Stop, directed, drafting, record, state_of, stopped,

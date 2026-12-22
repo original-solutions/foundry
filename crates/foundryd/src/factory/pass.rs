@@ -2794,7 +2794,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             let repo = &world.project.repo;
             let listing = self.listing(state);
             let listed: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
-            // An issue a person parked with `postponed` holds no run up, whatever state it is in.
             let mut labelled: BTreeSet<u64> = listing
                 .items
                 .iter()
@@ -3171,7 +3170,6 @@ fn high_priority(issue: &IssueSummary) -> bool {
         .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
 }
 
-/// Whether `labels` hold [`POSTPONED`], in any case, as the whole name.
 fn postponed(labels: &[String]) -> bool {
     labels.iter().any(|l| l.eq_ignore_ascii_case(POSTPONED))
 }
