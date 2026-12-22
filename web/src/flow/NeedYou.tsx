@@ -1,16 +1,19 @@
-import { type Mutation, type QueryClient, skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
-import { closable, dismissable, leaveItem, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
+import { closable, dismissable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
 import { plural } from "../labels";
 import { projectSpot } from "../landing";
 import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
+import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
 import { flowAttentionKey } from "./attention";
+import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
+import { look } from "./look";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
@@ -48,8 +51,11 @@ const NEED: Record<AttentionKind, Row> = {
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
   claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
   gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
+  gateway_refuses_keys: { tone: "err", word: "machine", goes: "machine" },
+  static_key_in_use: { tone: "err", word: "machine", goes: "machine" },
   placement_waiting: { tone: "warn", word: "fleet", goes: "machines" },
   setting_overwritten: { tone: "warn", word: "fleet", goes: "fleet" },
+  removed_machine_not_revoked: { tone: "err", word: "machine", goes: "machine" },
 };
 
 const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };
@@ -125,41 +131,9 @@ export function AlertHead({ item, projectChip, machines }: { item: AttentionItem
   );
 }
 
-export const BUTTON = "inline-flex h-[26px] items-center rounded-[5px] px-2.5 text-xs leading-[normal] font-semibold max-md:h-10 max-md:justify-center max-md:rounded-lg max-md:px-4 max-md:text-sm";
-export const look = (primary: boolean) => `${BUTTON} ${primary ? "bg-(--flow-accent) text-(--flow-on-accent) max-md:flex-1" : "bg-(--flow-raised) text-(--flow-text)"}`;
-
 const fleetWorkspace = (card: Placed): FlowWorkspace | undefined => card.workspaces.find((w) => w.machine?.workspaces.some((x) => x.id === w.workspace.id) === true);
 
-const holders = new WeakMap<QueryClient, Map<string, number>>();
-
-type Forget = (m: Mutation<unknown, Error, unknown>) => boolean;
-
-const refused: Forget = (m) => m.state.status === "error";
-
-export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
-  const client = useQueryClient();
-  const id = JSON.stringify(mutationKey);
-  useEffect(() => {
-    const held = holders.get(client) ?? new Map<string, number>();
-    holders.set(client, held);
-    held.set(id, (held.get(id) ?? 0) + 1);
-    return () => {
-      const left = (held.get(id) ?? 1) - 1;
-      if (left > 0) {
-        held.set(id, left);
-        return;
-      }
-      held.delete(id);
-      client.removeQueries({ queryKey: [RETRIED, ...(JSON.parse(id) as string[])], exact: true });
-      const cache = client.getMutationCache();
-      for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: forget })) cache.remove(m);
-    };
-  }, [client, id, forget]);
-}
-
 const RETRY = "retry";
-
-const RETRIED = "flow-retried";
 
 type Does = typeof RETRY | "send" | "leave";
 
@@ -423,62 +397,68 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
     pressed.current = null;
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
-  if (acts.length === 0 && !sent && draft.said === null && (drafts || failed === null)) return null;
+  const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true);
+  if (acts.length === 0 && !resume.offered && !sent && draft.said === null && (drafts || failed === null)) return null;
+  const resumeAt = acts.findIndex(({ act }) => act.does === "retry" || act.does === "send") + 1;
+  const button = ({ act, primary }: (typeof acts)[number]) => {
+    const className = look(primary);
+    switch (act.does) {
+      case "open":
+        return (
+          <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} onClick={forgetSent} className={className} data-primary={primary || undefined}>
+            Open
+          </Link>
+        );
+      case "retry": {
+        const doing = rows.at(-1)?.retry === true && last?.status === "pending";
+        const done = retried.includes(act.item.id);
+        return (
+          <button key={act.key} type="button" disabled={busy || done} aria-busy={doing || undefined} onClick={(event) => {
+              pressed.current = event.currentTarget;
+              forgetSent();
+              retrying.mutate(act.item);
+            }} className={`${className} disabled:opacity-60`} data-primary={primary || undefined}>
+            {done ? "Retried" : doing ? "Retrying…" : "Retry"}
+          </button>
+        );
+      }
+      case "changes":
+        return (
+          <button key={act.key} type="button" onClick={() => {
+              forgetSent();
+              openChanges(act.workspace);
+            }} className={className} data-primary={primary || undefined}>
+            Changes
+          </button>
+        );
+      case "send":
+      case "leave":
+        return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
+      case "edit":
+        return <EditButton key={act.key} draft={draft} before={forgetSent} edit={() => void navigate({ to: "/", search: (s) => ({ ...s, card: card.key, edit: card.key }) })} />;
+      case "goes":
+        return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
+      case "close":
+      case "dismiss":
+        return (
+          <button key={act.key} type="button" disabled={busy} onClick={(event) => {
+              pressed.current = event.currentTarget;
+              forgetSent();
+              settling.mutate(act.item);
+            }} className={className} data-primary={primary || undefined}>
+            {act.does === "close" ? "Close terminal" : "Dismiss"}
+          </button>
+        );
+    }
+  };
   return (
     <div className="flex flex-col gap-1 pt-1">
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
-        {acts.map(({ act, primary }) => {
-          const className = look(primary);
-          switch (act.does) {
-            case "open":
-              return (
-                <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} onClick={forgetSent} className={className} data-primary={primary || undefined}>
-                  Open
-                </Link>
-              );
-            case "retry": {
-              const doing = rows.at(-1)?.retry === true && last?.status === "pending";
-              const done = retried.includes(act.item.id);
-              return (
-                <button key={act.key} type="button" disabled={busy || done} aria-busy={doing || undefined} onClick={(event) => {
-                    pressed.current = event.currentTarget;
-                    forgetSent();
-                    retrying.mutate(act.item);
-                  }} className={`${className} disabled:opacity-60`} data-primary={primary || undefined}>
-                  {done ? "Retried" : doing ? "Retrying…" : "Retry"}
-                </button>
-              );
-            }
-            case "changes":
-              return (
-                <button key={act.key} type="button" onClick={() => {
-                    forgetSent();
-                    openChanges(act.workspace);
-                  }} className={className} data-primary={primary || undefined}>
-                  Changes
-                </button>
-              );
-            case "send":
-            case "leave":
-              return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
-            case "edit":
-              return <EditButton key={act.key} draft={draft} before={forgetSent} edit={() => void navigate({ to: "/", search: (s) => ({ ...s, card: card.key, edit: card.key }) })} />;
-            case "goes":
-              return <GoesLink key={act.key} goes={act.goes} machine={act.machine} project={act.project} className={className} primary={primary} onClick={forgetSent} />;
-            case "close":
-            case "dismiss":
-              return (
-                <button key={act.key} type="button" disabled={busy} onClick={(event) => {
-                    pressed.current = event.currentTarget;
-                    forgetSent();
-                    settling.mutate(act.item);
-                  }} className={className} data-primary={primary || undefined}>
-                  {act.does === "close" ? "Close terminal" : "Dismiss"}
-                </button>
-              );
-          }
-        })}
+        {acts.slice(0, resumeAt).map(button)}
+        <ResumeButton resume={resume} className={look(false)} />
+        {acts.slice(resumeAt).map(button)}
       </div>
+      <ResumePanel resume={resume} look="flow" />
       {failed && (
         <p role="alert" className={`text-xs ${TONE.err}`}>
           {failed.message}
@@ -486,7 +466,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
       )}
       {sent && (
         <p role="status" className="text-xs text-(--flow-muted)">
-          Retry sent. The factory takes the issue up on its next pass.
+          {RETRY_SENT}
         </p>
       )}
       {draft.said && (

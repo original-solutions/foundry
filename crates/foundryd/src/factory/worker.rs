@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -1006,6 +1007,8 @@ pub trait FleetView: Send + Sync {
     /// Every workspace of `project` named `name` that is not archived, in the order held.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
 
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>>;
+
     /// Whether the fleet shows `workspace` archived: its record is held, and deleted. Its
     /// sessions ended with it, and its owner no longer knows it.
     fn archived(&self, workspace: WorkspaceId) -> bool;
@@ -1070,6 +1073,15 @@ impl FleetView for StoreView {
         self.workspaces
             .iter()
             .filter(|r| !r.deleted && r.body.project == project && r.body.name == name)
+            .collect()
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.workspaces
+            .iter()
+            .filter(|r| {
+                !r.deleted && r.body.project == project && names_a_factory_workspace(&r.body.name)
+            })
             .collect()
     }
 
@@ -1539,6 +1551,10 @@ impl FleetView for HostedView<'_> {
             found.extend(host.workspaces_named(project, name));
         }
         found
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.fleet.live_workspaces(project)
     }
 
     fn archived(&self, workspace: WorkspaceId) -> bool {
@@ -2955,6 +2971,37 @@ mod tests {
             )
             .build();
         assert!(only_archived.workspace_named(project(1), "run").is_none());
+    }
+
+    mod live_workspaces {
+        use super::*;
+
+        #[test]
+        fn a_projects_live_factory_workspaces_are_listed_and_no_other() {
+            let m = machine(1);
+            let at = |n: u128, name: &str| {
+                workspace_record(m, WorkspaceId(id(n)), name).with(|w| w.project = project(1))
+            };
+            let view = StoreView::builder()
+                .workspace(at(10, "fac/8-1-s1"))
+                .workspace(at(11, "fac/8-1"))
+                .workspace(at(12, "fac/9-1-s2").gone())
+                .workspace(at(13, "my-branch"))
+                .workspace(at(14, "fac/7-1-s1").with(|w| w.project = project(2)))
+                .build();
+            let listed = |view: &dyn FleetView, project| {
+                let mut names: Vec<String> = view
+                    .live_workspaces(project)
+                    .into_iter()
+                    .map(|record| record.body.name.clone())
+                    .collect();
+                names.sort();
+                names
+            };
+            assert_eq!(listed(&view, project(1)), ["fac/8-1", "fac/8-1-s1"]);
+            assert_eq!(listed(&view, project(2)), ["fac/7-1-s1"]);
+            assert!(listed(&view, project(3)).is_empty());
+        }
     }
 
     #[test]

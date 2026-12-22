@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserZone, slotText } from "../scheduleApi";
 import { fakeDaemon, json } from "../test-utils";
-import { allAttention } from "./attention";
+import { allAttention, type AttentionKind } from "./attention";
 
 const INSTANT = "2026-12-17T03:00:00.000Z";
 const LOCAL = slotText(Date.parse(INSTANT), browserZone());
@@ -72,5 +72,54 @@ describe("allAttention: an item's title and detail in local time", () => {
     const [got] = await allAttention();
     expect(got!.title).toBe(`Stuck since ${LOCAL}`);
     expect(got).not.toHaveProperty("detail");
+  });
+});
+
+describe("allAttention: the session key items", () => {
+  const RISK = "a key in a session's environment can be copied and spends the whole pool until it is replaced everywhere";
+
+  it.each([
+    ["gateway_refuses_keys", "Gateway refuses session keys", "this machine is not enrolled with the gateway"],
+    ["static_key_in_use", "Sessions use the static gateway key", RISK],
+  ] as const satisfies readonly (readonly [AttentionKind, string, string])[])("keeps a %s item's kind, title and detail as the daemon sent them", async (kind, title, detail) => {
+    const item = {
+      id: `${kind}:m1`,
+      kind,
+      project: null,
+      machine: "m1",
+      machine_name: "w1",
+      what: `${title}: ${detail}`,
+      title,
+      detail,
+      todo: "Check the gateway",
+      terminal: null,
+      issue_url: null,
+      pr_url: null,
+      retryable: false,
+    };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    expect(await allAttention()).toEqual([item]);
+  });
+});
+
+describe("allAttention: a removed machine not revoked at the gateway", () => {
+  it("passes the item through with its kind, title and detail", async () => {
+    const item = {
+      id: "removed_machine_not_revoked:m9",
+      kind: "removed_machine_not_revoked",
+      project: null,
+      machine: "m1",
+      machine_name: "w1",
+      what: "Removed machine not revoked at the gateway: m9 is still enrolled at the gateway",
+      title: "Removed machine not revoked at the gateway",
+      detail: "m9 is still enrolled at the gateway",
+      todo: "Revoke m9 on the gateway",
+      terminal: null,
+      issue_url: null,
+      pr_url: null,
+      retryable: false,
+    };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    expect(await allAttention()).toEqual([item]);
   });
 });

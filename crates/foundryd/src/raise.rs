@@ -28,6 +28,9 @@ pub enum Kind {
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,
+    GatewayRefusesKeys,
+    StaticKeyInUse,
+    RemovedMachineNotRevoked,
 }
 
 impl fmt::Display for Kind {

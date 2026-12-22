@@ -475,7 +475,7 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 
 /// Keeps the session on the branch its worktree was launched on. A resume's own
 /// `git push origin HEAD:<branch>` below it wins.
-const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
+const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
@@ -1724,7 +1724,7 @@ mod tests {
     const IDENTITY_WORDS: &str = "You act on GitHub as rawphp. Foundry set GH_TOKEN for rawphp when it started this session. Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"the session's gh account is <x>, not rawphp\".";
 
     /// The sentence that keeps a session on the branch its worktree was launched on.
-    const BRANCH_WORDS: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
+    const BRANCH_WORDS: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
     /// The opening of every launch body.
     fn opening() -> String {
