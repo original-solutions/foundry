@@ -227,6 +227,7 @@ impl Sessions {
             && let Err(error) = self.inner.pick_up(replacement).await
         {
             tracing::warn!("sessions: {session}, resumed from {id}, is not picked up: {error}");
+            return Ok(Some(found));
         }
         if let Err(error) = self.hand_over(old, terminal_there).await {
             tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
