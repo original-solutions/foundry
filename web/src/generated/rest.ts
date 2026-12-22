@@ -24,6 +24,8 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type CouncilFindingState = "open" | "settled";
+
 export type CouncilSaved = { settings: CouncilSettings, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
@@ -105,6 +107,10 @@ export type Resumed = { terminal: TerminalId, };
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
+
+export type RunFinding = { id: string, text: string, path?: string, line?: number, state: CouncilFindingState, };
+
+export type RunFindings = { findings: Array<RunFinding>, council_stop?: boolean, };
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
 

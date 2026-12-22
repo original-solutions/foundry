@@ -9,7 +9,7 @@ use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
 };
 use crate::api::factory::{
-    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, Written,
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -79,6 +79,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<FactoryOverview>();
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
+    collect.visit::<RunFindings>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();
