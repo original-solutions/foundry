@@ -8352,6 +8352,31 @@ pub(super) mod issued_keys {
             assert_eq!(keycurls_left(&f), Vec::<PathBuf>::new());
             assert_eq!(session_records(&f.store, f.me), 0);
         }
+
+        #[tokio::test]
+        async fn an_issued_start_whose_first_prompt_is_refused_revokes_its_key_and_writes_no_record()
+         {
+            let mut f = Fixture::new("- wait_input\n").await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            let prompt = format!("/{}\nmore", "n".repeat(480));
+
+            let error = f
+                .sessions
+                .start_with(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    Some(&prompt),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, SessionError::PromptLine), "{error:?}");
+            assert_eq!(keyed.issuer.issues(), 1);
+            revoked_once(&keyed).await;
+            assert_eq!(keycurls_left(&f), Vec::<PathBuf>::new());
+            assert_eq!(session_records(&f.store, f.me), 0);
+        }
     }
 
     mod the_key_route_from_another_address {
