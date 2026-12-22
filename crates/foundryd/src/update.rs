@@ -429,6 +429,14 @@ pub(crate) fn from_current(home: &Path, exe: &Path, running: &str) -> bool {
     }
 }
 
+pub fn runs_from_current(home: &Path) -> bool {
+    std::env::current_exe().is_ok_and(|exe| from_current(home, &exe, env!("CARGO_PKG_VERSION")))
+}
+
+pub fn went_back(home: &Path) -> bool {
+    current_version(home).is_some_and(|version| above(env!("CARGO_PKG_VERSION"), &version))
+}
+
 /// Waits for `healthy` to be set, looking every `poll`. False once `deadline` has passed.
 fn watch(healthy: &AtomicBool, deadline: Duration, poll: Duration) -> bool {
     let end = Instant::now() + deadline;

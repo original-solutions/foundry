@@ -31,7 +31,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::HELD;
 
-use super::factory::{COUNCIL, FactoryArgs, GATE, MARK, MARK_KIND, SEAT_REFUSALS, WORKSPACE};
+use super::factory::{COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
 use super::state::Hook;
 use super::{GIVEN, SessionError};
 
@@ -282,7 +282,7 @@ fn foundry_secrets() -> Vec<String> {
 }
 
 fn foundry_machinery() -> Vec<String> {
-    let marks = [MARK, MARK_KIND, WORKSPACE, GATE, COUNCIL, SEAT_REFUSALS];
+    let marks = [MARK, WORKSPACE, GATE, COUNCIL, SEAT_REFUSALS];
     [
         "/sessions/*.json",
         "/clones/*/config*",
@@ -3610,7 +3610,6 @@ mod tests {
             let edits = [
                 "sessions/*.json",
                 "sessions/*/factory",
-                "sessions/*/factory-kind",
                 "sessions/*/workspace",
                 "sessions/*/gate",
                 "sessions/*/council",

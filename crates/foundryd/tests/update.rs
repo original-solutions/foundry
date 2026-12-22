@@ -19,6 +19,71 @@ use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+const PROJECT: &str = "0b0e7a52-6d0f-4c58-9a51-0c1f6a3f2b11";
+const BUILD: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a01";
+const CONVERSATION: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a02";
+const EARLIER: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a03";
+
+fn plant_marks(home: &Path) {
+    for (session, mark) in [
+        (BUILD, format!("{PROJECT}\nbuild\n")),
+        (CONVERSATION, "director\nconversation\n".to_owned()),
+        (EARLIER, PROJECT.to_owned()),
+    ] {
+        let folder = home.join("sessions").join(session);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("factory"), mark).unwrap();
+        fs::set_permissions(folder.join("factory"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn marks(home: &Path) -> [String; 3] {
+    [BUILD, CONVERSATION, EARLIER].map(|session| {
+        let mark = home.join("sessions").join(session).join("factory");
+        assert_eq!(
+            fs::metadata(&mark).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::read_to_string(mark).unwrap()
+    })
+}
+
+fn stopped_with_current_at(version: &str) -> [String; 3] {
+    let mut ready = Ready::start();
+    plant_marks(ready.home.path());
+    let link = ready.home.path().join("current");
+    fs::remove_file(&link).unwrap();
+    symlink(Path::new("versions").join(version), &link).unwrap();
+    let pid = nix::unistd::Pid::from_raw(ready.child.id().try_into().unwrap());
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    let status = exited(&mut ready.child, Duration::from_secs(10), &ready.log);
+    assert_eq!(status.code(), Some(0), "{status:?}; {}", ready.log());
+    marks(ready.home.path())
+}
+
+#[test]
+fn a_daemon_stopped_for_an_earlier_version_leaves_marks_that_version_reads() {
+    assert_eq!(
+        stopped_with_current_at("0.0.1"),
+        [PROJECT, "director\nconversation\n", PROJECT]
+    );
+}
+
+#[test]
+fn a_daemon_stopped_for_its_own_or_a_later_version_leaves_its_marks_alone() {
+    for version in [VERSION, "999.0.0"] {
+        assert_eq!(
+            stopped_with_current_at(version),
+            [
+                &format!("{PROJECT}\nbuild\n"),
+                "director\nconversation\n",
+                PROJECT
+            ],
+            "{version}"
+        );
+    }
+}
+
 #[test]
 fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
     let home = tempfile::tempdir().unwrap();
@@ -44,6 +109,7 @@ fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
         ),
     )
     .unwrap();
+    plant_marks(home.path());
 
     let mut child = Command::new(home.path().join("current/foundryd"))
         .arg("run")
@@ -74,6 +140,10 @@ fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
         serde_json::from_slice(&fs::read(home.path().join("update.json")).unwrap()).unwrap();
     assert_eq!(state["refused"], format!("v{VERSION}"));
     assert!(state["trial"].is_null(), "{state}");
+    assert_eq!(
+        marks(home.path()),
+        [PROJECT, "director\nconversation\n", PROJECT]
+    );
 }
 
 /// Waits up to `limit` for `child` to exit, and kills it if it has not.

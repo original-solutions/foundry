@@ -158,13 +158,21 @@ fn start() -> Result<(), DaemonError> {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
         .try_init();
+    let installed = update::runs_from_current(&home);
+    let ready_for_the_next = || {
+        if installed && update::went_back(&home) {
+            crate::sessions::factory::cut_marks_for_an_earlier_build(&home);
+        }
+    };
     if !update::starting(&home) {
+        ready_for_the_next();
         return Ok(());
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home, port));
+    let result = runtime.block_on(serve(home.clone(), port));
     runtime.shutdown_timeout(EXIT_WITHIN);
+    ready_for_the_next();
     result
 }
 
