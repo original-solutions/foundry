@@ -167,8 +167,8 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if let Some((session, terminal)) = self.finish_half_done_as(id, &run).await? {
-            return Ok(FactoryResumed::Started { session, terminal });
+        if let Some(answer) = self.finish_half_done_as(id, &run).await? {
+            return Ok(answer);
         }
         if let Some((session, terminal)) = self.replacement(id, run.clone()).await? {
             return Ok(FactoryResumed::Started { session, terminal });
@@ -214,26 +214,27 @@ impl Sessions {
         &self,
         id: SessionId,
         run: &RunId,
-    ) -> Result<Option<(SessionId, TerminalId)>, SessionError> {
+    ) -> Result<Option<FactoryResumed>, SessionError> {
         let Some((old, replacement, terminal_there)) = self.half_done(id).await? else {
             return Ok(None);
         };
         if replacement.run.as_ref() != Some(run) {
             return Ok(None);
         }
-        let found = (replacement.id, replacement.terminal);
-        let session = replacement.id;
+        let (session, terminal) = (replacement.id, replacement.terminal);
         if !replacement.state.is_ended()
             && self.inner.live(session).is_none()
             && let Err(error) = self.inner.pick_up(replacement).await
         {
             tracing::warn!("sessions: {session}, resumed from {id}, is not picked up: {error}");
-            return Ok(Some(found));
+            return Ok(Some(FactoryResumed::NotTakenUp(format!(
+                "the resumed session is not taken up yet: {error}"
+            ))));
         }
         if let Err(error) = self.hand_over(old, terminal_there).await {
             tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
         }
-        Ok(Some(found))
+        Ok(Some(FactoryResumed::Started { session, terminal }))
     }
 
     async fn replacement(

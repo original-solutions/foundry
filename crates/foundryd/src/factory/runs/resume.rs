@@ -1489,12 +1489,12 @@ fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
     if away >= UNREACHABLE_FOR {
         return Some(Ended::Unreachable);
     }
-    let waited = ctx
-        .reads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .not_shown_for(run, ctx.clock.now());
-    (away == Duration::ZERO && waited >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
+    let mut reads = ctx.reads.lock().unwrap_or_else(PoisonError::into_inner);
+    if away > Duration::ZERO {
+        reads.is_shown(run);
+        return None;
+    }
+    (reads.not_shown_for(run, ctx.clock.now()) >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
 }
 
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result

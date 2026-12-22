@@ -191,7 +191,7 @@ use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
-use crate::sync::call::{Answer, CARRIED, CallError};
+use crate::sync::call::{Answer, CARRIED, CallError, UNANSWERED};
 use crate::workspaces::{
     Checkout, FactoryTag, Restored, ReviewSetup, Setup, WorkspaceError, is_commit_id,
 };
@@ -628,10 +628,11 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
         FactoryResumed::Unrestored(reason) => {
             Err(ApiError::Rejected(StatusCode::CONFLICT, redact(&reason)))
         }
-        FactoryResumed::NotTakenUp(reason) => Err(ApiError::Rejected(
+        FactoryResumed::NotTakenUp(reason) => Ok((
             StatusCode::SERVICE_UNAVAILABLE,
-            redact(&reason),
-        )),
+            Json(serde_json::json!({ "error": redact(&reason), "reason": UNANSWERED })),
+        )
+            .into_response()),
     }
 }
 
@@ -3025,7 +3026,7 @@ mod tests {
                 .await
                 .unwrap();
             let value: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(value["reason"], crate::sync::call::UNANSWERED, "{value}");
+            assert_eq!(value["reason"], UNANSWERED, "{value}");
             let said = value["error"].as_str().unwrap();
             assert!(said.contains("no holder"), "{said}");
             assert!(!said.contains("pw0123"), "{said}");
