@@ -15,13 +15,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::director_thread::{
-    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
 };
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
     HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::settings::Stamp;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::de::Error as _;
@@ -556,6 +557,63 @@ impl Store {
                 apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
             Ok((version, applied))
         })
+    }
+
+    pub fn write_thread_entry(
+        &mut self,
+        owner: MachineId,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(Stamp, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            let place = Stamp {
+                seq: highest_thread_count(tx)?.saturating_add(1),
+                by: owner,
+            };
+            let record = FactoryRecord {
+                owner,
+                version: next_own_factory_version(tx)?,
+                body: entry(place),
+            };
+            let applied =
+                apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+            Ok((place, applied))
+        })
+    }
+
+    pub fn director_thread(&self) -> Result<Vec<FactoryBody>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT kind, id, version, record FROM factory_records
+             WHERE kind IN ('director_event', 'director_message', 'director_reply',
+                            'director_summary')",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut thread = Vec::new();
+        for (kind, id, version, json) in rows {
+            match decode_row(&kind, &id, &json) {
+                Ok(body) => match body.place() {
+                    Some(place) if body.kind() == kind => thread.push((place, body)),
+                    _ => return Err(wrong_kind_of(&kind, &id, &body)),
+                },
+                Err(error) => {
+                    if first_warning(&self.db, &kind, &id, version) {
+                        tracing::warn!(%kind, %id, %error, "a Director thread entry this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
+        Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
@@ -1545,6 +1603,27 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         )?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql(version))
+}
+
+fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let mut query = tx.prepare_cached("SELECT MAX(id) FROM factory_records WHERE kind = ?1")?;
+    let mut highest = 0;
+    for kind in [
+        "director_event",
+        "director_message",
+        "director_reply",
+        "director_summary",
+        "director_saved",
+    ] {
+        let id: Option<String> = query.query_row([kind], |row| row.get(0))?;
+        let count = id
+            .as_deref()
+            .and_then(|id| id.split('/').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        highest = highest.max(count);
+    }
+    Ok(highest)
 }
 
 fn apply_factory_in_tx(

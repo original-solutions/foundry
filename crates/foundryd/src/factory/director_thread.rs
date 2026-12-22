@@ -1,3 +1,195 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use foundry_proto::director_thread::{
+    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+    DirectorQuote, DirectorReply, DirectorSummary, DirectorWork, ProposedLearning,
+};
+use foundry_proto::factory::{FactoryBody, RunId};
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::Stamp;
+
+use crate::factory::ledger::{Hide, WallClock, format_ts};
+use crate::store::{Applied, Store, StoreError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DirectorThreadError {
+    #[error("the Director thread's entry was not stored: {applied:?}")]
+    NotStored { applied: Applied },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+#[derive(Clone, Debug)]
+pub struct Happened {
+    pub project: Option<ProjectId>,
+    pub issue: Option<u64>,
+    pub run: Option<RunId>,
+    pub event: DirectorEventKind,
+    pub text: String,
+    pub work: Option<DirectorWork>,
+}
+
+#[derive(Clone)]
+pub struct DirectorThread {
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    hide: Hide,
+    wall: WallClock,
+}
+
+impl DirectorThread {
+    pub fn new(store: Arc<Mutex<Store>>, me: MachineId, hide: Hide, wall: WallClock) -> Self {
+        Self {
+            store,
+            me,
+            hide,
+            wall,
+        }
+    }
+
+    pub fn read(&self) -> Result<Vec<FactoryBody>, StoreError> {
+        self.lock().director_thread()
+    }
+
+    pub fn event(&self, happened: Happened) -> Result<DirectorEvent, DirectorThreadError> {
+        let Happened {
+            project,
+            issue,
+            run,
+            event,
+            text,
+            work,
+        } = happened;
+        let event = match event {
+            DirectorEventKind::ConversationRebuilt { reason } => {
+                DirectorEventKind::ConversationRebuilt {
+                    reason: self.hidden(&reason),
+                }
+            }
+            other => other,
+        };
+        let text = self.hidden(&text);
+        let work = work.map(|work| DirectorWork {
+            transcript: self.hidden(&work.transcript),
+            ..work
+        });
+        self.write(
+            |place, at| DirectorEvent {
+                place,
+                at,
+                project,
+                issue,
+                run,
+                event,
+                text,
+                work,
+            },
+            FactoryBody::DirectorEvent,
+        )
+    }
+
+    pub fn message(
+        &self,
+        id: DirectorMessageId,
+        text: &str,
+    ) -> Result<DirectorMessage, DirectorThreadError> {
+        let text = self.hidden(text);
+        self.write(
+            |place, at| DirectorMessage {
+                id,
+                place,
+                at,
+                text,
+            },
+            FactoryBody::DirectorMessage,
+        )
+    }
+
+    pub fn reply(
+        &self,
+        message: DirectorMessageId,
+        answer: DirectorAnswer,
+    ) -> Result<DirectorReply, DirectorThreadError> {
+        let answer = match answer {
+            DirectorAnswer::Answered { text } => DirectorAnswer::Answered {
+                text: self.hidden(&text),
+            },
+            DirectorAnswer::Failed { reason } => DirectorAnswer::Failed {
+                reason: self.hidden(&reason),
+            },
+        };
+        self.write(
+            |place, at| DirectorReply {
+                message,
+                place,
+                at,
+                answer,
+            },
+            FactoryBody::DirectorReply,
+        )
+    }
+
+    pub fn summary(
+        &self,
+        text: &str,
+        learnings: Vec<ProposedLearning>,
+        covers: Vec<Stamp>,
+    ) -> Result<DirectorSummary, DirectorThreadError> {
+        let text = self.hidden(text);
+        let learnings = learnings
+            .into_iter()
+            .map(|learning| ProposedLearning {
+                project: learning.project,
+                text: self.hidden(&learning.text),
+                quotes: learning
+                    .quotes
+                    .into_iter()
+                    .map(|quote| DirectorQuote {
+                        event: quote.event,
+                        text: self.hidden(&quote.text),
+                    })
+                    .collect(),
+            })
+            .collect();
+        self.write(
+            |place, at| DirectorSummary {
+                place,
+                at,
+                text,
+                learnings,
+                covers,
+            },
+            FactoryBody::DirectorSummary,
+        )
+    }
+
+    fn write<T: Clone>(
+        &self,
+        entry: impl FnOnce(Stamp, String) -> T,
+        body: impl FnOnce(T) -> FactoryBody,
+    ) -> Result<T, DirectorThreadError> {
+        let at = format_ts((self.wall)());
+        let mut written = None;
+        let (_, applied) = self.lock().write_thread_entry(self.me, |place| {
+            let entry = entry(place, at);
+            written = Some(entry.clone());
+            body(entry)
+        })?;
+        match (applied, written) {
+            (Applied::Stored, Some(entry)) => Ok(entry),
+            (applied, _) => Err(DirectorThreadError::NotStored { applied }),
+        }
+    }
+
+    fn hidden(&self, text: &str) -> String {
+        (self.hide)(text)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

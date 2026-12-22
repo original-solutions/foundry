@@ -39,7 +39,8 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, DIRECTOR_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE,
+    PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -117,12 +118,17 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 5] = [
+const HELD_BACK: [(&str, u16); 10] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
     ("director", DIRECTOR_SINCE),
+    ("director_event", DIRECTOR_THREAD_SINCE),
+    ("director_message", DIRECTOR_THREAD_SINCE),
+    ("director_reply", DIRECTOR_THREAD_SINCE),
+    ("director_summary", DIRECTOR_THREAD_SINCE),
+    ("director_saved", DIRECTOR_THREAD_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1345,7 +1351,7 @@ mod tests {
 
         #[test]
         fn every_kind_a_link_holds_back_is_held_back_and_owed_a_catch_up_from_zero() {
-            let samples = [
+            let mut samples = vec![
                 event(1, 10).body,
                 FactoryBody::Status(status::build(PassResults::new(ProjectId::random()))),
                 FactoryBody::Held(foundry_proto::factory::MachineHeld::default()),
@@ -1363,6 +1369,8 @@ mod tests {
                 super::accounts::account(5).body,
                 super::director::director(6).body,
             ];
+            let thread = super::director_thread::thread(MachineId::random(), 7);
+            samples.extend(thread.into_iter().map(|record| record.body));
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
                     .unwrap_err()
@@ -1774,7 +1782,7 @@ mod tests {
 
         const AT: &str = "2026-12-22T09:00:00.000Z";
 
-        fn thread(owner: MachineId, from: u64) -> Vec<FactoryRecord> {
+        pub(super) fn thread(owner: MachineId, from: u64) -> Vec<FactoryRecord> {
             let place = |seq| Stamp { seq, by: owner };
             let message = DirectorMessageId(uuid::Uuid::from_u128(7));
             let bodies = [

@@ -201,6 +201,15 @@ impl Ledger {
         )
     }
 
+    pub fn director_thread(&self) -> crate::factory::director_thread::DirectorThread {
+        crate::factory::director_thread::DirectorThread::new(
+            self.store.clone(),
+            self.me,
+            self.hide.clone(),
+            self.wall.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }
