@@ -26,5 +26,5 @@ Status: accepted, 2026-12-22
 ## Code
 
 - `crates/foundryd/src/storage.rs`: `measure`, `Walk`, `StopsWhenDropped`, `LISTED_OVER`
-- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `left_to_the_walk`, `build_folders`
+- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `left_to_the_walk`, `is_folder`, `build_folders`
 - `crates/foundryd/src/store/storage.rs`: `Measurement`, `keep_measurement`

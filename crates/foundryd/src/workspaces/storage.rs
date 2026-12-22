@@ -68,12 +68,7 @@ impl Inner {
         live.sort_by_key(|record| record.owner != self.me);
         for record in &live {
             let folder = self.folder(&record.body).await;
-            let there = match tokio::fs::symlink_metadata(&folder).await {
-                Ok(meta) => meta.is_dir(),
-                Err(error) if left_to_the_walk(&error) => false,
-                Err(error) => return Err(error.into()),
-            };
-            if there && found.workspaces.iter().all(|w| w.folder != folder) {
+            if is_folder(&folder).await? && found.workspaces.iter().all(|w| w.folder != folder) {
                 found.workspaces.push(LiveWorktree {
                     id: record.body.id,
                     folder,
@@ -158,6 +153,14 @@ fn left_to_the_walk(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::PermissionDenied
     )
+}
+
+pub(super) async fn is_folder(path: &Path) -> io::Result<bool> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(error) if left_to_the_walk(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn names_in(folder: &Path) -> io::Result<Vec<OsString>> {

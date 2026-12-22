@@ -7899,20 +7899,20 @@ mod disk_measuring {
         let (setup, remote) = started();
         let (mine, worktree) = setup.p1_workspace(&remote, "fix-login").await;
         let mut record = setup.record(mine).unwrap();
-        record.owner = MachineId::random();
-        record.body.id = WorkspaceId(uuid::Uuid::nil());
-        record.version = 1;
-        let from = record.owner;
-        setup
-            .store
-            .lock()
-            .unwrap()
-            .apply(&AnyRecord::Workspace(record), from)
-            .unwrap();
-        assert_eq!(
-            setup.store.lock().unwrap().live_workspaces().unwrap().len(),
-            2
-        );
+        record.version += 100;
+        let mut theirs = record.clone();
+        theirs.owner = MachineId::random();
+        theirs.body.id = WorkspaceId::random();
+        theirs.version = 1;
+        let first = theirs.body.id;
+        for record in [record, theirs] {
+            let from = record.owner;
+            let mut store = setup.store.lock().unwrap();
+            store.apply(&AnyRecord::Workspace(record), from).unwrap();
+        }
+        let held = setup.store.lock().unwrap().live_workspaces().unwrap();
+        let held: Vec<_> = held.iter().map(|record| record.body.id).collect();
+        assert_eq!(held, [first, mine]);
 
         let found = setup.workspaces.on_disk().await.unwrap();
         let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
@@ -7958,15 +7958,15 @@ mod disk_measuring {
     }
 
     #[tokio::test]
-    async fn a_live_worktree_that_cannot_be_looked_at_fails_the_plan() {
-        let (setup, remote) = started();
-        let id = setup.create(&remote, "main", "one").await;
-        let project = setup.workspaces.worktree(id).await.unwrap();
-        let project = project.parent().unwrap();
-        std::fs::remove_dir_all(project).unwrap();
-        std::os::unix::fs::symlink(project, project).unwrap();
-        let failed = setup.workspaces.on_disk().await;
-        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    async fn a_folder_that_cannot_be_looked_at_is_an_error_and_a_missing_one_is_not() {
+        use crate::workspaces::storage::is_folder;
+        let dir = tempfile::tempdir().unwrap();
+        let looped = dir.path().join("looped");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert!(is_folder(dir.path()).await.unwrap());
+        assert!(!is_folder(&looped).await.unwrap());
+        assert!(!is_folder(&dir.path().join("missing")).await.unwrap());
+        assert!(is_folder(&looped.join("inside")).await.is_err());
     }
 
     #[tokio::test]
