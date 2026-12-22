@@ -754,11 +754,6 @@ impl Record {
             .collect()
     }
 
-    pub fn open_when_saved(&self) -> Vec<String> {
-        let settled_since = self.settled.iter().map(|settle| settle.id.clone());
-        self.open().into_iter().chain(settled_since).collect()
-    }
-
     pub fn standing(&self) -> Vec<CouncilFindingHeld> {
         self.held
             .values()
@@ -793,6 +788,39 @@ impl Record {
             }
         }
     }
+}
+
+pub fn open_at_stop((events, settles): &CouncilHistory, run: &RunId, pr: u64) -> Vec<String> {
+    let mut saved = Record::new(pr, CouncilKind::Review);
+    let mut left_open_here = Vec::new();
+    for event in events {
+        let Some(step) = step_of(event) else {
+            continue;
+        };
+        saved.fold(&step, event.ms);
+        if let Step::CouncilSaved {
+            pr: of,
+            kind: CouncilKind::Review,
+            open,
+            ..
+        } = step
+            && of == pr
+            && event.run == *run
+        {
+            left_open_here = open;
+        }
+    }
+    let settled_on_another_run = |id: &String| {
+        settles
+            .iter()
+            .find(|settle| settle.pr == pr && settle.finding == *id)
+            .is_some_and(|first| first.run != *run)
+    };
+    saved
+        .open()
+        .into_iter()
+        .filter(|id| left_open_here.contains(id) || !settled_on_another_run(id))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

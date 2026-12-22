@@ -1971,9 +1971,10 @@ async fn reviewed(view: &View, run: &RunId) -> Result<Reviewed, ApiError> {
         let history =
             crate::factory::ledger::read::council_history(store, read.repo(), read.issue())?;
         let record = council::Record::of(&history, pull.pr, CouncilKind::Review);
+        let open_at_stop = council::open_at_stop(&history, &read, pull.pr);
         Ok(Some(Reviewed {
             pr: Some(pull.pr),
-            council_stop: council_stopped(&seen, &record.open_when_saved()),
+            council_stop: council_stopped(&seen, &open_at_stop),
             findings: record.standing(),
             settled_here: history
                 .1
