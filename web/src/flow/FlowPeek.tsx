@@ -6,7 +6,7 @@ import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { stepStage, useProjectFactory } from "../factory";
+import { stepStage } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
@@ -441,7 +441,6 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
 }
 
 function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
-  const login = useProjectFactory()?.[card.project ?? ""]?.director;
   const draft = useShownDraft(card);
   const editable = editedBody(draft);
   const kind = draftKind(draft);
@@ -486,7 +485,6 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
       {decidable(draft) && (
         <dl>
           {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
-          {login && row("Sends as", login)}
           {row("Then", `comments on #${card.issue}, sets factory:ready`)}
         </dl>
       )}
