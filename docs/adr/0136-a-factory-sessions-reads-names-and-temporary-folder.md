@@ -1,6 +1,6 @@
 # 136. A factory session reads its own saved tool output, is denied the names Tailscale gives, and reaches its temporary folder by a short name on Linux
 
-Status: accepted, 2026-12-22. Superseded in part by [141](0141-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md): SP3's check now holds the file tools, and the deny rules below stay beside it instead of being taken over. The rest stands.
+Status: accepted, 2026-12-22. Superseded in part by [142](0142-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md): SP3's check now holds the file tools, and the deny rules below stay beside it instead of being taken over. The rest stands.
 
 ## Context
 
