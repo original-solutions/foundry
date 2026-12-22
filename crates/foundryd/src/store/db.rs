@@ -31,6 +31,7 @@ pub(super) const TABLES: &[(&str, Kind)] = &[
     ("own_thread_count", Kind::Local),
     ("usage", Kind::Local),
     ("storage", Kind::Local),
+    ("cleanups", Kind::Local),
 ];
 
 impl Touched {
