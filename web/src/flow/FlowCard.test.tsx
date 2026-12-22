@@ -527,31 +527,48 @@ describe("flow card title", () => {
       const whole = (card: HTMLElement) => within(card).queryByRole("button", { name: "Whole reason" });
       const reasonOf = (card: HTMLElement) => card.querySelector("[data-reason]") as HTMLElement;
 
-      it("clamps a held run card's 3,500-character reason at 8 lines, breaking long words, with the whole reason as its text and a Whole reason button after it", async () => {
+      const runOf = (card: HTMLElement) => card.querySelector("[data-run-message]") as HTMLElement;
+      const runText = (card: HTMLElement) => runOf(card).querySelector("[data-run-text]") as HTMLElement;
+      const capitalised = (said: string) => said.charAt(0).toUpperCase() + said.slice(1);
+
+      it("draws a held run card's 3,500-character reason as its RUN block, cut at 6 lines and breaking long words, with the whole reason as its text and a Whole reason button after it", async () => {
         const said = sized(3500);
         expect(token.length).toBeGreaterThanOrEqual(80);
         expect(said).toHaveLength(3500);
         const card = await showNeed(held(heldUp({ reason: said })));
-        const reason = reasonOf(card);
-        expect(reason.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-err)", "break-words", "line-clamp-8"]));
-        expect(reason.getAttribute("title")).toBeNull();
-        expect(reason.textContent).toBe(said);
+        expect(reasonOf(card)).toBeNull();
+        const box = runOf(card);
+        expect(box.getAttribute("data-run-message")).toBe("stuck");
+        expect(box.firstElementChild?.textContent).toBe("RUN · STUCK");
+        const text = runText(card);
+        expect(text.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "leading-[17px]", "text-(--flow-text)", "break-words", "line-clamp-6"]));
+        expect(text.className).not.toContain("line-clamp-8");
+        expect(text.getAttribute("title")).toBeNull();
+        expect(text.textContent).toBe(capitalised(said));
         const button = whole(card) as HTMLButtonElement;
         expect(button.type).toBe("button");
         expect(button.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)", "underline", "underline-offset-2"]));
-        expect(reason.nextElementSibling).toBe(button);
+        expect(box.nextElementSibling).toBe(button);
       });
 
-      it("clamps a reason of exactly 160 characters with no Whole reason button", async () => {
+      it("heads a held needs-info run card's block RUN · NEEDS INFO", async () => {
+        const card = await showNeed(held(heldUp({ kind: "needs_info", reason: "which login page?" })));
+        expect(reasonOf(card)).toBeNull();
+        expect(runOf(card).getAttribute("data-run-message")).toBe("needs_info");
+        expect(runOf(card).firstElementChild?.textContent).toBe("RUN · NEEDS INFO");
+        expect(runText(card).textContent).toBe("Which login page?");
+      });
+
+      it("cuts a reason of exactly 160 characters at 6 lines with no Whole reason button", async () => {
         const card = await showNeed(held(heldUp({ reason: sized(160) })));
-        expect(reasonOf(card).textContent).toHaveLength(160);
-        expect(reasonOf(card).className.split(" ")).toContain("line-clamp-8");
+        expect(runText(card).textContent).toHaveLength(160);
+        expect(runText(card).className.split(" ")).toContain("line-clamp-6");
         expect(whole(card)).toBeNull();
       });
 
       it("shows the Whole reason button for a reason of 161 characters", async () => {
         const card = await showNeed(held(heldUp({ reason: sized(161) })));
-        expect(reasonOf(card).textContent).toHaveLength(161);
+        expect(runText(card).textContent).toHaveLength(161);
         expect(whole(card)).not.toBeNull();
       });
 
@@ -562,6 +579,7 @@ describe("flow card title", () => {
         const card = await showNeed(placed({ column: "need", workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }));
         expect(reasonOf(card).textContent).toBe(said);
         expect(reasonOf(card).className.split(" ")).toContain("line-clamp-8");
+        expect(card.querySelector("[data-run-message]")).toBeNull();
         expect(whole(card)).not.toBeNull();
       });
 
@@ -571,7 +589,57 @@ describe("flow card title", () => {
         const card = await showNeed(placed({ key: "a1", kind: "alert", column: "need", items: [one] }));
         expect(reasonOf(card).textContent).toBe(said);
         expect(reasonOf(card).className).not.toMatch(/line-clamp|truncate/);
+        expect(card.querySelector("[data-run-message]")).toBeNull();
         expect(whole(card)).toBeNull();
+      });
+
+      describe("review round 1: a short held reason that takes more than 6 lines", () => {
+        const PARTS = "the session stopped and said it was stuck\n\nI didn't change anything.\n\n**What failed:** two rows:\n- `a`\n- `b`\n- `c`\n- `d`";
+
+        it("runs a reason of 160 characters or fewer on as one text, so the 6 lines hold all of it with no Whole reason", async () => {
+          expect(PARTS.length).toBeLessThanOrEqual(160);
+          const card = await showNeed(held(heldUp({ reason: PARTS })));
+          const text = runText(card);
+          expect(text.className.split(" ")).toContain("line-clamp-6");
+          expect(text.textContent).toBe("The session stopped and said it was stuck I didn't change anything. What failed: two rows: - a - b - c - d");
+          expect([...text.querySelectorAll("p, ul, li")].every((e) => e.className.split(" ").includes("inline"))).toBe(true);
+          expect(text.querySelectorAll("li")).toHaveLength(4);
+          expect(whole(card)).toBeNull();
+        });
+
+        it("runs seven one-word lines on and keeps six on their own lines", async () => {
+          const seven = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\nfour\nfive\nsix\nseven" })));
+          expect(runText(seven).querySelector("p")?.className.split(" ")).toContain("inline");
+          expect(whole(seven)).toBeNull();
+          cleanup();
+          const six = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\n\nfour\nfive\nsix" })));
+          expect(runText(six).querySelector("p")?.className.split(" ")).not.toContain("inline");
+          expect(whole(six)).toBeNull();
+        });
+
+        it("keeps the paragraphs and list of a reason over 160 characters, and shows Whole reason", async () => {
+          const card = await showNeed(held(heldUp({ reason: `${PARTS}\n\n${sized(60)}` })));
+          expect(runText(card).querySelector("ul")?.className.split(" ")).toContain("list-disc");
+          expect(runText(card).querySelector(".inline")).toBeNull();
+          expect(whole(card)).not.toBeNull();
+        });
+
+        it("shows no Whole reason on a waiting session's card whose short reason has seven lines", async () => {
+          const said = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
+          const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "waiting_for_you", terminal: "t1", said }];
+          const lead = sessionRow("waiting_for_you");
+          const card = await showNeed(placed({ column: "need", workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }));
+          expect(reasonOf(card).textContent).toBe(said);
+          expect(whole(card)).toBeNull();
+        });
+
+        it("counts a line too long for one row of the card as the rows it wraps to", async () => {
+          const said = `one\ntwo\nthree\nfour\n${"word ".repeat(20).trim()}`;
+          expect(said.length).toBeLessThanOrEqual(160);
+          const card = await showNeed(held(heldUp({ reason: said })));
+          expect(runText(card).querySelector("p")?.className.split(" ")).toContain("inline");
+          expect(whole(card)).toBeNull();
+        });
       });
 
       it("hands a press of Whole reason to the card's onPick, as a click on the card does", async () => {

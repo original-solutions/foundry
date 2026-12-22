@@ -114,6 +114,19 @@ function expectReason(card: HTMLElement, text: string, tone: "warn" | "err") {
   expect(reason?.className).toContain(`text-(--flow-${tone})`);
 }
 
+const runOf = (card: HTMLElement) => card.querySelector("[data-run-message]") as HTMLElement | null;
+
+function expectRun(card: HTMLElement, text: string, kind: "stuck" | "needs_info") {
+  expect(reasonOf(card)).toBeNull();
+  const box = runOf(card);
+  expect(box?.getAttribute("data-run-message")).toBe(kind);
+  expect(box?.firstElementChild?.textContent).toBe(kind === "stuck" ? "RUN · STUCK" : "RUN · NEEDS INFO");
+  expect(box?.firstElementChild?.className).toContain(kind === "stuck" ? "text-(--flow-err)" : "text-(--flow-warn)");
+  const said = box?.querySelector("[data-run-text]");
+  expect(said?.textContent).toBe(text.charAt(0).toUpperCase() + text.slice(1));
+  expect(said?.className).toContain("text-(--flow-text)");
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("need you table rows", () => {
@@ -141,11 +154,11 @@ describe("need you table rows", () => {
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
-  it("run_stuck: the held run's reason in err, with Retry primary and Changes secondary when retryable", async () => {
+  it("run_stuck: the held run's reason in a RUN · STUCK block, with Retry primary and Changes secondary when retryable", async () => {
     fakeDaemon({});
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: true, issue_url: "https://github.com/o/r/issues/42", what: "Run stuck: o/r#42" })]));
     expect(within(card).getByRole("heading", { name: "Fix login" })).toBeDefined();
-    expectReason(card, "gate red three times", "err");
+    expectRun(card, "gate red three times", "stuck");
     expect(actionsOf(card)).toEqual(["Retry", "Changes"]);
     expect(primary(within(card).getByRole("button", { name: "Retry" }))).toBe(true);
     expect(secondary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
@@ -157,10 +170,10 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Changes"]);
   });
 
-  it("run_needs_info: the held run's reason in warn, with Changes primary", async () => {
+  it("run_needs_info: the held run's reason in a RUN · NEEDS INFO block, with Changes primary", async () => {
     fakeDaemon({});
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), [item("run_needs_info")]));
-    expectReason(card, "which login page?", "warn");
+    expectRun(card, "which login page?", "needs_info");
     expect(actionsOf(card)).toEqual(["Changes"]);
     expect(primary(within(card).getByRole("button", { name: "Changes" }))).toBe(true);
   });
@@ -527,22 +540,22 @@ describe("need you actions", () => {
 
     const sentLine = (card: HTMLElement) => within(card).queryAllByRole("status").find((e) => e.textContent === SENT) ?? null;
 
-    it("a held stuck run card with no item whose lead session failed gives the held run's reason in err, not Failed", async () => {
+    it("a held stuck run card with no item whose lead session failed gives the held run's reason in its RUN · STUCK block, not Failed", async () => {
       fakeDaemon({});
       const card = await showCard(stuckWithFailedLead([]));
-      expectReason(card, REASON, "err");
+      expectRun(card, REASON, "stuck");
     });
 
     it("a held needs-info run card whose lead session waits with a question gives the question", async () => {
       fakeDaemon({});
       const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you", "Ship it now?"));
-      expectReason(card, "Ship it now?", "warn");
+      expectRun(card, "Ship it now?", "needs_info");
     });
 
-    it("a held needs-info run card whose lead session waits in silence gives the held run's reason in warn", async () => {
+    it("a held needs-info run card whose lead session waits in silence gives the held run's reason in its RUN · NEEDS INFO block", async () => {
       fakeDaemon({});
       const card = await showCard(withLead(heldCard(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "which login page?" }), []), "waiting_for_you"));
-      expectReason(card, "which login page?", "warn");
+      expectRun(card, "which login page?", "needs_info");
     });
 
     it("says the retry was sent once Retry answers and the item leaves the card, with no alert", async () => {
@@ -555,7 +568,7 @@ describe("need you actions", () => {
       const line = sentLine(card());
       expect(line?.tagName).toBe("P");
       expect(line?.className.split(" ")).toEqual(expect.arrayContaining(["text-xs", "text-(--flow-muted)"]));
-      expectReason(card(), REASON, "err");
+      expectRun(card(), REASON, "stuck");
       expect(within(card()).queryByRole("alert")).toBeNull();
     });
 
@@ -1050,10 +1063,11 @@ describe("need you review fixes", () => {
   it.each([
     ["stuck", "err", "outline-(--flow-err-line)"],
     ["needs_info", "warn", "outline-(--flow-border)"],
-  ] as const)("a %s held run with no item gives its reason in %s", async (kind, tone, stroke) => {
+  ] as const)("a %s held run with no item gives its reason in its RUN block headed in %s", async (kind, tone, stroke) => {
     fakeDaemon({});
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", kind, reason: "the held reason" }), []));
-    expectReason(card, "the held reason", tone);
+    expectRun(card, "the held reason", kind);
+    expect(runOf(card)?.firstElementChild?.className).toContain(`text-(--flow-${tone})`);
     expect(card.className).toContain(stroke);
   });
 
@@ -1148,8 +1162,8 @@ describe("director on the need you card", () => {
     expect(block.textContent).toContain("DIRECTOR · DRAFT ANSWER");
     expect(block.textContent).toContain(ANSWER);
     expect(block.textContent).toContain("from 2 learnings · not sent");
-    const reason = reasonOf(card)!;
-    expect(reason.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reasonOf(card)).toBeNull();
+    expect(runOf(card)!.nextElementSibling).toBe(block);
   });
 
   it("says not sent alone when the draft cites no learning", async () => {
@@ -1511,8 +1525,9 @@ describe("director on the need you card", () => {
       expect(block.textContent).toContain("DIRECTOR · RETRY DRAFT");
       expect(block.textContent).toContain(REASON);
       expect(block.textContent).not.toContain("not sent");
-      expect(reasonOf(card)!.textContent).toContain(STUCK);
-      expect(reasonOf(card)!.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(reasonOf(card)).toBeNull();
+      expect(runOf(card)!.textContent).toContain(STUCK);
+      expect(runOf(card)!.nextElementSibling).toBe(block);
     });
 
     it("tells a screen reader it is the Director's retry draft before the reason", async () => {

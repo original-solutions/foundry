@@ -27,7 +27,15 @@ function Entry({ entry, active, machine, integration, full, onPick }: { entry: N
         onClick={onPick}
         className={`flex flex-col items-start gap-0.5 rounded-md px-2.5 font-flow leading-[normal] whitespace-nowrap ${full ? "min-h-11 justify-center py-1.5" : "py-2"} ${active && !deeper ? "bg-(--set-raised)" : `hover:bg-(--set-raised)${active ? " max-[719px]:bg-(--set-raised)" : ""}`}`}
       >
-        <span className={`w-full text-[13px] ${active && !deeper ? "font-semibold text-(--set-text)" : full ? "font-medium text-(--set-text)" : "font-medium text-(--set-muted)"}`}>{entry.label}</span>
+        <span className={`flex w-full items-baseline gap-2 text-[13px] ${active && !deeper ? "font-semibold text-(--set-text)" : full ? "font-medium text-(--set-text)" : "font-medium text-(--set-muted)"}`}>
+          {entry.label}
+          {entry.alert && (
+            <span className="ml-auto flex items-center gap-1 text-[11px] font-medium text-(--set-warn)">
+              <span aria-hidden className="size-1.5 rounded-full bg-(--set-warn)" />
+              {entry.alert}
+            </span>
+          )}
+        </span>
         {entry.summary && (
           <span title={entry.summary} className={`${wide} w-full truncate text-[11px] text-(--set-dim)`}>
             {entry.summary}

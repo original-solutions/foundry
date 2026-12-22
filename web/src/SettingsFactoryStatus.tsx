@@ -1,12 +1,15 @@
+import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
-import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { projectLine } from "./factory";
-import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
+import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
+import { poolLine, readFactory, type Shown, type Standing, type Todo } from "./factoryReadout";
+import { liveMachines, machineName, shortId, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
-import { projectSpot, readProject, useLanding } from "./landing";
+import { projectSpot, readStatusSpot, STATUS_SPOT, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
+import { Dotted, OffNames, RunningMap, sharedLines } from "./StatusFleet";
+import { Defined } from "./Term";
 
-export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 }) {
+export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 | 6 }) {
   const Heading = `h${level}` as const;
   return (
     <div className="mt-2 first:mt-0">
@@ -18,40 +21,11 @@ export function List({ label, children, quiet = false, cards = false, level = 3 
   );
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-const POOL_STATES: readonly PoolState[] = ["free", "spent", "no_accounts", "unknown"];
-
-export const poolState = (pool: PoolLine): PoolState => (POOL_STATES.includes(pool.state) ? pool.state : "unknown");
-
-export function poolWords(state: PoolState, pool: PoolLine): string {
-  if (state === "free") return "free";
-  if (state === "spent") {
-    const at = pool.horizon ? new Date(pool.horizon) : undefined;
-    return at && !Number.isNaN(at.getTime()) ? `spent · capacity expected around ${pad(at.getHours())}:${pad(at.getMinutes())}` : "spent · capacity time unknown";
-  }
-  if (state === "no_accounts") return "no enabled accounts";
-  return pool.reason ? `unknown (${pool.reason})` : "unknown";
-}
-
-export function poolSuffix(state: PoolState, mode: PoolMode): string {
-  if (mode !== "defer_bulk") return " · not held back (Settings → Factory)";
-  if (state === "spent" || state === "no_accounts") return " · issues without priority:high wait";
-  if (state === "free") return "";
-  return " · claims as usual";
-}
-
 export function PoolStatus({ pool, mode }: { pool: PoolLine; mode: PoolMode }) {
-  const state = poolState(pool);
-  return <p className="mt-2 text-sm text-neutral-300">{`Model pool: ${poolWords(state, pool)}${poolSuffix(state, mode)}`}</p>;
+  return <p className="mt-2 text-sm text-neutral-300">{poolLine(pool, mode)}</p>;
 }
 
-export function credentialWords(credential: ActingAs | null | undefined): string {
-  if (!credential) return "none";
-  return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
-}
-
-export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 5 }) {
+export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 6 }) {
   if (items.length === 0) return null;
   return (
     <div className="mt-3">
@@ -65,8 +39,6 @@ export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 
     </div>
   );
 }
-
-export const OWNER_IGNORED = "This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.";
 
 interface Refusal {
   key: string;
@@ -86,62 +58,146 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
   );
 }
 
-export const hostOn = (settings: SharedSettings, id: string) => settings.project_host?.[id]?.on === true;
-
-export function claimsPaused(settings: SharedSettings, id: string, own: { on: boolean; paused: boolean } | undefined): boolean {
-  if (own?.on) return own.paused;
-  return hostOn(settings, id) && settings.project_host?.[id]?.paused === true;
-}
-
-export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
-  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: claimsPaused(settings, entry.id, entry.factory) };
-}
-
-function Project({ entry, status, settings, mode, name }: { entry: FactoryOverview["projects"][number]; status: FactoryStatus | undefined; settings: SharedSettings; mode: PoolMode; name: (id: string) => string }) {
-  const factory = effectiveFactory(entry, settings);
-  const foreign = status?.foreign ?? [];
+function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string) => string; known: (id: string) => boolean }) {
   return (
-    <section aria-label={entry.name} data-land={projectSpot(entry.id)} className="mt-3 rounded-lg border border-neutral-800 p-3">
-      <h4 className="font-medium text-neutral-100">{entry.name}</h4>
-      {projectLine({ ...entry, factory }, status, name).map((line) => (
-        <p key={line} className="mt-2 text-sm text-neutral-300">
-          {line}
-        </p>
+    <p className={`mt-0.5 flex items-baseline gap-2 pl-3.5 text-[0.8125rem] ${todo.act ? "text-(--set-text)" : "text-(--set-muted)"}`}>
+      <span aria-hidden className={todo.act ? "text-(--set-warn)" : "text-(--set-dim)"}>
+        →
+      </span>
+      <span>
+        {todo.parts.map((part, i) => {
+          if (typeof part === "string") return part;
+          if ("code" in part)
+            return (
+              <code key={i} className="rounded bg-(--set-raised) px-1 py-px font-mono text-xs whitespace-nowrap text-(--set-text) select-all">
+                {part.code}
+              </code>
+            );
+          if (!known(part.machine)) return name(part.machine);
+          return (
+            <Link key={i} to="/settings/machines/$machine" params={{ machine: part.machine }} className="underline decoration-(--set-dim) underline-offset-2 hover:text-(--set-text)">
+              {name(part.machine)}
+            </Link>
+          );
+        })}
+      </span>
+    </p>
+  );
+}
+
+function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => string; known: (id: string) => boolean }) {
+  const { status, facts } = shown;
+  return (
+    <>
+      {facts.problems.map((problem) => (
+        <div key={problem.key} className="mt-2.5">
+          {problem.line && (
+            <p className={`flex items-baseline gap-2 text-sm text-(--set-text) ${problem.todo.act ? "font-medium" : ""}`}>
+              <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${problem.todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />
+              <span>
+                <Defined text={problem.line} />
+              </span>
+            </p>
+          )}
+          {problem.list === "to_remove" && status && <ToRemove items={status.to_remove ?? []} level={6} />}
+          {problem.list === "foreign" && (
+            <List label="Foreign claims" level={6}>
+              {(status?.foreign ?? []).map((claim) => (
+                <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
+              ))}
+            </List>
+          )}
+          <TodoLine todo={problem.todo} name={name} known={known} />
+        </div>
       ))}
-      {status?.owner_ignored && <p className="mt-1 text-xs text-amber-200">{OWNER_IGNORED}</p>}
-      {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialWords(status?.credential)}`}</p>}
-      {status?.pool && <PoolStatus pool={status.pool} mode={mode} />}
-      {status && <ToRemove items={status.to_remove ?? []} level={5} />}
-      {foreign.length > 0 && (
-        <div className="mt-3">
-          <List label="Foreign claims" level={5}>
-            {foreign.map((claim) => (
-              <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
-            ))}
-          </List>
+      {facts.routine.length > 0 && <Dotted lines={facts.routine} className={facts.problems.length > 0 ? "mt-2.5 border-t border-(--set-border) pt-2" : ""} />}
+    </>
+  );
+}
+
+type Names = { name: (id: string) => string; known: (id: string) => boolean };
+
+function Card({ shown, name, known }: { shown: Shown } & Names) {
+  const todo = shown.facts.todo;
+  return (
+    <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className={`rounded-lg border border-l-2 border-(--set-border) bg-(--set-card) px-3 py-2.5 ${todo > 0 ? "border-l-(--set-warn)" : "border-l-(--set-dim)"}`}>
+      <div className="flex items-baseline gap-2">
+        <h5 className="min-w-0 truncate font-medium text-(--set-text)">{shown.entry.name}</h5>
+        <span className={`ml-auto shrink-0 text-xs ${todo > 0 ? "font-medium text-(--set-warn)" : "text-(--set-dim)"}`}>{todo > 0 ? `${todo} to do` : "Nothing to do"}</span>
+      </div>
+      <Lines shown={shown} name={name} known={known} />
+    </section>
+  );
+}
+
+function Fleet({ line, todo, name, known }: { line: string; todo: Todo | undefined } & Names) {
+  return (
+    <div className="mt-3">
+      <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${todo ? `text-(--set-text) ${todo.act ? "font-medium" : ""}` : "text-(--set-muted)"}`}>
+        <span className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">Fleet</span>
+        {todo && <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px self-center rounded-full ${todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />}
+        <span className={todo?.act ? "max-sm:order-1" : ""}>{line}</span>
+        {todo?.act && <span className="ml-auto shrink-0 text-xs font-medium text-(--set-warn)">1 to do</span>}
+      </p>
+      {todo && (
+        <div className="sm:pl-[2.875rem]">
+          <TodoLine todo={todo} name={name} known={known} />
         </div>
       )}
-    </section>
+    </div>
+  );
+}
+
+function Group({ label, note = [], children, plain = false }: { label: string; note?: string[]; children: ReactNode; plain?: boolean }) {
+  return (
+    <div className="mt-5">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h4 className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">{label}</h4>
+        {note.length > 0 && <Dotted lines={note} />}
+      </div>
+      <div className={plain ? "mt-2 space-y-2" : "mt-2 overflow-hidden rounded-lg border border-(--set-border) bg-(--set-card)"}>{children}</div>
+    </div>
   );
 }
 
 export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
-  const name = machineName(machines, state.settings);
+  const listed = machineName(machines, state.settings);
+  const known = (id: string) => listed(id) !== id;
+  const name = (id: string) => (known(id) ? listed(id) : `machine ${shortId(id)}`);
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
-  const mode = overview?.settings.pool ?? "ignore";
   const root = useRef<HTMLDivElement>(null);
-  useLanding(root, "factory-status", readProject);
+  useLanding(root, "factory-status", readStatusSpot);
+  const { shown, pool } = readFactory(overview, state.factory, state.settings, name);
+  const of = (standing: Standing) => shown.filter((s) => s.standing === standing);
+  const attention = of("attention").sort((a, b) => Number(b.facts.todo > 0) - Number(a.facts.todo > 0));
+  const running = of("running");
+  const off = of("off");
   return (
     <div ref={root}>
-      <Section title="Status" className="mt-8 pb-8">
+      <Section title="Status" land={STATUS_SPOT} className="mb-10">
         {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
-        {projects.map((entry) => (
-          <Project key={entry.id} entry={entry} status={state.factory?.[entry.id] ?? entry.status ?? undefined} settings={state.settings} mode={mode} name={name} />
-        ))}
+        {pool && <Fleet line={pool.line} todo={pool.todo} name={name} known={known} />}
+        {attention.length > 0 && (
+          <Group label={`Needs a look · ${attention.length}`} plain>
+            {attention.map((s) => (
+              <Card key={s.entry.id} shown={s} name={name} known={known} />
+            ))}
+          </Group>
+        )}
+        {running.length > 0 && (
+          <Group label={`Running · ${running.length}`} note={sharedLines(running)}>
+            <RunningMap running={running} name={name} known={known} />
+          </Group>
+        )}
+        {off.length > 0 && (
+          <Group label={`Factory off · ${off.length}`}>
+            <OffNames off={off} />
+          </Group>
+        )}
         {refused.length > 0 && (
-          <div className="mt-3">
+          <div className="mt-5">
             <List label="Workspaces the tidy will not archive" level={4}>
               {refused.map((r) => (
                 <li key={r.key}>{r.line}</li>

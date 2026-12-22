@@ -5,7 +5,7 @@ import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
-import { hostOn } from "../SettingsFactoryStatus";
+import { hostOn } from "../factoryReadout";
 import { shippingQuery } from "../shippingRead";
 import { useFlowAttention } from "./attention";
 import { labelled, settleLabels, useLabels } from "./labels";

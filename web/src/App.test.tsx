@@ -3,7 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineQuery, type AnyRecord, type Briefs, type Changes, type HostSession, type UiMessage } from "./api";
+import { machineQuery, type AnyRecord, type Briefs, type Changes, type FactoryStatus, type HostSession, type UiMessage } from "./api";
 import { router, routeTree } from "./App";
 import { button, dangerButton, pressed, viewLook } from "./Modal";
 import { keep, KEEP_AFTER, recall } from "./memory";
@@ -1556,6 +1556,16 @@ describe("App", () => {
       await screen.findByRole("spinbutton", { name: "Runs at once" });
       expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
       expect(screen.queryByRole("region", { name: "Need you" })).toBeNull();
+    });
+
+    it("flags the Factory nav entry with what its Status has left to do", async () => {
+      const login: FactoryStatus = { project: "p1", pass: 3, holds: true, generation: 7, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "login", login: "tom" } };
+      const factory = { ...fleetFactory, projects: [{ id: "p1", name: "demo", factory: { on: true, logins: ["tom"], login: "tom", paused: false, priority: "normal" as const }, writer: ME, status: login }] };
+      daemonActions(factoryIs(factory));
+      await open("/settings", live);
+      const nav = await screen.findByRole("navigation", { name: "Settings" });
+      await waitFor(() => expect(within(nav).getByRole("link", { name: /^Factory/ }).textContent).toContain("1 to do"));
+      expect(within(nav).getByRole("link", { name: /^Factory/ }).querySelector("[title]")?.getAttribute("title")).not.toContain("to do");
     });
 
     it("shows the whole Factory summary in a title on the nav entry", async () => {

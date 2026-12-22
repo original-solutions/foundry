@@ -61,8 +61,8 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
         </p>
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
-      {overview && <Form saved={overview.settings} access={access} />}
       <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
+      {overview && <Form saved={overview.settings} access={access} />}
     </Page>
   );
 };
