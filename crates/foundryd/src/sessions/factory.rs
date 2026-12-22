@@ -8568,6 +8568,107 @@ exec "$agent" "$@""#;
             assert!(f.state(kept).is_some_and(|state| !state.is_ended()));
         }
 
+        #[tokio::test]
+        async fn the_end_of_a_workspace_forgets_its_sessions_and_leaves_another_workspaces() {
+            let f = Fx::new("- wait_input\n").await;
+            let (ending, other) = (WorkspaceId::random(), WorkspaceId::random());
+            let gone = [
+                start(&f, ending, ThreadSessionKind::HandOff).await,
+                start(&f, ending, ThreadSessionKind::HandOff).await,
+            ];
+            let kept = start(&f, other, ThreadSessionKind::HandOff).await;
+            let own = |id: SessionId| f.sessions_dir().join(id.to_string());
+
+            f.sessions.end_threads_in(ending).await.unwrap();
+
+            until("both folders to go", || {
+                gone.iter().all(|id| !own(*id).exists())
+            })
+            .await;
+            assert!(own(kept).is_dir());
+            assert!(f.state(kept).is_some_and(|state| !state.is_ended()));
+        }
+
+        #[tokio::test]
+        async fn one_forgotten_before_a_restart_is_still_forgotten_after_it() {
+            let mut f = Fx::new("- wait_input\n").await;
+            let (alone, together) = (WorkspaceId::random(), WorkspaceId::random());
+            let by_itself = start(&f, alone, ThreadSessionKind::Conversation).await;
+            let by_workspace = start(&f, together, ThreadSessionKind::HandOff).await;
+            f.sessions.end_thread_session(by_itself).await.unwrap();
+            f.sessions.end_threads_in(together).await.unwrap();
+            crate::sessions::lock(&f.sessions.inner.factory)
+                .done_with
+                .clear();
+
+            f.restart().await;
+
+            until("both folders to go", || {
+                [by_itself, by_workspace]
+                    .iter()
+                    .all(|id| !folder(&f.sessions_dir(), *id).exists())
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_restarted_daemon_still_knows_its_transcript() {
+            let mut f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
+
+            f.restart().await;
+
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn a_newer_transcript_is_the_one_a_restart_finds() {
+            let mut f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            f.sessions.inner.keep_transcript(id, "/t/b.jsonl").await;
+
+            f.restart().await;
+
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/b.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn only_a_session_with_no_project_says_so_in_its_record() {
+            let f = Fx::new(TURN).await;
+            let ours = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            let theirs = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project: ProjectId::random(),
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await
+                .unwrap();
+            until("both to rest", || {
+                [ours, theirs]
+                    .iter()
+                    .all(|id| f.state(*id) == Some(SessionState::Idle))
+            })
+            .await;
+
+            assert!(f.record(ours).unwrap().body.director_thread);
+            assert!(!f.record(theirs).unwrap().body.director_thread);
+        }
+
         async fn look(f: &Fx, id: SessionId) -> ThreadLook {
             f.sessions.thread_look(id).await.unwrap().unwrap()
         }
@@ -8625,6 +8726,20 @@ exec "$agent" "$@""#;
                     text: Some("the answer".into()),
                 }
             );
+        }
+
+        #[tokio::test]
+        async fn a_live_sessions_last_turn_that_cannot_be_read_is_an_error_and_it_can_still_end() {
+            let f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            std::fs::remove_file(f.turn_file(id, 1)).unwrap();
+
+            assert!(f.sessions.thread_look(id).await.is_err());
+            assert!(f.sessions.holds_thread(id).await.unwrap());
         }
 
         #[tokio::test]
@@ -10279,6 +10394,29 @@ exec "$agent" "$@""#;
             assert!(outside.contains(DENY), "{seen}");
             assert!(outside.contains("/etc/passwd is outside"), "{seen}");
             assert_eq!(f.sessions.seat_reads_refused(id), 1);
+        }
+
+        #[tokio::test]
+        async fn a_seat_reads_its_own_message_files_in_its_session_folder() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            let messages = folder(&f.sessions_dir(), id).join(MESSAGES);
+            std::fs::create_dir_all(&messages).unwrap();
+            let file = messages.join("brief.md");
+            std::fs::write(&file, "the brief").unwrap();
+
+            let answer = asked(
+                &f,
+                id,
+                "Read",
+                serde_json::json!({"file_path": file}),
+                Duration::ZERO,
+            )
+            .await;
+
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.contains(ALLOW), "{}", answer.body);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
         }
 
         #[tokio::test]

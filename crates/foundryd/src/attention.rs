@@ -6090,6 +6090,30 @@ mod tests {
     }
 
     #[test]
+    fn a_director_session_with_no_project_raises_no_item_on_its_machine_or_another() {
+        let mut world = World::new();
+        for owner in [world.me, world.peer] {
+            for state in [
+                SessionState::Stuck,
+                SessionState::WaitingForYou,
+                SessionState::Failed,
+            ] {
+                let mut session = world.session(owner, state);
+                session.workspace = WorkspaceId::random();
+                world.put_session(owner, session.clone(), false);
+                let id = session.id.to_string();
+                let named = |world: &World| world.items().iter().any(|i| i.id.ends_with(&id));
+                assert!(named(&world), "{state:?}");
+
+                session.director_thread = true;
+                world.put_session(owner, session, false);
+
+                assert!(!named(&world), "{state:?}: {:?}", world.items());
+            }
+        }
+    }
+
+    #[test]
     fn marks_and_statuses_count_only_for_their_own_projects_factory() {
         let mut world = World::new();
         let on = world.factory_project(true);

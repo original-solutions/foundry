@@ -902,6 +902,62 @@ mod director_thread {
         f.until_rest(&second, 1).await;
     }
 
+    #[tokio::test]
+    async fn two_conversations_started_at_once_leave_one_running_with_its_own_files() {
+        let f = Fx::new(TURN).await;
+
+        let (one, two) = tokio::join!(
+            f.started(conversation(&[("one.txt", "one")])),
+            f.started(conversation(&[("two.txt", "two")])),
+        );
+
+        assert_ne!(one.session, two.session);
+        assert_eq!(one.workspace, two.workspace);
+        let runs = |session: SessionId| {
+            let store = crate::lock::lock(&f.api.store);
+            store
+                .session(session)
+                .unwrap()
+                .is_some_and(|record| record.is_live())
+        };
+        let by = Instant::now() + WAIT;
+        while runs(one.session) == runs(two.session) {
+            assert!(Instant::now() < by, "one of them did not end");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let kept = if runs(one.session) {
+            "one.txt"
+        } else {
+            "two.txt"
+        };
+        assert_eq!(names(&f.conversation()), [kept, "workspace"]);
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_ended_while_it_starts_leaves_no_folder_and_no_session() {
+        let f = Fx::new(TURN).await;
+        let workspace = WorkspaceId::random();
+        let ending = async {
+            while f.hand_offs().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            f.call("end", json!({"kind": "hand-off", "workspace": workspace}))
+                .await
+        };
+
+        let (started, (status, said)) = tokio::join!(
+            f.started(hand_off(workspace, &[("part.txt", "the part")])),
+            ending,
+        );
+
+        assert_eq!(status, 204, "{said}");
+        assert!(f.hand_offs().is_empty());
+        f.until("the part to end", &started, |seen| {
+            matches!(seen.state, ThreadState::Ended { .. })
+        })
+        .await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn the_folders_are_the_daemons_own() {
@@ -959,6 +1015,38 @@ mod director_thread {
             &second,
             |seen| matches!(seen.state, ThreadState::Ended { .. }),
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_part_whose_last_turn_cannot_be_read_still_ends() {
+        let f = Fx::new(TURN).await;
+        let session = f
+            .started(hand_off(WorkspaceId::random(), &[("part.txt", "the part")]))
+            .await;
+        f.until_rest(&session, 1).await;
+        let own = f
+            .data
+            .path()
+            .join("sessions")
+            .join(session.session.to_string());
+        let turn = own.join("turns").join("1.txt");
+        std::fs::remove_file(&turn).unwrap();
+        let (status, _) = f.call("read", json!({"session": session})).await;
+        assert_eq!(status, 500);
+
+        let (status, said) = f
+            .call(
+                "end",
+                json!({"kind": "hand-off", "workspace": session.workspace, "session": session.session}),
+            )
+            .await;
+
+        assert_eq!(status, 204, "{said}");
+        assert!(f.hand_offs().is_empty());
+        f.until("the part to end", &session, |seen| {
+            matches!(seen.state, ThreadState::Ended { .. })
+        })
         .await;
     }
 

@@ -1008,7 +1008,7 @@ mod council {
 mod director_thread {
     use foundry_proto::factory::MachineHeld;
     use foundry_proto::ids::TerminalId;
-    use foundry_proto::messages::SANDBOX_SINCE;
+    use foundry_proto::messages::DIRECTOR_CALLS_SINCE;
     use foundry_proto::record::{MachineSample, Record, Session};
     use foundry_proto::settings::Limits;
     use foundry_proto::state::SessionState;
@@ -1040,7 +1040,7 @@ mod director_thread {
                 },
             )
             .online(machine)
-            .speaks(machine, SANDBOX_SINCE)
+            .speaks(machine, DIRECTOR_CALLS_SINCE)
     }
 
     fn settings(machine: MachineId, max_gates: u32) -> SharedSettings {

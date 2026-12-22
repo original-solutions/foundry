@@ -2464,9 +2464,11 @@ mod council_seat {
     fn any_other_tool_is_refused() {
         let s = seat();
         for tool in ["Bash", "Edit", "Write", "WebFetch", "Task", ""] {
-            assert!(
-                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))).is_err(),
-                "{tool}"
+            assert_eq!(
+                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))),
+                Err(format!(
+                    "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+                ))
             );
         }
         assert!(decided(&s, &json!({"hook_event_name": "PreToolUse"})).is_err());

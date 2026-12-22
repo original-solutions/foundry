@@ -3235,7 +3235,7 @@ mod tests {
                 let why = refused.unwrap_or_else(|| panic!("{need:?} was let through"));
                 assert!(why.contains("SANDBOX_SINCE"), "{need:?}: {why}");
                 assert_eq!(
-                    not_held(Some(&able()), Some(SANDBOX_SINCE), LOGIN, need),
+                    not_held(Some(&able()), Some(PROTOCOL), LOGIN, need),
                     None,
                     "{need:?}"
                 );
@@ -3463,7 +3463,7 @@ mod tests {
         use crate::factory::worker::{HostSource, HostedView};
         use foundry_proto::factory::HostKind;
         use foundry_proto::ids::{ProjectId, TerminalId};
-        use foundry_proto::messages::{DIRECTOR_THREAD_SINCE, SANDBOX_SINCE};
+        use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
         use foundry_proto::record::Workspace;
         use foundry_proto::state::TerminalState;
         use std::time::Duration;
@@ -3515,12 +3515,12 @@ mod tests {
         #[test]
         fn a_machine_that_holds_no_login_takes_a_thread_session() {
             let (mac, _, settings) = two();
-            let unsaid = fleet(&[(mac, 0, SANDBOX_SINCE)]);
+            let unsaid = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
             let none = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
                 .held(mac, holds(&[], false))
                 .online(mac)
-                .speaks(mac, SANDBOX_SINCE)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
                 .build();
             for view in [&unsaid, &none] {
                 for slot in [false, true] {
@@ -3565,9 +3565,28 @@ mod tests {
         }
 
         #[test]
+        fn a_machine_that_has_the_records_and_not_the_calls_is_refused_by_the_calls_name() {
+            let (mac, _, settings) = two();
+            let old = DIRECTOR_CALLS_SINCE - 1;
+            assert!(old >= DIRECTOR_THREAD_SINCE);
+            let view = fleet(&[(mac, 0, old)]);
+            for slot in [false, true] {
+                assert_eq!(
+                    thread(&view, &settings, mac, slot).unwrap_err().reasons,
+                    [format!(
+                        "mac: speaks protocol {old}, below DIRECTOR_CALLS_SINCE"
+                    )]
+                );
+            }
+        }
+
+        #[test]
         fn a_paused_machine_takes_neither_kind() {
             let (mac, vps, settings) = two();
-            let view = fleet(&[(mac, 0, SANDBOX_SINCE), (vps, 3, SANDBOX_SINCE)]);
+            let view = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 3, DIRECTOR_CALLS_SINCE),
+            ]);
             for paused in [mac, vps] {
                 let mut listed = settings.clone();
                 listed.paused.insert(paused);
@@ -3589,15 +3608,21 @@ mod tests {
             both.paused.extend([mac, vps]);
             let mut one = settings;
             one.paused.insert(mac);
-            let current = fleet(&[(mac, 0, SANDBOX_SINCE), (vps, 0, SANDBOX_SINCE)]);
-            let old = fleet(&[(mac, 0, SANDBOX_SINCE), (vps, 0, SANDBOX_SINCE - 1)]);
+            let current = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 0, DIRECTOR_CALLS_SINCE),
+            ]);
+            let old = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 0, DIRECTOR_CALLS_SINCE - 1),
+            ]);
             let loaded = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
                 .sample(sample(vps, 0, 9.0))
                 .online(mac)
                 .online(vps)
-                .speaks(mac, SANDBOX_SINCE)
-                .speaks(vps, SANDBOX_SINCE)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
                 .build();
             for slot in [false, true] {
                 let all = thread(&current, &both, mac, slot).unwrap_err();
@@ -3622,7 +3647,7 @@ mod tests {
             for slot in [false, true] {
                 assert!(thread(&hosted, &settings, mac, slot).is_err());
             }
-            let current = fleet(&[(mac, 0, SANDBOX_SINCE)]);
+            let current = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
             let hosted = HostedView {
                 fleet: &current,
                 host: Some((HostKind::Vims, &host)),
@@ -3640,8 +3665,8 @@ mod tests {
                 .sample(sample(vps, 3, 0.9))
                 .online(mac)
                 .online(vps)
-                .speaks(mac, SANDBOX_SINCE)
-                .speaks(vps, SANDBOX_SINCE)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
                 .build();
             assert_eq!(thread(&view, &settings, vps, false), Ok(vps));
             assert_eq!(thread(&view, &settings, mac, false), Ok(mac));
@@ -3658,9 +3683,9 @@ mod tests {
                 .sample(sample(third, 0, 0.05))
                 .online(mac)
                 .online(vps)
-                .speaks(mac, SANDBOX_SINCE)
-                .speaks(vps, SANDBOX_SINCE)
-                .speaks(third, SANDBOX_SINCE)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
+                .speaks(third, DIRECTOR_CALLS_SINCE)
                 .build();
             assert_eq!(thread(&view, &settings, third, false), Ok(mac));
         }
@@ -3668,7 +3693,7 @@ mod tests {
         #[test]
         fn a_session_limit_reached_does_not_hold_either_kind_back() {
             let (mac, _, settings) = two();
-            let view = fleet(&[(mac, 40, SANDBOX_SINCE)]);
+            let view = fleet(&[(mac, 40, DIRECTOR_CALLS_SINCE)]);
             for slot in [false, true] {
                 assert_eq!(thread(&view, &settings, mac, slot), Ok(mac));
             }
@@ -3677,7 +3702,7 @@ mod tests {
         #[test]
         fn a_machine_kept_for_a_waiting_gate_is_kept_from_a_hand_off_and_not_a_conversation() {
             let (mac, _, settings) = two();
-            let view = fleet(&[(mac, 0, SANDBOX_SINCE)]);
+            let view = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
             let kept = ForGates {
                 machines: BTreeSet::from([mac]),
                 gates: 1,

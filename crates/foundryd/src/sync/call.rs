@@ -845,7 +845,7 @@ mod tests {
     }
 
     mod director_thread {
-        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+        use foundry_proto::messages::DIRECTOR_CALLS_SINCE;
 
         use super::*;
 
@@ -854,7 +854,7 @@ mod tests {
             let machine = uuid::Uuid::new_v4();
             for call in ["start", "send", "read", "end"] {
                 let path = format!("/api/machines/{machine}/director-thread/{call}");
-                assert_eq!(needs(&path, b"{}"), DIRECTOR_THREAD_SINCE, "{path}");
+                assert_eq!(needs(&path, b"{}"), DIRECTOR_CALLS_SINCE, "{path}");
             }
             let other = format!("/api/machines/{machine}/usage");
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL);

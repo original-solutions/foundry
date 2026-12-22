@@ -886,7 +886,18 @@ mod tests {
         #[test]
         fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
             assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
-            assert_eq!(PROTOCOL, SANDBOX_SINCE);
+            const { assert!(PROTOCOL >= SANDBOX_SINCE) };
+        }
+    }
+
+    mod director_calls {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_calls_need_the_protocol_after_the_sandbox_and_this_build_speaks_it()
+        {
+            assert_eq!(DIRECTOR_CALLS_SINCE, SANDBOX_SINCE + 1);
+            assert_eq!(PROTOCOL, DIRECTOR_CALLS_SINCE);
         }
     }
 
