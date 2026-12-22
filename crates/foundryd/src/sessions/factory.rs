@@ -35,13 +35,13 @@ use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
-const MARK: &str = "factory";
+pub(super) const MARK: &str = "factory";
 
 /// The name of the file beside the mark that holds the session's workspace.
-const WORKSPACE: &str = "workspace";
-const GATE: &str = "gate";
-const COUNCIL: &str = "council";
-const SEAT_REFUSALS: &str = "council-refused";
+pub(super) const WORKSPACE: &str = "workspace";
+pub(super) const GATE: &str = "gate";
+pub(super) const COUNCIL: &str = "council";
+pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
 
 /// The folder in a session's folder that holds the files of its messages' bodies.
@@ -161,6 +161,7 @@ impl FactoryState {
 
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
+    pub id: SessionId,
     pub project: ProjectId,
     pub effort: String,
     /// The child's extra environment: the token and the askpass.
@@ -178,6 +179,16 @@ pub(super) struct FactoryLaunch {
 /// Session `id`'s own folder, in the sessions folder `dir`.
 pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(id.to_string())
+}
+
+pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    if let Some(short) = claude::short_tmp(folder) {
+        claude::remove_short_tmp(&short, &folder.join(claude::TMP))?;
+    }
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn seat_refusals(folder: &Path) -> PathBuf {
@@ -430,6 +441,7 @@ fn factory_env(
     secrets: &dyn crate::secrets::Secrets,
     login: &str,
     data: &Path,
+    folder: &Path,
     identities: &Identities,
 ) -> Result<Vec<(String, String)>, SessionError> {
     let auth = GitAuth::for_login(secrets, login, data)?;
@@ -471,7 +483,33 @@ fn factory_env(
                 key.ends_with("_TOKEN") && key != git_auth::GH_TOKEN_VAR && value.is_empty()
             }),
     );
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        folder.join(claude::GH).to_string_lossy().into_owned(),
+    ));
+    env.extend(local_env(data, folder));
     Ok(env)
+}
+
+fn local_env(data: &Path, folder: &Path) -> Vec<(String, String)> {
+    let cache = data.join(claude::CACHE);
+    let tmp = claude::short_tmp(folder).unwrap_or_else(|| folder.join(claude::TMP));
+    let mut env = vec![("TMPDIR", tmp)];
+    env.extend(
+        [
+            ("CARGO_HOME", "cargo"),
+            ("npm_config_cache", "npm"),
+            ("GOMODCACHE", "go-mod"),
+            ("GOCACHE", "go-build"),
+            ("PIP_CACHE_DIR", "pip"),
+            ("POETRY_CACHE_DIR", "poetry"),
+            ("XDG_CACHE_HOME", "xdg"),
+        ]
+        .map(|(name, part)| (name, cache.join(part))),
+    );
+    env.into_iter()
+        .map(|(name, path)| (name.to_owned(), path.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// The netrc the check reads: `<home>/.netrc`, where home is `test_home` (tests) or else the
@@ -896,6 +934,8 @@ async fn local_launch(
     let (login, data) = (start.login.clone(), inner.data.clone());
     let (home, checked) = (inner.git_home(), worktree.to_path_buf());
     let hub_home = inner.hub_home();
+    let id = SessionId::random();
+    let own = folder(&inner.dir, id);
     let starting = inner.clone();
     let (env, hub) = blocking(move || {
         // First, before the token is read or anything is written.
@@ -912,7 +952,7 @@ async fn local_launch(
         match secrets {
             Some(secrets) => {
                 let identities = &starting.identities;
-                let env = factory_env(secrets.as_ref(), &login, &data, identities)?;
+                let env = factory_env(secrets.as_ref(), &login, &data, &own, identities)?;
                 Ok((env, hub))
             }
             None => Err(crate::git_auth::NoToken::Unset { login }.into()),
@@ -920,6 +960,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
+        id,
         project: start.project,
         effort: start.effort,
         env,
@@ -1141,10 +1182,16 @@ impl Sessions {
         tokio::spawn(async move {
             let (home, checked) = (inner.git_home(), worktree.clone());
             blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
+            let id = SessionId::random();
+            let mut env = git_auth::helpers_off_env();
+            if args == FactoryArgs::Local {
+                env.extend(local_env(&inner.data, &folder(&inner.dir, id)));
+            }
             let launch = FactoryLaunch {
+                id,
                 project: start.project,
                 effort: start.effort,
-                env: git_auth::helpers_off_env(),
+                env,
                 generation,
                 first_body,
                 args,
@@ -1546,11 +1593,7 @@ impl Inner {
         let mut failed = None;
         for (session, workspace) in ended {
             let folder = folder(&self.dir, session);
-            let removed = blocking(move || match std::fs::remove_dir_all(&folder) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            })
-            .await;
+            let removed = blocking(move || remove_folder(&folder)).await;
             match removed {
                 Ok(Ok(())) => {
                     let mut state = lock(&self.factory);
@@ -2607,7 +2650,8 @@ exec "$agent" "$@""#;
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path(), identities).unwrap();
+        let own = data.path().join("own");
+        let env = factory_env(&secrets, LOGIN, data.path(), &own, identities).unwrap();
         let mut git = Command::new("git");
         git.args(args)
             .current_dir(home)
@@ -4997,14 +5041,17 @@ exec "$agent" "$@""#;
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path(), &Identities::default()).unwrap();
+        let own = data.path().join("own");
+        let env = factory_env(&secrets, LOGIN, data.path(), &own, &Identities::default()).unwrap();
         assert!(
             env.iter().any(|(name, _)| name == "GH_TOKEN"),
             "{:?}",
             names(&env)
         );
+        let cached = local_env(data.path(), &data.path().join("own"));
         let kept: Vec<&str> = names(&env)
             .into_iter()
+            .filter(|name| *name != "GH_CONFIG_DIR" && !cached.iter().any(|(own, _)| own == name))
             .filter(|name| !crate::test_env::carried(std::ffi::OsStr::new(name)))
             .collect();
         assert!(kept.is_empty(), "the test binaries keep {kept:?}");
@@ -6340,6 +6387,40 @@ exec "$agent" "$@""#;
                 "{seen}"
             );
         }
+
+        #[tokio::test]
+        async fn a_factory_session_is_refused_the_logins_of_every_account_folder() {
+            let mut f = Fx::new(SCRIPT).await;
+            let _ = held(&mut f).await;
+            let first = account(&f, "a@x.com", AccountStatus::Ready);
+            let second = account(&f, "b@x.com", AccountStatus::Ready);
+            ordered(&f, &[&first, &second]);
+
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let text = std::fs::read_to_string(f.settings_file(id)).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let denied = settings["permissions"]["deny"].as_array().unwrap();
+            let default = f.data.path().join("default-login").display().to_string();
+            for directory in [&first.directory, &second.directory, &default] {
+                for entry in [".credentials.json", ".claude.json", "projects/**/*.jsonl"] {
+                    let rule = format!("Read(/{directory}/{entry})");
+                    assert!(
+                        denied.contains(&serde_json::Value::from(rule.as_str())),
+                        "{rule} {denied:?}"
+                    );
+                }
+            }
+        }
     }
 
     mod long_prompts {
@@ -6349,6 +6430,7 @@ exec "$agent" "$@""#;
             let mut settings: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             settings.as_object_mut().unwrap().remove("permissions");
+            settings.as_object_mut().unwrap().remove("sandbox");
             settings
         }
 
@@ -6380,7 +6462,7 @@ exec "$agent" "$@""#;
             assert_eq!(typed, line);
             assert_eq!(
                 settings_of(&f, id),
-                claude::factory_settings_json(&curl_of(&f, id))
+                claude::factory_settings_json(&curl_of(&f, id), None)
             );
             assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
@@ -6415,7 +6497,7 @@ exec "$agent" "$@""#;
             assert_eq!(std::fs::read_to_string(path).unwrap(), body);
             assert_eq!(
                 settings_of(&f, id),
-                claude::factory_settings_json(&curl_of(&f, id))
+                claude::factory_settings_json(&curl_of(&f, id), None)
             );
             assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
@@ -7514,6 +7596,17 @@ exec "$agent" "$@""#;
                 .unwrap_or_default()
         }
 
+        fn no_hub_edit_denied(f: &Fx, settings: &serde_json::Value) -> bool {
+            let mut foundry = serde_json::json!({});
+            claude::deny_foundry(&mut foundry, f.data.path());
+            let foundry = rules(&foundry, "deny");
+            let denied = rules(settings, "deny");
+            !denied.is_empty()
+                && denied
+                    .iter()
+                    .all(|rule| rule.starts_with("Read(") || foundry.contains(rule))
+        }
+
         async fn seen(f: &Fx, id: SessionId) -> Vec<String> {
             args(&f.shown(id, |t| value(t, "GH_TOKEN=").is_some()).await)
         }
@@ -7581,7 +7674,7 @@ exec "$agent" "$@""#;
                 let args = seen(&g, id).await;
                 assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
                 let settings = settings_of(&g, id);
-                assert!(rules(&settings, "deny").is_empty(), "{settings}");
+                assert!(no_hub_edit_denied(&g, &settings), "{settings}");
                 assert!(
                     !rules(&settings, "allow")
                         .iter()
@@ -7658,7 +7751,7 @@ exec "$agent" "$@""#;
             let args = seen(&f, gated).await;
             assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
             assert!(!stage_of(&f).exists());
-            assert!(rules(&settings_of(&f, gated), "deny").is_empty());
+            assert!(no_hub_edit_denied(&f, &settings_of(&f, gated)));
         }
 
         #[tokio::test]
@@ -7793,13 +7886,542 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod sandboxed {
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        const SEEN: [&str; 14] = [
+            "GH_TOKEN",
+            "GH_CONFIG_DIR",
+            "TMPDIR",
+            "CARGO_HOME",
+            "npm_config_cache",
+            "GOMODCACHE",
+            "GOCACHE",
+            "PIP_CACHE_DIR",
+            "POETRY_CACHE_DIR",
+            "XDG_CACHE_HOME",
+            "SSH_AUTH_SOCK",
+            "GPG_AGENT_INFO",
+            "FOUNDRY_GIT_TOKEN",
+            "SSH_ASKPASS",
+        ];
+
+        const HELD: &str = "- hook: {event: SessionStart}\n- wait_input\n";
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Start {
+            Build,
+            Resumed,
+            Gate,
+            Review,
+            Arbiter,
+            Director,
+            Council,
+            Plain,
+        }
+
+        fn script() -> String {
+            let mut script: String = SEEN
+                .iter()
+                .map(|name| format!("- print_env: {name}\n"))
+                .collect();
+            script.push_str("- print: env-done\n- wait_input\n");
+            script
+        }
+
+        async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
+            let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+            let gate = || GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            };
+            let arbiter = || ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            };
+            let (tree, line) = (f.worktree.path(), f.line());
+            let sessions = &f.sessions;
+            match kind {
+                Start::Build => {
+                    sessions
+                        .start_factory(workspace, tree, f.start_for(project), line)
+                        .await
+                }
+                Start::Resumed => {
+                    let resume = factory_resume::resume_of(workspace, SessionId::random());
+                    sessions
+                        .start_factory_resumed(tree, &resume, f.start_for(project), line)
+                        .await
+                        .map(|(id, _)| id)
+                }
+                Start::Gate => {
+                    sessions
+                        .start_gate_session(workspace, tree, gate(), line)
+                        .await
+                }
+                Start::Review => {
+                    sessions
+                        .start_review_session(workspace, tree, gate(), line)
+                        .await
+                }
+                Start::Arbiter => {
+                    sessions
+                        .start_arbiter_session(workspace, tree, arbiter(), line)
+                        .await
+                }
+                Start::Director => {
+                    sessions
+                        .start_director_session(workspace, tree, arbiter(), line)
+                        .await
+                }
+                Start::Council => {
+                    let seat = CouncilStart {
+                        project,
+                        lens: CouncilLens::Correctness,
+                        model: MODEL.into(),
+                        effort: EFFORT.into(),
+                    };
+                    sessions
+                        .start_council_session(workspace, tree, seat, line)
+                        .await
+                }
+                Start::Plain => sessions.start(workspace, tree, MODEL).await,
+            }
+        }
+
+        fn settings(f: &Fx, id: SessionId) -> Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn denies(settings: &Value) -> Vec<&str> {
+            settings["permissions"]["deny"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|rule| rule.as_str().unwrap())
+                .collect()
+        }
+
+        fn paths<'a>(settings: &'a Value, list: &str) -> Vec<&'a str> {
+            settings["sandbox"]["filesystem"][list]
+                .as_array()
+                .unwrap_or_else(|| panic!("no {list}: {settings}"))
+                .iter()
+                .map(|path| path.as_str().unwrap())
+                .collect()
+        }
+
+        fn real(path: &Path) -> String {
+            std::fs::canonicalize(path)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        #[tokio::test]
+        async fn only_the_build_and_the_gate_session_run_bash_in_the_sandbox() {
+            let f = Fx::new(HELD).await;
+            for kind in [
+                Start::Build,
+                Start::Resumed,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let held = matches!(kind, Start::Build | Start::Resumed | Start::Gate);
+                assert_eq!(settings["sandbox"].is_object(), held, "{kind:?} {settings}");
+                if held {
+                    assert_eq!(settings["sandbox"]["enabled"], json!(true), "{kind:?}");
+                    assert_eq!(
+                        settings["sandbox"]["failIfUnavailable"],
+                        json!(true),
+                        "{kind:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_factory_kind_is_refused_the_credentials_and_a_plain_session_is_not() {
+            let f = Fx::new(HELD).await;
+            let ssh = format!("Read(/{}/**)", f.git_home.path().join(".ssh").display());
+            let claude = format!(
+                "Read(/{})",
+                f.git_home
+                    .path()
+                    .join(".claude/.credentials.json")
+                    .display()
+            );
+            for kind in [
+                Start::Build,
+                Start::Resumed,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let denied = denies(&settings);
+                for rule in [ssh.as_str(), claude.as_str()] {
+                    assert_eq!(
+                        denied.contains(&rule),
+                        kind != Start::Plain,
+                        "{kind:?} {rule} {denied:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_factory_kind_is_refused_foundrys_own_files_and_a_plain_session_is_not() {
+            let f = Fx::new(HELD).await;
+            let data = real(f.data.path());
+            let wanted = [
+                format!("Read(/{data}/secrets.json*)"),
+                format!("Read(/{data}/sessions/*.given)"),
+                format!("Edit(/{data}/clones/*/hooks/**)"),
+            ];
+            for kind in [
+                Start::Build,
+                Start::Resumed,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let denied = denies(&settings);
+                for rule in &wanted {
+                    assert_eq!(
+                        denied.contains(&rule.as_str()),
+                        kind != Start::Plain,
+                        "{kind:?} {rule} {denied:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_is_refused_the_other_projects_folders_and_not_its_own() {
+            let f = Fx::new(HELD).await;
+            let projects = f.git_home.path().join(".claude/projects");
+            let own: String = real(f.worktree.path())
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            for name in [own.as_str(), "other"] {
+                std::fs::create_dir_all(projects.join(name)).unwrap();
+            }
+            let start_of = format!("Read(/{}/", real(&projects));
+            for kind in [
+                Start::Build,
+                Start::Resumed,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let ends: Vec<&str> = denies(&settings)
+                    .into_iter()
+                    .filter_map(|rule| rule.strip_prefix(&start_of))
+                    .collect();
+                assert_eq!(ends, ["**/*.jsonl)", "o*/**)"], "{kind:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_session_may_write_its_own_folders_and_read_what_pushing_needs() {
+            let f = Fx::new(HELD).await;
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let own = folder(&f.sessions_dir(), id);
+                let data = real(f.data.path());
+
+                let mut expected = vec![
+                    real(f.worktree.path()),
+                    real(&own.join("gh")),
+                    real(&own.join("tmp")),
+                    format!("{data}/cache"),
+                ];
+                expected.sort();
+                let mut writes = paths(&settings, "allowWrite");
+                writes.sort_unstable();
+                assert_eq!(writes, expected, "{kind:?}");
+
+                assert!(paths(&settings, "denyRead").contains(&data.as_str()));
+                let reads = paths(&settings, "allowRead");
+                for path in [
+                    real(f.worktree.path()),
+                    real(&own),
+                    format!("{data}/cache"),
+                    format!("{data}/git-askpass"),
+                ] {
+                    assert!(reads.contains(&path.as_str()), "{kind:?} {path} {reads:?}");
+                }
+                assert!(f.worktree.path().join(".claude").is_dir());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_session_is_given_the_credentials_to_refuse_and_the_hub_to_read() {
+            let f = Fx::new(HELD).await;
+            let home = PathBuf::from(real(f.git_home.path()));
+            let account = PathBuf::from(real(f.data.path())).join("default-login");
+            f.sessions
+                .login()
+                .hold(f.me, f.store.clone(), Some(account.clone()));
+            let hub = real(&home.join(".claude/skills"));
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let refused = paths(&settings, "denyRead");
+                for path in [
+                    home.join(".ssh"),
+                    home.join(".claude/.credentials.json"),
+                    home.join(".claude/projects"),
+                    account.join(".credentials.json"),
+                ] {
+                    let path = path.to_str().unwrap();
+                    assert!(refused.contains(&path), "{kind:?} {path} {refused:?}");
+                }
+                for list in ["allowRead", "denyWrite"] {
+                    let held = paths(&settings, list);
+                    assert!(held.contains(&hub.as_str()), "{kind:?} {list} {held:?}");
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn a_long_temporary_folder_is_the_sessions_own_under_a_short_name() {
+            let f = Fx::with_prefix(&script(), &"f".repeat(24)).await;
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let short = format!("/tmp/foundry-{id}");
+                assert_eq!(value(&seen, "TMPDIR="), Some(short.clone()), "{seen}");
+                let own = folder(&f.sessions_dir(), id);
+                assert_eq!(
+                    std::fs::canonicalize(&short).unwrap(),
+                    std::fs::canonicalize(own.join("tmp")).unwrap()
+                );
+                let settings = settings(&f, id);
+                assert!(!paths(&settings, "allowWrite").contains(&short.as_str()));
+                remove_folder(&own).unwrap();
+                assert!(std::fs::symlink_metadata(&short).is_err());
+            }
+        }
+
+        #[test]
+        fn a_daemon_that_holds_an_agent_socket_starts_sandboxed_sessions_without_it() {
+            let probe = concat!(
+                "sessions::factory::tests::sandboxed::",
+                "a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache"
+            );
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([probe, "--exact", "--test-threads=1"])
+                .env("SSH_AUTH_SOCK", "/run/ssh")
+                .env("GPG_AGENT_INFO", "/run/gpg")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache() {
+            let f = Fx::new(&script()).await;
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let own = folder(&f.sessions_dir(), id);
+                let text = |path: PathBuf| path.to_str().unwrap().to_owned();
+                let gh = match kind {
+                    Start::Build | Start::Resumed => text(own.join("gh")),
+                    _ => "/dev/null".to_owned(),
+                };
+                assert_eq!(value(&seen, "GH_CONFIG_DIR="), Some(gh), "{kind:?} {seen}");
+                assert_eq!(
+                    value(&seen, "TMPDIR="),
+                    Some(text(own.join("tmp"))),
+                    "{seen}"
+                );
+                let cache = text(f.data.path().join("cache"));
+                let mut folders = Vec::new();
+                for name in &SEEN[3..10] {
+                    let held = value(&seen, &format!("{name}=")).unwrap();
+                    assert_eq!(
+                        Path::new(&held).parent(),
+                        Some(Path::new(&cache)),
+                        "{name} {held}"
+                    );
+                    folders.push(held);
+                }
+                folders.sort();
+                folders.dedup();
+                assert_eq!(folders.len(), 7, "{folders:?}");
+                for name in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"] {
+                    assert!(seen.contains(&format!("{name} unset")), "{name} {seen}");
+                }
+                assert_eq!(
+                    seen.contains(TOKEN),
+                    matches!(kind, Start::Build | Start::Resumed),
+                    "{kind:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_session_that_runs_no_bash_keeps_its_own_temporary_folder_and_caches() {
+            let f = Fx::new(&script()).await;
+            for kind in [Start::Review, Start::Arbiter, Start::Director, Start::Plain] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let data = f.data.path().to_str().unwrap();
+                for name in &SEEN[2..10] {
+                    let held = value(&seen, &format!("{name}=")).unwrap_or_default();
+                    assert!(!held.starts_with(data), "{kind:?} {name} {held}");
+                }
+                assert!(!folder(&f.sessions_dir(), id).join("tmp").exists());
+            }
+        }
+
+        #[test]
+        fn an_agent_socket_the_daemon_holds_does_not_reach_the_command() {
+            let show = "echo \"[${SSH_AUTH_SOCK-unset}][${GPG_AGENT_INFO-unset}][$KEPT]\"";
+            let argv = claude::without_agents(["sh", "-c", show].map(str::to_owned).to_vec());
+            let out = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("SSH_AUTH_SOCK", "/run/ssh")
+                .env("GPG_AGENT_INFO", "/run/gpg")
+                .env("KEPT", "kept")
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap().trim(),
+                "[unset][unset][kept]"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_worktree_of_another_clone_is_refused_and_leaves_no_session_folder() {
+            let f = Fx::new(HELD).await;
+            let other = tempfile::tempdir().unwrap();
+            let own = other.path().join("worktrees/wt");
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            let made = Command::new("git")
+                .args(["init", "-q", "--separate-git-dir"])
+                .args([&own, f.worktree.path()])
+                .status()
+                .unwrap();
+            assert!(made.success());
+
+            let error = start(&f, Start::Build).await.unwrap_err();
+
+            assert!(matches!(error, SessionError::Refused(_)), "{error}");
+            let left: Vec<_> = std::fs::read_dir(f.sessions_dir())
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        fn list_a_machine(f: &Fx) {
+            let machine = foundry_proto::settings::Machine {
+                id: MachineId::random(),
+                name: "worker-one".into(),
+                address: "100.64.0.9".into(),
+                key: foundry_proto::hex::Hex::default(),
+            };
+            let mut store = f.store.lock().unwrap();
+            let mut shared = store.settings().unwrap();
+            shared.seq += 1;
+            shared.machines = vec![machine];
+            store.apply_settings(shared).unwrap();
+        }
+
+        fn tailscale(f: &Fx, body: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt as _;
+            let cli = f.data.path().join("tailscale");
+            std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            cli
+        }
+
+        #[tokio::test]
+        async fn a_renamed_machine_is_denied_by_the_names_tailscale_gives_it_too() {
+            let mut f = Fx::new(HELD).await;
+            list_a_machine(&f);
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            let cli = tailscale(&f, &format!("echo '{status}'"));
+            f.sessions = f.again(true).with_tailscale(cli);
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"]["deniedDomains"],
+                json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_start_tailscale_cannot_answer_denies_the_list_alone() {
+            let mut f = Fx::new(HELD).await;
+            list_a_machine(&f);
+            let cli = tailscale(&f, "exit 1");
+            f.sessions = f.again(true).with_tailscale(cli);
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"]["deniedDomains"],
+                json!(["100.64.0.9", "worker-one"])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_machine_on_the_list_is_a_domain_the_sandbox_denies() {
+            let f = Fx::new(HELD).await;
+            list_a_machine(&f);
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"],
+                json!({"deniedDomains": ["100.64.0.9", "worker-one"], "allowLocalBinding": true})
+            );
+        }
+    }
+
     mod factory_resume {
         use foundry_proto::factory::RunId;
 
         use super::*;
         use crate::sessions::Resume;
 
-        fn resume_of(workspace: WorkspaceId, from: SessionId) -> Resume {
+        pub(super) fn resume_of(workspace: WorkspaceId, from: SessionId) -> Resume {
             Resume {
                 workspace,
                 model: "old-model".into(),
@@ -7810,6 +8432,58 @@ exec "$agent" "$@""#;
                 transcript: None,
                 account: None,
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_end_that_comes_while_a_resumed_start_waits_for_the_trust_lock_wins() {
+            let f = Arc::new(Fx::new("- wait_input\n").await);
+            let project = ProjectId::random();
+            let resume = resume_of(WorkspaceId::random(), SessionId::random());
+            let (release, holder) = hold_trust(&f);
+            let start = tokio::spawn({
+                let (f, resume) = (f.clone(), resume.clone());
+                async move {
+                    f.sessions
+                        .start_factory_resumed(
+                            f.worktree.path(),
+                            &resume,
+                            f.start_for(project),
+                            f.line(),
+                        )
+                        .await
+                }
+            });
+            until("the start's settings file", || settings_files(&f) == 1).await;
+
+            f.sessions.end_factory(resume.workspace).await.unwrap();
+            release.send(()).unwrap();
+            holder.join().unwrap();
+
+            let result = start.await.unwrap();
+            assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn an_end_that_comes_before_a_resumed_start_has_its_launch_wins() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = resume_of(WorkspaceId::random(), SessionId::random());
+            let start = f.sessions.start_factory_resumed(
+                f.worktree.path(),
+                &resume,
+                f.start_for(project),
+                f.line(),
+            );
+            tokio::pin!(start);
+            assert!(futures::poll!(&mut start).is_pending());
+            assert_eq!(settings_files(&f), 0);
+
+            f.sessions.end_factory(resume.workspace).await.unwrap();
+
+            let result = start.await;
+            assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
         }
 
         #[tokio::test]
@@ -8568,7 +9242,8 @@ exec "$agent" "$@""#;
             let data = tempfile::tempdir().unwrap();
             let secrets = MemorySecrets::default();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-            factory_env(&secrets, LOGIN, data.path(), identities).unwrap()
+            let own = data.path().join("own");
+            factory_env(&secrets, LOGIN, data.path(), &own, identities).unwrap()
         }
 
         fn injected(identities: &Identities) -> (String, String) {

@@ -74,3 +74,25 @@ describe("allAttention: an item's title and detail in local time", () => {
     expect(got).not.toHaveProperty("detail");
   });
 });
+
+describe("allAttention: a removed machine not revoked at the gateway", () => {
+  it("passes the item through with its kind, title and detail", async () => {
+    const item = {
+      id: "removed_machine_not_revoked:m9",
+      kind: "removed_machine_not_revoked",
+      project: null,
+      machine: "m1",
+      machine_name: "w1",
+      what: "Removed machine not revoked at the gateway: m9 is still enrolled at the gateway",
+      title: "Removed machine not revoked at the gateway",
+      detail: "m9 is still enrolled at the gateway",
+      todo: "Revoke m9 on the gateway",
+      terminal: null,
+      issue_url: null,
+      pr_url: null,
+      retryable: false,
+    };
+    fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
+    expect(await allAttention()).toEqual([item]);
+  });
+});
