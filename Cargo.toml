@@ -25,7 +25,7 @@ futures = "0.3.34"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
 miniz_oxide = "0.8.9"
-nix = { version = "0.32.0", features = ["term", "process", "signal", "fs", "user", "time", "resource"] }
+nix = { version = "0.32.0", features = ["term", "process", "signal", "fs", "user", "time", "resource", "dir"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ring = "0.17.14"
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }

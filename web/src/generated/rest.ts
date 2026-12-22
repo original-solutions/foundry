@@ -4,7 +4,7 @@ export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "e
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "removed_machine_not_revoked";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
