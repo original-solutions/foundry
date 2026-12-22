@@ -868,6 +868,54 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             assert!(!comment.contains("Needs a person"), "{comment}");
         }
 
+        #[test]
+        fn a_pass_with_no_accepted_receipt_of_its_own_lists_nothing_from_an_earlier_attempt() {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            flow.rig.config.review_gate = false;
+            flow.turn += 1;
+            flow.head = pushed(&flow.hub, u32::try_from(flow.turn).unwrap());
+            reported_again(&mut flow.rig, &flow.run, &flow.hub, flow.turn);
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                None,
+                None,
+                flow.turn,
+            );
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            let mut step = flow.go();
+            for _ in 0..6 {
+                if matches!(step, GateStep::Passed { .. }) {
+                    break;
+                }
+                step = flow.go();
+            }
+            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-requested "),
+                1
+            );
+            let comment = flow
+                .rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment");
+            assert!(comment.contains("(attempt 2,"), "{comment}");
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
         fn passed_comment_round(flow: &mut Flow, round: u64) -> String {
             let step = flow.finishes(ReviewState::Done, Some(result(0, "done", round, (0, 0))));
             assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
