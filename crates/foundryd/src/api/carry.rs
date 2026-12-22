@@ -171,11 +171,15 @@ pub(super) enum Worker {
     Resume(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
+    ThreadStart(MachineId),
+    ThreadSend(MachineId),
+    ThreadRead(MachineId),
+    ThreadEnd(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 18] = [
+pub(super) const WORKER_ROUTES: [&str; 22] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -194,6 +198,10 @@ pub(super) const WORKER_ROUTES: [&str; 18] = [
     "/api/sessions/{id}/factory/turn",
     "/api/sessions/{id}/factory/resume",
     "/api/terminals/{id}/tail",
+    "/api/machines/{id}/director-thread/start",
+    "/api/machines/{id}/director-thread/send",
+    "/api/machines/{id}/director-thread/read",
+    "/api/machines/{id}/director-thread/end",
 ];
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
@@ -283,6 +291,18 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "council", "stop"] => Some(Target::Worker(
             Worker::CouncilStop(WorkspaceId(id.parse().ok()?)),
         )),
+        ["machines", id, "director-thread", "start"] => Some(Target::Worker(Worker::ThreadStart(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "send"] => Some(Target::Worker(Worker::ThreadSend(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "read"] => Some(Target::Worker(Worker::ThreadRead(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
+            MachineId(id.parse().ok()?),
+        ))),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
         ))),
@@ -581,6 +601,10 @@ pub(super) async fn worker_owner(
         Worker::Tail(id) => on_store(&api.store, move |store| store.terminal(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
+        Worker::ThreadStart(machine)
+        | Worker::ThreadSend(machine)
+        | Worker::ThreadRead(machine)
+        | Worker::ThreadEnd(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }

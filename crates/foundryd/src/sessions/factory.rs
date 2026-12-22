@@ -318,6 +318,30 @@ impl Seat {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadStanding {
+    Working,
+    Rest,
+    Ended(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLook {
+    pub standing: ThreadStanding,
+    pub turn: u64,
+    pub text: Option<String>,
+}
+
+impl ThreadLook {
+    fn over(reason: &str) -> Self {
+        Self {
+            standing: ThreadStanding::Ended(reason.to_owned()),
+            turn: 0,
+            text: None,
+        }
+    }
+}
+
 impl FactoryState {
     /// Takes a session whose start failed out of everything but the ends asked for.
     pub fn forget(&mut self, id: SessionId) {
@@ -1432,6 +1456,115 @@ impl Sessions {
             state.done_with.insert(session);
         }
         Ok(())
+    }
+
+    pub async fn end_threads_in(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
+        self.end_factory(workspace).await?;
+        let mut state = lock(&self.inner.factory);
+        let over: Vec<SessionId> = state
+            .workspaces
+            .iter()
+            .filter(|(id, of)| {
+                **of == workspace
+                    && state
+                        .marks
+                        .get(id)
+                        .is_some_and(|mark| mark.project().is_none())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        state.done_with.extend(over);
+        Ok(())
+    }
+
+    pub async fn thread_look(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<ThreadLook>, SessionError> {
+        let kept_here = {
+            let state = lock(&self.inner.factory);
+            let mark = state.marks.get(&session);
+            if mark.is_some_and(|mark| mark.project().is_some()) {
+                return Ok(None);
+            }
+            mark.is_some() && state.workspaces.contains_key(&session)
+        };
+        let live = self.inner.live(session);
+        let (state, turn) = {
+            let body = match &live {
+                Some(live) => Some(live.body.lock().await),
+                None => None,
+            };
+            let state = match &body {
+                Some(body) => Some(body.state),
+                None => self.kept_state(session).await?,
+            };
+            let turn = if kept_here {
+                self.inner.tally(session).await?.want.turn
+            } else {
+                0
+            };
+            (state, turn)
+        };
+        let Some(state) = state else {
+            return Ok(Some(ThreadLook::over("the session is not here")));
+        };
+        let closed = live.is_some_and(|live| live.ended_on_purpose.load(Ordering::SeqCst));
+        let over = match state {
+            _ if closed => Some("the session ended"),
+            SessionState::Finished => Some("the session ended"),
+            SessionState::Failed => Some("the session failed"),
+            _ => None,
+        };
+        if !kept_here {
+            return Ok(over.map(ThreadLook::over));
+        }
+        let said = if turn == 0 {
+            None
+        } else {
+            self.turn_text(session, turn).await
+        };
+        if turn > 0 && said.is_none() && over.is_none() {
+            return Err(SessionError::Io {
+                what: "the session's last turn".into(),
+                source: std::io::Error::other("its file cannot be read"),
+            });
+        }
+        let api_error = said.as_ref().and_then(|said| said.api_error.clone());
+        let standing = match (over, state, api_error) {
+            (Some(reason), _, _) => ThreadStanding::Ended(reason.to_owned()),
+            (None, SessionState::Idle, Some(api_error)) => {
+                ThreadStanding::Ended(format!("the turn ended in an API error: {api_error}"))
+            }
+            (None, SessionState::Idle, None) if turn > 0 => ThreadStanding::Rest,
+            _ => ThreadStanding::Working,
+        };
+        Ok(Some(ThreadLook {
+            standing,
+            turn,
+            text: said.map(|said| said.message),
+        }))
+    }
+
+    async fn kept_state(&self, session: SessionId) -> Result<Option<SessionState>, SessionError> {
+        let me = self.inner.me;
+        let record = self
+            .inner
+            .on_store(move |store| store.session(session))
+            .await?;
+        Ok(record
+            .filter(|record| record.owner == me && !record.deleted)
+            .map(|record| record.body.state))
+    }
+
+    pub async fn hidden_texts(&self, texts: Vec<String>) -> Result<Vec<String>, SessionError> {
+        let hider = self.inner.hider();
+        blocking(move || texts.iter().map(|text| hider.hide_body(text)).collect()).await?
+    }
+
+    pub fn hides(&self) -> impl Fn(&str) -> String + Send + 'static {
+        let hider = self.inner.hider();
+        move |text| hider.hide(text)
     }
 
     fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
@@ -8455,11 +8588,12 @@ exec "$agent" "$@""#;
             )
             .await;
             let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
-            until("the session to rest", || {
-                f.state(id) == Some(SessionState::Idle)
-            })
-            .await;
-            let seen = look(&f, id).await;
+            let deadline = Instant::now() + WAIT;
+            let mut seen = look(&f, id).await;
+            while seen.standing == ThreadStanding::Working && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                seen = look(&f, id).await;
+            }
             let ThreadStanding::Ended(reason) = &seen.standing else {
                 panic!("{seen:?}");
             };
@@ -8495,9 +8629,9 @@ exec "$agent" "$@""#;
                 !f.sessions_dir().join(id.to_string()).exists()
             })
             .await;
-            until("the mark to go", || {
+            until("the session to be forgotten", || {
                 !crate::sessions::lock(&f.sessions.inner.factory)
-                    .marks
+                    .workspaces
                     .contains_key(&id)
             })
             .await;

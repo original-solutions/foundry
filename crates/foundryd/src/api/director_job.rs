@@ -1,3 +1,614 @@
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::factory::{Sent, one_word, read_fields, start_refused};
+use super::session_job::write_new;
+use super::{Api, ApiError, error, unprocessable};
+use crate::factory::director_thread::sessions::{
+    ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState, ThreadTranscript,
+};
+use crate::factory::messages::Message;
+use crate::secrets::redact;
+use crate::sessions::factory::{
+    SendRefused, ThreadLook, ThreadSessionKind, ThreadSessionStart, ThreadStanding,
+};
+
+const WORKSPACE: &str = "workspace";
+const WORKSPACE_WRITING: &str = ".workspace.part";
+const NAME_LIMIT: usize = 255;
+const HIDDEN: &str = "***";
+
+#[derive(Deserialize)]
+struct StartAsk {
+    #[serde(default)]
+    workspace: Option<WorkspaceId>,
+    start: ThreadStart,
+}
+
+#[derive(Deserialize)]
+struct SendAsk {
+    session: ThreadSession,
+    files: Vec<ThreadFile>,
+    line: String,
+}
+
+#[derive(Deserialize)]
+struct ReadAsk {
+    session: ThreadSession,
+}
+
+#[derive(Deserialize)]
+struct EndAsk {
+    kind: ThreadKind,
+    workspace: WorkspaceId,
+    #[serde(default)]
+    session: Option<SessionId>,
+}
+
+pub(super) async fn start(
+    api: &Api,
+    machine: MachineId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let StartAsk { workspace, start } = read_fields(body, "start and, for a hand-off, workspace")?;
+    if machine != api.peers.me() {
+        return Ok(misdirected(machine));
+    }
+    one_word("an effort", &start.effort)?;
+    let line = one_line(start.line)?;
+    check_files(&start.files)?;
+    let effort = start.effort;
+    let place = match (start.kind, workspace) {
+        (ThreadKind::Conversation, _) => None,
+        (ThreadKind::HandOff, Some(workspace)) => Some(workspace),
+        (ThreadKind::HandOff, None) => {
+            return Err(unprocessable("a hand-off names its workspace".to_owned()));
+        }
+    };
+    let (api, files) = (api.clone(), start.files);
+    let session = tokio::spawn(async move {
+        let _turn = api.thread_turns.lock().await;
+        let files = hidden(&api, files).await?;
+        match place {
+            None => start_conversation(&api, effort, &files, &line).await,
+            Some(workspace) => start_hand_off(&api, workspace, effort, &files, &line).await,
+        }
+    })
+    .await
+    .map_err(|_| failed("the start did not finish".to_owned()))??;
+    Ok((StatusCode::CREATED, Json(session)).into_response())
+}
+
+async fn start_conversation(
+    api: &Api,
+    effort: String,
+    files: &[ThreadFile],
+    line: &str,
+) -> Result<ThreadSession, ApiError> {
+    let folder = conversation_folder(api);
+    make_folder(&folder, true).await.map_err(unwritten)?;
+    let workspace = conversation_workspace(&folder).await.map_err(unwritten)?;
+    api.sessions.end_threads_in(workspace).await?;
+    clear(&folder).await.map_err(unwritten)?;
+    write_files(&folder, files).await?;
+    open(
+        api,
+        ThreadKind::Conversation,
+        workspace,
+        &folder,
+        effort,
+        line,
+    )
+    .await
+}
+
+async fn start_hand_off(
+    api: &Api,
+    workspace: WorkspaceId,
+    effort: String,
+    files: &[ThreadFile],
+    line: &str,
+) -> Result<ThreadSession, ApiError> {
+    let folder = hand_off_folder(api, workspace);
+    make_folder(&hand_offs(api), true)
+        .await
+        .map_err(unwritten)?;
+    make_folder(&folder, false).await.map_err(unwritten)?;
+    let opened = async {
+        write_files(&folder, files).await?;
+        open(api, ThreadKind::HandOff, workspace, &folder, effort, line).await
+    }
+    .await;
+    if opened.is_err()
+        && let Err(error) = remove_folder(&folder).await
+    {
+        tracing::warn!("director hand-off: the folder of a start that failed stays: {error}");
+    }
+    opened
+}
+
+async fn open(
+    api: &Api,
+    kind: ThreadKind,
+    workspace: WorkspaceId,
+    folder: &Path,
+    effort: String,
+    line: &str,
+) -> Result<ThreadSession, ApiError> {
+    let start = ThreadSessionStart {
+        kind: match kind {
+            ThreadKind::Conversation => ThreadSessionKind::Conversation,
+            ThreadKind::HandOff => ThreadSessionKind::HandOff,
+        },
+        effort,
+    };
+    let session = api
+        .sessions
+        .start_thread_session(workspace, folder, start, line)
+        .await
+        .map_err(start_refused)?;
+    Ok(ThreadSession {
+        kind,
+        machine: api.peers.me(),
+        workspace,
+        session,
+    })
+}
+
+pub(super) async fn send(
+    api: &Api,
+    machine: MachineId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let SendAsk {
+        session,
+        files,
+        line,
+    } = read_fields(body, "session, files and line")?;
+    if let Some(answer) = elsewhere(api, machine, session.machine) {
+        return Ok(answer);
+    }
+    let line = one_line(line)?;
+    check_files(&files)?;
+    let _turn = api.thread_turns.lock().await;
+    match look(api, session.session).await?.standing {
+        ThreadStanding::Rest => {}
+        ThreadStanding::Working => {
+            return Ok(error(
+                StatusCode::CONFLICT,
+                "the session is at work".to_owned(),
+            ));
+        }
+        ThreadStanding::Ended(reason) => return Ok(error(StatusCode::GONE, reason)),
+    }
+    let folder = match session.kind {
+        ThreadKind::Conversation => conversation_folder(api),
+        ThreadKind::HandOff => hand_off_folder(api, session.workspace),
+    };
+    let files = hidden(api, files).await?;
+    write_files(&folder, &files).await?;
+    let sent = api
+        .sessions
+        .send_factory(session.session, Message { line, body: None }, None)
+        .await;
+    match sent {
+        Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(refused @ SendRefused::NotIdle) => Ok(error(StatusCode::CONFLICT, refused.to_string())),
+        Err(refused @ SendRefused::NoSuchSession) => {
+            Ok(error(StatusCode::GONE, refused.to_string()))
+        }
+        Err(refused) => Err(failed(refused.to_string())),
+    }
+}
+
+pub(super) async fn read(
+    api: &Api,
+    machine: MachineId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let ReadAsk { session } = read_fields(body, "session")?;
+    if let Some(answer) = elsewhere(api, machine, session.machine) {
+        return Ok(answer);
+    }
+    let ThreadLook {
+        standing,
+        turn,
+        text,
+    } = look(api, session.session).await?;
+    let text = text.unwrap_or_default();
+    let held = match standing {
+        ThreadStanding::Rest => Held::Last,
+        ThreadStanding::Working | ThreadStanding::Ended(_) => Held::Anywhere,
+    };
+    let path = api.sessions.transcript(session.session);
+    let transcript = match path.clone() {
+        Some(path) => {
+            let (last, hide) = (text.clone(), api.sessions.hides());
+            tokio::task::spawn_blocking(move || transcript_at(Path::new(&path), &last, held, &hide))
+                .await
+                .map_err(|_| failed("the transcript's read did not finish".to_owned()))?
+        }
+        None => None,
+    };
+    let state = match standing {
+        ThreadStanding::Working => ThreadState::Working,
+        ThreadStanding::Rest => ThreadState::Rest { turn, text },
+        ThreadStanding::Ended(reason) => ThreadState::Ended { reason },
+    };
+    Ok(Json(ThreadRead {
+        state,
+        path,
+        transcript,
+    })
+    .into_response())
+}
+
+pub(super) async fn end(api: &Api, machine: MachineId, body: &Bytes) -> Result<Response, ApiError> {
+    let EndAsk {
+        kind,
+        workspace,
+        session,
+    } = read_fields(body, "kind, workspace and session")?;
+    if machine != api.peers.me() {
+        return Ok(misdirected(machine));
+    }
+    if kind == ThreadKind::Conversation && session.is_none() {
+        return Err(unprocessable(
+            "the end of a conversation names its session".to_owned(),
+        ));
+    }
+    let api = api.clone();
+    tokio::spawn(async move {
+        let _turn = api.thread_turns.lock().await;
+        if let Some(session) = session {
+            look(&api, session).await?;
+            api.sessions.end_thread_session(session).await?;
+        }
+        match kind {
+            ThreadKind::Conversation => Ok(()),
+            ThreadKind::HandOff => end_hand_off(&api, workspace).await,
+        }
+    })
+    .await
+    .map_err(|_| failed("the end did not finish".to_owned()))??;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn end_hand_off(api: &Api, workspace: WorkspaceId) -> Result<(), ApiError> {
+    let folder = hand_off_folder(api, workspace);
+    if !tokio::fs::try_exists(&folder).await.map_err(unwritten)? {
+        return Ok(());
+    }
+    api.sessions.end_threads_in(workspace).await?;
+    remove_folder(&folder).await.map_err(unwritten)
+}
+
+async fn look(api: &Api, session: SessionId) -> Result<ThreadLook, ApiError> {
+    api.sessions
+        .thread_look(session)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("session {session} is no Director thread's")))
+}
+
+fn elsewhere(api: &Api, machine: MachineId, session: MachineId) -> Option<Response> {
+    let me = api.peers.me();
+    [machine, session]
+        .into_iter()
+        .find(|named| *named != me)
+        .map(misdirected)
+}
+
+fn misdirected(machine: MachineId) -> Response {
+    error(
+        StatusCode::MISDIRECTED_REQUEST,
+        format!("this call names machine {machine}, not this one, and is not carried on"),
+    )
+}
+
+fn failed(reason: String) -> ApiError {
+    ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, redact(&reason))
+}
+
+fn unwritten(error: std::io::Error) -> ApiError {
+    failed(format!(
+        "the session's folder cannot be made ready: {error}"
+    ))
+}
+
+fn one_line(line: String) -> Result<String, ApiError> {
+    Ok(Sent { line, body: None }.checked()?.line)
+}
+
+fn check_files(files: &[ThreadFile]) -> Result<(), ApiError> {
+    let mut names = HashSet::new();
+    for file in files {
+        if !is_plain_name(&file.name) || !names.insert(&file.name) {
+            return Err(unprocessable(
+                "each file has a plain name of its own, with no folder in it".to_owned(),
+            ));
+        }
+        if file.text.contains('\0') {
+            return Err(unprocessable("a file's text has no NUL".to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn is_plain_name(name: &str) -> bool {
+    (1..=NAME_LIMIT).contains(&name.len())
+        && !name.starts_with('.')
+        && !name.eq_ignore_ascii_case(WORKSPACE)
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\') || c.is_control())
+}
+
+async fn hidden(api: &Api, files: Vec<ThreadFile>) -> Result<Vec<ThreadFile>, ApiError> {
+    let (names, texts): (Vec<String>, Vec<String>) =
+        files.into_iter().map(|file| (file.name, file.text)).unzip();
+    let texts = api.sessions.hidden_texts(texts).await?;
+    Ok(names
+        .into_iter()
+        .zip(texts)
+        .map(|(name, text)| ThreadFile { name, text })
+        .collect())
+}
+
+fn thread_folder(api: &Api) -> PathBuf {
+    api.workspaces.data_dir().join("director")
+}
+
+fn conversation_folder(api: &Api) -> PathBuf {
+    thread_folder(api).join("conversation")
+}
+
+fn hand_offs(api: &Api) -> PathBuf {
+    thread_folder(api).join("hand-off")
+}
+
+fn hand_off_folder(api: &Api, workspace: WorkspaceId) -> PathBuf {
+    hand_offs(api).join(workspace.to_string())
+}
+
+async fn make_folder(folder: &Path, may_exist: bool) -> std::io::Result<()> {
+    tokio::fs::DirBuilder::new()
+        .recursive(may_exist)
+        .mode(0o700)
+        .create(folder)
+        .await
+}
+
+async fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    match tokio::fs::remove_dir_all(folder).await {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+async fn conversation_workspace(folder: &Path) -> std::io::Result<WorkspaceId> {
+    let path = folder.join(WORKSPACE);
+    match tokio::fs::read(&path).await {
+        Ok(kept) => {
+            let kept = String::from_utf8_lossy(&kept).trim().parse();
+            if let Ok(id) = kept {
+                return Ok(WorkspaceId(id));
+            }
+            tracing::warn!("the Director conversation's workspace file holds no id; a new one");
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let made = WorkspaceId::random();
+    let writing = folder.join(WORKSPACE_WRITING);
+    tokio::task::spawn_blocking(move || {
+        let mut file = File::create(&writing)?;
+        file.write_all(made.to_string().as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&writing, &path)
+    })
+    .await??;
+    Ok(made)
+}
+
+async fn clear(folder: &Path) -> std::io::Result<()> {
+    let mut entries = tokio::fs::read_dir(folder).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_name() == WORKSPACE {
+            continue;
+        }
+        if entry.file_type().await?.is_dir() {
+            tokio::fs::remove_dir_all(entry.path()).await?;
+        } else {
+            tokio::fs::remove_file(entry.path()).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn write_files(folder: &Path, files: &[ThreadFile]) -> Result<(), ApiError> {
+    for file in files {
+        write_new(folder, &file.name, file.text.as_bytes())
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Last,
+    Anywhere,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    subtype: Option<String>,
+    #[serde(default, rename = "isSidechain")]
+    sidechain: bool,
+}
+
+#[derive(Deserialize)]
+struct Said {
+    message: SaidMessage,
+}
+
+#[derive(Deserialize)]
+struct SaidMessage {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    content: Value,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+}
+
+impl Usage {
+    fn tokens(&self) -> u64 {
+        [
+            self.input_tokens,
+            self.cache_creation_input_tokens,
+            self.cache_read_input_tokens,
+            self.output_tokens,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
+    }
+}
+
+#[derive(Default)]
+struct Spoken {
+    id: Option<String>,
+    texts: Vec<String>,
+}
+
+impl Spoken {
+    fn is(&self, last: &LastTurn, hide: &dyn Fn(&str) -> String) -> bool {
+        let whole = self.texts.join("\n\n");
+        [Some(whole.as_str()), self.texts.last().map(String::as_str)]
+            .into_iter()
+            .flatten()
+            .any(|text| last.is(text, hide))
+    }
+}
+
+struct LastTurn {
+    text: String,
+    before_hidden: Option<String>,
+}
+
+impl LastTurn {
+    fn new(text: &str) -> Option<Self> {
+        let text = unspaced(text);
+        let before_hidden = text.split_once(HIDDEN).map(|(before, _)| before.to_owned());
+        (!text.is_empty()).then_some(Self {
+            text,
+            before_hidden,
+        })
+    }
+
+    fn is(&self, said: &str, hide: &dyn Fn(&str) -> String) -> bool {
+        let plain = unspaced(said);
+        plain == self.text
+            || self
+                .before_hidden
+                .as_ref()
+                .is_some_and(|before| plain.starts_with(before))
+                && unspaced(&hide(said)) == self.text
+    }
+}
+
+fn unspaced(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+fn texts_in(content: &Value) -> impl Iterator<Item = String> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .map(str::to_owned)
+}
+
+fn transcript_at(
+    path: &Path,
+    last: &str,
+    held: Held,
+    hide: &dyn Fn(&str) -> String,
+) -> Option<ThreadTranscript> {
+    let last = LastTurn::new(last)?;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut lines = BufReader::new(File::open(path).ok()?);
+    let (mut line, mut spoken) = (Vec::new(), Spoken::default());
+    let (mut tokens, mut compacted, mut seen) = (None, false, false);
+    while lines.read_until(b'\n', &mut line).ok()? > 0 {
+        let entry = serde_json::from_slice::<Entry>(&line).ok();
+        match entry {
+            Some(entry) if entry.sidechain => {}
+            Some(entry) if entry.kind == "system" => {
+                compacted |= entry.subtype.as_deref() == Some("compact_boundary");
+            }
+            Some(entry) if entry.kind == "assistant" => {
+                if let Ok(Said { message }) = serde_json::from_slice(&line) {
+                    if message.id.is_none() || message.id != spoken.id {
+                        seen |= held == Held::Anywhere && !seen && spoken.is(&last, hide);
+                        spoken = Spoken {
+                            id: message.id,
+                            texts: Vec::new(),
+                        };
+                    }
+                    spoken.texts.extend(texts_in(&message.content));
+                    if message.model.as_deref() != Some("<synthetic>")
+                        && let Some(usage) = message.usage
+                    {
+                        tokens = Some(usage.tokens());
+                    }
+                }
+            }
+            _ => {}
+        }
+        line.clear();
+    }
+    if !(seen || spoken.is(&last, hide)) {
+        return None;
+    }
+    Some(ThreadTranscript {
+        tokens: tokens?,
+        compacted,
+    })
+}
+
 #[cfg(test)]
 mod director_thread {
     use std::net::SocketAddr;
@@ -452,6 +1063,14 @@ mod director_thread {
         let (status, _) = f.call("send", sent.clone()).await;
         assert_eq!(status, 409);
         assert!(!f.conversation().join("note-2.txt").exists());
+
+        let (status, said) = f
+            .call(
+                "end",
+                json!({"kind": "conversation", "workspace": session.workspace}),
+            )
+            .await;
+        assert_eq!(status, 422, "{said}");
 
         let (status, _) = f
             .call(

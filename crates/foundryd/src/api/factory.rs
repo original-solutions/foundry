@@ -156,8 +156,8 @@ use serde_json::{Map, Value};
 
 use super::carry::{self, Owner, Worker};
 use super::{
-    Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
-    unprocessable_field,
+    Api, ApiError, created, director_job, edit_status, error, no_route, on_store, parse_id,
+    unprocessable, unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -244,6 +244,10 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Resume(id) => resume(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
+        Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
+        Worker::ThreadSend(machine) => director_job::send(api, machine, &body).await,
+        Worker::ThreadRead(machine) => director_job::read(api, machine, &body).await,
+        Worker::ThreadEnd(machine) => director_job::end(api, machine, &body).await,
     };
     answered.unwrap_or_else(|error| refused(worker, error))
 }
@@ -277,7 +281,7 @@ fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
 /// [`read`] for a route whose answer must not quote the body: serde's text may hold a string
 /// sent in a field of another type or an unknown key, which may be a token pasted in its place.
 /// The status is [`read`]'s; the sentence is fixed and names the `fields` the route takes.
-fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, ApiError> {
+pub(super) fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, ApiError> {
     read(body).map_err(|error| match error {
         ApiError::Rejected(status, _) => ApiError::Rejected(
             status,
@@ -448,15 +452,15 @@ pub async fn call(api: &Api, path: &str, body: &[u8]) -> Result<Answer, CallErro
 /// A message as a call carries it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sent {
-    line: String,
+pub(super) struct Sent {
+    pub(super) line: String,
     #[serde(default)]
-    body: Option<String>,
+    pub(super) body: Option<String>,
 }
 
 impl Sent {
     /// The message, when its line is one line and its body fits.
-    fn checked(self) -> Result<Message, ApiError> {
+    pub(super) fn checked(self) -> Result<Message, ApiError> {
         let Sent { line, body } = self;
         if line.trim().is_empty()
             || line.chars().any(char::is_control)
@@ -736,7 +740,7 @@ enum Started {
 }
 
 /// Why a factory start failed, as the caller is told it.
-fn start_refused(e: SessionError) -> ApiError {
+pub(super) fn start_refused(e: SessionError) -> ApiError {
     let status = match &e {
         SessionError::NoToken(NoToken::Unset { .. }) | SessionError::BodyWithoutPath => {
             StatusCode::UNPROCESSABLE_ENTITY
