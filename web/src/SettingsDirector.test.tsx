@@ -10,11 +10,13 @@ import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const defaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off" };
+const defaults: DirectorSettings = { needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7 };
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const pause = () => screen.getByRole("switch", { name: "Pause Director" }) as HTMLInputElement;
 const answers = () => screen.getByRole("spinbutton", { name: "Answers per issue" }) as HTMLInputElement;
+const compactAt = () => screen.getByRole("spinbutton", { name: "Compact at" }) as HTMLInputElement;
+const daysKept = () => screen.getByRole("spinbutton", { name: "Days kept" }) as HTMLInputElement;
 const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
 const kind = (name: string) => screen.getByRole("radiogroup", { name });
 
@@ -90,7 +92,7 @@ describe("director", () => {
       expect(posted(calls)).toHaveLength(0);
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "rule", loaded: defaults });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "rule", compact_at: 150000, days_kept: 7, loaded: defaults });
       await waitFor(() => expect(bar()).toBeNull());
       expect(within(kind("Disputed finding")).getByRole("radio", { name: "Rule" }).getAttribute("aria-checked")).toBe("true");
     });
@@ -99,7 +101,7 @@ describe("director", () => {
       const calls = await show({ ...defaults, disputed_finding: "rule" }, json(200, { settings: { ...defaults, disputed_finding: "rule", paused: true } }));
       fireEvent.click(pause());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true, disputed_finding: "rule", loaded: { ...defaults, disputed_finding: "rule" } });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: true, disputed_finding: "rule", compact_at: 150000, days_kept: 7, loaded: { ...defaults, disputed_finding: "rule" } });
     });
 
     it("saves Draft for a run that needs info", async () => {
@@ -107,7 +109,7 @@ describe("director", () => {
       fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", loaded: defaults });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults });
     });
 
     it("reads a fleet that never saved as off, off, 1 and not paused", async () => {
@@ -185,7 +187,7 @@ describe("director", () => {
       fireEvent.click(pause());
       expect(pause().checked).toBe(true);
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", loaded: { ...defaults, answers_per_issue: 2 } } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, answers_per_issue: 2 } } });
       expect(bar()).toBeNull();
       await waitFor(() => expect(pause().checked).toBe(true));
     });
@@ -196,7 +198,7 @@ describe("director", () => {
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
       fireEvent.click(pause());
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", loaded: { ...defaults, paused: true } });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 1, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(pause().checked).toBe(false));
       expect(answers().value).toBe("2");
       expect(bar()?.textContent).toContain("Answers per issue 1 → 2");
@@ -232,7 +234,7 @@ describe("director", () => {
 
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
-      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false, disputed_finding: "off", loaded: defaults } });
+      expect(posted(calls)[0]).toEqual({ url: "/api/director/settings", method: "POST", body: { needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(answers().value).toBe("3");
     });
@@ -289,7 +291,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, paused: true } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", loaded: { ...defaults, paused: true } });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, paused: true } });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(true);
       expect(answers().value).toBe("2");
@@ -308,7 +310,7 @@ describe("director", () => {
 
       await first.answer(json(200, { settings: { ...defaults, answers_per_issue: 3 } }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, disputed_finding: "off", loaded: { ...defaults, answers_per_issue: 3 } });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 3, paused: true, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: { ...defaults, answers_per_issue: 3 } });
       await waitFor(() => expect(pause().checked).toBe(true));
       expect(answers().value).toBe("3");
     });
@@ -321,7 +323,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       await first.answer(json(409, { error: "No coordinator is reachable, so the edit was not sent." }));
       await waitFor(() => expect(posted(calls)).toHaveLength(2));
-      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, disputed_finding: "off", loaded: defaults });
+      expect(posted(calls)[1].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults });
       await waitFor(() => expect(bar()).toBeNull());
       expect(pause().checked).toBe(false);
     });
@@ -334,7 +336,7 @@ describe("director", () => {
       await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
       const said = await screen.findAllByText("answers_per_issue takes a whole number from 1 to 5, not 2.5");
       expect(said.some((el) => row(answers()).contains(el))).toBe(true);
-      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false, disputed_finding: "off", loaded: defaults });
+      expect(posted(calls)[0].body).toEqual({ needs_info: "off", stuck_retry: "off", answers_per_issue: 2.5, paused: false, disputed_finding: "off", compact_at: 150000, days_kept: 7, loaded: defaults });
       expect(bar()).not.toBeNull();
     });
 
@@ -659,6 +661,113 @@ describe("director defaults", () => {
   });
 });
 
+describe("the Director's thread", () => {
+  const noEffect = "This is saved, but has no effect yet.";
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+  const helpOf = (el: HTMLElement) => within(row(el)).getByText(/^Default: /).parentElement!.textContent!.trim();
+
+  it("shows Compact at and Days kept after Answers per issue, each with its help and default", async () => {
+    await show(undefined);
+    const limits = screen.getByRole("region", { name: "Limits" });
+    expect(within(limits).getAllByRole("spinbutton")).toEqual([answers(), compactAt(), daysKept()]);
+    expect(compactAt().value).toBe("150000");
+    expect(daysKept().value).toBe("7");
+    expect(helpOf(compactAt())).toBe("The Director's conversation is built again from its records when it reaches this many tokens. Default: 150000");
+    expect(helpOf(daysKept())).toBe("Events older than this are summarised by a hand-off, then discarded. Default: 7");
+    expect(screen.queryAllByRole("button", { name: /^Use default/ })).toHaveLength(0);
+  });
+
+  it("says on the rows of Compact at and Days kept alone that they have no effect yet", async () => {
+    await show(undefined);
+    expect(within(row(compactAt())).getByText(noEffect)).toBeDefined();
+    expect(within(row(daysKept())).getByText(noEffect)).toBeDefined();
+    expect(screen.getAllByText(noEffect)).toHaveLength(2);
+  });
+
+  it("shows both defaults for a copy written before they existed, with nothing to save", async () => {
+    await show({ needs_info: "draft", stuck_retry: "off", answers_per_issue: 2, paused: false });
+    expect(compactAt().value).toBe("150000");
+    expect(daysKept().value).toBe("7");
+    expect(bar()).toBeNull();
+  });
+
+  it("saves Compact at in steps of 10000", async () => {
+    const calls = await show(undefined, json(200, { settings: { ...defaults, compact_at: 170000 } }));
+    press("Raise Compact at");
+    press("Raise Compact at");
+    expect(bar()?.textContent).toContain("Compact at 150000 → 170000");
+    expect(row(compactAt()).getAttribute("data-changed")).toBe("true");
+    await save();
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    expect(posted(calls)[0].body).toEqual({ ...defaults, compact_at: 170000, loaded: defaults });
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(compactAt().value).toBe("170000");
+  });
+
+  it("saves Days kept in steps of 1", async () => {
+    const calls = await show(undefined, json(200, { settings: { ...defaults, days_kept: 6 } }));
+    press("Lower Days kept");
+    expect(bar()?.textContent).toContain("Days kept 7 → 6");
+    await save();
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    expect(posted(calls)[0].body).toEqual({ ...defaults, days_kept: 6, loaded: defaults });
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(daysKept().value).toBe("6");
+  });
+
+  it("offers Use default beside each that differs, and pressing it adds the default as a change", async () => {
+    const calls = await show({ ...defaults, compact_at: 90000, days_kept: 14 });
+    press("Use default for Compact at");
+    expect(compactAt().value).toBe("150000");
+    expect(bar()?.textContent).toContain("Compact at 90000 → 150000");
+    press("Use default for Days kept");
+    expect(daysKept().value).toBe("7");
+    expect(bar()?.textContent).toContain("Days kept 14 → 7");
+    expect(screen.queryAllByRole("button", { name: /^Use default/ })).toHaveLength(0);
+    expect(posted(calls)).toHaveLength(0);
+  });
+
+  it("keeps the steppers from 50000 to 500000 and from 1 to 14", async () => {
+    await show({ ...defaults, compact_at: 60000, days_kept: 2 });
+    for (let i = 0; i < 3; i++) press("Lower Compact at");
+    expect(compactAt().value).toBe("50000");
+    for (let i = 0; i < 3; i++) press("Lower Days kept");
+    expect(daysKept().value).toBe("1");
+    for (let i = 0; i < 47; i++) press("Raise Compact at");
+    expect(compactAt().value).toBe("500000");
+    for (let i = 0; i < 15; i++) press("Raise Days kept");
+    expect(daysKept().value).toBe("14");
+  });
+
+  it.each(["", "45000", "50001", "4"])("lowers Compact at to no less than 50000 from a typed %j", async (typed) => {
+    await show({ ...defaults, compact_at: 50000 });
+    fireEvent.change(compactAt(), { target: { value: typed } });
+    expect(compactAt().value).toBe(typed);
+    press("Lower Compact at");
+    expect(compactAt().value).toBe("50000");
+  });
+
+  it("takes Compact at typed a digit at a time", async () => {
+    await show(undefined);
+    for (const typed of ["", "2", "20", "200", "2000", "20000", "200000"]) {
+      fireEvent.change(compactAt(), { target: { value: typed } });
+      expect(compactAt().value).toBe(typed);
+    }
+    expect(bar()?.textContent).toContain("Compact at 150000 → 200000");
+  });
+
+  it("shows a refusal beside the field it names", async () => {
+    const said = "compact_at takes a whole number of tokens from 50000 to 500000, not 2000";
+    const calls = await show(undefined, json(422, { error: said, field: "compact_at" }));
+    fireEvent.change(compactAt(), { target: { value: "2000" } });
+    await save();
+    const shown = await screen.findAllByText(said);
+    expect(shown.some((el) => row(compactAt()).contains(el))).toBe(true);
+    expect(posted(calls)[0].body).toEqual({ ...defaults, compact_at: 2000, loaded: defaults });
+  });
+});
+
 describe("director setting access", () => {
   const PEER = "machine-2";
   const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
@@ -681,12 +790,14 @@ describe("director setting access", () => {
     expect(posted(calls)).toEqual([]);
   });
 
-  it("disables each mode and Answers per issue too, each row saying why", async () => {
+  it("disables each mode and each limit too, each row saying why", async () => {
     await behind(DIRECTOR_SETTINGS_SINCE - 1);
     for (const button of within(kind("Run needs info")).getAllByRole("radio")) expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(within(row(kind("Run needs info"))).getByText(reason)).toBeDefined();
-    expect(answers().matches(":disabled")).toBe(true);
-    expect(within(row(answers())).getByText(reason)).toBeDefined();
+    for (const limit of [answers(), compactAt(), daysKept()]) {
+      expect(limit.matches(":disabled")).toBe(true);
+      expect(within(row(limit)).getByText(reason)).toBeDefined();
+    }
     fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
     expect(bar()).toBeNull();
   });
@@ -867,6 +978,8 @@ describe("landing from the jump palette", () => {
     stuck_retry: () => kind("Stuck on a fault that is not the run's"),
     disputed_finding: () => kind("Disputed finding"),
     answers_per_issue: answers,
+    compact_at: compactAt,
+    days_kept: daysKept,
   };
 
   it("lands on each Director field the jump palette finds, with its control focused", async () => {
