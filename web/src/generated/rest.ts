@@ -98,7 +98,7 @@ export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", o
 
 export type RunFinding = { id: string, text: string, path?: string, line?: number, state: CouncilFindingState, };
 
-export type RunFindings = { findings: Array<RunFinding>, };
+export type RunFindings = { findings: Array<RunFinding>, council_stop?: boolean, };
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
 

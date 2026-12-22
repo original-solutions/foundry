@@ -1484,6 +1484,24 @@ pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
         .map(|decision| decision.code)
 }
 
+pub fn council_stopped(seen: &Seen, findings: &[String]) -> bool {
+    let Some(decision) = seen
+        .stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+    else {
+        return false;
+    };
+    let said = match decision.code {
+        StuckCode::ReviewRoundsSpent | StuckCode::ReviewNoProgress | StuckCode::ReviewNoChange => {
+            Some(decision.stop.reason.as_str())
+        }
+        StuckCode::SessionStuck => seen.stuck.as_deref(),
+        _ => None,
+    };
+    said.is_some_and(|said| !crate::factory::arbiter::disputed(said, findings).is_empty())
+}
+
 pub fn finish_decision(
     ctx: &RunContext<'_>,
     issue: u64,

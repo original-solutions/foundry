@@ -171,11 +171,11 @@ use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
-use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
+use crate::factory::runs::{RunError, council_stopped};
 use crate::factory::vims::admission::{self, Asker, ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
@@ -1891,6 +1891,9 @@ async fn stop_run(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct RunFindings {
     findings: Vec<RunFinding>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    council_stop: bool,
 }
 
 #[derive(Serialize)]
@@ -1924,12 +1927,14 @@ struct Reviewed {
     pr: Option<u64>,
     findings: Vec<CouncilFindingHeld>,
     settled_here: Vec<String>,
+    council_stop: bool,
 }
 
 impl Reviewed {
     fn answer(self) -> Result<Value, ApiError> {
         to_json(&RunFindings {
             findings: self.findings.into_iter().map(RunFinding::from).collect(),
+            council_stop: self.council_stop,
         })
     }
 
@@ -1954,19 +1959,24 @@ async fn reviewed(view: &View, run: &RunId) -> Result<Reviewed, ApiError> {
         if events.is_empty() {
             return Ok(None);
         }
-        let Some(pull) = read_progress(&events).last_pr else {
+        let seen = read_progress(&events);
+        let Some(pull) = &seen.last_pr else {
             return Ok(Some(Reviewed {
                 pr: None,
                 findings: Vec::new(),
                 settled_here: Vec::new(),
+                council_stop: false,
             }));
         };
         let history =
             crate::factory::ledger::read::council_history(store, read.repo(), read.issue())?;
         let record = council::Record::of(&history, pull.pr, CouncilKind::Review);
+        let findings = record.standing();
+        let ids: Vec<String> = findings.iter().map(|held| held.id.clone()).collect();
         Ok(Some(Reviewed {
             pr: Some(pull.pr),
-            findings: record.standing(),
+            council_stop: council_stopped(&seen, &ids),
+            findings,
             settled_here: history
                 .1
                 .into_iter()

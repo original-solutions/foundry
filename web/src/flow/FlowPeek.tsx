@@ -1,7 +1,7 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import { ApiError, type HeldUp, type LiveRun, type Project, type RunFinding, runFindings, settleFindings } from "../api";
+import { ApiError, type LiveRun, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
@@ -320,22 +320,13 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
         </p>
       )}
       <DirectorPeek card={card} edit={edit} />
-      {card.run?.held === "stuck" && <CouncilFindings stop={card.run.item} retry={card.items.some(retryable)} />}
+      {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
       <NeedActions card={card} drafts={false} />
     </div>
   );
 }
 
-const COUNCIL_STOPS = ["review-rounds-spent", "review-no-progress", "review-no-change"];
-
-function stoppedOn(stop: HeldUp, findings: RunFinding[]): boolean {
-  if (stop.code !== "session-stuck") return stop.code !== undefined && COUNCIL_STOPS.includes(stop.code);
-  const named: string[] = stop.reason.toLowerCase().match(/\bc\d+\b/g) ?? [];
-  return findings.some((f) => named.includes(f.id));
-}
-
-function CouncilFindings({ stop, retry }: { stop: HeldUp; retry: boolean }) {
-  const { run } = stop;
+function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const client = useQueryClient();
   const { state, machines, here } = useFleetView();
   const [picked, setPicked] = useState<string[]>([]);
@@ -344,8 +335,8 @@ function CouncilFindings({ stop, retry }: { stop: HeldUp; retry: boolean }) {
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
   const settling = useMutation({
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
-    onSuccess: (findings) => {
-      client.setQueryData(queryKey, findings);
+    onSuccess: (answer) => {
+      client.setQueryData(queryKey, answer);
       setPicked([]);
       setReason("");
     },
@@ -359,8 +350,8 @@ function CouncilFindings({ stop, retry }: { stop: HeldUp; retry: boolean }) {
       </p>
     );
   }
-  const open = read.data.filter((f) => f.state === "open");
-  if (open.length === 0 && !(retry && stoppedOn(stop, read.data))) return null;
+  const open = read.data.findings.filter((f) => f.state === "open");
+  if (open.length === 0 && !(retry && read.data.council_stop)) return null;
   const ids = open.filter((f) => picked.includes(f.id)).map((f) => f.id);
   const acting = actingCoordinator(machines, here);
   const older = acting && !acting.here && state.capabilities[acting.machine]?.council_settle !== true ? machines.find((m) => m.id === acting.machine) : undefined;
