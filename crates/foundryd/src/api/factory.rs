@@ -4599,6 +4599,40 @@ mod arbiter {
         }
 
         #[tokio::test]
+        async fn a_factory_start_or_resume_on_codex_is_refused_and_starts_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let (api, _held, id) = held(dir.path());
+            let body = |provider: &str| {
+                Bytes::from(
+                    serde_json::json!({
+                        "project": uuid::Uuid::from_u128(5).to_string(),
+                        "model": "gpt-5.5",
+                        "effort": "high",
+                        "message": { "line": "Read the brief" },
+                        "login": "octocat",
+                        "run": "9-1",
+                        "provider": provider,
+                    })
+                    .to_string(),
+                )
+            };
+            for (provider, sentence) in [
+                ("codex", "This build cannot run Codex yet."),
+                ("gemini", "no provider this build knows is named"),
+            ] {
+                let (status, said) = answer(&api, Worker::Start(id), body(provider)).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+                assert!(said.contains(sentence), "{said}");
+                let resumed = Worker::Resume(SessionId::random());
+                let (status, said) = answer(&api, resumed, body(provider)).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+                assert!(said.contains(sentence), "{said}");
+            }
+            assert!(read_start(&body("codex"), false).is_err());
+            assert!(read_start(&body("codex"), true).is_ok());
+        }
+
+        #[tokio::test]
         async fn a_session_start_while_a_ruling_runs_is_409_and_the_ruling_keeps_running() {
             let dir = tempfile::tempdir().unwrap();
             let (api, _held, id) = held(dir.path());
@@ -7374,6 +7408,120 @@ mod view_tests {
             "{said}"
         );
         assert_eq!(pool(&alone.settings()), Some(PoolMode::Ignore));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_builds_codex_is_kept_when_left_out_cleared_by_null_and_refused_when_set() {
+        use foundry_proto::factory::AgentModel;
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let codex =
+            |settings: &SharedSettings| settings.factory.as_ref().and_then(|f| f.codex.clone());
+
+        let body = fleet_body(|body| {
+            body.insert(
+                "codex".into(),
+                json!({ "model": "gpt-5.5", "effort": "high" }),
+            );
+        });
+        let before = alone.settings();
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(answer["error"], "This build cannot run Codex yet.");
+        assert_eq!(alone.settings(), before);
+
+        let held = AgentModel {
+            model: "gpt-5.5".into(),
+            effort: "high".into(),
+        };
+        alone
+            .coordinator
+            .edit(Edit::SetFactory {
+                settings: FactorySettings {
+                    codex: Some(held.clone()),
+                    ..FactorySettings::default()
+                },
+            })
+            .await
+            .unwrap();
+        until(|| codex(&alone.settings()).is_some()).await;
+
+        let body = fleet_body(|body| {
+            body.insert("paused".into(), json!(true));
+        });
+        assert!(body.get("codex").is_none());
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| alone.settings().factory.as_ref().is_some_and(|f| f.paused)).await;
+        assert_eq!(codex(&alone.settings()), Some(held));
+
+        let body = fleet_body(|body| {
+            body.insert("codex".into(), Value::Null);
+        });
+        let (status, answer) = alone.post("/api/factory/settings", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| codex(&alone.settings()).is_none()).await;
+        let kept = alone.settings().factory.unwrap_or_default();
+        assert_eq!(
+            (kept.model, kept.effort),
+            (
+                FactorySettings::default().model,
+                FactorySettings::default().effort
+            )
+        );
+    }
+
+    #[test]
+    fn a_codex_choice_for_builds_needs_a_model_and_an_effort_and_is_taken_once_builds_are_open() {
+        use foundry_proto::factory::AgentModel;
+        let read = |sent: Value, open: bool| {
+            codex_sent(Some(&sent), None, CODEX_FOR_BUILDS, "codex", open)
+        };
+        for sent in [
+            json!({}),
+            json!({ "model": "gpt-5.5" }),
+            json!({ "effort": "high" }),
+            json!({ "model": "", "effort": "high" }),
+        ] {
+            match read(sent.clone(), true) {
+                Err(ApiError::Refused { message, field, .. }) => {
+                    assert_eq!(message, "Choose a Codex model and an effort for builds.");
+                    assert_eq!(field.as_deref(), Some("codex"));
+                }
+                _ => panic!("{sent} is not refused with its field"),
+            }
+        }
+        let whole = json!({ "model": "gpt-5.5", "effort": "high" });
+        assert!(read(whole.clone(), false).is_err());
+        assert_eq!(
+            read(whole, true).ok().unwrap(),
+            Some(AgentModel {
+                model: "gpt-5.5".into(),
+                effort: "high".into(),
+            })
+        );
+        for sent in [
+            json!({ "model": "-m", "effort": "high" }),
+            json!({ "model": "gpt-5.5", "effort": "ultra" }),
+        ] {
+            assert!(read(sent.clone(), true).is_err(), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_save_that_sends_the_stored_codex_back_unchanged_is_taken_while_builds_are_closed() {
+        use foundry_proto::factory::AgentModel;
+        let held = AgentModel {
+            model: "gpt-5.5".into(),
+            effort: "high".into(),
+        };
+        let sent = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            codex_sent(Some(&sent), Some(&held), CODEX_FOR_BUILDS, "codex", false)
+                .ok()
+                .unwrap(),
+            Some(held)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -10964,6 +11112,33 @@ mod council_review_routes {
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
         let (status, said) = answer(&api, Worker::CouncilState(other), state("9-1-a1", HEAD)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_council_start_with_a_seat_on_codex_is_refused_and_begins_no_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let body = council(|body| body["seats"][1]["provider"] = "codex".into());
+
+        let (status, said) = answer(&api, Worker::Council(id), body).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        assert!(said.contains("This build cannot run Codex yet."), "{said}");
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+    }
+
+    #[test]
+    fn a_seat_on_codex_is_taken_once_seats_are_open() {
+        let seat: crate::factory::worker::CouncilSeatStart =
+            serde_json::from_value(serde_json::json!({
+                "lens": "intent",
+                "model": "gpt-5.5",
+                "effort": "high",
+                "provider": "codex",
+            }))
+            .unwrap();
+        assert!(check_seat(&seat, false).is_err());
+        assert!(check_seat(&seat, true).is_ok());
     }
 
     #[tokio::test]

@@ -6307,6 +6307,60 @@ mod account_sign_in_routes {
     }
 
     #[tokio::test]
+    async fn a_session_start_on_codex_is_refused_and_starts_nothing_on_claude() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({ "model": "gpt-5.5", "provider": "codex" })),
+            )
+            .await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["error"], "This build cannot run Codex yet.");
+        let snapshot = daemon.call("GET", "/api/state", None).await;
+        assert!(!snapshot.body.contains("gpt-5.5"), "{}", snapshot.body);
+    }
+
+    #[tokio::test]
+    async fn a_codex_sign_in_is_refused_while_this_build_cannot_run_codex() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"codex","label":"work"}"#,
+            r#"{"provider":"codex","label":"work","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "This build cannot run Codex yet.",
+                "{body}"
+            );
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_claude_sign_in_that_carries_a_codex_field_is_refused_as_any_other_extra() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"claude","label":"work"}"#,
+            r#"{"provider":"claude","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                r#"the body must be exactly {"provider": "claude"}"#,
+                "{body}"
+            );
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
     async fn the_outcome_of_a_sign_in_this_machine_never_started_is_404() {
         let daemon = Daemon::new(TURN).await;
         for sign_in in [MachineId::random().to_string(), "not-an-id".to_owned()] {

@@ -646,6 +646,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn defaults_on_codex_are_refused_and_the_stored_ones_stay() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &wanted("codex", "gpt-5.5", "high"),
+                )
+                .await;
+            assert_eq!(status, 400, "{body}");
+            assert_eq!(
+                error_of(&body),
+                "The defaults are for Claude. Choose Codex when you start a session."
+            );
+            assert_eq!(served.settings(), before);
+        }
+
+        #[tokio::test]
         async fn defaults_are_set_with_any_model_text_and_answer_200() {
             let served = Served::new(|_, _| {}).await;
 
@@ -1018,6 +1036,65 @@ mod tests {
             }
 
             assert_eq!(served.settings(), before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod agent_providers {
+    use super::*;
+
+    fn said(refused: Result<(), ApiError>) -> (StatusCode, String) {
+        match refused {
+            Err(ApiError::Rejected(status, message)) => (status, message),
+            Err(_) => panic!("not a refusal with a sentence"),
+            Ok(()) => panic!("it was taken"),
+        }
+    }
+
+    #[test]
+    fn a_codex_sign_in_needs_a_label_of_at_most_64_characters() {
+        let long = "x".repeat(65);
+        for label in [
+            serde_json::Value::Null,
+            "".into(),
+            "  ".into(),
+            long.as_str().into(),
+        ] {
+            let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
+            for open in [false, true] {
+                assert_eq!(
+                    said(sign_in_asked(body.as_bytes(), open)),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "a Codex sign-in needs a label of 1 to 64 characters".to_owned()
+                    ),
+                    "{body}"
+                );
+            }
+        }
+        let missing = sign_in_asked(br#"{"provider":"codex"}"#, true);
+        assert_eq!(said(missing).0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn a_codex_sign_in_with_a_label_is_taken_only_once_sessions_are_open() {
+        let label = "é".repeat(64);
+        let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
+        assert_eq!(
+            said(sign_in_asked(body.as_bytes(), false)),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "This build cannot run Codex yet.".to_owned()
+            )
+        );
+        assert!(sign_in_asked(body.as_bytes(), true).is_ok());
+    }
+
+    #[test]
+    fn a_claude_sign_in_is_taken_open_or_not() {
+        for open in [false, true] {
+            assert!(sign_in_asked(br#"{"provider":"claude"}"#, open).is_ok());
         }
     }
 }

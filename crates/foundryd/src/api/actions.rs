@@ -1351,6 +1351,72 @@ mod typed_answers {
 }
 
 #[cfg(test)]
+mod agent_providers {
+    use serde_json::json;
+
+    use super::*;
+
+    fn asked(body: serde_json::Value) -> Start {
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn said(refused: Result<StartChoice, ApiError>) -> String {
+        match refused {
+            Err(ApiError::Rejected(status, message)) => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+                message
+            }
+            Err(_) => panic!("not a refusal with a sentence"),
+            Ok(_) => panic!("the start was taken"),
+        }
+    }
+
+    #[test]
+    fn a_start_that_names_no_provider_means_claude() {
+        let start = asked(json!({ "model": "opus" }));
+        assert_eq!(start.provider, Provider::Claude);
+        for open in [false, true] {
+            assert!(start.choice(open).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_start_on_codex_is_refused_until_sessions_are_open() {
+        let start = asked(json!({ "model": "gpt-5.5", "provider": "codex" }));
+        assert_eq!(
+            said(start.choice(false)),
+            "This build cannot run Codex yet."
+        );
+        assert!(start.choice(true).is_ok());
+    }
+
+    #[test]
+    fn a_start_on_a_provider_this_build_does_not_know_is_refused_open_or_not() {
+        let start = asked(json!({ "model": "opus", "provider": "gemini" }));
+        for open in [false, true] {
+            assert_eq!(
+                said(start.choice(open)),
+                "no provider this build knows is named"
+            );
+        }
+    }
+
+    #[test]
+    fn a_create_that_names_a_provider_is_refused_as_an_unknown_field() {
+        let body = json!({
+            "project": ProjectId::random(),
+            "name": "fix",
+            "provider": "codex",
+        });
+        let refused = match serde_json::from_value::<Create>(body) {
+            Err(refused) => refused.to_string(),
+            Ok(_) => panic!("the create was taken"),
+        };
+        assert!(refused.contains("unknown field `provider`"), "{refused}");
+    }
+}
+
+#[cfg(test)]
 mod vims_effort {
     use crate::factory::vims::relay::manual::Begun;
 

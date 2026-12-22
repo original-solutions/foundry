@@ -5818,3 +5818,26 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod agent_providers {
+    use foundry_proto::factory::Provider;
+    use foundry_proto::settings::CouncilLens;
+
+    use super::CouncilSeatStart;
+
+    #[test]
+    fn a_seat_start_says_its_provider_only_when_it_is_not_claude() {
+        let plain = serde_json::json!({ "lens": "intent", "model": "opus", "effort": "high" });
+        let seat: CouncilSeatStart = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(seat.provider, Provider::Claude);
+        assert_eq!(serde_json::to_value(&seat).unwrap(), plain);
+
+        let codex = CouncilSeatStart {
+            provider: Provider::Codex,
+            lens: CouncilLens::Intent,
+            ..seat
+        };
+        assert_eq!(serde_json::to_value(&codex).unwrap()["provider"], "codex");
+    }
+}

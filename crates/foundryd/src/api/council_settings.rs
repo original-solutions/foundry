@@ -137,6 +137,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use foundry_proto::factory::AgentModel;
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::{CouncilSeat, CouncilSettings, Machine, SharedSettings};
@@ -343,6 +344,98 @@ mod tests {
             body["fourth"] = serde_json::json!({});
             let (error, _) = served.refused(body).await;
             assert_eq!(error, "the council settings have no seat \"fourth\"");
+        }
+
+        fn on_codex() -> CouncilSeat {
+            CouncilSeat {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5".into(),
+                    effort: "high".into(),
+                }),
+                model: Some("opus".into()),
+                effort: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_with_no_codex_keeps_the_seats_stored_one_and_null_clears_it() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: on_codex(),
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            body["intent"] = serde_json::json!({ "model": "sonnet" });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council.intent,
+                CouncilSeat {
+                    model: Some("sonnet".into()),
+                    ..on_codex()
+                }
+            );
+
+            body["intent"] = serde_json::json!({ "model": "sonnet", "codex": null });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council.intent,
+                CouncilSeat {
+                    codex: None,
+                    model: Some("sonnet".into()),
+                    effort: None,
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_that_sets_a_seats_codex_is_refused_and_stores_nothing() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["intent"] =
+                serde_json::json!({ "codex": { "model": "gpt-5.5", "effort": "high" } });
+            let (error, _) = served.refused(body).await;
+            assert_eq!(error, "This build cannot run Codex yet.");
+        }
+
+        #[test]
+        fn a_seats_codex_needs_a_model_and_an_effort_and_is_taken_once_seats_are_open() {
+            let stored = CouncilSeat::default();
+            let read = |codex: Value, open: bool| {
+                let sent = serde_json::json!({ "effort": "low", "codex": codex });
+                read_seat(CouncilLens::Intent, &sent, &stored, open)
+            };
+            for codex in [
+                serde_json::json!({}),
+                serde_json::json!({ "model": "gpt-5.5" }),
+                serde_json::json!({ "effort": "high" }),
+                serde_json::json!({ "model": " ", "effort": "high" }),
+                serde_json::json!({ "model": "gpt-5.5", "effort": "" }),
+                serde_json::json!("gpt-5.5"),
+            ] {
+                match read(codex.clone(), true) {
+                    Err(ApiError::Refused { message, field, .. }) => {
+                        assert_eq!(message, "Choose a Codex model and an effort for this seat.");
+                        assert_eq!(field.as_deref(), Some("intent_codex"));
+                    }
+                    _ => panic!("{codex} is not refused with its field"),
+                }
+            }
+            let taken = read(
+                serde_json::json!({ "model": "gpt-5.5", "effort": "high" }),
+                true,
+            )
+            .ok()
+            .unwrap();
+            assert_eq!(
+                taken,
+                CouncilSeat {
+                    model: None,
+                    effort: Some("low".into()),
+                    ..on_codex()
+                }
+            );
         }
 
         #[tokio::test]
