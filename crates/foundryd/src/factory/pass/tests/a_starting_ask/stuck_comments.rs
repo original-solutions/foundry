@@ -1215,7 +1215,11 @@ mod an_instructors_comment {
             type Answer = fn() -> Result<Option<Resumed>, ResumeRefused>;
             let never: [Answer; 2] = [
                 || Ok(None),
-                || Err(ResumeRefused::Refused("an older build".into())),
+                || {
+                    Err(ResumeRefused::Refused(
+                        "a run on Vims cannot be resumed".into(),
+                    ))
+                },
             ];
             for (change, why) in NO_LONGER_ALLOWED {
                 for answer in never {
@@ -1415,6 +1419,21 @@ mod an_instructors_comment {
                 pause(&mut rig, true);
                 clean(&mut rig);
                 assert_eq!(rig.hub.labels(7), ["factory:building"], "{name}");
+            }
+        }
+
+        #[test]
+        fn a_resume_from_the_card_still_gives_up_after_fifteen_minutes_while_paused() {
+            for (name, pause) in PAUSES {
+                let mut rig = Rig::new();
+                let run = stuck_after_a_pull_request(&rig, 7);
+                ask_with(&rig, &run, None);
+                pause(&mut rig, true);
+                unanswered_again(&mut rig, 0);
+                unanswered_again(&mut rig, 14);
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                unanswered_again(&mut rig, 1);
+                assert!(gave_up_unreachable(&rig, &run), "{name}");
             }
         }
 

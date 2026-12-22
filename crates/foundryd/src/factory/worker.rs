@@ -5639,15 +5639,24 @@ mod tests {
         }
 
         #[test]
-        fn a_routed_question_whether_one_started_is_asked_as_given() {
-            let fake = FakeWorker::default();
-            let session = SessionId(id(5));
-            let run = RunId::new("a/b", 7, 2).unwrap();
-            assert_eq!(fake.already_resumed(session, &run).unwrap(), None);
-            assert!(matches!(
-                &fake.calls()[0],
-                Call::AlreadyResumed { session: s, run: r } if *s == session && *r == run
-            ));
+        fn whether_one_started_is_asked_of_the_host_that_owns_its_session_else_of_the_fleet() {
+            let (fleet, host) = (FakeWorker::new(), the_host());
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let run = a_run();
+            let (mine, other) = (SessionId(id(12)), SessionId(id(22)));
+            for session in [mine, other] {
+                assert_eq!(routed.already_resumed(session, &run).unwrap(), None);
+            }
+            for (worker, asked) in [(&host.worker, mine), (&fleet, other)] {
+                assert!(matches!(
+                    &worker.calls()[..],
+                    [Call::AlreadyResumed { session, run: about }]
+                        if *session == asked && *about == run
+                ));
+            }
         }
     }
 
