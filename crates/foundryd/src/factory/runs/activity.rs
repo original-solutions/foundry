@@ -223,7 +223,11 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
         | Step::ReviewSessionRequested { .. }
-        | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
+        | Step::ReviewSessionStarted { .. }
+        | Step::CouncilRequested { .. }
+        | Step::CouncilStarted { .. }
+        | Step::CouncilEnded { .. }
+        | Step::CouncilPosted { .. } => Some(RunActivity::Reviewing),
         Step::RulingRequested { .. }
         | Step::RulingLogin { .. }
         | Step::RulingBase { .. }
@@ -353,6 +357,7 @@ mod tests {
                 Some(RunActivity::GateSlot),
             ),
             ("gate-queued 2 review 0", Some(RunActivity::GateSlot)),
+            ("gate-queued 2 council 5", Some(RunActivity::GateSlot)),
             (
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
@@ -371,6 +376,11 @@ mod tests {
                 Some(RunActivity::Reviewing),
             ),
             ("review-session-started 4", Some(RunActivity::Reviewing)),
+            (
+                "council-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02 1",
+                Some(RunActivity::Reviewing),
+            ),
+            ("council-started 4", Some(RunActivity::Reviewing)),
             ("gate-receipt-failed 1", Some(RunActivity::SendingBack)),
             ("gate-sending 1 2", Some(RunActivity::SendingBack)),
             (
@@ -431,7 +441,7 @@ mod truthful_activities {
 
     use super::{activity_now, activity_of};
     use crate::factory::ledger::events::Event;
-    use crate::factory::ledger::steps::{SessionStuck, Step};
+    use crate::factory::ledger::steps::{QueuedKind, SessionStuck, Step};
 
     const HEAD: &str = "cb6b77800000000000000000000000000000000a";
 
@@ -543,7 +553,7 @@ mod truthful_activities {
             (
                 Step::GateQueued {
                     attempt: 1,
-                    review: false,
+                    kind: QueuedKind::Gate,
                     ms: 1_700_000_000_000,
                 },
                 Some(RunActivity::GateSlot),
@@ -551,7 +561,7 @@ mod truthful_activities {
             (
                 Step::GateQueued {
                     attempt: 2,
-                    review: true,
+                    kind: QueuedKind::Council,
                     ms: 0,
                 },
                 Some(RunActivity::GateSlot),

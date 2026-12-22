@@ -15,7 +15,7 @@ use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
 use crate::factory::messages;
-use crate::factory::placing::{self, Slots};
+use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
 use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
 use crate::factory::runs::stuck::StuckCode;
@@ -753,21 +753,16 @@ impl Gate<'_, '_> {
             return Ok(step);
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, placing::Need::GateSession, false)?;
+            self.queue(log, attempt, self.session_need(), false)?;
             return Ok(GateStep::Queued);
         }
         let (_, now) = self.fresh()?;
         let k = now.max_k + 1;
-        let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
+        let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
             Ok(target) => target,
             Err(refused) => {
                 if refused.busy || refused.paused {
-                    return self.waiting_for_room(
-                        &now,
-                        attempt,
-                        placing::Need::GateSession,
-                        &refused,
-                    );
+                    return self.waiting_for_room(&now, attempt, self.session_need(), &refused);
                 }
                 let reason = format!(
                     "no machine can take the gate: {}",

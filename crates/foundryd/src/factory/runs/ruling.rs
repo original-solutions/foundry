@@ -6,7 +6,7 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE};
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
-use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
+use super::super::ledger::steps::{QueuedKind, Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
@@ -438,13 +438,16 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
-pub fn queued(events: &[RunEvent], gated: Option<(u32, bool, u64)>) -> Option<(u32, bool, u64)> {
+pub fn queued(
+    events: &[RunEvent],
+    gated: Option<(u32, QueuedKind, u64)>,
+) -> Option<(u32, QueuedKind, u64)> {
     let log = Log::read(events);
     if let Some((attempt, ms)) = log.queued {
-        return Some((attempt, true, ms));
+        return Some((attempt, QueuedKind::Review, ms));
     }
     match (gated, log.last_queued) {
-        (Some((attempt, true, ms)), Some(last)) if last == (attempt, ms) => None,
+        (Some((attempt, QueuedKind::Review, ms)), Some(last)) if last == (attempt, ms) => None,
         _ => gated,
     }
 }
@@ -765,7 +768,7 @@ impl Arbiter<'_, '_> {
                 self.run,
                 &Step::GateQueued {
                     attempt,
-                    review: true,
+                    kind: QueuedKind::Review,
                     ms: line.since,
                 },
                 &self

@@ -6,8 +6,10 @@ use std::str::FromStr;
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::SessionId;
+use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
 
+use crate::factory::council::{Risk, Win};
 use crate::factory::text::is_commit_id;
 use crate::secrets::is_login;
 
@@ -104,6 +106,55 @@ pub struct CouncilSettle {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CouncilSeatEnd {
+    pub lens: CouncilLens,
+    pub model: String,
+    pub effort: String,
+    pub ready: bool,
+    pub win: Option<Win>,
+    pub risk: Option<Risk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CouncilEnd {
+    pub seats: Vec<CouncilSeatEnd>,
+    pub clean: bool,
+    pub diff_facts: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub diff_facts_failed: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueuedKind {
+    Gate,
+    Review,
+    Council,
+}
+
+impl QueuedKind {
+    fn parse(text: &str) -> Option<QueuedKind> {
+        match text {
+            "gate" => Some(QueuedKind::Gate),
+            "review" => Some(QueuedKind::Review),
+            "council" => Some(QueuedKind::Council),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QueuedKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            QueuedKind::Gate => "gate",
+            QueuedKind::Review => "review",
+            QueuedKind::Council => "council",
+        })
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CouncilFound {
@@ -137,6 +188,24 @@ fn council_found(text: &str) -> Option<CouncilFound> {
         .as_ref()
         .is_none_or(|site| !site.path.is_empty() && site.line > 0);
     (site_ok && !found.text.is_empty()).then_some(found)
+}
+
+fn council_end(text: &str) -> Option<CouncilEnd> {
+    let end: CouncilEnd = serde_json::from_str(text).ok()?;
+    let facts_ok = end
+        .diff_facts
+        .as_ref()
+        .is_none_or(|facts| facts.len().is_multiple_of(2) && facts.bytes().all(is_lower_hex));
+    let seats_ok = !end.seats.is_empty()
+        && end
+            .seats
+            .iter()
+            .all(|seat| !seat.model.is_empty() && !seat.effort.is_empty());
+    (facts_ok && seats_ok).then_some(end)
+}
+
+fn is_lower_hex(byte: u8) -> bool {
+    matches!(byte, b'0'..=b'9' | b'a'..=b'f')
 }
 
 fn council_outcome(text: &str) -> Option<CouncilOutcome> {
@@ -234,7 +303,7 @@ pub enum Step {
     },
     GateQueued {
         attempt: u32,
-        review: bool,
+        kind: QueuedKind,
         ms: u64,
     },
     CiWaiting {
@@ -366,6 +435,25 @@ pub enum Step {
         open: Vec<String>,
         closed: Vec<String>,
         settled: Vec<CouncilSettle>,
+    },
+    CouncilRequested {
+        attempt: u32,
+        k: u32,
+        head: String,
+        target: String,
+        workspace: String,
+        review: u32,
+    },
+    CouncilStarted {
+        k: u32,
+    },
+    CouncilEnded {
+        k: u32,
+        end: CouncilEnd,
+    },
+    CouncilPosted {
+        k: u32,
+        comment: u64,
     },
     RulingUnseen {
         k: u32,
@@ -981,14 +1069,9 @@ fn parse_gate(text: &str) -> Option<Step> {
             let [attempt, kind, ms] = part.as_slice() else {
                 return None;
             };
-            let review = match *kind {
-                "gate" => false,
-                "review" => true,
-                _ => return None,
-            };
             Some(Step::GateQueued {
                 attempt: canonical(attempt)?,
-                review,
+                kind: QueuedKind::parse(kind)?,
                 ms: canonical(ms)?,
             })
         }
@@ -1301,6 +1384,40 @@ fn parse_gate(text: &str) -> Option<Step> {
                 text: found.text,
             })
         }
+        ("council-requested", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [attempt, k, head, target, workspace, review] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) || target.is_empty() || workspace.is_empty() {
+                return None;
+            }
+            Some(Step::CouncilRequested {
+                attempt: canonical(attempt)?,
+                k: canonical(k)?,
+                head: head.to_owned(),
+                target: target.to_owned(),
+                workspace: workspace.to_owned(),
+                review: canonical::<u32>(review).filter(|review| *review > 0)?,
+            })
+        }
+        ("council-started", Some(rest)) => Some(Step::CouncilStarted {
+            k: canonical(rest)?,
+        }),
+        ("council-ended", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::CouncilEnded {
+                k: canonical(k)?,
+                end: council_end(json)?,
+            })
+        }
+        ("council-posted", Some(rest)) => {
+            let (k, comment) = rest.split_once(' ')?;
+            Some(Step::CouncilPosted {
+                k: canonical(k)?,
+                comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1417,6 +1534,28 @@ impl FromStr for Step {
     }
 }
 
+pub const FACTS_TOO_LARGE: &str = "the diff's facts were too large to keep";
+
+impl Step {
+    pub fn council_ended(k: u32, end: CouncilEnd) -> Step {
+        let step = Step::CouncilEnded { k, end };
+        if step.to_string().len() <= super::OUTPUT_LIMIT {
+            return step;
+        }
+        match step {
+            Step::CouncilEnded { k, end } => Step::CouncilEnded {
+                k,
+                end: CouncilEnd {
+                    diff_facts: None,
+                    diff_facts_failed: FACTS_TOO_LARGE.to_owned(),
+                    ..end
+                },
+            },
+            other => other,
+        }
+    }
+}
+
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1484,15 +1623,9 @@ impl fmt::Display for Step {
                 "gate-could-not-run {attempt} {k} {failures} {wait} {reason}"
             ),
             Step::GateWaiting { failures } => write!(f, "gate-waiting {failures}"),
-            Step::GateQueued {
-                attempt,
-                review,
-                ms,
-            } => write!(
-                f,
-                "gate-queued {attempt} {} {ms}",
-                if *review { "review" } else { "gate" }
-            ),
+            Step::GateQueued { attempt, kind, ms } => {
+                write!(f, "gate-queued {attempt} {kind} {ms}")
+            }
             Step::CiWaiting {
                 attempt,
                 head,
@@ -1793,6 +1926,23 @@ impl fmt::Display for Step {
                 .map_err(|_| fmt::Error)?;
                 write!(f, "council-saved {pr} {kind} {review} {head} {base} {json}")
             }
+            Step::CouncilRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+                review,
+            } => write!(
+                f,
+                "council-requested {attempt} {k} {head} {target} {workspace} {review}"
+            ),
+            Step::CouncilStarted { k } => write!(f, "council-started {k}"),
+            Step::CouncilEnded { k, end } => {
+                let json = serde_json::to_string(end).map_err(|_| fmt::Error)?;
+                write!(f, "council-ended {k} {json}")
+            }
+            Step::CouncilPosted { k, comment } => write!(f, "council-posted {k} {comment}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -1879,12 +2029,17 @@ impl RoundKind {
 #[cfg(test)]
 mod tests {
     mod typed {
-        use super::super::{CouncilKind, CouncilSettle, CouncilSite, ReadResult, RoundKind, Step};
+        use super::super::{
+            CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, QueuedKind,
+            ReadResult, RoundKind, Step,
+        };
         use super::super::{
             council_forms, director_forms, end_forms, gate_forms, launch_forms, round_forms,
             send_forms,
         };
+        use crate::factory::council::Win;
         use foundry_proto::ids::SessionId;
+        use foundry_proto::settings::CouncilLens;
 
         fn variant(step: &Step) -> &'static str {
             match step {
@@ -2012,6 +2167,10 @@ mod tests {
                 Step::TurnModeRelay => "TurnModeRelay",
                 Step::CouncilFinding { .. } => "CouncilFinding",
                 Step::CouncilSaved { .. } => "CouncilSaved",
+                Step::CouncilRequested { .. } => "CouncilRequested",
+                Step::CouncilStarted { .. } => "CouncilStarted",
+                Step::CouncilEnded { .. } => "CouncilEnded",
+                Step::CouncilPosted { .. } => "CouncilPosted",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2022,7 +2181,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 112);
+            assert_eq!(distinct.len(), 116);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2108,6 +2267,32 @@ mod tests {
                         reason: "out of scope".into(),
                     }],
                 },
+                Step::CouncilRequested {
+                    attempt: 2,
+                    k: 3,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    target: "machine".into(),
+                    workspace: "workspace".into(),
+                    review: 4,
+                },
+                Step::CouncilStarted { k: 3 },
+                Step::CouncilEnded {
+                    k: 3,
+                    end: CouncilEnd {
+                        seats: vec![CouncilSeatEnd {
+                            lens: CouncilLens::ShippingRisk,
+                            model: "opus".into(),
+                            effort: "high".into(),
+                            ready: true,
+                            win: Some(Win::High),
+                            risk: None,
+                        }],
+                        clean: true,
+                        diff_facts: Some("3a00".into()),
+                        diff_facts_failed: String::new(),
+                    },
+                },
+                Step::CouncilPosted { k: 3, comment: 99 },
             ]
         }
 
@@ -2387,7 +2572,7 @@ mod tests {
                 },
                 Step::GateQueued {
                     attempt: 1,
-                    review: true,
+                    kind: QueuedKind::Council,
                     ms: 1700,
                 },
                 Step::CiWaiting {
@@ -2587,7 +2772,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 112);
+            assert_eq!(named.len(), 116);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3079,10 +3264,15 @@ mod tests {
     }
 
     mod council {
-        use super::super::{CouncilKind, CouncilSettle, CouncilSite, Step};
+        use super::super::super::OUTPUT_LIMIT;
+        use super::super::{
+            CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, Step,
+        };
         use super::super::{
             director_forms, end_forms, gate_forms, launch_forms, round_forms, send_forms,
         };
+        use crate::factory::council::{Risk, Win};
+        use foundry_proto::settings::CouncilLens;
 
         const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
         const BASE: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
@@ -3273,6 +3463,51 @@ mod tests {
             }
         }
 
+        fn ended(facts: usize) -> CouncilEnd {
+            CouncilEnd {
+                seats: vec![CouncilSeatEnd {
+                    lens: CouncilLens::Intent,
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                    ready: true,
+                    win: Some(Win::High),
+                    risk: Some(Risk::Low),
+                }],
+                clean: true,
+                diff_facts: Some("ab".repeat(facts)),
+                diff_facts_failed: String::new(),
+            }
+        }
+
+        #[test]
+        fn facts_that_fit_the_ledgers_cut_are_kept_and_one_byte_more_leaves_them_out() {
+            let bare = Step::council_ended(3, ended(0)).to_string().len();
+            let room = (OUTPUT_LIMIT - bare) / 2;
+            let kept = Step::council_ended(3, ended(room));
+            assert!(OUTPUT_LIMIT - kept.to_string().len() < 2);
+            assert_eq!(
+                kept,
+                Step::CouncilEnded {
+                    k: 3,
+                    end: ended(room)
+                }
+            );
+            assert_eq!(Step::parse(&kept.to_string()), kept);
+            let cut = Step::council_ended(3, ended(room + 1));
+            assert_eq!(
+                cut,
+                Step::CouncilEnded {
+                    k: 3,
+                    end: CouncilEnd {
+                        diff_facts: None,
+                        diff_facts_failed: "the diff's facts were too large to keep".to_owned(),
+                        ..ended(0)
+                    },
+                }
+            );
+            assert_eq!(Step::parse(&cut.to_string()), cut);
+        }
+
         #[test]
         fn an_old_ledger_never_parses_as_a_council_step() {
             let old = gate_forms::ACCEPTED
@@ -3287,7 +3522,13 @@ mod tests {
                 assert!(
                     !matches!(
                         parsed,
-                        Step::CouncilFinding { .. } | Step::CouncilSaved { .. } | Step::Unknown(_)
+                        Step::CouncilFinding { .. }
+                            | Step::CouncilSaved { .. }
+                            | Step::CouncilRequested { .. }
+                            | Step::CouncilStarted { .. }
+                            | Step::CouncilEnded { .. }
+                            | Step::CouncilPosted { .. }
+                            | Step::Unknown(_)
                     ),
                     "{text:?}"
                 );
@@ -3435,6 +3676,7 @@ pub(crate) mod gate_forms {
         ("GateWaiting", "gate-waiting 1 2"),
         ("GateQueued", "gate-queued 1 gate 1700000000000"),
         ("GateQueued", "gate-queued 2 review 0"),
+        ("GateQueued", "gate-queued 2 council 5"),
         (
             "CiWaiting",
             "ci-waiting 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 0 main",
@@ -4898,7 +5140,14 @@ pub(crate) mod director_forms {
 
 #[cfg(test)]
 pub(crate) mod council_forms {
-    pub(crate) const NAMES: &[&str] = &["CouncilFinding", "CouncilSaved"];
+    pub(crate) const NAMES: &[&str] = &[
+        "CouncilFinding",
+        "CouncilSaved",
+        "CouncilRequested",
+        "CouncilStarted",
+        "CouncilEnded",
+        "CouncilPosted",
+    ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
         (
@@ -4917,6 +5166,20 @@ pub(crate) mod council_forms {
             "CouncilSaved",
             r#"council-saved 7 review 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 {"clean":true,"open":[],"closed":[],"settled":[]}"#,
         ),
+        (
+            "CouncilRequested",
+            r#"council-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
+        ),
+        ("CouncilStarted", r#"council-started 2"#),
+        (
+            "CouncilEnded",
+            r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a00"}"#,
+        ),
+        (
+            "CouncilEnded",
+            r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":null,"diff_facts_failed":"the diff's facts were too large to keep"}"#,
+        ),
+        ("CouncilPosted", r#"council-posted 2 99"#),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -4951,10 +5214,43 @@ pub(crate) mod council_forms {
             "CouncilSaved",
             "council-saved 7 review 1 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 not json",
         ),
+        (
+            "CouncilRequested",
+            r#"council-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace"#,
+        ),
+        (
+            "CouncilRequested",
+            r#"council-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 0"#,
+        ),
+        (
+            "CouncilRequested",
+            r#"council-requested 1 2 abc machine workspace 1"#,
+        ),
+        (
+            "CouncilRequested",
+            r#"council-requested 01 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
+        ),
+        ("CouncilStarted", r#"council-started"#),
+        ("CouncilStarted", r#"council-started 2 3"#),
+        ("CouncilEnded", r#"council-ended 2"#),
+        (
+            "CouncilEnded",
+            r#"council-ended 2 {"seats":[],"clean":false,"diff_facts":null}"#,
+        ),
+        (
+            "CouncilEnded",
+            r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a0"}"#,
+        ),
+        (
+            "CouncilEnded",
+            r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3A00"}"#,
+        ),
+        ("CouncilPosted", r#"council-posted 2"#),
+        ("CouncilPosted", r#"council-posted 2 0"#),
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_two_names_and_every_name_has_an_accepted_and_a_rejected_form()
+    fn every_form_is_tagged_with_one_of_the_names_and_every_name_has_an_accepted_and_a_rejected_form()
      {
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
