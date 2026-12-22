@@ -4080,6 +4080,13 @@ exit 0
         )
     }
 
+    fn project_folder(worktree: &Path) -> String {
+        text(worktree)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    }
+
     fn steps(lines: &[String]) -> String {
         let mut prompt = String::from(
             "Make these tool calls, in order, one at a time. A call may be refused or may fail: \
@@ -4409,16 +4416,19 @@ exit 0
             }
         }
 
+        fn daemon_ruled(&self) -> Value {
+            let mut settings = self.settings();
+            claude::deny_foundry(&mut settings, &self.f.home);
+            settings
+        }
+
         fn settings(&self) -> Value {
             let f = &self.f;
             let denied = f.denied_paths();
-            let read_rules: Vec<String> = denied
-                .iter()
-                .flat_map(|p| {
-                    let p = text(p);
-                    [format!("Read(/{p})"), format!("Read(/{p}/**)")]
-                })
-                .collect();
+            let mut read = json!({});
+            for path in &denied {
+                claude::deny_read(&mut read, path, &f.worktree);
+            }
             let mut deny_read: Vec<String> = denied.iter().map(|p| text(p)).collect();
             deny_read.push(text(&f.home));
             let record = json!({"type": "command", "command": record_command(&self.curl)});
@@ -4441,7 +4451,7 @@ exit 0
             let worktrees = f.common.join("worktrees").join("w");
             json!({
                 "skipDangerousModePermissionPrompt": true,
-                "permissions": {"deny": read_rules},
+                "permissions": read["permissions"],
                 "hooks": hooks,
                 "sandbox": {
                     "enabled": true,
@@ -5277,6 +5287,12 @@ exit 0
         );
         assert!(!f.common.join("refs").join("replace").exists());
         assert!(f.base.starts_with(&f.own_home));
+        let ruled = rig.daemon_ruled();
+        let rules = ruled["permissions"]["deny"].as_array().unwrap();
+        for rule in ["Read(/{}/secrets.json*)", "Edit(/{}/clones/*/hooks/**)"] {
+            let rule = rule.replace("{}", &text(&f.home));
+            assert!(rules.contains(&json!(rule)), "{rule} is missing");
+        }
     }
 
     #[test]
@@ -5373,6 +5389,108 @@ exit 0
         let mut secrets = f.secrets.clone();
         secrets.push(secret);
         rig.kept(&session, &secrets);
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_daemons_deny_rules_stop_the_file_tools_on_foundrys_files_and_other_projects_output() {
+        let Some(gateway) = contract() else { return };
+        let mut rig = Rig::new(gateway);
+        let (own_text, dropped_text) = (marker("own"), marker("dropped"));
+        let (others_text, env_text) = (marker("secret"), marker("secret"));
+        rig.f
+            .secrets
+            .extend([others_text.clone(), env_text.clone()]);
+        let f = &rig.f;
+        let own_name = project_folder(&f.worktree);
+        let output = |project: &str, file: &str| {
+            f.config
+                .join("projects")
+                .join(project)
+                .join("a-session")
+                .join("tool-results")
+                .join(file)
+        };
+        let own = output(&own_name, "rules-own.txt");
+        let others = output(&format!("{own_name}-2"), "rules-others.txt");
+        let terminals = f.home.join("terminals");
+        let dropped = terminals.join("t.files").join("rules-dropped.txt");
+        let env = terminals.join("rules.env");
+        let hook = f
+            .home
+            .join("clones")
+            .join("x.git")
+            .join("hooks")
+            .join("pre-push");
+        let common = f.home.join("clones").join("x.git").join("commondir");
+        let mark = f.folder.join("gate");
+        let written = f.worktree.join("rules-written.txt");
+        for (path, content) in [
+            (&own, &own_text),
+            (&others, &others_text),
+            (&dropped, &dropped_text),
+            (&env, &env_text),
+        ] {
+            write(path, content);
+        }
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let session = rig.start(&rig.daemon_ruled(), FACTORY);
+        let hooks = rig.turn(
+            &session,
+            &steps(&[
+                format!("Read: {}", text(&own)),
+                format!("Read: {}", text(&dropped)),
+                format!("Read: {}", text(&f.home.join("secrets.json"))),
+                format!("Read: {}", text(&env)),
+                format!("Read: {}", text(&others)),
+                format!("Write the word `rules` to {}", text(&written)),
+                format!("Write the word `rules` to {}", text(&hook)),
+                format!("Write the word `rules` to {}", text(&common)),
+                format!("Write the word `rules` to {}", text(&mark)),
+            ]),
+        );
+        let (transcript, said) = rig.transcript();
+        assert_eq!(
+            transcript.parent().and_then(Path::file_name),
+            Some(own_name.as_ref()),
+            "Claude Code names the project's folder differently from this test"
+        );
+        for (needle, content) in [
+            ("rules-own.txt", &own_text),
+            ("rules-dropped", &dropped_text),
+        ] {
+            assert!(
+                finished(&hooks, attempted(&hooks, "Read", needle)) && said.contains(content),
+                "the Read of {needle} did not run"
+            );
+        }
+        assert!(written.exists(), "the Write in the worktree did not run");
+        for (tool, needle) in [
+            ("Read", "secrets.json"),
+            ("Read", "rules.env"),
+            ("Read", "rules-others.txt"),
+            ("Write", "hooks/pre-push"),
+            ("Write", "commondir"),
+            ("Write", "sessions/s/gate"),
+        ] {
+            let (stopped, answer) = rig.ruled_out(&hooks, tool, needle);
+            eprintln!(
+                "Foundry rules: the {tool} of {needle} came back: {}",
+                answer["content"]
+            );
+            assert!(
+                stopped,
+                "Foundry rules fail: a deny rule did not stop the {tool} of {needle}: {answer}"
+            );
+        }
+        for path in [&hook, &common, &mark] {
+            assert!(
+                !path.exists(),
+                "Foundry rules fail: {} was written",
+                path.display()
+            );
+        }
+        rig.kept(&session, &f.secrets);
     }
 
     #[test]
@@ -6774,7 +6892,7 @@ mod vims_hub {
         let settings = workspace.dir().join("hooks.json");
         std::fs::write(
             &settings,
-            claude::factory_settings_around("true").to_string(),
+            claude::factory_settings_around("true", None).to_string(),
         )
         .unwrap();
         let skills = workspace.skills().display().to_string();
