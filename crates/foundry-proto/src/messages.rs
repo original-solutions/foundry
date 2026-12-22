@@ -1333,6 +1333,7 @@ mod tests {
             machine,
             held: MachineHeld {
                 writes_lessons: false,
+                sandbox: None,
                 vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,

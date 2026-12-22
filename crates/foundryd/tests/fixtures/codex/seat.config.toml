@@ -1,0 +1,103 @@
+model_reasoning_effort = "@EFFORT@"
+check_for_update_on_startup = false
+model_provider = "foundry"
+approval_policy = "never"
+web_search = "disabled"
+project_doc_max_bytes = 0
+default_permissions = "foundry-seat"
+
+[projects."@WORKTREE@"]
+trust_level = "untrusted"
+
+[permissions.foundry-seat.filesystem]
+":root" = "deny"
+":minimal" = "read"
+"@WORKTREE@" = "read"
+"@SESSION@/messages" = "read"
+"@CODEX_PROGRAM@" = "read"
+
+[permissions.foundry-seat.network]
+enabled = false
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreModelRequest]]
+
+[[hooks.PreModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreToolUse]]
+matcher = "^apply_patch$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "@REFUSE_PATCH@"
+
+[[hooks.PostToolUse]]
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "@DENY_REQUEST@"
+
+[[hooks.PostModelRequest]]
+
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Interrupt]]
+
+[[hooks.Interrupt.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[model_providers.foundry]
+name = "Foundry"
+base_url = "@BASE_URL@"
+env_key = "FOUNDRY_PROVIDER_KEY"
+
+[shell_environment_policy]
+filters = { "FOUNDRY_PROVIDER_KEY" = "exclude" }

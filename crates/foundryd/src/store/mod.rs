@@ -125,6 +125,15 @@ const MIGRATIONS: &[&str] = &[
          only INTEGER PRIMARY KEY CHECK (only = 1),
          measurement TEXT NOT NULL
      );",
+    "CREATE INDEX factory_records_away_by_owner
+         ON factory_records (owner, version)
+         WHERE kind = 'away_post';
+     CREATE INDEX factory_records_away_by_post
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END,
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END
+         )
+         WHERE kind = 'away_post';",
     "CREATE INDEX factory_records_schedule_event_name
          ON factory_records (
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,

@@ -244,6 +244,7 @@ describe("need you table rows", () => {
     ["disk_low", "warn"],
     ["update_refused", "warn"],
     ["claude_logged_out", "err"],
+    ["webhook_failing", "warn"],
     ["gateway_unhealthy", "err"],
     ["gateway_refuses_keys", "err"],
     ["static_key_in_use", "err"],
