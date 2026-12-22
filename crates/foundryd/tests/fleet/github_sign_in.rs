@@ -233,8 +233,11 @@ async fn a_github_sign_in_naming_another_machine_keeps_its_token_there_and_nowhe
     assert_eq!(on_b.stored().as_deref(), Some(TOKEN));
     assert_eq!(on_a.stored(), None);
     assert_eq!((on_a.folders(), on_b.folders()), (0, 0));
-    let (status, _) = on_a.call("POST", &format!("{path}/cancel")).await;
-    assert_eq!(status, 200);
+    let (status, text) = on_a.call("POST", &format!("{path}/cancel")).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("too late to cancel"), "{text}");
+    assert!(!text.contains(TOKEN));
+    assert_eq!(on_b.stored().as_deref(), Some(TOKEN));
     let unknown = format!(
         "/api/machines/{}/github/sign-in/{}",
         b.id,
