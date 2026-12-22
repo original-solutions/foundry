@@ -10523,6 +10523,11 @@ mod view_tests {
                     "the session stopped and said it was stuck",
                     Some("I dispute c11 and abc1."),
                 ),
+                (
+                    StuckCode::SessionStuck,
+                    "the session stopped over a missing credential",
+                    Some("c3 was settled by a person, but the credentials are missing."),
+                ),
             ] {
                 let fleet = stopped(code.clone(), reason, session).await;
                 assert_eq!(council_stop(&fleet[0]).await, Value::Null, "{reason}");

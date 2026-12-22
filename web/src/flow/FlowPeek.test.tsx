@@ -508,6 +508,8 @@ describe("settle_from_foundry", () => {
   const FINDINGS = `/api/factory/runs/${RUN}/findings`;
   const SETTLE = `/api/factory/runs/${RUN}/settle`;
   const DONE = "All findings are settled. Retry reviews this commit again.";
+  const FIRST = "The new attempt must first get past what stopped this run.";
+  const NO_RETRY = "This run has no Retry. Mark the issue ready again instead.";
   const finding = (id: string, extra: Partial<RunFinding> = {}): RunFinding => ({ id, text: `the ${id} text`, path: "src/a.rs", line: 7, state: "open", ...extra });
   const settled = (id: string) => finding(id, { state: "settled" });
   const says = (...findings: RunFinding[]) => () => json(200, { findings } satisfies RunFindings);
@@ -553,6 +555,7 @@ describe("settle_from_foundry", () => {
     because("known");
     press();
     expect(await screen.findByText(DONE)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe(DONE);
     expect(within(await block()).queryByRole("listitem")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
@@ -562,6 +565,7 @@ describe("settle_from_foundry", () => {
     fakeDaemon({ [FINDINGS]: over(settled("c1"), settled("c3")) });
     await peek(stuck({ code: "session-stuck", reason: "the session stopped and said it was stuck\n\nI went through the review and" }));
     expect(within(await block()).getByText(DONE)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe(DONE);
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });
 
@@ -579,10 +583,10 @@ describe("settle_from_foundry", () => {
   });
 
   it.each([
-    ["on a stop the findings did not cause", { code: "time-limit" }, true],
-    ["on a rejected acceptance receipt", { code: "review-rounds-spent", reason: "the acceptance receipt was rejected and the review rounds are spent" }, true],
-    ["with no Retry offered", { code: "text-changed-during-build" }, false],
-  ] as const)("says every finding is settled once the last one listed is settled, %s", async (_, stop, retryable) => {
+    ["on a stop the findings did not cause", { code: "time-limit" }, true, FIRST],
+    ["on a rejected acceptance receipt", { code: "review-rounds-spent", reason: "the acceptance receipt was rejected and the review rounds are spent" }, true, FIRST],
+    ["with no Retry offered", { code: "text-changed-during-build" }, false, NO_RETRY],
+  ] as const)("says every finding is settled once the last one listed is settled, and what stands before that review, %s", async (_, stop, retryable, next) => {
     const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2")) });
     await peek(stuck(stop, retryable));
     await block();
@@ -596,6 +600,7 @@ describe("settle_from_foundry", () => {
     because("known too");
     press();
     expect(await screen.findByText(DONE)).toBeDefined();
+    expect(Array.from(screen.getByRole("status").children, (line) => line.textContent)).toEqual([DONE, next]);
     expect(within(await block()).queryByRole("listitem")).toBeNull();
     expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(retryable);
