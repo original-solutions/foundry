@@ -1821,6 +1821,39 @@ describe("flow card merge", () => {
   });
 });
 
+describe("why the factory has not merged", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const HELD = "Not merged by the factory: a seat rated the risk medium.";
+  const WAITING = "The factory will merge this once the gate run clears.";
+  const ready = (extra: Partial<LiveRun> = {}) =>
+    runCard(liveRun({ run: "o__r__42__1", title: "Fix login", step: "pr-open", pr_url: PR, ...extra }), "merge", { prUrl: PR });
+  const line = (card: HTMLElement) => card.querySelector("[data-merge-note]");
+
+  it.each([
+    ["a held note", { merge_note: HELD }, HELD, "Merge"],
+    ["a waiting note", { merge_note: WAITING }, WAITING, "Merge"],
+    ["a held note on a conflicting pull request", { merge_note: HELD, conflict: true }, HELD, "Resolve conflicts"],
+  ] as [string, Partial<LiveRun>, string, string][])("shows %s as one line above the buttons", (_name, extra, words, action) => {
+    const card = show(ready(extra));
+    const note = line(card) as HTMLElement;
+    expect(note.textContent).toBe(words);
+    expect(within(card).getAllByText(words)).toHaveLength(1);
+    const pressed = within(card).getByRole("button", { name: action });
+    expect(note.compareDocumentPosition(pressed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows no line when the run has no note, and keeps Merge", () => {
+    const card = show(ready());
+    expect(line(card)).toBeNull();
+    expect(within(card).getByRole("button", { name: "Merge" })).toBeDefined();
+  });
+
+  it("shows no line on a run that is not ready to merge", () => {
+    const card = show(runCard(liveRun({ step: "building", pr_url: PR, merge_note: HELD }), "building", { prUrl: PR }));
+    expect(line(card)).toBeNull();
+  });
+});
+
 describe("a Ready for merge card whose pull request conflicts", () => {
   const PR = "https://github.com/o/r/pull/7";
   const ready = (extra: Partial<LiveRun> = {}) =>
