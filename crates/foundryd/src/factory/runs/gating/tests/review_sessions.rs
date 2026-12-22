@@ -353,9 +353,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         fn accepted(&mut self) {
+            self.accepted_with(PASSING);
+        }
+
+        fn accepted_with(&mut self, text: &str) {
             if self.local {
                 local::passed_setup(&mut self.rig, &self.run, PASS_TAIL);
-                local::receipt_read(&mut self.rig, &self.run, PASSING);
+                local::receipt_read(&mut self.rig, &self.run, text);
             } else {
                 self.hub.set_runs(
                     &self.head,
@@ -371,7 +375,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 self.show(SessionState::Idle);
                 self.rig
                     .worker
-                    .on_factory_file(Ok(receipt_on(PASSING, &self.head)));
+                    .on_factory_file(Ok(receipt_on(text, &self.head)));
                 self.go();
             }
             assert!(has_step(
@@ -382,7 +386,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(in crate::factory::runs::gating::tests) fn started(&mut self) {
-            self.accepted();
+            self.started_with(PASSING);
+        }
+
+        pub(in crate::factory::runs::gating::tests) fn started_with(&mut self, text: &str) {
+            self.accepted_with(text);
             self.show(SessionState::Finished);
             for _ in 0..4 {
                 self.go();
@@ -695,6 +703,388 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
         assert_eq!(step, GateStep::Passed { pr: 12 });
         assert!(!flow.hub.lock().pulls[&12].draft);
+    }
+
+    mod needs_a_person {
+        use super::*;
+
+        const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
+
+        const ITEMS: &str = r#"[{"criterion":"It works.","what":"a person opens the page"}]"#;
+
+        fn section(head: &str) -> String {
+            format!(
+                "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n\n- [ ] It works.: a person opens the page",
+                crate::factory::text::short_sha(head)
+            )
+        }
+
+        fn passed_comment(flow: &mut Flow) -> String {
+            let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+            assert_eq!(step, GateStep::Passed { pr: 12 });
+            let comment = flow
+                .rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment");
+            comment.split("\n\n<!-- ").next().unwrap().to_owned()
+        }
+
+        fn at(flow: &Flow, wanted: &str) -> usize {
+            let steps = flow.rig.steps(&flow.run);
+            steps
+                .iter()
+                .position(|step| step == wanted || step.starts_with(&format!("{wanted} ")))
+                .unwrap_or_else(|| panic!("no {wanted:?} step in {steps:?}"))
+        }
+
+        #[test]
+        fn an_accepted_receipt_in_ci_records_the_list_before_the_pass_and_the_comment_ends_with_it()
+        {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 1 {ITEMS}")
+            ));
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn an_accepted_receipt_on_a_local_gate_gives_the_same_list_and_comment() {
+            let mut flow = Flow::local();
+            flow.started_with(NEEDS);
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 2 {ITEMS}")
+            ));
+            assert!(at(&flow, "gate-receipt-needs-person 2") < at(&flow, "gate-receipt-passed 2"));
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn each_text_in_the_list_is_hidden_before_it_is_recorded() {
+            let mut flow = Flow::ci();
+            flow.rig.tracker = Hiding::new(
+                flow.hub.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            )
+            .with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+            flow.started_with(&NEEDS.replace("a person opens the page", "a person types hunter2"));
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person types [hidden]"}]"#
+            ));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps.iter().any(|step| step.contains("hunter2")),
+                "{steps:?}"
+            );
+        }
+
+        #[test]
+        fn a_receipt_with_none_writes_no_list_and_the_comment_has_no_section() {
+            let mut flow = Flow::ci();
+            flow.started();
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-receipt-needs-person"),
+                0
+            );
+            let comment = passed_comment(&mut flow);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn a_reason_longer_than_the_ledger_keeps_is_still_recorded_and_listed() {
+            let long = NEEDS.replace("a person opens the page", &"x".repeat(70_000));
+            let mut flow = Flow::ci();
+            flow.started_with(&long);
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert_eq!(req.needs_person.len(), 1);
+            let comment = passed_comment(&mut flow);
+            assert!(
+                comment.ends_with(&format!("- [ ] It works.: {}\u{2026}", "x".repeat(200))),
+                "{comment}"
+            );
+        }
+
+        #[test]
+        fn a_list_recorded_before_a_crash_and_read_again_is_listed_once() {
+            let mut flow = Flow::ci();
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            flow.rig.worker.on_create(Ok(gate_ws(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(flow.go(), GateStep::Running);
+            flow.show(SessionState::Working);
+            flow.show(SessionState::Idle);
+            flow.rig
+                .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            flow.go();
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let lists: Vec<_> = log
+                .gates
+                .reqs
+                .iter()
+                .filter(|req| req.k == 1)
+                .map(|req| req.needs_person.clone())
+                .collect();
+            assert_eq!(lists.len(), 1);
+            assert_eq!(lists[0].len(), 1);
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    break;
+                }
+            }
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert_eq!(
+                comment.matches("**Needs a person before merge**").count(),
+                1
+            );
+            assert_eq!(comment.matches("- [ ] It works.").count(), 1);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn the_comment_uses_the_list_of_the_attempt_that_passed_never_an_earlier_one() {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            flow.again();
+            let before = flow.rig.worker.review_starts().len();
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if flow.rig.worker.review_starts().len() > before {
+                    break;
+                }
+            }
+            let comment = passed_comment_round(&mut flow, 2);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn a_pass_with_no_accepted_receipt_of_its_own_lists_nothing_from_an_earlier_attempt() {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            flow.rig.config.review_gate = false;
+            flow.turn += 1;
+            flow.head = pushed(&flow.hub, u32::try_from(flow.turn).unwrap());
+            reported_again(&mut flow.rig, &flow.run, &flow.hub, flow.turn);
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                None,
+                None,
+                flow.turn,
+            );
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            let mut step = flow.go();
+            for _ in 0..6 {
+                if matches!(step, GateStep::Passed { .. }) {
+                    break;
+                }
+                step = flow.go();
+            }
+            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-requested "),
+                1
+            );
+            let comment = flow
+                .rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment");
+            assert!(comment.contains("(attempt 2,"), "{comment}");
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        fn passed_comment_round(flow: &mut Flow, round: u64) -> String {
+            let step = flow.finishes(ReviewState::Done, Some(result(0, "done", round, (0, 0))));
+            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+            flow.rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment")
+        }
+
+        fn hiding(flow: &mut Flow, hide: impl Fn(&str) -> String + Send + Sync + 'static) {
+            flow.rig.tracker =
+                Hiding::new(flow.hub.clone(), Arc::new(hide)).with_poster(Arc::new(|| {
+                    Ok(Poster {
+                        login: BOT.into(),
+                        token: TOKEN.into(),
+                    })
+                }));
+        }
+
+        fn idle_session(flow: &mut Flow) {
+            working_session(flow);
+            flow.show(SessionState::Idle);
+        }
+
+        fn working_session(flow: &mut Flow) {
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            flow.rig.worker.on_create(Ok(gate_ws(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(flow.go(), GateStep::Running);
+            flow.show(SessionState::Working);
+        }
+
+        fn review_started(flow: &mut Flow) {
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    return;
+                }
+            }
+            panic!("no review started in {:?}", calls(&flow.rig));
+        }
+
+        #[test]
+        fn a_list_recorded_before_a_retried_session_is_not_listed_after_the_retry() {
+            let mut flow = Flow::ci();
+            working_session(&mut flow);
+            flow.rig
+                .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            flow.show(SessionState::Failed);
+            assert_eq!(flow.go(), GateStep::Running);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-retried 1 1 1 "),
+                1
+            );
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert!(req.needs_person.is_empty(), "{:?}", req.needs_person);
+            flow.show(SessionState::Working);
+            flow.show(SessionState::Idle);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(PASSING, &flow.head)));
+            flow.go();
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            review_started(&mut flow);
+            let comment = passed_comment(&mut flow);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn an_unreadable_secret_store_records_no_list_and_no_pass_until_it_reads() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let mut flow = Flow::ci();
+            let failed = Arc::new(AtomicBool::new(false));
+            let once = failed.clone();
+            hiding(&mut flow, move |text: &str| {
+                if text == "a person opens the page" && !once.swap(true, Ordering::SeqCst) {
+                    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+            idle_session(&mut flow);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            let step = try_go(&flow.rig, &flow.run);
+            assert!(
+                matches!(&step, Err(RunError::Invalid(why)) if why.contains("the secret store could not be read")),
+                "{step:?}"
+            );
+            assert!(failed.load(Ordering::SeqCst));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-needs-person"));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-passed"));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps
+                    .iter()
+                    .any(|step| step.contains(crate::secrets::HIDDEN_UNREADABLE)),
+                "{steps:?}"
+            );
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            flow.go();
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 1 {ITEMS}")
+            ));
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+        }
+
+        #[test]
+        fn a_secret_that_crosses_the_cut_leaves_no_prefix_in_the_steps_or_the_comment() {
+            const SECRET: &str = "zq9heldsecretvalue";
+            let mut flow = Flow::ci();
+            hiding(&mut flow, |text: &str| text.replace(SECRET, "[hidden]"));
+            let what = format!("{} {SECRET}", "x".repeat(195));
+            flow.started_with(&NEEDS.replace("a person opens the page", &what));
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let comment = passed_comment(&mut flow);
+            let prefix = &SECRET[..4];
+            let steps = flow.rig.steps(&flow.run);
+            assert!(!steps.iter().any(|step| step.contains(prefix)), "{steps:?}");
+            assert!(
+                comment.contains("**Needs a person before merge**"),
+                "{comment}"
+            );
+            assert!(!comment.contains(prefix), "{comment}");
+            let comments = flow.rig.sim.comments();
+            assert!(!comments.iter().any(|c| c.contains(prefix)), "{comments:?}");
+        }
     }
 
     #[test]
@@ -5421,6 +5811,63 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             .filter(|cause| cause["attempt"] == 2)
                             .collect();
                         assert!(reads.is_empty(), "{reads:?}");
+                    }
+
+                    mod needs_a_person {
+                        use super::*;
+
+                        const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
+
+                        fn placed_needing_a_person(flow: &mut Flow) {
+                            flow.started_with(NEEDS);
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(open(1, (1, 0)))),
+                                sent_back_at(1)
+                            );
+                            let step = stops(flow, STOP);
+                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                                panic!("the stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule(flow, &asked), GateStep::Running);
+                            fleet(flow, 2, &[1], None);
+                        }
+
+                        #[test]
+                        fn the_ruled_gates_results_comment_ends_with_the_list_of_the_receipt_it_reuses()
+                         {
+                            let mut flow = arbitrated();
+                            placed_needing_a_person(&mut flow);
+                            assert_eq!(
+                                ruled(&flow, "ruling F1 wrong: the test covers it"),
+                                GateStep::NotReady
+                            );
+                            view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                            reviewing(&mut flow);
+                            let mut step = flow.finishes(ReviewState::Done, Some(passing(2)));
+                            for _ in 0..8 {
+                                if matches!(step, GateStep::Passed { .. }) {
+                                    break;
+                                }
+                                flow.show(SessionState::Finished);
+                                step = flow.go();
+                            }
+                            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            let req = log.session_req(2).expect("the ruled gate");
+                            assert_eq!(req.needs_person.len(), 1);
+                            let posted = results(&flow);
+                            assert_eq!(posted.len(), 1, "{posted:?}");
+                            assert!(posted[0].contains("(attempt 2,"), "{posted:?}");
+                            let comment = posted[0].split("\n\n<!-- ").next().unwrap();
+                            assert!(
+                                comment.ends_with(&format!(
+                                    "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n\n- [ ] It works.: a person opens the page",
+                                    crate::factory::text::short_sha(HEAD)
+                                )),
+                                "{comment}"
+                            );
+                        }
                     }
 
                     #[test]

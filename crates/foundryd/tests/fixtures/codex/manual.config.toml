@@ -1,0 +1,79 @@
+model_reasoning_effort = "@EFFORT@"
+check_for_update_on_startup = false
+model_provider = "foundry"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+developer_instructions = "If this folder has an AGENTS.md, read it first and follow it."
+
+[projects."@WORKTREE@"]
+trust_level = "untrusted"
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreModelRequest]]
+
+[[hooks.PreModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PostToolUse]]
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PostModelRequest]]
+
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Interrupt]]
+
+[[hooks.Interrupt.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[model_providers.foundry]
+name = "Foundry"
+base_url = "@BASE_URL@"
+env_key = "FOUNDRY_PROVIDER_KEY"
+
+[shell_environment_policy]
+filters = { "FOUNDRY_PROVIDER_KEY" = "exclude" }

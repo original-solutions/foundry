@@ -10,7 +10,7 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 - `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
 - `a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt` ("Resuming a conversation") ran only on 2.1.354;
 - `a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear` ("A Director session") ran only on 2.1.355;
-- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt") and the account tests ("Account directories") have not run against a model.
+- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt"), the account tests ("Account directories") and the two tests of `mod provider_keys` ("Provider keys") have not run against a model.
 
 So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule, a Director session's newest transcript and a refused permission request is unproven.
 
@@ -31,7 +31,7 @@ A machine takes no factory run, gate or gate session, and shows as held with the
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the person-session resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the person-session resume test and two turns for the factory resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The Director session test takes two short turns of the `fable` model (see "A Director session"). The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"), and the tests of `mod provider_keys`, which also remove both and take a key of their own (see "Provider keys"). Every test but the first session test, the failed turn test and the person-session resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the person-session resume test and two turns for the factory resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The Director session test takes two short turns of the `fable` model (see "A Director session"). The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -388,6 +388,41 @@ FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract optional_gatewa
 ```
 
 No run of them is recorded here.
+
+## Provider keys
+
+`docs/specs/agent-providers.md` lets a session run on an Anthropic API key (AP25). The two tests in `mod provider_keys` of `crates/foundryd/tests/claude_contract.rs` settle what it could not find out from the documentation. Each starts Claude Code with the key in `ANTHROPIC_API_KEY`, in a new `CLAUDE_CONFIG_DIR`, with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` removed.
+
+```text
+FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_API_KEY=<key> FOUNDRY_CONTRACT_SPENT_KEY=<spent key> cargo test -p foundryd --test claude_contract provider_keys -- --ignored --nocapture --test-threads=1
+```
+
+- `FOUNDRY_CONTRACT_API_KEY` holds an Anthropic API key that can pay for a turn. The first test needs it.
+- `FOUNDRY_CONTRACT_SPENT_KEY` holds a key at its vendor spending limit. The second test needs it.
+
+A test whose variable is missing fails and names it. The keys are read from the environment only. The key, and any part of it that Claude Code's question shows, are removed from what the tests print. Read the output yourself before you paste it here.
+
+- `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` approves the key in a first session. It then starts a second one on the same config folder, in another worktree, and takes one turn on the key. It fails when the second session asks again.
+- `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` takes one turn on the spent key and prints the `StopFailure` and its `error`. It fails on any other error, and when the turn completes, which means the key is not at its limit.
+
+The config folder is written as one whose first-run setup is finished, so the key's question is the only one the tests answer.
+
+| Question | Test | System | Claude Code version | Date | Result |
+|---|---|---|---|---|---|
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | macOS |  |  | not run yet |
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | Linux |  |  | not run yet |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | macOS |  |  | not run yet |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | Linux |  |  | not run yet |
+
+A result is `passed`, `failed`, `not produced` (no key at its limit could be had) or `not run yet`.
+
+If the first fails, Claude keys are for manual sessions only. For the second, `billing_error` makes the key Failed and `rate_limit` makes it At limit.
+
+The `StopFailure` a spent key gave, as it arrived:
+
+```json
+not run yet
+```
 
 ## Sandbox (session-permissions)
 
