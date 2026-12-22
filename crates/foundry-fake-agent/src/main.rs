@@ -313,7 +313,7 @@ fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
                     say(&format!("ARG={arg}"));
                 }
             }
-            Step::KeyHelper => say(&format!("KEY_LENGTH={}", helper_key_length(&settings))),
+            Step::KeyHelper => say(&format!("KEY_LENGTH={}", helper_key_length(&agent.config))),
             Step::Exit(code) => return Ok(code),
         }
     }
