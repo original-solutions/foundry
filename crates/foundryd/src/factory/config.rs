@@ -590,11 +590,11 @@ impl fmt::Display for DirectorRefusal {
             ),
             DirectorRefusal::FactoryLogin(login) => write!(
                 f,
-                "the Director login is `{login}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+                "the Director login is `{login}`, one of the project's GitHub logins, so its rulings would read as the factory's own"
             ),
             DirectorRefusal::Instructor(login) => write!(
                 f,
-                "the Director login is `{login}`, an instructor in {PATH}, so its answers would read as a person's instructions"
+                "the Director login is `{login}`, an instructor in {PATH}, so its rulings would read as a person's"
             ),
         }
     }
