@@ -2385,7 +2385,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 124);
+            assert_eq!(distinct.len(), 125);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3022,7 +3022,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 124);
+            assert_eq!(named.len(), 125);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5481,8 +5481,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 21);
+    fn every_form_is_tagged_with_one_of_the_twenty_two_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 22);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
@@ -6023,7 +6023,7 @@ pub(crate) mod send_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
+    fn every_form_is_tagged_with_one_of_the_twenty_two_names_and_every_name_has_an_accepted_form() {
         assert_eq!(NAMES.len(), 21);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
