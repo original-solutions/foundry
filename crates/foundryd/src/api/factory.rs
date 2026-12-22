@@ -2038,7 +2038,7 @@ async fn resume_here(
     let (status, said) = match refused {
         NotAsked::NoRun => return Err(ApiError::NotFound(format!("no run {run} here"))),
         NotAsked::Store(error) => return Err(error.into()),
-        NotAsked::Refused(said) | NotAsked::Overtaken(said) | NotAsked::NoRoom(said) => {
+        NotAsked::Refused(said) | NotAsked::LeaseLost(said) | NotAsked::NoRoom(said) => {
             (StatusCode::CONFLICT, said)
         }
         NotAsked::NoTracker => (
@@ -9260,7 +9260,7 @@ mod view_tests {
             };
             speaks(FACTORY_RESUME_SINCE);
             let asks = ResumeAsks::new(holder.store.clone(), holder.me, 1, Arc::new(str::to_owned));
-            asks.refuse(
+            let refusal = asks.refusal(
                 New {
                     run: run_id(),
                     session: SessionId::random(),
@@ -9271,8 +9271,8 @@ mod view_tests {
                     message: None,
                 },
                 "no",
-            )
-            .unwrap();
+            );
+            asks.refuse(&refusal).unwrap();
             let before = asks.read(&run_id()).unwrap();
             let (status, answer) = holder.post(&resume_path(), None).await;
             assert_eq!(status, 409, "{answer}");

@@ -1443,8 +1443,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
                     moved |= step != resumed::ResumedStep::Waiting;
-                    if step == resumed::ResumedStep::Resumed {
-                        resumed.extend(resumed::next_of(&held.record.run));
+                    match &step {
+                        resumed::ResumedStep::Resumed => {
+                            resumed.extend(resumed::next_of(&held.record.run));
+                        }
+                        resumed::ResumedStep::Withdrawn(why) => self.owe(&held.record, why),
+                        _ => {}
                     }
                     format!("resumed: {step:?}")
                 }

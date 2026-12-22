@@ -2,7 +2,7 @@ use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState}
 
 use super::*;
 use crate::factory::github::Comment;
-use crate::factory::resume_asks::{New, ResumeAskError, used_by};
+use crate::factory::resume_asks::{New, ResumeAskError, SECRETS_UNREADABLE, used_by};
 use crate::factory::review::POSTED_MARKER;
 use crate::factory::runs::resumed::{Asking, NotAsked, StuckAt};
 
@@ -15,6 +15,13 @@ pub(super) struct StuckPoll {
     stuck_at: Option<StuckAt>,
     backlog: Option<u64>,
     said: BTreeSet<String>,
+    owed: Option<Owed>,
+}
+
+#[derive(Debug, Clone)]
+struct Owed {
+    ask: ResumeAsk,
+    recorded: bool,
 }
 
 struct StuckSession {
@@ -65,8 +72,105 @@ fn marked(body: &str, marker: &str) -> bool {
     messages::is_resume_failed(body) && body.lines().any(|line| line.trim() == marker)
 }
 
+fn worded(refused: &NotAsked, repo: &str) -> (String, String) {
+    let (public, detail) = match refused {
+        NotAsked::Refused(said) | NotAsked::NoRoom(said) | NotAsked::LeaseLost(said) => {
+            return (said.clone(), said.clone());
+        }
+        NotAsked::NoRun => ("the run is not in the factory's records".into(), None),
+        NotAsked::NoTracker => (
+            format!("the factory's machine holds no GitHub credential for {repo}"),
+            None,
+        ),
+        NotAsked::Tracker(error) => (
+            "GitHub could not be read to check the issue".into(),
+            Some(error.to_string()),
+        ),
+        NotAsked::Store(error) => (
+            "the factory's records could not be read".into(),
+            Some(error.to_string()),
+        ),
+        NotAsked::Unrecorded(error @ ResumeAskError::SecretsUnreadable { .. }) => {
+            (SECRETS_UNREADABLE.into(), Some(error.to_string()))
+        }
+        NotAsked::Unrecorded(error) => (
+            "the resume could not be recorded".into(),
+            Some(error.to_string()),
+        ),
+    };
+    let detail = detail.unwrap_or_else(|| public.clone());
+    (public, detail)
+}
+
 impl Pass<'_, '_> {
+    pub(super) fn owe(&mut self, ask: &ResumeAsk, why: &str) {
+        if !matches!(ask.asked_by, ResumeAsker::Comment { .. }) {
+            return;
+        }
+        let ask = ResumeAsk {
+            public_reason: true,
+            state: ResumeState::Failed {
+                cause: ResumeFailure::Refused,
+                reason: Some(why.to_owned()),
+            },
+            ..ask.clone()
+        };
+        let poll = self.memo.stuck_polls.entry(ask.run.clone()).or_default();
+        poll.owed = Some(Owed {
+            ask,
+            recorded: true,
+        });
+    }
+
+    fn settle_owed(&mut self) -> Result<(), Ended> {
+        let owed: Vec<Owed> = self
+            .memo
+            .stuck_polls
+            .values()
+            .filter_map(|poll| poll.owed.clone())
+            .collect();
+        for Owed { ask, recorded } in owed {
+            let run = &ask.run;
+            let newest = self.ledger.next_attempt(run.repo(), run.issue())?;
+            let moved_on = newest != run.attempt().saturating_add(1);
+            self.settle(ask, recorded || moved_on)?;
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, ask: ResumeAsk, recorded: bool) -> Result<bool, Ended> {
+        let mut owed = Owed { ask, recorded };
+        let run = owed.ask.run.clone();
+        let mut unread = None;
+        if !recorded {
+            match self.ledger.resume_asks().refuse(&owed.ask) {
+                Ok(()) => owed.recorded = true,
+                Err(ResumeAskError::Superseded { .. }) => {
+                    self.memo.stuck_polls.entry(run).or_default().owed = None;
+                    return Err(Ended::Lost);
+                }
+                Err(ResumeAskError::Store(error)) => unread = Some(error),
+                Err(error) => tracing::warn!(
+                    project = %self.world.project.id,
+                    issue = run.issue(),
+                    "factory: a refused resume was not recorded, so the next pass records it: {error}"
+                ),
+            }
+        }
+        let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
+        poll.owed = Some(owed.clone());
+        let settled = self.say_failed(&owed.ask)? && owed.recorded;
+        if settled {
+            self.memo.stuck_polls.entry(run).or_default().owed = None;
+        }
+        match unread {
+            Some(error) => Err(error.into()),
+            None => Ok(settled),
+        }
+    }
+
     pub(super) fn stuck_comments(&mut self, known: &[Known]) -> Result<(), Ended> {
+        self.settle_owed()?;
         let listing = self.listing(State::Stuck);
         let issues: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
         let mut newest: BTreeMap<u64, RunId> = BTreeMap::new();
@@ -85,7 +189,7 @@ impl Pass<'_, '_> {
         if !listing.cut {
             self.memo
                 .stuck_polls
-                .retain(|run, _| newest.get(&run.issue()) == Some(run));
+                .retain(|run, poll| poll.owed.is_some() || newest.get(&run.issue()) == Some(run));
         }
         let mut refreshed = false;
         for run in newest.values() {
@@ -105,13 +209,17 @@ impl Pass<'_, '_> {
         let world = self.world;
         let project = world.project;
         let issue = run.issue();
+        let owes = |poll: &StuckPoll| poll.owed.is_some();
+        if self.memo.stuck_polls.get(run).is_some_and(owes) {
+            return Ok(());
+        }
         let ask = self
             .ledger
             .resume_asks()
             .read_any(run)?
             .map(|held| held.record);
         if let Some(ask) = &ask
-            && (ask.starting() || !self.say_failed(ask)?)
+            && (ask.starting() || !self.settle(ask.clone(), true)?)
         {
             return Ok(());
         }
@@ -185,41 +293,34 @@ impl Pass<'_, '_> {
             message: message.clone(),
         };
         let asked = resumed::ask(asking, run, |_| Some((world.tracker, project.bot.clone())));
-        let said = match asked {
-            Ok(()) => format!("comment {id} asked to resume it"),
-            Err(NotAsked::Refused(reason)) => {
-                let refused = self.ledger.resume_asks().refuse(
-                    New {
-                        run: run.clone(),
-                        session,
-                        asked_by,
-                        message,
-                    },
-                    &reason,
-                );
-                match refused {
-                    Ok(ask) => {
-                        self.say_failed(&ask)?;
-                        format!("comment {id} did not resume it: {reason}")
-                    }
-                    Err(ResumeAskError::Superseded { .. }) => return Err(Ended::Lost),
-                    Err(ResumeAskError::Store(error)) => return Err(error.into()),
-                    Err(error) => {
-                        format!("comment {id} waits, its refusal was not recorded: {error}")
-                    }
-                }
+        let refused = match asked {
+            Ok(()) => {
+                self.note(run, format!("comment {id} asked to resume it"));
+                return Ok(());
             }
-            Err(NotAsked::Store(error)) => return Err(error.into()),
-            Err(NotAsked::NoRoom(why) | NotAsked::Overtaken(why)) => {
-                format!("comment {id} waits: {why}")
+            Err(NotAsked::NoRoom(why)) => {
+                self.note(run, format!("comment {id} waits: {why}"));
+                return Ok(());
             }
-            Err(NotAsked::NoRun) => format!("comment {id} waits: the run is not in the ledger"),
-            Err(NotAsked::NoTracker) => format!("comment {id} waits: no GitHub credential"),
-            Err(NotAsked::Tracker(error)) => format!("comment {id} waits: {error}"),
-            Err(NotAsked::Unrecorded(error)) => format!("comment {id} waits: {error}"),
+            Err(NotAsked::LeaseLost(_)) => return Err(Ended::Lost),
+            Err(refused) => refused,
         };
-        self.note(run, said);
-        Ok(())
+        let (public, detail) = worded(&refused, &project.repo);
+        self.note(run, format!("comment {id} did not resume it: {detail}"));
+        let refusal = self.ledger.resume_asks().refusal(
+            New {
+                run: run.clone(),
+                session,
+                asked_by,
+                message,
+            },
+            &public,
+        );
+        self.settle(refusal, false)?;
+        match refused {
+            NotAsked::Store(error) => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 
     fn stuck_session(&mut self, run: &RunId) -> Result<Option<StuckSession>, Ended> {
@@ -302,5 +403,56 @@ impl Pass<'_, '_> {
             poll.said.insert(marker);
         }
         Ok(said)
+    }
+}
+
+#[cfg(test)]
+mod a_refused_ask_is_worded {
+    use super::*;
+    use crate::factory::github::OtherKind;
+
+    fn run() -> RunId {
+        RunId::new("acme/app", 7, 1).unwrap()
+    }
+
+    #[test]
+    fn with_a_public_sentence_that_never_carries_an_errors_own_text() {
+        let refusals = [
+            NotAsked::NoRun,
+            NotAsked::NoTracker,
+            NotAsked::Tracker(TrackerError::Other {
+                kind: OtherKind::Parse,
+                message: "SECRET".into(),
+            }),
+            NotAsked::Store(StoreError::Sqlite(rusqlite::Error::InvalidColumnName(
+                "SECRET".into(),
+            ))),
+            NotAsked::Unrecorded(ResumeAskError::SecretsUnreadable { run: run() }),
+            NotAsked::Unrecorded(ResumeAskError::NotStored {
+                run: run(),
+                applied: crate::store::Applied::Stale,
+            }),
+        ];
+        let public: Vec<String> = refusals
+            .iter()
+            .map(|refused| worded(refused, "acme/app").0)
+            .collect();
+        assert_eq!(
+            public,
+            [
+                "the run is not in the factory's records",
+                "the factory's machine holds no GitHub credential for acme/app",
+                "GitHub could not be read to check the issue",
+                "the factory's records could not be read",
+                "the factory's secret store could not be read",
+                "the resume could not be recorded",
+            ]
+        );
+        assert!(worded(&refusals[2], "acme/app").1.contains("SECRET"));
+        let said = "run 7 is not stuck".to_owned();
+        assert_eq!(
+            worded(&NotAsked::Refused(said.clone()), "acme/app"),
+            (said.clone(), said)
+        );
     }
 }

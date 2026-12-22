@@ -10,6 +10,8 @@ use crate::secrets::HIDDEN_UNREADABLE;
 use crate::store::factory::StoredResumeAsk;
 use crate::store::{Applied, Store, StoreError};
 
+pub const SECRETS_UNREADABLE: &str = "the factory's secret store could not be read";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ResumeAskError {
     #[error(
@@ -64,29 +66,15 @@ impl ResumeAsks {
 
     pub fn finish(&self, ask: &ResumeAsk, state: ResumeState) -> Result<(), ResumeAskError> {
         let mut store = self.lock();
-        if let Some(held) = store.resume_ask(&ask.run)?
-            && held.record.generation > self.generation
-        {
-            return Err(ResumeAskError::Superseded {
-                run: ask.run.clone(),
-                held: held.record.generation,
-                mine: self.generation,
-            });
-        }
-        let record = ResumeAsk {
-            generation: self.generation,
-            state,
-            ..ask.clone()
-        };
-        let (_, applied) =
-            store.write_own_factory(self.me, FactoryBody::ResumeAsk(record.clone()))?;
-        match applied {
-            Applied::Stored => Ok(()),
-            applied => Err(ResumeAskError::NotStored {
-                run: record.run,
-                applied,
-            }),
-        }
+        self.held(&store, &ask.run)?;
+        self.put(
+            &mut store,
+            ResumeAsk {
+                state,
+                ..ask.clone()
+            },
+        )?;
+        Ok(())
     }
 
     pub fn of_project(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
@@ -99,68 +87,90 @@ impl ResumeAsks {
     }
 
     pub fn write(&self, new: New) -> Result<ResumeAsk, ResumeAskError> {
-        self.replace(new, ResumeState::Starting, false)
-    }
-
-    pub fn refuse(&self, new: New, reason: &str) -> Result<ResumeAsk, ResumeAskError> {
-        let reason = Some(self.hidden(&new.run, reason)?);
-        self.replace(
-            new,
-            ResumeState::Failed {
-                cause: ResumeFailure::Refused,
-                reason,
-            },
-            true,
-        )
-    }
-
-    fn hidden(&self, run: &RunId, text: &str) -> Result<String, ResumeAskError> {
-        let hidden = (self.hide)(text);
-        if hidden == HIDDEN_UNREADABLE && text != HIDDEN_UNREADABLE {
-            return Err(ResumeAskError::SecretsUnreadable { run: run.clone() });
-        }
-        Ok(hidden)
-    }
-
-    fn replace(
-        &self,
-        new: New,
-        state: ResumeState,
-        public_reason: bool,
-    ) -> Result<ResumeAsk, ResumeAskError> {
-        let message = new
-            .message
-            .map(|text| self.hidden(&new.run, &text))
-            .transpose()?;
+        let Some(message) = self.hidden(new.message.as_deref()) else {
+            return Err(ResumeAskError::SecretsUnreadable { run: new.run });
+        };
         let mut store = self.lock();
-        let mut used = Vec::new();
-        if let Some(held) = store.resume_ask(&new.run)? {
-            if held.record.generation > self.generation {
-                return Err(ResumeAskError::Superseded {
-                    run: new.run,
-                    held: held.record.generation,
-                    mine: self.generation,
-                });
-            }
-            if held.record.starting() {
-                return Err(ResumeAskError::Starting { run: new.run });
-            }
-            used = used_by(held.record);
+        let held = self.held(&store, &new.run)?;
+        if held.as_ref().is_some_and(ResumeAsk::starting) {
+            return Err(ResumeAskError::Starting { run: new.run });
         }
-        if let ResumeAsker::Comment { id, .. } = &new.asked_by
-            && !used.contains(id)
-        {
-            used.push(*id);
+        let record = self.record(new, message, ResumeState::Starting);
+        self.put(&mut store, after(held, record))
+    }
+
+    pub fn refusal(&self, new: New, reason: &str) -> ResumeAsk {
+        let message = self.hidden(new.message.as_deref()).flatten();
+        let reason = self
+            .hidden(Some(reason))
+            .flatten()
+            .unwrap_or_else(|| SECRETS_UNREADABLE.to_owned());
+        let state = ResumeState::Failed {
+            cause: ResumeFailure::Refused,
+            reason: Some(reason),
+        };
+        ResumeAsk {
+            public_reason: true,
+            ..self.record(new, message, state)
         }
-        let record = ResumeAsk {
+    }
+
+    pub fn refuse(&self, refusal: &ResumeAsk) -> Result<(), ResumeAskError> {
+        let mut store = self.lock();
+        let held = self.held(&store, &refusal.run)?;
+        let record = after(held.clone(), refusal.clone());
+        let record = match held {
+            Some(starting) if starting.starting() => ResumeAsk {
+                used: record.used,
+                ..starting
+            },
+            _ => record,
+        };
+        self.put(&mut store, record)?;
+        Ok(())
+    }
+
+    fn hidden(&self, text: Option<&str>) -> Option<Option<String>> {
+        let Some(text) = text else {
+            return Some(None);
+        };
+        let hidden = (self.hide)(text);
+        (hidden != HIDDEN_UNREADABLE || text == HIDDEN_UNREADABLE).then_some(Some(hidden))
+    }
+
+    fn record(&self, new: New, message: Option<String>, state: ResumeState) -> ResumeAsk {
+        let used = match new.asked_by {
+            ResumeAsker::Comment { id, .. } => vec![id],
+            ResumeAsker::Card { .. } => Vec::new(),
+        };
+        ResumeAsk {
             run: new.run,
             generation: self.generation,
             session: new.session,
             asked_by: new.asked_by,
             message,
             used,
-            public_reason,
+            public_reason: false,
             state,
+        }
+    }
+
+    fn held(&self, store: &Store, run: &RunId) -> Result<Option<ResumeAsk>, ResumeAskError> {
+        let held = store.resume_ask(run)?.map(|held| held.record);
+        match held {
+            Some(held) if held.generation > self.generation => Err(ResumeAskError::Superseded {
+                run: run.clone(),
+                held: held.generation,
+                mine: self.generation,
+            }),
+            held => Ok(held),
+        }
+    }
+
+    fn put(&self, store: &mut Store, record: ResumeAsk) -> Result<ResumeAsk, ResumeAskError> {
+        let record = ResumeAsk {
+            generation: self.generation,
+            ..record
         };
         let (_, applied) =
             store.write_own_factory(self.me, FactoryBody::ResumeAsk(record.clone()))?;
@@ -176,6 +186,16 @@ impl ResumeAsks {
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn after(held: Option<ResumeAsk>, record: ResumeAsk) -> ResumeAsk {
+    let mut used = held.map(used_by).unwrap_or_default();
+    for id in &record.used {
+        if !used.contains(id) {
+            used.push(*id);
+        }
+    }
+    ResumeAsk { used, ..record }
 }
 
 pub fn used_by(ask: ResumeAsk) -> Vec<u64> {
@@ -376,6 +396,11 @@ mod the_resume_asks {
             asks.read_any(&run(7, 1)).unwrap().unwrap().record.used
         }
 
+        fn refuse(asks: &ResumeAsks, new: New, reason: &str) -> ResumeAsk {
+            asks.refuse(&asks.refusal(new, reason)).unwrap();
+            asks.read_any(&run(7, 1)).unwrap().unwrap().record
+        }
+
         fn failed() -> ResumeState {
             ResumeState::Failed {
                 cause: ResumeFailure::Gone,
@@ -395,7 +420,7 @@ mod the_resume_asks {
         #[test]
         fn an_ask_after_a_refusal_does_not_keep_its_public_reason() {
             let (_dir, _store, asks) = asks(1);
-            asks.refuse(by(run(7, 1), 991), "no").unwrap();
+            refuse(&asks, by(run(7, 1), 991), "no");
             let next = asks.write(by(run(7, 1), 992)).unwrap();
             assert!(!next.public_reason);
         }
@@ -434,15 +459,20 @@ mod the_resume_asks {
                 blind.write(by(run(7, 1), 991)),
                 Err(ResumeAskError::SecretsUnreadable { .. })
             ));
-            assert!(matches!(
-                blind.refuse(new(run(7, 1), None), "no"),
-                Err(ResumeAskError::SecretsUnreadable { .. })
-            ));
             assert_eq!(asks.read_any(&run(7, 1)).unwrap(), None);
             let wrote = blind
                 .write(new(run(7, 1), Some(HIDDEN_UNREADABLE)))
                 .unwrap();
             assert_eq!(wrote.message.as_deref(), Some(HIDDEN_UNREADABLE));
+            let refused = blind.refusal(by(run(7, 1), 991), "no SECRET");
+            assert_eq!((refused.message, refused.used), (None, vec![991]));
+            assert_eq!(
+                refused.state,
+                ResumeState::Failed {
+                    cause: ResumeFailure::Refused,
+                    reason: Some(SECRETS_UNREADABLE.into()),
+                }
+            );
         }
 
         #[test]
@@ -463,7 +493,7 @@ mod the_resume_asks {
             let (_dir, _store, asks) = asks(1);
             let first = asks.write(by(run(7, 1), 991)).unwrap();
             asks.finish(&first, failed()).unwrap();
-            let refused = asks.refuse(by(run(7, 1), 992), "no SECRET").unwrap();
+            let refused = refuse(&asks, by(run(7, 1), 992), "no SECRET");
             assert_eq!(refused.used, [991, 992]);
             assert!(refused.public_reason);
             assert_eq!(
@@ -473,18 +503,37 @@ mod the_resume_asks {
                     reason: Some("no [hidden]".into()),
                 }
             );
-            assert_eq!(asks.read(&run(7, 1)).unwrap().unwrap().record, refused);
         }
 
         #[test]
-        fn a_refusal_never_replaces_a_starting_ask() {
+        fn a_refusal_uses_its_comment_and_never_replaces_a_starting_ask() {
             let (_dir, _store, asks) = asks(1);
-            asks.write(new(run(7, 1), None)).unwrap();
+            let card = asks.write(new(run(7, 1), Some("card"))).unwrap();
+            let held = refuse(&asks, by(run(7, 1), 991), "no");
+            assert_eq!(
+                held,
+                ResumeAsk {
+                    used: vec![991],
+                    ..card
+                }
+            );
+        }
+
+        #[test]
+        fn a_refusal_an_older_holder_kept_is_not_recorded_over_a_newer_ones_ask() {
+            let (_dir, store, old) = asks(1);
+            let refusal = old.refusal(by(run(7, 1), 991), "no");
+            let holder = ResumeAsks::new(store, old.me, 2, old.hide.clone());
+            let ask = holder.write(new(run(7, 1), None)).unwrap();
             assert!(matches!(
-                asks.refuse(by(run(7, 1), 991), "no"),
-                Err(ResumeAskError::Starting { .. })
+                old.refuse(&refusal),
+                Err(ResumeAskError::Superseded {
+                    held: 2,
+                    mine: 1,
+                    ..
+                })
             ));
-            assert!(asks.read(&run(7, 1)).unwrap().unwrap().record.starting());
+            assert_eq!(holder.read(&run(7, 1)).unwrap().unwrap().record, ask);
         }
     }
 }

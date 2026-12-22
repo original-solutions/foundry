@@ -43,9 +43,10 @@ use crate::store::{Store, StoreError};
 
 const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResumedStep {
     Left,
+    Withdrawn(String),
     Failed(ResumeFailure),
     Waiting,
     Resumed,
@@ -106,7 +107,7 @@ pub struct Asking<'a> {
 pub enum NotAsked {
     NoRun,
     Refused(String),
-    Overtaken(String),
+    LeaseLost(String),
     NoRoom(String),
     NoTracker,
     Tracker(TrackerError),
@@ -189,7 +190,7 @@ where
     };
     asking.book.give_run(ticket);
     Err(match error {
-        ResumeAskError::Superseded { .. } => NotAsked::Overtaken(format!(
+        ResumeAskError::Superseded { .. } => NotAsked::LeaseLost(format!(
             "the lease was lost before the resume was asked, so it was not: {error}"
         )),
         ResumeAskError::Starting { .. } => already(run),
@@ -198,7 +199,7 @@ where
 }
 
 fn already(run: &RunId) -> NotAsked {
-    NotAsked::Overtaken(format!("run {run} already has a resume starting"))
+    NotAsked::Refused(format!("run {run} already has a resume starting"))
 }
 
 fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
@@ -208,13 +209,11 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
     }
     let refused = |said: String| Err(NotAsked::Refused(said));
     if ledger.next_attempt(run.repo(), run.issue())? != run.attempt().saturating_add(1) {
-        return Err(NotAsked::Overtaken(format!(
-            "run {run} is not the newest attempt of its issue"
-        )));
+        return refused(format!("run {run} is not the newest attempt of its issue"));
     }
     let seen = read_progress(&events);
     if seen.state != Some(State::Stuck) || !seen.finished {
-        return Err(NotAsked::Overtaken(format!("run {run} is not stuck")));
+        return refused(format!("run {run} is not stuck"));
     }
     if recorded_code(&seen).is_some_and(|code| TEXT_STOP_CODES.contains(&code)) {
         return refused(format!(
@@ -241,6 +240,15 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
     })
 }
 
+fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
+    if closed {
+        return Some(format!("issue {issue} is closed"));
+    }
+    let stuck = State::Stuck.label();
+    (!labels.iter().any(|label| label == stuck))
+        .then(|| format!("issue {issue} no longer carries {stuck}"))
+}
+
 fn issue_allows<T: Tracker + ?Sized>(
     tracker: &T,
     run: &RunId,
@@ -253,14 +261,8 @@ fn issue_allows<T: Tracker + ?Sized>(
     let Some(card) = labels.get(&issue) else {
         return refused(format!("issue {issue} is not on GitHub"));
     };
-    if card.closed {
-        return refused(format!("issue {issue} is closed"));
-    }
-    let stuck = State::Stuck.label();
-    if !card.labels.iter().any(|label| label == stuck) {
-        return Err(NotAsked::Overtaken(format!(
-            "issue {issue} no longer carries {stuck}"
-        )));
+    if let Some(why) = left_stuck(issue, card.closed, &card.labels) {
+        return refused(why);
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
     match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
@@ -472,14 +474,9 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
         None
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-        if detail.closed
-            || !detail
-                .labels
-                .iter()
-                .any(|label| label == State::Stuck.label())
-        {
+        if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
             finish(ctx, ask, ResumeState::Deleted)?;
-            return Ok(ResumedStep::Left);
+            return Ok(ResumedStep::Withdrawn(why));
         }
         let start = FactoryStart {
             project: ctx.project.id,
