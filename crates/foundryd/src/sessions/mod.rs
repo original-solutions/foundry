@@ -2769,6 +2769,7 @@ mod adopt_tests {
             .expect("adopt kept reading a store that cannot answer");
 
         assert!(!lock(&sessions.inner.live).contains_key(&id));
+        assert!(lock(&sessions.inner.limit.task).is_some());
     }
 
     #[tokio::test]

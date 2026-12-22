@@ -8001,6 +8001,111 @@ mod limit {
     }
 
     #[tokio::test]
+    async fn a_longer_limit_set_after_the_pass_read_the_settings_keeps_the_session_running() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        let store = run.f.store.clone();
+        let longer = schedule(run.schedule, Some(240), Some(OnLimit::Stop));
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+            let settings = SharedSettings {
+                seq: 2,
+                schedules: BTreeMap::from([(longer.id, longer)]),
+                ..SharedSettings::default()
+            };
+            assert!(store.lock().unwrap().apply_settings(settings).unwrap());
+        }));
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(tried(&run), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn notify_set_after_the_pass_read_the_settings_notifies_and_does_not_stop() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        let store = run.f.store.clone();
+        let notify = schedule(run.schedule, None, Some(OnLimit::Notify));
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+            let settings = SharedSettings {
+                seq: 2,
+                schedules: BTreeMap::from([(notify.id, notify)]),
+                ..SharedSettings::default()
+            };
+            assert!(store.lock().unwrap().apply_settings(settings).unwrap());
+        }));
+        pass(&run).await;
+        assert_eq!(
+            overs(&run),
+            vec![TrailEvent::OverLimit {
+                action: OnLimit::Notify,
+                limit_minutes: 120,
+            }]
+        );
+        assert_eq!(tried(&run), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_went_idle_after_the_pass_read_the_store_is_not_stopped() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        let live = run.f.sessions.inner.live(run.id).unwrap();
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+            live.body.try_lock().unwrap().state = SessionState::Idle;
+        }));
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(tried(&run), 0);
+        assert!(run.f.sessions.inner.live(run.id).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_session_the_limit_stopped_resumes_with_its_conversation() {
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        let script = format!(
+            "- hook: {{event: SessionStart}}\n- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{}'}}\n- wait_input\n",
+            transcript.path().display()
+        );
+        let run = scheduled_with(&script, Some((None, None))).await;
+        until("conversation", || {
+            run.f
+                .record(run.id)
+                .and_then(|r| r.body.conversation)
+                .is_some()
+        })
+        .await;
+        run.f.until_state(run.id, SessionState::Working).await;
+        stopped_after_the_limit(&run).await;
+        run.wall.0.store(crate::wall::system_ms(), Ordering::SeqCst);
+        std::fs::write(run.f.data.path().join("script.yaml"), ALIVE).unwrap();
+        let worktree = run.f.worktree.path().to_path_buf();
+        let sessions = &run.f.sessions;
+        let outcome = sessions
+            .unsettle(
+                run.id,
+                |_, _| async { panic!("nothing is restored") },
+                |resume| async move { sessions.start_resumed(&worktree, &resume).await },
+            )
+            .await;
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let resumed = run
+            .f
+            .store
+            .lock()
+            .unwrap()
+            .sessions_of(run.f.me)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.body.resumed_from == Some(run.id))
+            .expect("a resumed session");
+        assert_eq!(resumed.body.conversation.as_deref(), Some("conv-a"));
+    }
+
+    #[tokio::test]
     async fn a_session_this_daemon_started_is_aged_by_the_monotonic_clock_not_the_wall_clock() {
         let run = scheduled().await;
         working(&run).await;

@@ -346,6 +346,12 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT DISTINCT json_extract(record, '$.body.schedule'), \
+     json_extract(record, '$.body.slot') FROM factory_records \
+     WHERE kind = 'schedule_event' AND json_valid(record) \
+     AND json_extract(record, '$.body.event.event') = 'over_limit' \
+     AND json_extract(record, '$.body.at') > ?1";
+
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
@@ -1152,13 +1158,7 @@ impl Store {
         &self,
         from: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let mut query = self.db.read(
-            "SELECT DISTINCT json_extract(record, '$.body.schedule'), \
-             json_extract(record, '$.body.slot') FROM factory_records \
-             WHERE kind = 'schedule_event' AND json_valid(record) \
-             AND json_extract(record, '$.body.event.event') = 'over_limit' \
-             AND json_extract(record, '$.body.at') > ?1",
-        )?;
+        let mut query = self.db.read(OVER_LIMIT_SLOTS)?;
         let rows = query.query_map(params![to_sql("from", from.0)?], |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
@@ -4293,7 +4293,8 @@ mod schedule_trail {
     }
 
     #[test]
-    fn a_row_of_a_slot_this_build_cannot_read_is_left_out_by_the_limit_reads_and_fails_slot_events() {
+    fn a_row_of_a_slot_this_build_cannot_read_is_left_out_by_the_limit_reads_and_fails_slot_events()
+    {
         let (_dir, mut store) = open();
         let owner = MachineId::random();
         let schedule = ScheduleId::random();
@@ -4317,6 +4318,40 @@ mod schedule_trail {
         assert_eq!(
             read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
             want
+        );
+    }
+
+    #[test]
+    fn an_over_limit_row_whose_schedule_or_slot_has_another_json_type_is_left_out_and_the_rest_read()
+     {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let event = r#"{"event":"over_limit","action":"stop","limit_minutes":120}"#;
+        for (n, (schedule_json, slot_json)) in [
+            (
+                format!("\"{}\"", ScheduleId::random()),
+                "\"1000\"".to_owned(),
+            ),
+            ("5".to_owned(), "1000".to_owned()),
+            (format!("\"{}\"", ScheduleId::random()), "1e300".to_owned()),
+            (format!("\"{}\"", ScheduleId::random()), "-5".to_owned()),
+            ("null".to_owned(), "1000".to_owned()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stranger = MachineId::random();
+            let record = format!(
+                r#"{{"owner":"{stranger}","version":1,"kind":"schedule_event","body":{{"schedule":{schedule_json},"slot":{slot_json},"at":4000,"event":{event}}}}}"#
+            );
+            spoil(&store, ScheduleId::random(), n as u64, stranger, &record);
+        }
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+            [(schedule, 1_000, 1), (schedule, 1_000, 2)]
         );
     }
 
