@@ -13125,6 +13125,7 @@ mod director {
             let records = rig.ledger.director_records();
             let instructors = vec!["tom".to_string()];
             let desk = Desk {
+                project: project_id(),
                 repo: REPO,
                 me: me(),
                 sending: &rig.sending,
@@ -13185,6 +13186,7 @@ mod director {
             fn at<T>(&self, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
                 let instructors = vec!["tom".to_string()];
                 let desk = Desk {
+                    project: project_id(),
                     repo: REPO,
                     me: self.me,
                     sending: &self.sending,

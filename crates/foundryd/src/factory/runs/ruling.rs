@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd};
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE};
@@ -13,6 +14,7 @@ use super::round::stuck_step;
 use super::stuck::StuckCode;
 use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
+use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
@@ -426,6 +428,25 @@ fn to_step(ruling: &arbiter::Ruling) -> StepRuling {
         },
         reason: ruling.reason.clone(),
     }
+}
+
+fn ruled_text(rulings: &[arbiter::Ruling]) -> String {
+    rulings
+        .iter()
+        .map(|ruling| format!("{} {}: {}", ruling.id, ruling.verdict.word(), ruling.reason))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn work_of(target: Target, transcript: Option<String>) -> Option<DirectorWork> {
+    let Target::Machine(machine) = target else {
+        return None;
+    };
+    transcript.map(|transcript| DirectorWork {
+        machine,
+        transcript,
+        turn: None,
+    })
 }
 
 fn verdict(word: &str) -> Option<Verdict> {
@@ -955,6 +976,7 @@ impl Arbiter<'_, '_> {
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
         )?;
+        self.tell(DirectorEventKind::RulingAsked, findings.join("\n"), None);
         let login = self.login();
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
@@ -1269,7 +1291,7 @@ impl Arbiter<'_, '_> {
         let (logins, found) = self.marked(ask)?;
         if let Some((id, rulings)) = found {
             let url = format!("{}#issuecomment-{id}", self.url);
-            return self.save(log, ask, Some(url), rulings);
+            return self.save(log, ask, Some(url), rulings, None);
         }
         let posted = arbiter::posted_text(&Posted {
             logins,
@@ -1403,6 +1425,12 @@ impl Arbiter<'_, '_> {
         } else {
             None
         };
+        let answer = asked.map(|stop| match stop {
+            RulingStop::BeforePost => RulingEnd::BeforePost,
+            RulingStop::Posting => RulingEnd::Posting,
+            RulingStop::Finished => RulingEnd::Finished,
+            RulingStop::Unknown => RulingEnd::Unknown,
+        });
         let stop = match asked {
             Some(stop) => stop,
             None => match self.ctx.end_sessions(workspace) {
@@ -1413,6 +1441,7 @@ impl Arbiter<'_, '_> {
                 Err(error) => return Err(error),
             },
         };
+        self.tell_ended(answer, why)?;
         if stop == RulingStop::BeforePost {
             return self.unposted(log, ask, why);
         }
@@ -1448,7 +1477,26 @@ impl Arbiter<'_, '_> {
         Ok(GateStep::Running)
     }
 
+    fn tell_ended(&self, answer: Option<RulingEnd>, why: &str) -> Result<(), RunError> {
+        if !self.ctx.ledger.director_thread().ruling_ended(self.run)? {
+            self.tell(DirectorEventKind::RulingEnded { answer }, why.into(), None);
+        }
+        Ok(())
+    }
+
+    fn tell(&self, event: DirectorEventKind, text: String, work: Option<DirectorWork>) {
+        self.ctx.ledger.director_thread().tell(Happened {
+            project: Some(self.ctx.project.id),
+            issue: Some(self.run.issue()),
+            run: Some(self.run.clone()),
+            event,
+            text,
+            work,
+        });
+    }
+
     fn unposted(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
+        self.tell_ended(None, why)?;
         let moved = self
             .ctx
             .tracker()?
@@ -1500,6 +1548,7 @@ impl Arbiter<'_, '_> {
                 ask,
                 read.result.as_deref().unwrap_or_default(),
                 stopping,
+                work_of(target, read.transcript),
             ),
             (RulingState::Lost, Some(why)) => self.unposted(log, ask, why),
             (RulingState::Lost, None) => self.lost(log, ask),
@@ -1521,6 +1570,7 @@ impl Arbiter<'_, '_> {
         ask: &Ask,
         result: &str,
         stopping: Option<&str>,
+        work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
         let mut rulings = Vec::new();
         let mut comment = None;
@@ -1551,7 +1601,7 @@ impl Arbiter<'_, '_> {
                 None => self.could_not_rule(&Failure::WorkerLost, None),
             };
         }
-        self.save(log, ask, comment, rulings)
+        self.save(log, ask, comment, rulings, work)
     }
 
     fn ruling(&self, rest: &str) -> Option<arbiter::Ruling> {
@@ -1602,7 +1652,7 @@ impl Arbiter<'_, '_> {
         match found {
             Some((id, rulings)) => {
                 let url = format!("{}#issuecomment-{id}", self.url);
-                self.save(log, ask, Some(url), rulings)
+                self.save(log, ask, Some(url), rulings, None)
             }
             None => self.could_not_rule(
                 &Failure::WorkerLost,
@@ -1620,6 +1670,7 @@ impl Arbiter<'_, '_> {
         ask: &Ask,
         comment: Option<String>,
         rulings: Vec<arbiter::Ruling>,
+        work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
         self.write(
             &Step::RulingSaved {
@@ -1629,6 +1680,7 @@ impl Arbiter<'_, '_> {
             },
             "ruling-saved",
         )?;
+        self.tell(DirectorEventKind::RulingSaved, ruled_text(&rulings), work);
         self.ends(log, ask, comment.as_deref(), &rulings)
     }
 

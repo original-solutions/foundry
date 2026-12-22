@@ -47,6 +47,7 @@ use super::{
 use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
+use crate::factory::director_thread::Happened;
 use crate::factory::github::read::{
     is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name, is_utc_second,
 };
@@ -68,6 +69,7 @@ use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::Checkout;
+use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
     DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
     DirectorStop, RunEvent, RunId, TurnMode,
@@ -343,6 +345,14 @@ fn director_approval(
             },
         )
         .map_err(director_error)?;
+    ctx.ledger.director_thread().tell(Happened {
+        project: Some(ctx.project.id),
+        issue: Some(issue),
+        run: Some(stopped),
+        event: DirectorEventKind::DraftRefused,
+        text: why.clone(),
+        work: None,
+    });
     Ok(Err(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
     }))

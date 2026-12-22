@@ -6,6 +6,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::MachineId;
 
+use crate::factory::director_thread::DirectorThread;
 use crate::factory::ledger::Hide;
 use crate::factory::text::sha256;
 use crate::store::factory::StoredDirector;
@@ -102,6 +103,15 @@ impl DirectorRecords {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn thread(&self) -> DirectorThread {
+        DirectorThread::new(
+            self.store.clone(),
+            self.me,
+            self.hide.clone(),
+            Arc::new(crate::wall::system_ms),
+        )
     }
 
     pub fn read(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {

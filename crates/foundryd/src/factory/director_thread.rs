@@ -51,6 +51,31 @@ impl DirectorThread {
         self.lock().director_thread()
     }
 
+    pub fn ruling_ended(&self, run: &RunId) -> Result<bool, StoreError> {
+        let newest = self
+            .read()?
+            .into_iter()
+            .rev()
+            .filter_map(|body| match body {
+                FactoryBody::DirectorEvent(event) if event.run.as_ref() == Some(run) => {
+                    Some(event.event)
+                }
+                _ => None,
+            })
+            .find(|event| {
+                matches!(
+                    event,
+                    DirectorEventKind::RulingAsked
+                        | DirectorEventKind::RulingSaved
+                        | DirectorEventKind::RulingEnded { .. }
+                )
+            });
+        Ok(matches!(
+            newest,
+            Some(DirectorEventKind::RulingEnded { .. })
+        ))
+    }
+
     pub fn event(&self, happened: Happened) -> Result<DirectorEvent, DirectorThreadError> {
         let Happened {
             project,
@@ -86,6 +111,12 @@ impl DirectorThread {
             },
             FactoryBody::DirectorEvent,
         )
+    }
+
+    pub fn tell(&self, happened: Happened) {
+        if let Err(error) = self.event(happened) {
+            tracing::warn!("factory: the Director thread's event was not written: {error}");
+        }
     }
 
     pub fn message(
