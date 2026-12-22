@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::held::SandboxCheck;
 use crate::factory::status::Freshness;
 use crate::gateway;
@@ -352,6 +353,7 @@ pub(crate) struct Seams {
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
     pub stop: Option<Stop>,
+    pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
 }
@@ -393,7 +395,10 @@ fn node_config(
         gateway_keys,
         clock: daemon_clock(),
         sandbox: SandboxCheck::of_this_machine(),
-        seams: Seams::default(),
+        seams: Seams {
+            github: Some(Arc::new(UreqHttp::github())),
+            ..Seams::default()
+        },
     })
 }
 
@@ -566,6 +571,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.github.clone() {
+        Some(http) => sessions.with_github(http),
+        None => sessions,
+    };
     #[cfg(test)]
     let sessions = match &seams.user_home {
         Some(home) => sessions.with_git_home(home.clone()),
@@ -606,8 +615,12 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     peers.coordinate(coordinator.clone());
     {
-        let (accounts, store) = (home.join("accounts"), store.clone());
-        tokio::task::spawn_blocking(move || crate::accounts::sweep(&accounts, &store)).await?;
+        let (home, store) = (home.clone(), store.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::accounts::sweep(&home.join("accounts"), &store);
+            crate::github_sign_in::sweep(&home);
+        })
+        .await?;
     }
     let sign_ins = crate::accounts::SignIns::new(
         me,
@@ -618,6 +631,19 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator.clone(),
     );
     let sign_in_reconcile = sign_ins.clone().keep_order();
+    #[cfg(test)]
+    let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
+    #[cfg(not(test))]
+    let gh = PathBuf::from("gh");
+    let github_sign_ins = crate::github_sign_in::SignIns::new(
+        me,
+        &home,
+        gh,
+        store.clone(),
+        terminals.clone(),
+        secrets.clone(),
+        seams.github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
+    );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -743,7 +769,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Arc::new(move |owner: &str| trackers.bot(owner))
         }),
     });
-    let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
+    let sign_in_routes =
+        api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -2074,6 +2101,53 @@ mod tests {
                 node.api.workspaces.review_wiring(),
                 (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
             );
+        }
+
+        #[test]
+        fn the_config_a_start_builds_from_reads_commit_identities_at_github() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().as_os_str().to_owned();
+
+            let config = node_config(
+                dir.path().join("data"),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                dir.path().join("foundryd"),
+                move |asked: &str| (asked == "HOME").then(|| home.clone()),
+            )
+            .unwrap();
+
+            let github = config.seams.github.expect("no way to reach GitHub");
+            assert_eq!(github.api(), crate::factory::github::app::API);
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_read_commit_identities_where_its_config_says() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                home: dir.path().join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: dir.path().join("foundryd"),
+                holder: dir.path().join("foundry-holder"),
+                claude_json: dir.path().join(".claude.json"),
+                gateway_url: None,
+                gateway_keys: KeysMode::Static,
+                clock: clock::system(),
+                sandbox: None,
+                seams: Seams {
+                    github: Some(Arc::new(UreqHttp::at("http://127.0.0.1:9"))),
+                    ..Seams::default()
+                },
+            })
+            .await
+            .unwrap();
+            assert_eq!(node.sessions.github_wiring(), Some("http://127.0.0.1:9"));
+
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            assert_eq!(built(dir.path()).await.sessions.github_wiring(), None);
         }
 
         #[tokio::test]

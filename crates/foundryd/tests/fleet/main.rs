@@ -8,6 +8,7 @@ mod accounts;
 mod call;
 mod coordinator;
 mod factory;
+mod github_sign_in;
 mod join;
 mod machine_settings;
 mod relay;

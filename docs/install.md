@@ -221,13 +221,17 @@ Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<hom
 
 ### GitHub tokens and the default login
 
-Store a token for each GitHub login the machine may act as. The command reads one line from stdin and never prints it:
+The machine needs a token for each GitHub login it may act as. The simplest way is to sign in: in the web app, open Settings → Machines, open the machine's page and click **Sign in with GitHub** under **GitHub logins**. It runs GitHub CLI's own sign-in on that machine, so there is no token to make or paste, and it needs [`gh`](https://cli.github.com) installed there. [What a machine keeps](guide/settings.md#what-a-machine-keeps) says what the page shows and how to read the result.
+
+The other way is a token you made by hand. The command reads one line from stdin and never prints it:
 
 ```sh
 foundryd secret set github:<login>
 ```
 
-A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. A classic token with the `repo` and `workflow` scopes covers that, and so does the token of a `gh` login, which has both. Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. No restart is needed.
+Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. Signing in does this for you, and where the machine already holds the login in another case, that entry gets the new token too. A pasted token replaces one entry only, so where two spellings are listed, set it for each.
+
+A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
 Then name the machine's default login:
 
@@ -237,7 +241,7 @@ foundryd github default <login>
 
 The default is read once, when a project's factory is turned on while this machine is the acting coordinator. It becomes that project's login. Set it on every machine that can be coordinator.
 
-A token is kept only on the machine that holds it. One stored from the Settings page passes through the machine serving the page on its way there. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
+A token is kept only on the machine that holds it. One pasted into the Settings page passes through the machine serving the page on its way there. One from **Sign in with GitHub** is made on the machine that keeps it, and does not pass through the machine serving the page. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
 ### A GitHub App key
 
@@ -263,6 +267,20 @@ cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install
 The daemon checks the hub, `~/.claude/skills` under the service user's home, every 5 seconds, following its links, and places no run on a machine whose hub has no `factory-build` folder holding a `SKILL.md`. It checks only that the file is there, so it cannot tell an older copy of the skill from this one. One check that misses it still counts the skill as there; two in a row take it away. A factory build also checks the hub again just before it starts, and goes stuck when `factory-build` is gone.
 
 Install it into `~/.claude/skills` even when the service sets `CLAUDE_CONFIG_DIR`. Every factory build is given the hub with `--add-dir`, whichever account it runs on, and so is a manual or scheduled session on an account from Settings › AI accounts. A manual or scheduled session on the machine's default login is not: it reads its personal skills itself, from `~/.claude/skills` when the service sets no `CLAUDE_CONFIG_DIR`, and from `$CLAUDE_CONFIG_DIR/skills/` when it does, so it does not see the hub ([machine-skills.md](specs/machine-skills.md), MS1).
+
+### Protect the default branch
+
+Do this before you turn the project's factory on. A build session holds a GitHub token for the project's login, and Foundry cannot stop a session from using it, so the repo's own rules on GitHub have to hold the default branch ([unattended-work.md](specs/unattended-work.md), B6).
+
+The repo's default branch must have a ruleset that:
+
+- blocks force pushes;
+- requires every change to come through a pull request with the gate's checks passed;
+- gives the factory's login no bypass, by name or through a role or team it belongs to.
+
+The checks to require are the ones that run your gate on GitHub Actions, the same ones `required_checks` names in `.dw/config.yml` (below). A gate that Foundry runs itself posts no check to GitHub, so a ruleset cannot require it: without the gate in GitHub Actions, the ruleset still asks for a pull request, but GitHub does not stop one whose gate failed from being merged.
+
+Other branches are not held: a build session could push to any of them with the token. Foundry does not check the ruleset, so a project without one still turns on, and nothing warns you.
 
 ### Turn a project's factory on
 

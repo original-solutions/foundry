@@ -19,8 +19,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -29,6 +29,7 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use crate::factory::github::app::{Http, Method, Request};
 use crate::factory::held::{SANDBOX_REASON, SandboxCheck};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
@@ -331,17 +332,97 @@ impl SendRefused {
     }
 }
 
+#[derive(Clone)]
+struct Identity {
+    name: String,
+    email: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Account {
+    id: u64,
+    login: String,
+    name: Option<String>,
+}
+
+impl From<Account> for Identity {
+    fn from(Account { id, login, name }: Account) -> Self {
+        Self {
+            email: format!("{id}+{login}@users.noreply.github.com"),
+            name: name.filter(|name| git_takes(name)).unwrap_or(login),
+        }
+    }
+}
+
+fn git_takes(name: &str) -> bool {
+    let dropped = |c: char| c.is_whitespace() || ".,:;<>\"\\'".contains(c);
+    !name.contains(char::is_control) && !name.chars().all(dropped)
+}
+
+#[derive(Default)]
+pub(super) struct Identities {
+    http: OnceLock<Arc<dyn Http>>,
+    known: Mutex<HashMap<String, Identity>>,
+}
+
+impl Identities {
+    fn read_with(&self, http: Arc<dyn Http>) {
+        let _ = self.http.set(http);
+    }
+
+    fn of(&self, login: &str, token: &str) -> Identity {
+        if let Some(known) = lock(&self.known).get(login) {
+            return known.clone();
+        }
+        match self.http.get().map(|http| read_account(&**http, token)) {
+            Some(Ok(account)) if !account.login.eq_ignore_ascii_case(login) => tracing::warn!(
+                "the token of {login} is the GitHub account {}'s, so this build commits as {login}",
+                account.login
+            ),
+            Some(Ok(account)) => {
+                let identity = Identity::from(account);
+                lock(&self.known).insert(login.to_owned(), identity.clone());
+                return identity;
+            }
+            Some(Err(why)) => tracing::warn!(
+                "the GitHub account of {login} was not read, so this build commits as {login}: {why}"
+            ),
+            None => {}
+        }
+        Identity {
+            name: login.to_owned(),
+            email: format!("{login}@users.noreply.github.com"),
+        }
+    }
+}
+
+const OWNER_CONFIG_OFF: &str = "'author.name=' 'author.email=' 'committer.name=' \
+     'committer.email=' 'commit.gpgsign=false' 'tag.gpgsign=false' 'tag.forcesignannotated=false'";
+
+fn read_account(http: &dyn Http, token: &str) -> Result<Account, String> {
+    let reply = http.send(&Request {
+        method: Method::Get,
+        path: "/user".into(),
+        bearer: token.to_owned(),
+        body: None,
+    })?;
+    if reply.status != 200 {
+        return Err(format!("GitHub answered {}", reply.status));
+    }
+    serde_json::from_str(&reply.body).map_err(|_| "GitHub's answer could not be read".into())
+}
+
 /// The environment a factory session's child gets for `login`: the token for `gh` and as the
 /// askpass's answer, the askpass script, and git's credential helpers emptied. The askpass and
 /// the token are read from what [`GitAuth`] gives a git child, so there is one source of them.
 ///
-/// The session's git keeps the machine owner's config: system and global, so the owner's
-/// identity, global ignore file and hooks work as in a P1 session. It is hardened only as
-/// the spec's check 3 says: credential helpers emptied (`GIT_CONFIG_COUNT` pins one empty
-/// `credential.helper`, which resets the list), `GIT_ALLOW_PROTOCOL=https` read from
+/// The session's git keeps the machine owner's config: system and global, so the owner's global
+/// ignore file and hooks work as in a P1 session. Its commits are the login's account's, from
+/// `identities`: `GIT_CONFIG_COUNT` pins `user.name` and `user.email` after one empty
+/// `credential.helper`, which resets the list of helpers. `GIT_ALLOW_PROTOCOL=https` is read from
 /// [`GitAuth`] so a repository's config cannot reach ssh, an inherited `GIT_CONFIG_PARAMETERS`
-/// (read after `GIT_CONFIG_COUNT`) emptied, and the other GitHub tokens that `gh` and git's
-/// helpers read blanked, the ones [`git_auth::helpers_off_env`] blanks.
+/// (read after `GIT_CONFIG_COUNT`) replaced by [`OWNER_CONFIG_OFF`], and the other GitHub tokens
+/// that `gh` and git's helpers read blanked, the ones [`git_auth::helpers_off_env`] blanks.
 ///
 /// What the askpass cannot cover is a setup of the owner's that answers github.com before git
 /// asks it: a URL rewrite, an `extraHeader`, a user name in the `origin` remote's URL or push URL, a netrc entry. A
@@ -350,6 +431,7 @@ fn factory_env(
     secrets: &dyn crate::secrets::Secrets,
     login: &str,
     data: &Path,
+    identities: &Identities,
 ) -> Result<Vec<(String, String)>, SessionError> {
     let auth = GitAuth::for_login(secrets, login, data)?;
     let mut git = Command::new("git");
@@ -368,14 +450,19 @@ fn factory_env(
     ) else {
         return Err(SessionError::NoAskpass);
     };
+    let Identity { name, email } = identities.of(login, &token);
     let mut env = vec![
         (git_auth::GH_TOKEN_VAR.to_owned(), token.clone()),
         ("GIT_ASKPASS".into(), askpass),
         (git_auth::TOKEN_VAR.into(), token),
-        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_COUNT".into(), "3".into()),
         ("GIT_CONFIG_KEY_0".into(), "credential.helper".into()),
         ("GIT_CONFIG_VALUE_0".into(), String::new()),
-        ("GIT_CONFIG_PARAMETERS".into(), String::new()),
+        ("GIT_CONFIG_KEY_1".into(), "user.name".into()),
+        ("GIT_CONFIG_VALUE_1".into(), name),
+        ("GIT_CONFIG_KEY_2".into(), "user.email".into()),
+        ("GIT_CONFIG_VALUE_2".into(), email),
+        ("GIT_CONFIG_PARAMETERS".into(), OWNER_CONFIG_OFF.into()),
         protocols,
     ];
     env.extend(
@@ -817,6 +904,7 @@ async fn local_launch(
     let (home, checked) = (inner.git_home(), worktree.to_path_buf());
     let hub_home = inner.hub_home();
     let sandbox = inner.config.sandbox.clone();
+    let starting = inner.clone();
     let (env, hub) = blocking(move || {
         // First, before the token is read or anything is written.
         owner_setup_refusal(home.as_deref(), &checked)?;
@@ -831,7 +919,11 @@ async fn local_launch(
             )));
         };
         match secrets {
-            Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
+            Some(secrets) => {
+                let identities = &starting.identities;
+                let env = factory_env(secrets.as_ref(), &login, &data, identities)?;
+                Ok((env, hub))
+            }
             None => Err(crate::git_auth::NoToken::Unset { login }.into()),
         }
     })
@@ -849,6 +941,16 @@ async fn local_launch(
 }
 
 impl Sessions {
+    pub(crate) fn with_github(self, http: Arc<dyn Http>) -> Self {
+        self.inner.identities.read_with(http);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn github_wiring(&self) -> Option<&str> {
+        self.inner.identities.http.get().map(|http| http.api())
+    }
+
     /// Starts Claude Code for a factory session in a new terminal in `worktree`, the worktree
     /// of `workspace`, as [`Sessions::start`] does, with the flags, settings key, environment
     /// and mark of a factory session. `first`'s line is its first prompt, typed as
@@ -2193,7 +2295,7 @@ exec "$agent" "$@""#;
         assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
         assert_eq!(value(&seen, "FOUNDRY_GIT_TOKEN=").as_deref(), Some(TOKEN));
         assert_eq!(value(&seen, "ASKPASS=").as_deref(), Some(TOKEN), "{seen}");
-        assert_eq!(value(&seen, "GIT_CONFIG_COUNT=").as_deref(), Some("1"));
+        assert_eq!(value(&seen, "GIT_CONFIG_COUNT=").as_deref(), Some("3"));
         assert_eq!(
             value(&seen, "GIT_CONFIG_KEY_0=").as_deref(),
             Some("credential.helper")
@@ -2203,10 +2305,11 @@ exec "$agent" "$@""#;
             "GITHUB_TOKEN=",
             "GH_ENTERPRISE_TOKEN=",
             "GITHUB_ENTERPRISE_TOKEN=",
-            "GIT_CONFIG_PARAMETERS=",
         ] {
             assert_eq!(value(&seen, blank).as_deref(), Some(""), "{blank} {seen}");
         }
+        let parameters = value(&seen, "GIT_CONFIG_PARAMETERS=").unwrap();
+        assert!(parameters.starts_with("'author.name=' "), "{seen}");
         assert_eq!(
             value(&seen, "GIT_ALLOW_PROTOCOL=").as_deref(),
             Some("https")
@@ -2529,11 +2632,11 @@ exec "$agent" "$@""#;
     /// `git` run as a factory session's child would, with HOME and XDG_CONFIG_HOME at `home`
     /// (where the owner's `.gitconfig` is), and over a `GIT_CONFIG_PARAMETERS` that names a
     /// helper, as an inherited one could. The test keeps the box's own `/etc/gitconfig` out.
-    fn factory_git(home: &Path, args: &[&str]) -> Command {
+    fn factory_git(home: &Path, args: &[&str], identities: &Identities) -> Command {
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path()).unwrap();
+        let env = factory_env(&secrets, LOGIN, data.path(), identities).unwrap();
         let mut git = Command::new("git");
         git.args(args)
             .current_dir(home)
@@ -2569,17 +2672,21 @@ exec "$agent" "$@""#;
         )
         .unwrap();
         let repo = tempfile::tempdir().unwrap();
+        let (_, identities) = commit_identity::octocat();
         let git = |args: &[&str]| {
-            let mut git = factory_git(home.path(), args);
+            let mut git = factory_git(home.path(), args, &identities);
             git.current_dir(repo.path());
             git
         };
         assert!(git(&["init", "-q"]).output().unwrap().status.success());
 
-        assert_eq!(out(git(&["config", "user.name"])).trim(), "Owner Name");
+        assert_eq!(
+            out(git(&["config", "user.name"])).trim(),
+            commit_identity::NAME
+        );
         assert_eq!(
             out(git(&["config", "user.email"])).trim(),
-            "owner@example.com"
+            commit_identity::EMAIL
         );
         assert_eq!(
             out(git(&["check-ignore", ".env"])).trim(),
@@ -4919,7 +5026,7 @@ exec "$agent" "$@""#;
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path()).unwrap();
+        let env = factory_env(&secrets, LOGIN, data.path(), &Identities::default()).unwrap();
         assert!(
             env.iter().any(|(name, _)| name == "GH_TOKEN"),
             "{:?}",
@@ -7493,8 +7600,9 @@ exec "$agent" "$@""#;
                 .input(f.terminal_of(id), bytes::Bytes::from_static(b"\n"))
                 .await
                 .unwrap();
-            until("the second prompt's conversation", || {
+            until("the second prompt's conversation and turn", || {
                 kept(&f, id).conversation.as_deref() == Some("conv-b")
+                    && f.turn_of(id).is_some_and(|t| t.prompts == 2)
             })
             .await;
 
@@ -8574,6 +8682,461 @@ exec "$agent" "$@""#;
                 (unset.model, unset.effort),
                 (defaults.model, defaults.effort)
             );
+        }
+    }
+
+    mod commit_identity {
+        use std::collections::VecDeque;
+
+        use super::*;
+        use crate::factory::github::app::{Method, Reply, Request as Call};
+
+        pub const NAME: &str = "Mona Octocat";
+        pub const EMAIL: &str = "583231+Factory-Bot@users.noreply.github.com";
+        const FALLBACK_EMAIL: &str = "factory-bot@users.noreply.github.com";
+        const NAMED: &str = r#"{"id":583231,"login":"Factory-Bot","name":"Mona Octocat"}"#;
+
+        const IDENTITY_SCRIPT: &str = r"
+- print_env: GIT_CONFIG_COUNT
+- print_env: GIT_CONFIG_KEY_0
+- print_env: GIT_CONFIG_VALUE_0
+- print_env: GIT_CONFIG_KEY_1
+- print_env: GIT_CONFIG_VALUE_1
+- print_env: GIT_CONFIG_KEY_2
+- print_env: GIT_CONFIG_VALUE_2
+- wait_input
+";
+
+        type Answer = Result<(u16, String), String>;
+
+        pub struct Scripted {
+            answers: Mutex<VecDeque<Answer>>,
+            asked: Mutex<Vec<(Method, String, String)>>,
+        }
+
+        impl Scripted {
+            fn new(answers: impl IntoIterator<Item = Answer>) -> Arc<Scripted> {
+                Arc::new(Scripted {
+                    answers: Mutex::new(answers.into_iter().collect()),
+                    asked: Mutex::default(),
+                })
+            }
+
+            fn calls(&self) -> usize {
+                self.asked.lock().unwrap().len()
+            }
+        }
+
+        impl Http for Scripted {
+            fn send(&self, call: &Call) -> Result<Reply, String> {
+                self.asked.lock().unwrap().push((
+                    call.method,
+                    call.path.clone(),
+                    call.bearer.clone(),
+                ));
+                self.answers
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("a call no answer was scripted for")
+                    .map(|(status, body)| Reply { status, body })
+            }
+
+            fn api(&self) -> &str {
+                "https://scripted.invalid"
+            }
+        }
+
+        fn ok(body: &str) -> Answer {
+            Ok((200, body.into()))
+        }
+
+        fn reading(answers: impl IntoIterator<Item = Answer>) -> (Arc<Scripted>, Identities) {
+            let http = Scripted::new(answers);
+            let identities = Identities::default();
+            identities.read_with(http.clone());
+            (http, identities)
+        }
+
+        pub fn octocat() -> (Arc<Scripted>, Identities) {
+            reading([ok(NAMED)])
+        }
+
+        fn env_of(identities: &Identities) -> Vec<(String, String)> {
+            let data = tempfile::tempdir().unwrap();
+            let secrets = MemorySecrets::default();
+            secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+            factory_env(&secrets, LOGIN, data.path(), identities).unwrap()
+        }
+
+        fn injected(identities: &Identities) -> (String, String) {
+            let env = env_of(identities);
+            let get = |name: &str| {
+                let mut found = env.iter().filter(|(key, _)| key == name);
+                let value = found.next().map(|(_, value)| value.clone());
+                assert!(found.next().is_none(), "{name} is set twice");
+                value.unwrap_or_else(|| panic!("no {name}"))
+            };
+            assert_eq!(get("GIT_CONFIG_COUNT"), "3");
+            assert_eq!(get("GIT_CONFIG_KEY_0"), "credential.helper");
+            assert_eq!(get("GIT_CONFIG_VALUE_0"), "");
+            assert_eq!(get("GIT_CONFIG_KEY_1"), "user.name");
+            assert_eq!(get("GIT_CONFIG_KEY_2"), "user.email");
+            (get("GIT_CONFIG_VALUE_1"), get("GIT_CONFIG_VALUE_2"))
+        }
+
+        fn pair(name: &str, email: &str) -> (String, String) {
+            (name.into(), email.into())
+        }
+
+        #[test]
+        fn an_account_with_a_name_gives_its_name_and_its_noreply_address() {
+            let (http, identities) = octocat();
+
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+
+            assert_eq!(
+                *http.asked.lock().unwrap(),
+                [(Method::Get, "/user".to_owned(), TOKEN.to_owned())]
+            );
+        }
+
+        #[test]
+        fn an_account_with_no_usable_name_gives_its_login_as_github_spells_it() {
+            for name in [
+                r#","name":null"#,
+                "",
+                r#","name":"""#,
+                r#","name":"  \t ""#,
+                r#","name":"...""#,
+                r#","name":"Mo\u0000na""#,
+            ] {
+                let body = format!(r#"{{"id":583231,"login":"Factory-Bot"{name}}}"#);
+                let (_, identities) = reading([ok(&body)]);
+
+                assert_eq!(injected(&identities), pair("Factory-Bot", EMAIL), "{body}");
+            }
+        }
+
+        #[test]
+        fn a_read_that_fails_gives_the_login_and_one_warning_and_a_later_start_reads_again() {
+            for (failed, why) in [
+                (Err("timeout: global".into()), "timeout: global"),
+                (Ok((401, r#"{"message":"Bad credentials"}"#.into())), "401"),
+                (Ok((503, NAMED.into())), "503"),
+                (ok("<html>secret-body"), "could not be read"),
+                (ok(r#"{"login":"Factory-Bot"}"#), "could not be read"),
+            ] {
+                let (http, identities) = reading([failed, ok(NAMED)]);
+                let logged = Logged::default();
+                let capture = logged.capture();
+
+                assert_eq!(injected(&identities), pair(LOGIN, FALLBACK_EMAIL), "{why}");
+                let warnings = logged.warnings();
+                assert_eq!(warnings.len(), 1, "{why}: {}", logged.text());
+                assert!(warnings[0].contains(LOGIN), "{warnings:?}");
+                assert!(warnings[0].contains(why), "{warnings:?}");
+
+                assert_eq!(injected(&identities), pair(NAME, EMAIL), "{why}");
+                drop(capture);
+                assert_eq!(http.calls(), 2, "{why}");
+                assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+                assert!(!logged.text().contains(TOKEN), "{}", logged.text());
+                assert!(!logged.text().contains("secret-body"), "{}", logged.text());
+            }
+        }
+
+        #[test]
+        fn a_token_of_another_account_gives_the_login_and_one_warning_until_it_is_corrected() {
+            let (http, identities) =
+                reading([ok(r#"{"id":7,"login":"alice","name":"Alice"}"#), ok(NAMED)]);
+            let logged = Logged::default();
+            let capture = logged.capture();
+
+            assert_eq!(injected(&identities), pair(LOGIN, FALLBACK_EMAIL));
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{}", logged.text());
+            assert!(warnings[0].contains(LOGIN), "{warnings:?}");
+            assert!(warnings[0].contains("alice"), "{warnings:?}");
+
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+            drop(capture);
+            assert_eq!(http.calls(), 2);
+            assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+            assert!(!logged.text().contains(TOKEN), "{}", logged.text());
+        }
+
+        #[test]
+        fn an_account_read_once_is_kept_for_its_login_alone() {
+            let (http, identities) = reading([
+                ok(NAMED),
+                ok(r#"{"id":7,"login":"other-bot","name":"Other"}"#),
+            ]);
+
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+            assert_eq!(http.calls(), 1);
+
+            let other = identities.of("other-bot", "ghp_other");
+            assert_eq!(other.name, "Other");
+            assert_eq!(other.email, "7+other-bot@users.noreply.github.com");
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+            assert_eq!(http.calls(), 2);
+        }
+
+        #[test]
+        fn the_session_gets_no_author_or_committer_variable() {
+            let (_, identities) = octocat();
+            let env = env_of(&identities);
+            let named: Vec<&str> = env
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| name.starts_with("GIT_AUTHOR") || name.starts_with("GIT_COMMITTER"))
+                .collect();
+            assert!(named.is_empty(), "{named:?}");
+        }
+
+        struct Repo {
+            home: TempDir,
+            repo: TempDir,
+            identities: Identities,
+        }
+
+        impl Repo {
+            fn new() -> Repo {
+                let repo = Repo {
+                    home: tempfile::tempdir().unwrap(),
+                    repo: tempfile::tempdir().unwrap(),
+                    identities: octocat().1,
+                };
+                repo.ran(repo.git(&["init", "-q"]));
+                repo
+            }
+
+            fn git(&self, args: &[&str]) -> Command {
+                let mut git = factory_git(self.home.path(), args, &self.identities);
+                git.current_dir(self.repo.path());
+                for name in ["GIT_AUTHOR", "GIT_COMMITTER"] {
+                    git.env_remove(format!("{name}_NAME"))
+                        .env_remove(format!("{name}_EMAIL"));
+                }
+                git.env_remove("EMAIL");
+                git
+            }
+
+            fn ran(&self, mut git: Command) -> String {
+                let out = git.output().unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            }
+
+            fn head(&self) -> String {
+                self.ran(self.git(&["log", "-1", "--format=%an <%ae> | %cn <%ce>"]))
+            }
+
+            fn commit(&self) -> Command {
+                self.git(&["commit", "-q", "--allow-empty", "-m", "a build's commit"])
+            }
+        }
+
+        fn both(who: &str) -> String {
+            format!("{who} | {who}")
+        }
+
+        #[test]
+        fn a_commit_on_a_machine_with_no_identity_is_authored_and_committed_as_the_account() {
+            let repo = Repo::new();
+            assert_eq!(std::fs::read_dir(repo.home.path()).unwrap().count(), 0);
+
+            repo.ran(repo.commit());
+
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+        }
+
+        #[test]
+        fn a_commit_is_the_accounts_over_an_identity_in_the_global_and_the_repos_config() {
+            let repo = Repo::new();
+            std::fs::write(
+                repo.home.path().join(".gitconfig"),
+                "[user]\n\tname = Owner Name\n\temail = owner@example.com\n",
+            )
+            .unwrap();
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+
+            repo.ran(repo.git(&["config", "--local", "user.name", "Repo Name"]));
+            repo.ran(repo.git(&["config", "--local", "user.email", "repo@example.com"]));
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+        }
+
+        const AUTHOR_AND_COMMITTER: &str = "[author]\n\tname = Owner Author\n\temail = author@owner\n\
+             [committer]\n\tname = Owner Committer\n\temail = committer@owner\n";
+
+        #[test]
+        fn a_commit_is_the_accounts_over_an_author_and_a_committer_in_the_config() {
+            let repo = Repo::new();
+            std::fs::write(repo.home.path().join(".gitconfig"), AUTHOR_AND_COMMITTER).unwrap();
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+
+            for key in ["author", "committer"] {
+                let (name, email) = (format!("{key}.name"), format!("{key}.email"));
+                repo.ran(repo.git(&["config", "--local", &name, "Repo Name"]));
+                repo.ran(repo.git(&["config", "--local", &email, "repo@example.com"]));
+            }
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+        }
+
+        #[test]
+        fn a_commit_and_a_tag_are_not_signed_by_the_owners_config() {
+            let repo = Repo::new();
+            std::fs::write(
+                repo.home.path().join(".gitconfig"),
+                "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n\tforceSignAnnotated = true\n\
+                 [gpg]\n\tprogram = /nonexistent/gpg\n",
+            )
+            .unwrap();
+
+            repo.ran(repo.commit());
+            repo.ran(repo.git(&["tag", "-m", "a build's tag", "v1"]));
+            repo.ran(repo.git(&["tag", "-a", "-m", "a build's tag", "v2"]));
+
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+            assert_eq!(repo.ran(repo.git(&["tag"])), "v1\nv2");
+        }
+
+        #[test]
+        fn an_identity_a_command_names_itself_still_wins() {
+            let repo = Repo::new();
+            std::fs::write(repo.home.path().join(".gitconfig"), AUTHOR_AND_COMMITTER).unwrap();
+            repo.ran(repo.git(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "a test's commit",
+            ]));
+            assert_eq!(repo.head(), both("Test <test@example.com>"));
+
+            let mut commit = repo.commit();
+            commit
+                .env("GIT_AUTHOR_NAME", "Author")
+                .env("GIT_AUTHOR_EMAIL", "author@example.com");
+            repo.ran(commit);
+            assert_eq!(
+                repo.head(),
+                format!("Author <author@example.com> | {NAME} <{EMAIL}>")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_build_session_is_started_with_the_identity_and_a_second_start_makes_no_call() {
+            let f = Fx::new(IDENTITY_SCRIPT).await;
+            let http = Scripted::new([Err("no route".into()), ok(NAMED)]);
+            let sessions = f.again(true).with_github(http.clone());
+
+            for (name, email, calls) in [
+                (LOGIN, FALLBACK_EMAIL, 1),
+                (NAME, EMAIL, 2),
+                (NAME, EMAIL, 2),
+            ] {
+                let id = sessions
+                    .start_factory(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        f.start_for(ProjectId::random()),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                let seen = f
+                    .shown(id, |t| value(t, "GIT_CONFIG_VALUE_2=").is_some())
+                    .await;
+                for (variable, expected) in [
+                    ("GIT_CONFIG_COUNT=", "3"),
+                    ("GIT_CONFIG_KEY_0=", "credential.helper"),
+                    ("GIT_CONFIG_VALUE_0=", ""),
+                    ("GIT_CONFIG_KEY_1=", "user.name"),
+                    ("GIT_CONFIG_VALUE_1=", name),
+                    ("GIT_CONFIG_KEY_2=", "user.email"),
+                    ("GIT_CONFIG_VALUE_2=", email),
+                ] {
+                    assert_eq!(value(&seen, variable).as_deref(), Some(expected), "{seen}");
+                }
+                assert_eq!(http.calls(), calls);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_session_is_started_with_the_identity() {
+            let f = Fx::new(IDENTITY_SCRIPT).await;
+            let sessions = f.again(true).with_github(Scripted::new([ok(NAMED)]));
+            let resume = crate::sessions::Resume {
+                workspace: WorkspaceId::random(),
+                model: MODEL.into(),
+                from: SessionId::random(),
+                name: None,
+                folder: None,
+                conversation: "conv-a".into(),
+                transcript: None,
+                account: None,
+            };
+
+            let (id, _) = sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let seen = f
+                .shown(id, |t| value(t, "GIT_CONFIG_VALUE_2=").is_some())
+                .await;
+            assert_eq!(value(&seen, "GIT_CONFIG_VALUE_1=").as_deref(), Some(NAME));
+            assert_eq!(value(&seen, "GIT_CONFIG_VALUE_2=").as_deref(), Some(EMAIL));
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_and_a_persons_session_get_no_user_name_and_read_no_account() {
+            let f = Fx::new(IDENTITY_SCRIPT).await;
+            let http = Scripted::new([]);
+            let sessions = f.again(true).with_github(http.clone());
+            let gate = GateStart {
+                project: ProjectId::random(),
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            };
+
+            let gated = sessions
+                .start_gate_session(WorkspaceId::random(), f.worktree.path(), gate, f.line())
+                .await
+                .unwrap();
+            let persons = sessions
+                .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+                .await
+                .unwrap();
+
+            for id in [gated, persons] {
+                let seen = f
+                    .shown(id, |t| t.contains("GIT_CONFIG_VALUE_2 unset"))
+                    .await;
+                assert!(!seen.contains("user.name"), "{seen}");
+                assert!(!seen.contains("user.email"), "{seen}");
+            }
+            assert_eq!(http.calls(), 0);
         }
     }
 }
