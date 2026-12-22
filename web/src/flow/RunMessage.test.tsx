@@ -156,4 +156,13 @@ describe("RunMessage", () => {
     const { body } = draw(STUCK);
     expect(body.className).not.toMatch(/line-clamp|truncate/);
   });
+
+  it("runs a tight reason on as one text, with each list item's own mark and number", () => {
+    const { container } = render(<RunMessage kind="stuck" text={"two\nrows:\n- **a**\n- `b`\n\n3. c\n4. d"} clamp tight />);
+    const text = container.querySelector("[data-run-text]") as HTMLElement;
+    expect(text.textContent?.replace(/\s+/g, " ").trim()).toBe("Two rows: - a - b 3. c 4. d");
+    expect([...text.querySelectorAll("p, ul, ol, li")].every((e) => classes(e).includes("inline") && !classes(e).includes("whitespace-pre-line"))).toBe(true);
+    expect(text.querySelector("strong")?.textContent).toBe("a");
+    expect(text.querySelector("code")?.textContent).toBe("b");
+  });
 });

@@ -594,20 +594,34 @@ describe("flow card title", () => {
       });
 
       describe("review round 1: a short held reason that takes more than 6 lines", () => {
-        it("shows Whole reason for a reason under 160 characters whose paragraphs and list items take more than 6 lines", async () => {
-          const said = "the session stopped and said it was stuck\n\nI didn't change anything.\n\n**What failed:** two rows:\n- `a`\n- `b`\n- `c`\n- `d`";
-          expect(said.length).toBeLessThanOrEqual(160);
-          const card = await showNeed(held(heldUp({ reason: said })));
-          expect(runText(card).className.split(" ")).toContain("line-clamp-6");
-          expect(whole(card)).not.toBeNull();
+        const PARTS = "the session stopped and said it was stuck\n\nI didn't change anything.\n\n**What failed:** two rows:\n- `a`\n- `b`\n- `c`\n- `d`";
+
+        it("runs a reason of 160 characters or fewer on as one text, so the 6 lines hold all of it with no Whole reason", async () => {
+          expect(PARTS.length).toBeLessThanOrEqual(160);
+          const card = await showNeed(held(heldUp({ reason: PARTS })));
+          const text = runText(card);
+          expect(text.className.split(" ")).toContain("line-clamp-6");
+          expect(text.textContent).toBe("The session stopped and said it was stuck I didn't change anything. What failed: two rows: - a - b - c - d");
+          expect([...text.querySelectorAll("p, ul, li")].every((e) => e.className.split(" ").includes("inline"))).toBe(true);
+          expect(text.querySelectorAll("li")).toHaveLength(4);
+          expect(whole(card)).toBeNull();
         });
 
-        it("shows Whole reason for seven one-word lines and not for six", async () => {
+        it("runs seven one-word lines on and keeps six on their own lines", async () => {
           const seven = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\nfour\nfive\nsix\nseven" })));
-          expect(whole(seven)).not.toBeNull();
+          expect(runText(seven).querySelector("p")?.className.split(" ")).toContain("inline");
+          expect(whole(seven)).toBeNull();
           cleanup();
           const six = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\n\nfour\nfive\nsix" })));
+          expect(runText(six).querySelector("p")?.className.split(" ")).not.toContain("inline");
           expect(whole(six)).toBeNull();
+        });
+
+        it("keeps the paragraphs and list of a reason over 160 characters, and shows Whole reason", async () => {
+          const card = await showNeed(held(heldUp({ reason: `${PARTS}\n\n${sized(60)}` })));
+          expect(runText(card).querySelector("ul")?.className.split(" ")).toContain("list-disc");
+          expect(runText(card).querySelector(".inline")).toBeNull();
+          expect(whole(card)).not.toBeNull();
         });
 
         it("shows no Whole reason on a waiting session's card whose short reason has seven lines", async () => {
@@ -623,7 +637,8 @@ describe("flow card title", () => {
           const said = `one\ntwo\nthree\nfour\n${"word ".repeat(20).trim()}`;
           expect(said.length).toBeLessThanOrEqual(160);
           const card = await showNeed(held(heldUp({ reason: said })));
-          expect(whole(card)).not.toBeNull();
+          expect(runText(card).querySelector("p")?.className.split(" ")).toContain("inline");
+          expect(whole(card)).toBeNull();
         });
       });
 

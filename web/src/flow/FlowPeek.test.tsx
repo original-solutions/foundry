@@ -1617,18 +1617,27 @@ describe("flow peek director", () => {
       return { ...card(draft), workspaces: [{ workspace, machine: { ...studio, workspaces: [workspace] } }], terminals: [lead], lead, items: [asking] };
     };
 
-    it("still shows the session's message in the RUN block, above THE RUN ASKED", async () => {
+    const message = "Which base branch should the seed go on?";
+
+    it("shows the session's message as the plain reason line above THE RUN ASKED, with no RUN block", async () => {
       const drawer = await peekAs(waiting(drafted()));
       expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
-      const box = runOf(drawer)!;
-      expect(box.getAttribute("data-run-message")).toBe("needs_info");
-      expect(box.querySelector("[data-run-text]")?.textContent).toBe("Which base branch should the seed go on?");
-      expect(before(box, partOf(drawer)!)).toBe(true);
+      expect(runOf(drawer)).toBeNull();
+      const line = drawer.querySelector("[data-reason]") as HTMLElement;
+      expect(line.textContent).toBe(message);
+      expect(before(line, partOf(drawer)!)).toBe(true);
     });
 
     it("shows the session's message on a run with no lead item, whose reason comes from the waiting lead", async () => {
       const drawer = await peekAs({ ...waiting(drafted()), items: [] });
-      expect(runOf(drawer)?.querySelector("[data-run-text]")?.textContent).toBe("Which base branch should the seed go on?");
+      expect(runOf(drawer)).toBeNull();
+      expect(drawer.querySelector("[data-reason]")?.textContent).toBe(message);
+    });
+
+    it("shows the session's message in the RUN block alone when the draft has no questions", async () => {
+      const drawer = await peekAs(waiting(drafted({ questions: undefined })));
+      expect(runOf(drawer)?.querySelector("[data-run-text]")?.textContent).toBe(message);
+      expect(drawer.querySelector("[data-reason]")).toBeNull();
     });
 
     it("leaves the block out when the waiting session's message is the draft's questions", async () => {
@@ -1636,12 +1645,14 @@ describe("flow peek director", () => {
       const drawer = await peekAs(waiting(drafted({ questions: asked }), asked));
       expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
       expect(runOf(drawer)).toBeNull();
+      expect(drawer.querySelector("[data-reason]")).toBeNull();
     });
 
     it("leaves the block out when the reason is the run's own and THE RUN ASKED shows", async () => {
       const drawer = await peekAs({ ...card(drafted()), items: [] });
       expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
       expect(runOf(drawer)).toBeNull();
+      expect(drawer.querySelector("[data-reason]")).toBeNull();
     });
   });
 
