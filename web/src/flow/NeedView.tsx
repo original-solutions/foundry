@@ -1,6 +1,7 @@
 import { Dialog } from "radix-ui";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { Project } from "../api";
+import { useReplyDraft } from "../composerDraft";
 import type { MachineView } from "../fleet";
 import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
@@ -77,7 +78,7 @@ function Rail({ need, at, next, projects, now, onGo }: { need: Placed[]; at: str
 
 function ReplyForm({ terminal, name }: { terminal: string; name: string }) {
   const [sent, setSent] = useState(false);
-  const answer = useReply(terminal, () => setSent(true));
+  const answer = useReply(terminal, () => setSent(true), useReplyDraft(terminal));
   return (
     <form
       className="flex flex-col gap-1.5"

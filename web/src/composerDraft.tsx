@@ -1,6 +1,8 @@
 import { sessionDefaults } from "./accounts";
+import type { AnyRecord } from "./api";
 import { FleetViewContext } from "./FleetView";
-import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { sessionEnded } from "./labels";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 export interface Draft {
   task: string;
@@ -12,6 +14,9 @@ export interface Draft {
   machine?: string;
   pr?: number;
 }
+
+const REPLY = "reply:";
+const replyTo = (terminal: string) => `${REPLY}${terminal}`;
 
 const freshOn = (model: string): Draft => ({ task: "", name: "", base: "", model });
 
@@ -31,6 +36,7 @@ export interface ComposerDrafts {
   pickProject(projectId: string): void;
   clear(id: string): void;
   forgetSent(id: string, sent: Draft): void;
+  dropReplies(records: AnyRecord[]): void;
   setDefaultModel(model: string): void;
 }
 
@@ -86,6 +92,12 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     forgetSent(id, sent) {
       if (drafts.get(id) === sent) store.clear(id);
     },
+    dropReplies(records) {
+      const replies = [...drafts.keys()].filter((id) => id.startsWith(REPLY));
+      if (replies.length === 0) return;
+      const live = new Set(records.flatMap((r) => (r.kind === "session" && !r.deleted && !sessionEnded(r.body.state) ? [replyTo(r.body.terminal)] : [])));
+      for (const id of replies) if (!live.has(id)) store.clear(id);
+    },
     setDefaultModel(model) {
       if (model === shared) return;
       shared = model;
@@ -99,9 +111,14 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
 export const ComposerDraftsContext = createContext<ComposerDrafts | undefined>(undefined);
 
 export function ComposerDraftsProvider({ children }: { children: ReactNode }) {
-  const model = sessionDefaults(useContext(FleetViewContext)?.state.settings.accounts).model;
+  const view = useContext(FleetViewContext);
+  const model = sessionDefaults(view?.state.settings.accounts).model;
+  const records = view?.sent.synced ? view.sent.records : undefined;
   const [store] = useState(() => createComposerDrafts(model));
   useLayoutEffect(() => store.setDefaultModel(model), [store, model]);
+  useEffect(() => {
+    if (records !== undefined) store.dropReplies(records);
+  }, [store, records]);
   return <ComposerDraftsContext.Provider value={store}>{children}</ComposerDraftsContext.Provider>;
 }
 
@@ -121,4 +138,16 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
   }, [store, id, opening]);
   const draft = useSyncExternalStore(store.subscribe, () => (mounted.current ? store.read(id) : opening.draft));
   return [draft, (part) => store.change(id, part)];
+}
+
+export function useReplyDraft(terminal: string): [string, Dispatch<SetStateAction<string>>] {
+  const store = useComposerDrafts();
+  const id = replyTo(terminal);
+  const text = useSyncExternalStore(store.subscribe, () => store.read(id).task);
+  const setText = (to: SetStateAction<string>) => {
+    const task = typeof to === "function" ? to(store.read(id).task) : to;
+    if (task === "") store.clear(id);
+    else store.change(id, { task });
+  };
+  return [text, setText];
 }

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { type Dispatch, type SetStateAction, useState } from "react";
 import { fieldLook } from "./Modal";
 import { reply } from "./reply";
 
-export function useReply(terminal: string, onSent: () => void) {
-  const [draft, setDraft] = useState("");
+export function useReply(terminal: string, onSent: () => void, kept?: [string, Dispatch<SetStateAction<string>>]) {
+  const own = useState("");
+  const [draft, setDraft] = kept ?? own;
   const [sending, setSending] = useState(false);
   const [trouble, setTrouble] = useState(false);
   const send = async () => {
@@ -13,7 +14,7 @@ export function useReply(terminal: string, onSent: () => void) {
     setTrouble(false);
     try {
       await reply(terminal, text);
-      setDraft("");
+      setDraft((now) => (now === draft ? "" : now));
       onSent();
     } catch {
       setTrouble(true);

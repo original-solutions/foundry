@@ -60,8 +60,14 @@ const hold = (set: (board: FlowBoard) => void) => {
 function Host({ first, start }: { first: FlowBoard; start: string }) {
   const [board, set] = useState(first);
   const [at, setAt] = useState(start);
+  const [open, setOpen] = useState(true);
   useEffect(() => hold(set), []);
-  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={setAt} onClose={closed} />;
+  if (!open) return <button onClick={() => setOpen(true)}>Open it again</button>;
+  const close = () => {
+    closed();
+    setOpen(false);
+  };
+  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={setAt} onClose={close} />;
 }
 
 async function show(board: FlowBoard, start = board.columns.need[0].key, routes: Parameters<typeof fakeDaemon>[0] = {}) {
@@ -211,6 +217,54 @@ describe("a workspace that stopped", () => {
     expect(document.activeElement).toBe(view());
     key("Escape");
     expect(closed).toHaveBeenCalled();
+  });
+
+  const reply = (name: string) => within(view()).getByRole<HTMLTextAreaElement>("textbox", { name: `Reply to ${name}` });
+  const type = (name: string, value: string) => fireEvent.change(reply(name), { target: { value } });
+  const press = (name: string) => fireEvent.click(within(view()).getByRole("button", { name }));
+  const row = (n: number) => fireEvent.click(within(within(view()).getByRole("list", { name: "What needs you" })).getAllByRole("button")[n]);
+
+  it("keeps a half-written reply for its own card, however you leave it and come back", async () => {
+    await show(boardOf([manual("idle-one", "idle"), manual("idle-two", "idle"), asks()]));
+    type("idle-one", "half a thought");
+    press("Next");
+    expect(reply("idle-two").value).toBe("");
+    type("idle-two", "another");
+    press("Previous");
+    expect(reply("idle-one").value).toBe("half a thought");
+    act(() => view().focus());
+    key("j");
+    expect(reply("idle-two").value).toBe("another");
+    key("k");
+    expect(reply("idle-one").value).toBe("half a thought");
+    row(2);
+    row(0);
+    expect(reply("idle-one").value).toBe("half a thought");
+    press("Back to the board");
+    fireEvent.click(screen.getByRole("button", { name: "Open it again" }));
+    expect(reply("idle-one").value).toBe("half a thought");
+  });
+
+  it("forgets a reply once it is sent, also when you moved on before it went", async () => {
+    await show(boardOf([manual("idle-one", "idle"), asks()]));
+    type("idle-one", "Open a pull request");
+    press("Send");
+    press("Next");
+    const socket = FakeSocket.last();
+    await act(async () => socket.open());
+    expect(socket.sent).toHaveLength(2);
+    press("Previous");
+    expect(reply("idle-one").value).toBe("");
+  });
+
+  it("keeps a reply that could not be sent after you moved on", async () => {
+    await show(boardOf([manual("idle-one", "idle"), asks()]));
+    type("idle-one", "Open a pull request");
+    press("Send");
+    press("Next");
+    await act(async () => FakeSocket.last().end(1006));
+    press("Previous");
+    expect(reply("idle-one").value).toBe("Open a pull request");
   });
 
   it("takes no reply for a session on another machine", async () => {
