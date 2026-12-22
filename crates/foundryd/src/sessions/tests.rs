@@ -9679,6 +9679,241 @@ mod limit {
         assert_eq!(trail(&run), []);
     }
 
+    mod archived_after_the_session_record {
+        use foundry_proto::record::Terminal;
+        use foundry_proto::state::TerminalState;
+
+        use super::*;
+
+        const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+        fn write(run: &Run, make: impl FnOnce(MachineId, u64) -> AnyRecord) {
+            let me = run.f.me;
+            let mut store = run.f.store.lock().unwrap();
+            store.write_own(|version| make(me, version)).unwrap();
+        }
+
+        fn begun(session: SessionId) -> TrailEvent {
+            TrailEvent::Started {
+                session,
+                limit_minutes: 120,
+                on_limit: OnLimit::Stop,
+            }
+        }
+
+        async fn settled() -> Run {
+            let f = Fixture::in_dir(ALIVE, &std::env::temp_dir()).await;
+            let clock = Arc::new(FakeClock::new());
+            let wall = Arc::new(Wall(AtomicU64::new(T0)));
+            let _ = f.sessions.inner.clock.set(clock.clone());
+            let _ = f.sessions.inner.wall.set(wall.clone());
+            let run = Run {
+                f,
+                clock,
+                wall,
+                id: SessionId::random(),
+                schedule: ScheduleId::random(),
+                slot: EpochMs(T0 - 5 * 60 * MINUTE_MS),
+            };
+            set_schedule(&run.f, 1, Some(schedule(run.schedule, None, None)));
+            note(&run.f, run.schedule, run.slot, T0, begun(run.id));
+            let (terminal, workspace) = (TerminalId::random(), WorkspaceId::random());
+            write(&run, |owner, version| {
+                AnyRecord::Terminal(Record {
+                    owner,
+                    version,
+                    deleted: true,
+                    body: Terminal {
+                        id: terminal,
+                        workspace,
+                        state: TerminalState::Exited,
+                        exit_code: Some(0),
+                    },
+                })
+            });
+            write(&run, |owner, version| {
+                AnyRecord::Session(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Session {
+                        id: run.id,
+                        workspace,
+                        terminal,
+                        model: MODEL.into(),
+                        state: SessionState::Finished,
+                        name: None,
+                        since: Some(T0),
+                        folder: None,
+                        conversation: Some("conv-a".into()),
+                        transcript: None,
+                        resumed_from: None,
+                        account: None,
+                        run: None,
+                        origin: Some(Origin::Scheduled {
+                            schedule: run.schedule,
+                            slot: run.slot,
+                        }),
+                    },
+                })
+            });
+            run
+        }
+
+        async fn expired() -> Run {
+            let run = settled().await;
+            run.wall.advance(WEEK);
+            run.f.sessions.expire_settled().await;
+            deleted_record(&run);
+            run
+        }
+
+        fn deleted_record(run: &Run) -> Record<Session> {
+            let record = run.f.store.lock().unwrap().session(run.id).unwrap();
+            let record = record.expect("the session's record is kept");
+            assert!(record.deleted);
+            record
+        }
+
+        fn workspace(run: &Run) -> WorkspaceId {
+            deleted_record(run).body.workspace
+        }
+
+        fn archived(run: &Run) -> usize {
+            count(run, |e| matches!(e, TrailEvent::Archived))
+        }
+
+        #[tokio::test]
+        async fn a_session_record_deleted_by_expiry_gives_one_archived_after_two_passes() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn a_session_record_deleted_by_a_resume_gives_one_archived_after_two_passes() {
+            let run = settled().await;
+            let outcome: Result<Unsettled, SessionError> = run
+                .f
+                .sessions
+                .unsettle(
+                    run.id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |_| async { Ok(TerminalId::random()) },
+                )
+                .await;
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_workspace_still_stands_gives_no_archived() {
+            let run = expired().await;
+            let id = workspace(&run);
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            write(&run, |owner, version| {
+                AnyRecord::Workspace(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Workspace {
+                        id,
+                        project: ProjectId::random(),
+                        name: "w".into(),
+                        branch: "feature".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+            });
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_pruned_trail_gives_no_archived_for_a_deleted_record() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            prune_the_trail(&run, run.wall.0.load(Ordering::SeqCst) + 1);
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(trail(&run), []);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_with_over_limit_stop_gets_archived_and_no_limit_done() {
+            let run = expired().await;
+            let over = TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            };
+            note(&run.f, run.schedule, run.slot, T0, over.clone());
+            pass(&run).await;
+            assert_eq!(trail(&run), [begun(run.id), over.clone()]);
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(trail(&run), [begun(run.id), over, TrailEvent::Archived]);
+            assert_eq!(tried(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_slot_with_two_session_records_gets_one_archived() {
+            let run = expired().await;
+            let mut second = deleted_record(&run);
+            second.body.id = SessionId::random();
+            second.body.terminal = TerminalId::random();
+            note(&run.f, run.schedule, run.slot, T0, begun(second.body.id));
+            write(&run, |_, version| {
+                second.version = version;
+                AnyRecord::Session(second)
+            });
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn another_machines_deleted_session_record_is_left_to_that_machine() {
+            let run = expired().await;
+            let (peer, schedule) = (MachineId::random(), ScheduleId::random());
+            let mut record = deleted_record(&run);
+            record.owner = peer;
+            record.version = 1;
+            record.body.id = SessionId::random();
+            record.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let theirs = begun(record.body.id);
+            note(&run.f, schedule, run.slot, T0, theirs.clone());
+            run.f
+                .store
+                .lock()
+                .unwrap()
+                .apply(&AnyRecord::Session(record), peer)
+                .unwrap();
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(trail_of(&run.f, schedule, run.slot), [theirs]);
+        }
+    }
+
     #[tokio::test]
     async fn another_machines_scheduled_session_is_left_to_that_machine() {
         let run = scheduled().await;
