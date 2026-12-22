@@ -1366,8 +1366,8 @@ pub fn clear_command(name: &str) -> ExitCode {
 fn cleared_message(name: &str) -> String {
     if name == GATEWAY_MANAGEMENT {
         format!(
-            "foundryd secret clear {name}: cleared; a running foundryd keeps checking the gateway \
-             with a management key it already holds until its next restart"
+            "foundryd secret clear {name}: cleared; in static key mode a running foundryd keeps \
+             checking the gateway with a management key it already holds until its next restart"
         )
     } else {
         format!("foundryd secret clear {name}: cleared; no restart is needed")
@@ -1375,15 +1375,15 @@ fn cleared_message(name: &str) -> String {
 }
 
 /// What `secret set` prints once `name` is stored: the gateway's management key is read by the
-/// next gateway check, and every other secret, a GitHub token or App and the Vims token among
-/// them, at each use, so it needs no restart.
+/// next gateway check in static key mode alone, and every other secret, a GitHub token or App
+/// and the Vims token among them, at each use, so it needs no restart.
 fn stored_message(name: &str) -> String {
     if name == GATEWAY_MANAGEMENT {
         // The gateway reader keeps a key the gateway takes, and reads the store again while it
         // holds none or once the gateway refuses the one it holds.
         format!(
-            "foundryd secret set {name}: stored; a running foundryd checks the gateway with it \
-             next, unless it already holds a key the gateway takes"
+            "foundryd secret set {name}: stored; in static key mode a running foundryd checks \
+             the gateway with it next, unless it already holds a key the gateway takes"
         )
     } else {
         format!("foundryd secret set {name}: stored; no restart is needed")
@@ -4229,10 +4229,11 @@ mod tests {
                 format!("foundryd secret set {name}: stored; no restart is needed")
             );
         }
-        assert!(
-            stored_message(GATEWAY_MANAGEMENT).contains("checks the gateway with it next"),
-            "{}",
-            stored_message(GATEWAY_MANAGEMENT)
+        assert_eq!(
+            stored_message(GATEWAY_MANAGEMENT),
+            "foundryd secret set gateway-management: stored; in static key mode a running \
+             foundryd checks the gateway with it next, unless it already holds a key the \
+             gateway takes"
         );
     }
 

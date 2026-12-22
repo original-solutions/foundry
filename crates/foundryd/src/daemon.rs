@@ -41,7 +41,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
 use crate::sync::ws::WsDialer;
-use crate::tailscale::{host_names, own_entry, tailscale_ips};
+use crate::tailscale::{host_names, own_entry, tailscale_cli, tailscale_ips};
 use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
@@ -350,6 +350,7 @@ pub(crate) struct Seams {
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
+    pub tailscale: Option<PathBuf>,
     pub stop: Option<Stop>,
     pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
@@ -393,6 +394,7 @@ fn node_config(
         gateway_keys,
         clock: daemon_clock(),
         seams: Seams {
+            tailscale: Some(tailscale_cli()),
             github: Some(Arc::new(UreqHttp::github())),
             ..Seams::default()
         },
@@ -518,6 +520,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+        clock.clone(),
+        Arc::new(crate::session_keys::Http),
+        keys.clone(),
+    ));
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -566,6 +573,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.tailscale {
+        Some(cli) => sessions.with_tailscale(cli),
+        None => sessions,
+    };
     let sessions = match seams.github.clone() {
         Some(http) => sessions.with_github(http),
         None => sessions,
@@ -674,7 +685,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
     let gateway_reader = Arc::new(
-        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+        gateway::Reader::new(gateway_url.clone(), secrets.clone())
+            .with_clock(clock.clone())
+            .with_keys(gateway_keys, keys.clone(), session_keys.clone()),
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
@@ -805,6 +818,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 secrets.clone(),
                 gateway_url,
                 gateway_keys,
+                gateway_reader.clone(),
                 claude,
                 home.clone(),
             )),
@@ -1803,7 +1817,7 @@ mod tests {
 
         impl Secrets for NoGatewayRead {
             fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-                if name == GATEWAY {
+                if name == GATEWAY || name == secrets::GATEWAY_MANAGEMENT {
                     self.reads.fetch_add(1, Ordering::SeqCst);
                     return Err(SecretsError::Unreadable {
                         path: PathBuf::from("/home/x/secrets.json"),
@@ -1835,6 +1849,15 @@ mod tests {
             home: &Path,
             keys: KeysMode,
         ) -> (Result<Node, DaemonError>, usize, String) {
+            let (node, reads, text) = started_with(home, keys, URL).await;
+            (node, reads.load(Ordering::SeqCst), text)
+        }
+
+        async fn started_with(
+            home: &Path,
+            keys: KeysMode,
+            url: &str,
+        ) -> (Result<Node, DaemonError>, Arc<AtomicUsize>, String) {
             make_home(&home.join("data")).unwrap();
             let reads = Arc::new(AtomicUsize::new(0));
             let logged = crate::test_log::Logged::default();
@@ -1850,14 +1873,14 @@ mod tests {
                     exe: home.join("foundryd"),
                     holder: home.join("foundry-holder"),
                     claude_json: home.join(".claude.json"),
-                    gateway_url: Some(URL.into()),
+                    gateway_url: Some(url.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
                     seams: Seams::default(),
                 })
                 .await
             };
-            (node, reads.load(Ordering::SeqCst), logged.text())
+            (node, reads, logged.text())
         }
 
         #[test]
@@ -1916,8 +1939,80 @@ mod tests {
                 assert_eq!(config.gateway_url.as_deref(), Some(URL));
                 assert_eq!(config.holder, dir.path().join("foundry-holder"));
                 assert_eq!(config.claude_json, dir.path().join(".claude.json"));
+                assert_eq!(config.seams.tailscale, Some(tailscale_cli()));
             }
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
+        }
+
+        async fn held_reported(node: &mut Node) -> Option<foundry_proto::factory::MachineHeld> {
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let (_, held) = node.services.swap_remove(at);
+            let task = tokio::spawn(held);
+            let mut reported = None;
+            for _ in 0..2_000 {
+                reported = node
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .held(node.me)
+                    .unwrap();
+                if reported.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            task.abort();
+            reported
+        }
+
+        async fn pool_of(epoch: u64) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/gateway", listener.local_addr().unwrap());
+            let app = Router::new().route(
+                "/gateway/v0/foundry/pool",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "version": 1,
+                        "keys_epoch": epoch,
+                        "enrolled_machines": [],
+                        "fleet": { "state": "free", "horizon": null },
+                    }))
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+
+        #[tokio::test]
+        async fn an_issued_daemon_reads_health_and_reports_the_epoch_with_no_read_of_a_gateway_key()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, reads, text) = started_with(dir.path(), KeysMode::Issued, &url).await;
+            let mut node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            let held = held_reported(&mut node).await.unwrap();
+            assert_eq!(held.session_keys.unwrap().epoch, Some(7));
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{text}");
+        }
+
+        #[tokio::test]
+        async fn an_issued_or_static_daemon_reads_health_from_the_pool_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, _, _) = started_with(dir.path(), KeysMode::IssuedOrStatic, &url).await;
+            let node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            assert_eq!(
+                node.gateway.pool_reading().map(|pool| pool.keys_epoch),
+                Some(7)
+            );
         }
 
         #[tokio::test]
@@ -1925,28 +2020,7 @@ mod tests {
             for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
                 let dir = tempfile::tempdir().unwrap();
                 let (node, _, _) = started_in(dir.path(), keys).await;
-                let mut node = node.unwrap();
-                let at = node
-                    .services
-                    .iter()
-                    .position(|(name, _)| *name == "the logins and skill this machine holds")
-                    .unwrap();
-                let (_, held) = node.services.swap_remove(at);
-                let task = tokio::spawn(held);
-                let mut reported = None;
-                for _ in 0..2_000 {
-                    reported = node
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .held(node.me)
-                        .unwrap();
-                    if reported.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                task.abort();
+                let reported = held_reported(&mut node.unwrap()).await;
                 assert_eq!(
                     reported.and_then(|held| held.session_keys),
                     Some(foundry_proto::factory::SessionKeys {
@@ -2049,20 +2123,120 @@ mod tests {
         const PORT: u16 = 17_433;
 
         async fn built(home: &Path) -> Node {
+            built_with(home, home.join("foundry-holder"), None, Seams::default()).await
+        }
+
+        async fn built_with(
+            home: &Path,
+            holder: PathBuf,
+            gateway_url: Option<String>,
+            seams: Seams,
+        ) -> Node {
             build(NodeConfig {
                 home: home.join("data"),
                 port: PORT,
                 secrets: shared_store(secrets::MemorySecrets::default()),
                 exe: home.join("foundryd"),
-                holder: home.join("foundry-holder"),
+                holder,
                 claude_json: home.join(".claude.json"),
-                gateway_url: None,
+                gateway_url,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
-                seams: Seams::default(),
+                seams,
             })
             .await
             .unwrap()
+        }
+
+        fn binary(name: &str) -> PathBuf {
+            let exe = std::env::current_exe().unwrap();
+            let path = exe.parent().and_then(Path::parent).unwrap().join(name);
+            assert!(path.exists(), "{} is not built", path.display());
+            path
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let skill = home.join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: build\n---\nbody\n",
+            )
+            .unwrap();
+            let script = home.join("script.yaml");
+            std::fs::write(&script, "- wait_input\n").unwrap();
+            let cli = home.join("tailscale");
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            std::fs::write(&cli, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let seams = Seams {
+                claude: Some(vec![
+                    binary("foundry-fake-agent").to_string_lossy().into_owned(),
+                    "--script".into(),
+                    script.to_string_lossy().into_owned(),
+                ]),
+                user_home: Some(home.to_path_buf()),
+                tailscale: Some(cli),
+                ..Seams::default()
+            };
+            let gateway = Some("http://127.0.0.1:9/gateway".into());
+            let node = built_with(home, binary("foundry-holder"), gateway, seams).await;
+            {
+                let mut store = node.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: MachineId::random(),
+                    name: "worker-one".into(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let kept = node.api.secrets.clone().unwrap();
+            kept.set(secrets::GATEWAY, "vk_madeUpGatewayKey").unwrap();
+            kept.set(
+                "github:os-factory",
+                "ghp_madeUpFactoryToken1234567890abcdEFGH",
+            )
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+
+            let id = node
+                .sessions
+                .start_factory(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    sessions::factory::FactoryStart {
+                        project: foundry_proto::ids::ProjectId::random(),
+                        login: "os-factory".into(),
+                        model: "sonnet".into(),
+                        effort: "low".into(),
+                        run: None,
+                    },
+                    crate::factory::messages::Message {
+                        line: "/factory-build acme/widgets#7".into(),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let settings = home.join(format!("data/sessions/{id}.json"));
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+            node.sessions.end_factory_session(id).await.unwrap();
+            assert_eq!(
+                settings["sandbox"]["network"]["deniedDomains"],
+                serde_json::json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
+            );
         }
 
         #[tokio::test]

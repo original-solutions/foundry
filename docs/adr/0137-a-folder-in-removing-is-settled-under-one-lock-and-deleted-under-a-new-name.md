@@ -1,4 +1,4 @@
-# 136. A folder in removing/ is settled under the workspace's lock and deleted under a new name
+# 137. A folder in removing/ is settled under the workspace's lock and deleted under a new name
 
 Status: accepted, 2026-12-22
 

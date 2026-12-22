@@ -1,3 +1,4 @@
+pub mod away;
 pub mod factory;
 pub mod hex;
 pub mod ids;

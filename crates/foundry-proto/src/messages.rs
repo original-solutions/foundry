@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = FACTORY_RESUME_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_REVIEW_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -87,6 +87,8 @@ pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
 pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 pub const FACTORY_RUN_SINCE: u16 = 40;
 pub const FACTORY_RESUME_SINCE: u16 = 41;
+pub const AWAY_SINCE: u16 = 42;
+pub const COUNCIL_REVIEW_SINCE: u16 = 43;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -833,7 +835,27 @@ mod tests {
         #[test]
         fn a_resume_of_a_stuck_run_needs_the_protocol_after_factory_run_and_this_build_speaks_it() {
             assert_eq!(FACTORY_RESUME_SINCE, FACTORY_RUN_SINCE + 1);
-            assert_eq!(PROTOCOL, FACTORY_RESUME_SINCE);
+            const { assert!(PROTOCOL >= FACTORY_RESUME_SINCE) };
+        }
+    }
+
+    mod away {
+        use super::super::*;
+
+        #[test]
+        fn the_away_settings_need_the_protocol_after_factory_resume_and_this_build_speaks_it() {
+            assert_eq!(AWAY_SINCE, FACTORY_RESUME_SINCE + 1);
+            const { assert!(PROTOCOL >= AWAY_SINCE) };
+        }
+    }
+
+    mod council_review {
+        use super::super::*;
+
+        #[test]
+        fn a_council_review_needs_the_protocol_after_the_away_settings_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_REVIEW_SINCE, AWAY_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_REVIEW_SINCE);
         }
     }
 
