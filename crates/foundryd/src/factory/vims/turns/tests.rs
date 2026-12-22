@@ -611,7 +611,7 @@ exec /bin/sleep "$1"
             let dir = format!("{}/skills", rig.dir_text());
             let tar = hub_tar();
             rig.run(
-                crate::skills::deliver::SCRIPT,
+                crate::factory::vims::skills::SCRIPT,
                 "foundry-skills",
                 &[&dir, key, &tar.len().to_string()],
                 &tar,

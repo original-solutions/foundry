@@ -39,9 +39,9 @@ use tokio::time::Instant;
 
 use foundry_proto::factory::KeysMode;
 
-use crate::factory::held::SandboxCheck;
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
+use crate::sandbox::SandboxCheck;
 use crate::secrets::{GATEWAY, Secrets};
 use crate::session_keys::{IssuedKey, Refusal, SessionKeys};
 #[cfg(test)]
@@ -56,6 +56,8 @@ pub mod claude;
 pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
+pub mod message;
+pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;
