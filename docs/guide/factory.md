@@ -60,7 +60,7 @@ The `review` key in the `factory` block of the default branch's `.dw/config.yml`
 
 The council is three read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. Set each seat's model and effort in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
 
-The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. A review that no machine can take waits. When a pause is the cause, the card says `every machine that can take it is paused`.
+The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. A review waits while the machines that could take it are busy or paused. When a pause is the cause, the card says `every machine that can take it is paused`. When no machine can take it for another reason, such as being offline or running a build without the council review, the factory tries again after longer and longer waits, and then the run is stuck with `review-could-not-run`.
 
 Each seat first reviews on its own. That is turn 1. If every seat says yes with no finding, the review ends there. If not, each seat reads what the others found and answers again, which is turn 2. The council passes only when every seat says yes with no finding. A pass marks the pull request ready. One council review spends one of `limits.review_rounds`, whether it took one turn or two.
 
@@ -80,10 +80,11 @@ These stops make the run stuck:
 
 - `review-rounds-spent`: findings are still open after `limits.review_rounds` reviews.
 - `review-no-progress`: a review left open exactly the findings the last one sent back.
-- `review-no-change`: the build session finished without a new commit, and a finding raised on the last one is still open.
-- `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict.
+- `review-no-change`: a new run came back to a commit the council had already reviewed, and a finding from that review is still open.
+- `gate-no-change`: after findings went back, the build session reported the same commit again.
+- `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict or no machine could take the review.
 
-A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding or answer the build session in a comment, then set the issue ready again.
+A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding or answer the build session in a comment, then set the issue ready again. If the next run will make no new commit, settle every open finding first, or it stops with `review-no-change`.
 
 ### Try it in shadow first
 
@@ -92,7 +93,7 @@ With `review: shadow`, review-gate stays the review. A council review also runs 
 Use those comments to decide when to go further:
 
 - Before you replace review-gate with `review: council`: 20 pull requests at `factory:pr-open` with shadow reviews.
-- Before you turn on `autonomy: merge`: 10 pull requests the council would have merged that Tom would have merged as they were.
+- Before you turn on `autonomy: merge`: at least 10 pull requests the council would have merged, and you would have merged every one as it was. One that you would not have merged means not yet. The factory does not merge on its own yet: it reads `autonomy: merge` and does nothing more with it.
 
 ## Which GitHub credential a project uses
 
