@@ -135,3 +135,4 @@
 - [133. The review tests start few processes and wait on a jumping clock, and the round keeps its own git work on macOS](0133-the-review-tests-start-few-processes-and-wait-on-a-jumping-clock.md)
 - [134. Every host session reads the machine's skills hub, live](0134-sessions-read-the-machine-skills-hub.md)
 - [135. GitHub sign-in is gh's own, in a folder that holds its token for as long as it runs](0135-github-sign-in-is-ghs-own-in-a-folder-of-its-own.md)
+- [136. Unattended work is owned by the reader of the digest](0136-unattended-work-is-owned-by-the-digest-reader.md)
