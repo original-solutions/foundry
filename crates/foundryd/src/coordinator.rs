@@ -14809,6 +14809,41 @@ mod tests {
         }
 
         #[test]
+        fn a_limit_chosen_on_one_side_of_a_split_shows_on_both_sides_of_the_overwritten_item() {
+            let start = numbered(&holding(&[]), &create(1, (Some(30), None)), id(A));
+            for (chooser, pauser) in [(A, B), (B, A)] {
+                let chosen = numbered(&start, &create(1, HELD), id(chooser));
+                let toggled = numbered(&start, &paused(&start), id(pauser));
+                let out = merged(&chosen, &toggled);
+                assert_eq!(limits_of(&out), limits_of(&chosen));
+                let item = &out.overwritten[&SettingKey::Schedule(sid(1))];
+                assert_eq!([limit_in(&item.kept), limit_in(&item.lost)], [HELD, HELD]);
+            }
+        }
+
+        #[test]
+        fn an_overwritten_item_never_takes_a_limit_from_a_different_item() {
+            let held = holding(&[sched(1, HELD)]);
+            let losing_b = |item| Overwritten {
+                lost_stamp: Stamp { seq: 1, by: id(B) },
+                ..item
+            };
+            let mut other = losing_b(item((Some(60), None), (Some(90), None)));
+            for value in [&mut other.kept, &mut other.lost] {
+                if let Some(SettingValue::Schedule(schedule)) = value {
+                    schedule.limit_stamp = Stamp { seq: 9, by: id(B) };
+                }
+            }
+            for (by, wins) in [(A, losing_b(item(NONE, NONE))), (B, item(NONE, NONE))] {
+                let out = merged(
+                    &with_item(held.clone(), B, other.clone()),
+                    &with_item(held.clone(), by, wins.clone()),
+                );
+                assert_eq!(out.overwritten[&SettingKey::Schedule(sid(1))], wins);
+            }
+        }
+
+        #[test]
         fn an_overwritten_item_stored_without_its_limits_takes_them_back() {
             let start = numbered(&holding(&[]), &create(1, NONE), id(A));
             let split = merged(
