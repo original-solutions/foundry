@@ -317,6 +317,31 @@ mod tests {
     }
 
     #[test]
+    fn a_ruling_asked_again_after_it_ended_has_not_ended_and_another_runs_end_is_not_its_own() {
+        let (_dir, store) = open_store();
+        let thread = writer(&store, machine(1));
+        let run = RunId::new("acme/app", 1991, 1).unwrap();
+        let other = RunId::new("acme/app", 1991, 2).unwrap();
+        let ended = || DirectorEventKind::RulingEnded { answer: None };
+        for (event, is_ended) in [
+            (DirectorEventKind::RulingAsked, false),
+            (ended(), true),
+            (DirectorEventKind::DraftMade, true),
+            (DirectorEventKind::RulingAsked, false),
+            (ended(), true),
+        ] {
+            thread
+                .event(Happened {
+                    event: event.clone(),
+                    ..made("f1")
+                })
+                .unwrap();
+            assert_eq!(thread.ruling_ended(&run).unwrap(), is_ended, "{event:?}");
+            assert!(!thread.ruling_ended(&other).unwrap());
+        }
+    }
+
+    #[test]
     fn two_coordinators_in_a_split_keep_every_event_in_one_order_and_renumber_none() {
         let (_a_dir, a_store) = open_store();
         let (_b_dir, b_store) = open_store();

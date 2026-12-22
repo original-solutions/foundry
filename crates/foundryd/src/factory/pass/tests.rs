@@ -14123,6 +14123,7 @@ mod director {
 
         mod director_thread {
             use super::*;
+            use crate::factory::director_records::Move;
             use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
 
             const EDITED: &str = "Use the staging bucket.";
@@ -14178,6 +14179,53 @@ mod director {
                 send(&rig, &run).unwrap_err();
 
                 only(&rig, &run, &DirectorEventKind::DraftLeft, ANSWER);
+            }
+
+            #[test]
+            fn a_leave_that_was_not_stored_writes_no_event() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .fail(crate::store::Op::ApplyFactory, 1);
+
+                leave(&rig, &run).unwrap_err();
+                assert!(thread_events(&rig).is_empty());
+
+                assert_eq!(leave(&rig, &run), Ok(()));
+                only(&rig, &run, &DirectorEventKind::DraftLeft, ANSWER);
+            }
+
+            #[test]
+            fn a_posted_draft_whose_label_waits_writes_no_second_sent_event() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+                let records = rig.ledger.director_records();
+                let from = record(&rig, &run).unwrap().state.named();
+                let sending = Move {
+                    decision: Some(DirectorDecision::Director),
+                    ..Move::to(DirectorState::Sending)
+                };
+                let sending = records.move_to(&run, from, sending).unwrap();
+                let posted = Move {
+                    comment: Some(sent_url()),
+                    ..Move::to(DirectorState::Posted)
+                };
+                records
+                    .move_to(&run, sending.state.named(), posted)
+                    .unwrap();
+
+                for refusal in ["no login", "no access"] {
+                    at_desk(&rig, Some(refusal), |desk, events| {
+                        desk.carry_on(&run, events).expect("the lease is held")
+                    });
+                    let waiting = record(&rig, &run).unwrap();
+                    assert_eq!(waiting.state, DirectorState::Posted);
+                    assert_eq!(waiting.reason.as_deref(), Some(refusal));
+                }
+
+                assert!(thread_events(&rig).is_empty());
             }
 
             #[test]
