@@ -32,7 +32,6 @@ use foundryd::factory::ledger::events::{Cause, CauseStep, Event};
 use foundryd::factory::worker::StoreView;
 use foundryd::secrets::{self, FileSecrets, Secrets};
 use foundryd::sessions::{self, Sessions};
-use foundryd::skills::bundle;
 use foundryd::store::{Applied, Store};
 use foundryd::sync::{Conn, Dialer, Peers};
 use foundryd::terminals::Terminals;
@@ -1379,40 +1378,6 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
     summarize("s4_workspace_create", "surface4_startup", samples)
 }
 
-fn make_skill_tar(name: &str) -> Vec<u8> {
-    let mut builder = tar::Builder::new(Vec::new());
-    let mut add = |path: &str, content: &[u8]| {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(content.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, path, content)
-            .expect("append tar entry");
-    };
-    let skill_md = format!(
-        "---\nname: {name}\ndescription: Benchmark skill {name} for repeatable release profiling.\n---\n# {name}\n\n{}\n",
-        "Follow every verification step carefully before reporting completion.\n".repeat(40)
-    );
-    add("SKILL.md", skill_md.as_bytes());
-    for r in 0..4 {
-        let ref_body = format!(
-            "# Reference {r} for {name}\n\n{}\n",
-            "Detailed operational checklist item and guidance paragraph.\n".repeat(60)
-        );
-        add(&format!("references/guide-{r}.md"), ref_body.as_bytes());
-    }
-    let mut initial_lessons = String::new();
-    for l in 0..10 {
-        initial_lessons.push_str(&format!(
-            "- 2026-11-{:02} Uploaded baseline lesson {l} for {name}: verify edge cases before committing.\n",
-            (l % 28) + 1
-        ));
-    }
-    add("references/field-lessons.md", initial_lessons.as_bytes());
-    builder.into_inner().expect("finish tar")
-}
-
 async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
     let dir = short_tempdir();
     let data = dir.path().join("data");
@@ -1466,19 +1431,16 @@ async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
 
     for s in 0..24 {
         let name = format!("bench-skill-{s:02}");
-        let raw_tar = make_skill_tar(&name);
-        let canonical = bundle::canonical(&raw_tar).expect("canonical skill");
-        bundle::store(&data, &canonical.digest, &canonical.tar).expect("store skill bundle");
         let skill_id = SkillId::random();
         settings.skills.insert(
             skill_id,
             Skill {
                 id: skill_id,
                 name: name.clone(),
-                description: canonical.description,
-                digest: canonical.digest,
-                size: canonical.size,
-                files: canonical.files,
+                description: format!("Benchmark skill {name} for repeatable release profiling."),
+                digest: format!("{s:064x}"),
+                size: 1,
+                files: 1,
             },
         );
         for l in 0..40 {

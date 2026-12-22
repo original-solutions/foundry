@@ -810,7 +810,7 @@ mod hub_in_launch {
     const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
     const OP: &str = r#"{"id":"op_skills","status":"running"}"#;
     const REASON: &str = "the skills hub did not reach the Vims workspace";
-    const INSTALL: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+    const INSTALL: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
 
     fn says_not_reached(why: &str) {
         let why = why.trim_end();

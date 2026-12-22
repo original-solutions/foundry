@@ -433,7 +433,7 @@ mod skills {
     const SKILLS_DONE: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":0}"#;
     const SKILLS_FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
     const REASON: &str = "the skills hub did not reach the Vims workspace";
-    const INSTALL: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+    const INSTALL: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
 
     fn says_not_reached(said: &str) {
         assert!(said.starts_with(&format!("{REASON}{INSTALL}")), "{said}");
@@ -542,11 +542,24 @@ mod skills {
 
         #[test]
         fn the_hub_is_sent_after_the_body_and_before_turn_1_whatever_the_settings_hold() {
-            use crate::skills::deliver::fixture::{bundle, hold, live};
+            use foundry_proto::ids::SkillId;
+            use foundry_proto::settings::Skill;
             let rig = hubbed();
-            let data = tempfile::tempdir().unwrap();
-            let held = hold(data.path(), &bundle("review", "# Review", &[]));
-            live(&rig.store, &[&held]);
+            {
+                let mut store = crate::lock::lock(&rig.store);
+                let mut next = store.settings().unwrap();
+                next.seq += 1;
+                let held = Skill {
+                    id: SkillId::random(),
+                    name: "review".into(),
+                    description: "Checks the review chores.".into(),
+                    digest: "a".repeat(64),
+                    size: 1,
+                    files: 1,
+                };
+                next.skills.insert(held.id, held);
+                assert!(store.apply_settings(next).unwrap());
+            }
             say(&rig, "exec", MARKER, OP_SKILLS);
             say(&rig, "operation show", "op_skills", SKILLS_DONE);
             turn_1(&rig);

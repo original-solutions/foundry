@@ -5,10 +5,7 @@ use foundry_proto::messages::{
     ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE,
     LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
 };
-use foundry_proto::settings::{
-    DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES,
-    SKILL_MAX_FILES, SKILL_NAME_MAX,
-};
+use foundry_proto::settings::{DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
 use serde_json::{Value, json};
 
 use crate::api::files::MAX_FILE;
@@ -17,12 +14,10 @@ use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
-use crate::skills::bundle::{NAME_FIELD, PREFIX_FIELD};
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let pattern = format!("^[a-z0-9][a-z0-9-]{{0,{}}}$", SKILL_NAME_MAX - 1);
     let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
     let constants: Vec<(&str, Option<&str>, Value)> = vec![
         (
@@ -34,15 +29,6 @@ fn build() -> String {
         ("STUCK_AFTER_SECONDS", None, json!(STUCK_AFTER.as_secs())),
         ("POLL_SECONDS_MIN", None, json!(POLL_SECONDS_MIN)),
         ("POLL_SECONDS_MAX", None, json!(POLL_SECONDS_MAX)),
-        ("SKILL_MAX_BYTES", None, json!(SKILL_MAX_BYTES)),
-        ("SKILL_MAX_FILES", None, json!(SKILL_MAX_FILES)),
-        (
-            "SKILL_DESCRIPTION_MAX_CHARS",
-            None,
-            json!(SKILL_DESCRIPTION_MAX),
-        ),
-        ("USTAR_NAME_BYTES", None, json!(NAME_FIELD)),
-        ("USTAR_PREFIX_BYTES", None, json!(PREFIX_FIELD)),
         (
             "EVENTS_SILENT_SECONDS",
             None,
@@ -50,7 +36,6 @@ fn build() -> String {
         ),
         ("NO_MAX_SESSIONS", None, json!(Limits::NO_MAX_SESSIONS)),
         ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),
-        ("SKILL_NAME_PATTERN", None, json!(pattern)),
         ("LOGIN_PATTERN", None, json!(login)),
         ("LOGIN_RULE", None, json!(LOGIN_RULE)),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
@@ -162,17 +147,21 @@ fn a_stale_or_missing_limits_file_fails_the_check() {
 }
 
 #[test]
-fn the_skill_caps_name_pattern_and_ustar_lengths_reach_the_web() {
+fn the_skill_upload_caps_name_pattern_and_ustar_lengths_leave_the_web() {
     let text = build();
-    for line in [
-        "export const SKILL_MAX_BYTES = 10485760;",
-        "export const SKILL_MAX_FILES = 2000;",
-        "export const SKILL_DESCRIPTION_MAX_CHARS = 1024;",
-        "export const USTAR_NAME_BYTES = 100;",
-        "export const USTAR_PREFIX_BYTES = 155;",
-        "export const SKILL_NAME_PATTERN = \"^[a-z0-9][a-z0-9-]{0,63}$\";",
+    for name in [
+        "SKILL_MAX_BYTES",
+        "SKILL_MAX_FILES",
+        "SKILL_DESCRIPTION_MAX_CHARS",
+        "USTAR_NAME_BYTES",
+        "USTAR_PREFIX_BYTES",
+        "SKILL_NAME_PATTERN",
     ] {
-        assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        let line = format!("export const {name} = ");
+        assert!(
+            !text.lines().any(|l| l.starts_with(&line)),
+            "{name} in {text}"
+        );
     }
 }
 

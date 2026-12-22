@@ -1,24 +1,14 @@
-use std::collections::{BTreeSet, VecDeque};
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use foundry_proto::ids::SessionId;
-use foundry_proto::settings::{
-    SKILL_MAX_BYTES, SKILL_MAX_FILES, SharedSettings, Skill, skill_name_ok,
-};
-use tokio::time::Instant;
+use foundry_proto::settings::{SKILL_MAX_BYTES, SKILL_MAX_FILES};
 
 use crate::factory::vims::{Exec, LIMIT};
-use crate::file_stamp::FileStamp;
-use crate::skills::bundle;
-use crate::skills::fetch::Fetcher;
 use crate::skills::hub::{self, Listing};
 
-pub const WAIT: Duration = Duration::from_secs(30);
 pub const PLUGIN: &str = "foundry";
 
 pub const SCRIPT: &str = concat!(
@@ -39,109 +29,6 @@ rm -rf "$p" "$p.tar" "$dir/${p##*/}"
 "#
 );
 
-const MANIFEST: &[u8] = br#"{"name":"foundry"}"#;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Delivery {
-    pub folder: PathBuf,
-    pub skills: Vec<(String, String)>,
-}
-
-impl Delivery {
-    pub fn plugin(&self) -> PathBuf {
-        plugin(&self.folder)
-    }
-}
-
-struct VerifiedEntry {
-    path: String,
-    mode: u32,
-    data: Vec<u8>,
-}
-
-struct CachedBundle {
-    path: PathBuf,
-    digest: String,
-    stamp: FileStamp,
-    entries: Arc<Vec<VerifiedEntry>>,
-    bytes: usize,
-}
-
-const BUNDLE_CACHE_CAP: usize = 128;
-const BUNDLE_CACHE_BYTES: usize = 32 << 20;
-
-fn bundle_cache() -> &'static Mutex<VecDeque<CachedBundle>> {
-    static CACHE: OnceLock<Mutex<VecDeque<CachedBundle>>> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
-}
-
-fn cached_entries(path: &Path, digest: &str, stamp: FileStamp) -> Option<Arc<Vec<VerifiedEntry>>> {
-    let mut cache = bundle_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let pos = cache
-        .iter()
-        .position(|entry| entry.path == path && entry.digest == digest && entry.stamp == stamp)?;
-    let hit = cache.remove(pos)?;
-    let entries = Arc::clone(&hit.entries);
-    cache.push_front(hit);
-    Some(entries)
-}
-
-fn remember_entries(
-    path: PathBuf,
-    digest: String,
-    stamp: FileStamp,
-    entries: Arc<Vec<VerifiedEntry>>,
-) {
-    let mut cache = bundle_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.retain(|entry| !(entry.path == path && entry.digest == digest));
-    let bytes = entries.iter().fold(0usize, |total, entry| {
-        total
-            .saturating_add(entry.path.len())
-            .saturating_add(entry.data.len())
-    });
-    if bytes > BUNDLE_CACHE_BYTES {
-        return;
-    }
-    let mut held: usize = cache.iter().map(|entry| entry.bytes).sum();
-    while cache.len() >= BUNDLE_CACHE_CAP || held.saturating_add(bytes) > BUNDLE_CACHE_BYTES {
-        let Some(dropped) = cache.pop_back() else {
-            break;
-        };
-        held = held.saturating_sub(dropped.bytes);
-    }
-    cache.push_front(CachedBundle {
-        path,
-        digest,
-        stamp,
-        entries,
-        bytes,
-    });
-}
-
-enum Opened {
-    File {
-        skill: Skill,
-        path: PathBuf,
-        file: File,
-    },
-    Cached {
-        skill: Skill,
-        entries: Arc<Vec<VerifiedEntry>>,
-    },
-}
-
-impl Opened {
-    fn name(&self) -> &str {
-        match self {
-            Self::File { skill, .. } | Self::Cached { skill, .. } => &skill.name,
-        }
-    }
-}
-
 pub fn folder(data_dir: &Path, id: SessionId) -> PathBuf {
     data_dir
         .join("sessions")
@@ -151,51 +38,6 @@ pub fn folder(data_dir: &Path, id: SessionId) -> PathBuf {
 
 pub fn plugin(folder: &Path) -> PathBuf {
     folder.join(PLUGIN)
-}
-
-pub async fn deliver(
-    data_dir: &Path,
-    into: &Path,
-    settings: &SharedSettings,
-    fetcher: Option<&Fetcher>,
-    wait: Duration,
-) -> io::Result<Option<Delivery>> {
-    let skills = live(settings);
-    if skills.is_empty() {
-        return Ok(None);
-    }
-    let deadline = Instant::now() + wait;
-    let data = data_dir.to_path_buf();
-    let (mut opened, missing) = pool(move || open(&data, skills)).await?;
-    if let Some(fetcher) = fetcher
-        && !missing.is_empty()
-    {
-        fetcher.wait(&digests(&missing), deadline).await;
-        let data = data_dir.to_path_buf();
-        let (arrived, _) = pool(move || open(&data, missing)).await?;
-        opened.extend(arrived);
-    }
-    let into = into.to_path_buf();
-    pool(move || unpack(&into, opened)).await?.map(Some)
-}
-
-pub fn deliver_now(
-    data_dir: &Path,
-    into: &Path,
-    settings: &SharedSettings,
-    fetcher: Option<&Fetcher>,
-) -> io::Result<Option<Delivery>> {
-    let skills = live(settings);
-    if skills.is_empty() {
-        return Ok(None);
-    }
-    let (opened, missing) = open(data_dir, skills);
-    if let Some(fetcher) = fetcher
-        && !missing.is_empty()
-    {
-        fetcher.want(&digests(&missing));
-    }
-    unpack(into, opened).map(Some)
 }
 
 pub fn end(data_dir: &Path, id: SessionId) {
@@ -448,7 +290,7 @@ impl Walk<'_> {
             real = target;
         }
         let tar_path = format!(".claude/skills/{}/{rel}", self.name);
-        if let Some(why) = bundle::path_refusal(&tar_path) {
+        if let Some(why) = path_refusal(&tar_path) {
             return self.leave(rel, &why);
         }
         if meta.is_dir() {
@@ -606,6 +448,37 @@ fn build(
     (builder.into_inner().unwrap_or_default(), factory_failed)
 }
 
+pub const NAME_FIELD: usize = 100;
+pub const PREFIX_FIELD: usize = 155;
+
+pub fn path_refusal(path: &str) -> Option<String> {
+    if path.contains('\0') {
+        return Some(format!("{path:?} holds a NUL byte"));
+    }
+    if path.starts_with('/') {
+        return Some(format!("{path:?} is not a relative path"));
+    }
+    if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return Some(format!(
+            "{path:?} has a part that is empty, \".\" or \"..\""
+        ));
+    }
+    if !fits_ustar(path) {
+        return Some(format!(
+            "{path:?} does not fit ustar's fields: a name of at most {NAME_FIELD} bytes, \
+             after a folder of at most {PREFIX_FIELD} bytes"
+        ));
+    }
+    None
+}
+
+fn fits_ustar(path: &str) -> bool {
+    path.len() <= NAME_FIELD
+        || path
+            .match_indices('/')
+            .any(|(at, _)| at <= PREFIX_FIELD && path.len() - at - 1 <= NAME_FIELD)
+}
+
 pub fn hub_has_factory_build(listing: &Listing) -> Result<(), HubRefusal> {
     if listing.has(hub::FACTORY_BUILD) {
         Ok(())
@@ -711,325 +584,17 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
     }
 }
 
-pub fn live(settings: &SharedSettings) -> Vec<Skill> {
-    let names: BTreeSet<&str> = settings.skills.values().map(|s| s.name.as_str()).collect();
-    names
-        .into_iter()
-        .filter_map(|name| settings.skill_named(name))
-        .cloned()
-        .collect()
-}
-
-fn digests(skills: &[Skill]) -> Vec<String> {
-    skills.iter().map(|skill| skill.digest.clone()).collect()
-}
-
-async fn pool<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(io::Error::other)
-}
-
-fn open(data_dir: &Path, skills: Vec<Skill>) -> (Vec<Opened>, Vec<Skill>) {
-    let (mut opened, mut missing) = (Vec::new(), Vec::new());
-    for skill in skills {
-        if !bundle::is_digest(&skill.digest) {
-            tracing::warn!(
-                "skills: {} is not delivered: {:?} is not a bundle digest",
-                skill.name,
-                skill.digest
-            );
-            continue;
-        }
-        let path = bundle::path(data_dir, &skill.digest);
-        if skill_name_ok(&skill.name)
-            && let Ok(meta) = fs::metadata(&path)
-            && meta.is_file()
-            && let Some(entries) = cached_entries(&path, &skill.digest, FileStamp::of(&meta))
-        {
-            opened.push(Opened::Cached { skill, entries });
-            continue;
-        }
-        match File::open(&path) {
-            Ok(file) => opened.push(Opened::File { skill, path, file }),
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!("skills: cannot open {}: {e}", path.display());
-                }
-                missing.push(skill);
-            }
-        }
-    }
-    (opened, missing)
-}
-
-fn unpack(into: &Path, mut opened: Vec<Opened>) -> io::Result<Delivery> {
-    let root = plugin(into);
-    make_dir(&root.join(".claude-plugin"))?;
-    make_dir(&root.join("skills"))?;
-    write_new(
-        &root.join(".claude-plugin").join("plugin.json"),
-        MANIFEST,
-        0o600,
-    )?;
-    opened.sort_by(|a, b| a.name().cmp(b.name()));
-    let mut skills = Vec::new();
-    for item in opened {
-        match item {
-            Opened::Cached { skill, entries } => {
-                write_entries(&root.join("skills").join(&skill.name), &entries)?;
-                skills.push((skill.name, skill.digest));
-            }
-            Opened::File {
-                skill,
-                path,
-                mut file,
-            } => {
-                let stamp = file.metadata().ok().map(|meta| FileStamp::of(&meta));
-                let mut tar = Vec::new();
-                file.read_to_end(&mut tar)?;
-                if let Some(why) = refusal(&skill, &tar) {
-                    tracing::warn!("skills: {} is not delivered: {why}", skill.name);
-                    continue;
-                }
-                let entries = Arc::new(read_entries(&tar)?);
-                if let Some(stamp) = stamp {
-                    remember_entries(path, skill.digest.clone(), stamp, Arc::clone(&entries));
-                }
-                write_entries(&root.join("skills").join(&skill.name), &entries)?;
-                skills.push((skill.name, skill.digest));
-            }
-        }
-    }
-    Ok(Delivery {
-        folder: into.to_path_buf(),
-        skills,
-    })
-}
-
-fn read_entries(tar: &[u8]) -> io::Result<Vec<VerifiedEntry>> {
-    let mut entries = Vec::new();
-    let mut archive = tar::Archive::new(tar);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = String::from_utf8(entry.path_bytes().into_owned())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a path is not UTF-8"))?;
-        if let Some(why) = bundle::path_refusal(&path) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
-        }
-        let mode = if entry.header().mode()? & 0o111 == 0 {
-            0o644
-        } else {
-            0o755
-        };
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data)?;
-        entries.push(VerifiedEntry { path, mode, data });
-    }
-    Ok(entries)
-}
-
-fn write_entries(dir: &Path, entries: &[VerifiedEntry]) -> io::Result<()> {
-    make_dir(dir)?;
-    let mut made_dirs: BTreeSet<PathBuf> = BTreeSet::new();
-    made_dirs.insert(dir.to_path_buf());
-    for entry in entries {
-        let target = dir.join(&entry.path);
-        if let Some(parent) = target.parent()
-            && !made_dirs.contains(parent)
-        {
-            make_dir(parent)?;
-            made_dirs.insert(parent.to_path_buf());
-        }
-        write_new(&target, &entry.data, entry.mode)?;
-    }
-    Ok(())
-}
-
-fn refusal(skill: &Skill, tar: &[u8]) -> Option<String> {
-    if !skill_name_ok(&skill.name) {
-        return Some(format!("{:?} is not a skill name", skill.name));
-    }
-    match bundle::canonical(tar) {
-        Err(refused) => Some(refused.to_string()),
-        Ok(made) if made.digest != skill.digest => Some(format!(
-            "the bundle held for {} is not that canonical archive",
-            skill.digest
-        )),
-        Ok(_) => None,
-    }
-}
-
-fn make_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
-}
-
-fn write_new(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)?;
-    file.write_all(data)
-}
-
-#[cfg(test)]
-pub(crate) mod fixture {
-    use std::path::Path;
-    use std::sync::Mutex;
-
-    use foundry_proto::ids::{MachineId, SkillId};
-    use foundry_proto::settings::{SettingKey, SharedSettings, Skill, Stamp, StampKey};
-
-    use futures::future::BoxFuture;
-
-    use crate::lock::lock;
-    use crate::skills::bundle::{self, Bundle};
-    use crate::skills::fetch::{Chunk, Chunks};
-    use crate::store::Store;
-
-    pub struct NoPeer;
-
-    impl Chunks for NoPeer {
-        fn chunk(&self, _: MachineId, _: &str, _: u64, _: u64) -> BoxFuture<'_, Chunk> {
-            Box::pin(async { Chunk::NotHeld })
-        }
-    }
-
-    pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        for (path, data) in files {
-            let mut header = tar::Header::new_ustar();
-            header.as_ustar_mut().unwrap().name[..path.len()].copy_from_slice(path.as_bytes());
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_size(data.len() as u64);
-            header.set_mode(0o600);
-            header.set_cksum();
-            builder.append(&header, *data).unwrap();
-        }
-        builder.into_inner().unwrap()
-    }
-
-    pub fn skill_md(name: &str, body: &str) -> Vec<u8> {
-        format!("---\nname: {name}\ndescription: Checks the {name} chores.\n---\n{body}\n")
-            .into_bytes()
-    }
-
-    pub fn bundle(name: &str, body: &str, more: &[(&str, &str)]) -> Bundle {
-        let skill = skill_md(name, body);
-        let mut files: Vec<(&str, &[u8])> = vec![("SKILL.md", &skill)];
-        files.extend(more.iter().map(|(path, text)| (*path, text.as_bytes())));
-        bundle::canonical(&archive(&files)).unwrap()
-    }
-
-    pub fn skill_of(made: &Bundle) -> Skill {
-        Skill {
-            id: SkillId::random(),
-            name: made.name.clone(),
-            description: made.description.clone(),
-            digest: made.digest.clone(),
-            size: made.size,
-            files: made.files,
-        }
-    }
-
-    pub fn hold(data_dir: &Path, made: &Bundle) -> Skill {
-        bundle::store(data_dir, &made.digest, &made.tar).unwrap();
-        skill_of(made)
-    }
-
-    pub fn settings(skills: &[(&Skill, u64)]) -> SharedSettings {
-        let by = MachineId(uuid::Uuid::from_u128(1));
-        SharedSettings {
-            seq: 1,
-            skills: skills.iter().map(|(s, _)| (s.id, (*s).clone())).collect(),
-            stamps: skills
-                .iter()
-                .map(|(s, seq)| {
-                    (
-                        StampKey::Setting(SettingKey::Skill(s.id)),
-                        Stamp { seq: *seq, by },
-                    )
-                })
-                .collect(),
-            ..SharedSettings::default()
-        }
-    }
-
-    pub fn live(store: &Mutex<Store>, skills: &[&Skill]) {
-        let mut store = lock(store);
-        let held = store.settings().unwrap();
-        let mut next = settings(&skills.iter().map(|s| (*s, 1)).collect::<Vec<_>>());
-        next.seq = held.seq + 1;
-        assert!(store.apply_settings(next).unwrap());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
-    use foundry_proto::ids::{MachineId, SessionId};
-    use foundry_proto::settings::SharedSettings;
-    use tempfile::TempDir;
-    use tokio::time::Instant;
+    use foundry_proto::ids::SessionId;
 
-    use super::fixture::{NoPeer, bundle, hold, settings, skill_of};
-    use super::{Delivery, WAIT, deliver, deliver_now, end, folder};
-    use crate::raise::{Fleet, Kind, Source as _};
-    use crate::skills::bundle as stored;
-    use crate::skills::fetch::Fetcher;
-    use crate::store::Store;
-
-    struct Rig {
-        data: TempDir,
-        me: MachineId,
-        fetcher: Arc<Fetcher>,
-    }
-
-    impl Rig {
-        fn new() -> Self {
-            let data = tempfile::tempdir().unwrap();
-            let me = MachineId::random();
-            let store = Arc::new(Mutex::new(
-                Store::open(data.path().join("foundry.db")).unwrap(),
-            ));
-            let fetcher = Arc::new(Fetcher::new(
-                me,
-                data.path().to_owned(),
-                store,
-                Arc::new(NoPeer),
-            ));
-            Self { data, me, fetcher }
-        }
-
-        fn data(&self) -> &Path {
-            self.data.path()
-        }
-
-        fn target(&self) -> PathBuf {
-            self.data.path().join("delivered")
-        }
-    }
+    use super::{end, folder};
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap()
-    }
-
-    fn mode(path: &Path) -> u32 {
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    fn names(delivery: &Delivery) -> Vec<&str> {
-        delivery
-            .skills
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect()
     }
 
     fn listed(dir: &Path) -> BTreeSet<String> {
@@ -1050,339 +615,6 @@ mod tests {
             folder(Path::new("/d"), id),
             PathBuf::from(format!("/d/sessions/{id}/skills"))
         );
-    }
-
-    #[tokio::test]
-    async fn the_plugin_holds_plugin_json_and_each_live_skill_unpacked_with_its_modes() {
-        let rig = Rig::new();
-        let weekly = bundle(
-            "weekly-deps",
-            "# Deps",
-            &[
-                ("references/notes.md", "the notes"),
-                ("scripts/run.sh", "#!/bin/sh\necho run\n"),
-            ],
-        );
-        let triage = bundle("triage", "# Triage", &[]);
-        let (a, b) = (hold(rig.data(), &weekly), hold(rig.data(), &triage));
-
-        let delivery = deliver(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&a, 1), (&b, 1)]),
-            None,
-            WAIT,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(delivery.folder, rig.target());
-        assert_eq!(
-            delivery.skills,
-            vec![
-                ("triage".to_owned(), triage.digest.clone()),
-                ("weekly-deps".to_owned(), weekly.digest.clone()),
-            ]
-        );
-        let plugin = rig.target().join("foundry");
-        let json: serde_json::Value =
-            serde_json::from_str(&read(&plugin.join(".claude-plugin/plugin.json"))).unwrap();
-        assert_eq!(json, serde_json::json!({"name": "foundry"}));
-        assert_eq!(
-            listed(&rig.target()),
-            BTreeSet::from(["foundry".to_owned()])
-        );
-        assert_eq!(
-            listed(&plugin),
-            BTreeSet::from([".claude-plugin".to_owned(), "skills".to_owned()])
-        );
-        let skills = plugin.join("skills");
-        assert_eq!(
-            listed(&skills),
-            BTreeSet::from(["triage".to_owned(), "weekly-deps".to_owned()])
-        );
-        assert!(read(&skills.join("weekly-deps/SKILL.md")).contains("# Deps"));
-        assert!(read(&skills.join("triage/SKILL.md")).contains("# Triage"));
-        assert_eq!(
-            read(&skills.join("weekly-deps/references/notes.md")),
-            "the notes"
-        );
-        assert_eq!(mode(&skills.join("weekly-deps/scripts/run.sh")), 0o755);
-        assert_eq!(mode(&skills.join("weekly-deps/references/notes.md")), 0o644);
-    }
-
-    #[tokio::test]
-    async fn of_two_skills_with_one_name_the_higher_stamp_is_delivered() {
-        let rig = Rig::new();
-        let old = bundle("weekly-deps", "the old text", &[]);
-        let new = bundle("weekly-deps", "the new text", &[]);
-        let (old_skill, new_skill) = (hold(rig.data(), &old), hold(rig.data(), &new));
-
-        for (old_seq, new_seq, kept, text) in
-            [(2, 5, &new, "the new text"), (7, 5, &old, "the old text")]
-        {
-            let into = rig.data().join(format!("into-{old_seq}"));
-            let delivery = deliver(
-                rig.data(),
-                &into,
-                &settings(&[(&old_skill, old_seq), (&new_skill, new_seq)]),
-                None,
-                WAIT,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-
-            assert_eq!(
-                delivery.skills,
-                vec![("weekly-deps".to_owned(), kept.digest.clone())]
-            );
-            assert!(read(&into.join("foundry/skills/weekly-deps/SKILL.md")).contains(text));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_digest_still_missing_after_the_wait_is_left_out_and_the_wait_ends_at_its_deadline() {
-        let rig = Rig::new();
-        let held = hold(rig.data(), &bundle("triage", "# Triage", &[]));
-        let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        let began = Instant::now();
-
-        let delivery = deliver(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&held, 1), (&missing, 1)]),
-            Some(&rig.fetcher),
-            WAIT,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(WAIT, Duration::from_secs(30));
-        let waited = began.elapsed();
-        assert!(
-            waited >= WAIT && waited < WAIT + Duration::from_secs(2),
-            "{waited:?}"
-        );
-        assert_eq!(names(&delivery), ["triage"]);
-        assert!(!rig.target().join("foundry/skills/weekly-deps").exists());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_digest_that_lands_during_the_wait_is_delivered_without_waiting_out_the_deadline() {
-        let rig = Rig::new();
-        let late = bundle("weekly-deps", "# Deps", &[]);
-        let skill = skill_of(&late);
-        let landing = {
-            let data = rig.data().to_owned();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                stored::store(&data, &late.digest, &late.tar).unwrap();
-            })
-        };
-        let began = Instant::now();
-
-        let delivery = deliver(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&skill, 1)]),
-            Some(&rig.fetcher),
-            WAIT,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        landing.await.unwrap();
-        assert!(
-            began.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(names(&delivery), ["weekly-deps"]);
-        assert!(
-            rig.target()
-                .join("foundry/skills/weekly-deps/SKILL.md")
-                .is_file()
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn with_no_fetcher_what_is_held_is_delivered_at_once() {
-        let rig = Rig::new();
-        let held = hold(rig.data(), &bundle("triage", "# Triage", &[]));
-        let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        let began = Instant::now();
-
-        let delivery = deliver(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&held, 1), (&missing, 1)]),
-            None,
-            WAIT,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(began.elapsed(), Duration::ZERO);
-        assert_eq!(names(&delivery), ["triage"]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_replace_landing_during_the_wait_keeps_the_bundle_opened_before_it() {
-        let rig = Rig::new();
-        let first = bundle("triage", "the first text", &[]);
-        let held = hold(rig.data(), &first);
-        let late = bundle("weekly-deps", "# Deps", &[]);
-        let missing = skill_of(&late);
-        let replacing = {
-            let data = rig.data().to_owned();
-            let gone = stored::path(&data, &first.digest);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                std::fs::remove_file(gone).unwrap();
-                stored::store(&data, &late.digest, &late.tar).unwrap();
-            })
-        };
-
-        let delivery = deliver(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&held, 1), (&missing, 1)]),
-            Some(&rig.fetcher),
-            WAIT,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        replacing.await.unwrap();
-        assert!(!stored::path(rig.data(), &first.digest).exists());
-        assert_eq!(names(&delivery), ["triage", "weekly-deps"]);
-        assert!(
-            read(&rig.target().join("foundry/skills/triage/SKILL.md")).contains("the first text")
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_delivery_that_does_not_wait_starts_with_what_is_held_and_wants_the_rest() {
-        let rig = Rig::new();
-        let held = hold(rig.data(), &bundle("triage", "# Triage", &[]));
-        let missing = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        let now = settings(&[(&held, 1), (&missing, 1)]);
-        let began = Instant::now();
-
-        let delivery = deliver_now(rig.data(), &rig.target(), &now, Some(&rig.fetcher))
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(began.elapsed(), Duration::ZERO);
-        assert_eq!(names(&delivery), ["triage"]);
-        assert!(
-            rig.target()
-                .join("foundry/.claude-plugin/plugin.json")
-                .is_file()
-        );
-        let fleet = Fleet {
-            me: rig.me,
-            records: Vec::new(),
-            settings: now,
-            online: BTreeSet::from([rig.me]),
-        };
-        let raised: Vec<String> = rig
-            .fetcher
-            .items(&fleet)
-            .into_iter()
-            .filter(|item| item.kind == Kind::SkillMissing)
-            .map(|item| item.id)
-            .collect();
-        assert_eq!(raised, [format!("skill_missing:{}", missing.id)]);
-    }
-
-    #[tokio::test]
-    async fn no_live_skills_make_no_folder() {
-        let rig = Rig::new();
-        let none = SharedSettings::default();
-
-        let waited = deliver(rig.data(), &rig.target(), &none, Some(&rig.fetcher), WAIT)
-            .await
-            .unwrap();
-        let now = deliver_now(rig.data(), &rig.target(), &none, Some(&rig.fetcher)).unwrap();
-
-        assert!(waited.is_none() && now.is_none());
-        assert!(!rig.target().exists());
-    }
-
-    #[tokio::test]
-    async fn a_bundle_that_fails_the_recheck_is_left_out_and_writes_nothing_outside_the_folder() {
-        let rig = Rig::new();
-        let good = hold(rig.data(), &bundle("triage", "# Triage", &[]));
-        let skill = super::fixture::skill_md("weekly-deps", "# Deps");
-        let bad =
-            super::fixture::archive(&[("SKILL.md", &skill), ("../escaped.md", b"out".as_slice())]);
-        let digest =
-            foundry_proto::hex::Hex::of(ring::digest::digest(&ring::digest::SHA256, &bad).as_ref())
-                .to_string();
-        stored::make_dir(rig.data()).unwrap();
-        std::fs::write(stored::path(rig.data(), &digest), &bad).unwrap();
-        let mut refused = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        refused.digest = digest;
-
-        let delivery = deliver_now(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&good, 1), (&refused, 1)]),
-            None,
-        )
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(names(&delivery), ["triage"]);
-        assert!(!rig.target().join("foundry/skills/weekly-deps").exists());
-        assert!(!rig.target().join("foundry/skills/escaped.md").exists());
-        assert!(!rig.target().join("foundry/escaped.md").exists());
-    }
-
-    #[tokio::test]
-    async fn a_skill_whose_name_is_not_a_skill_name_is_left_out_and_writes_nothing_outside() {
-        let rig = Rig::new();
-        let good = hold(rig.data(), &bundle("triage", "# Triage", &[]));
-        let mut escaping = hold(rig.data(), &bundle("weekly-deps", "# Deps", &[]));
-        escaping.name = "../../../escape".to_owned();
-
-        let delivery = deliver_now(
-            rig.data(),
-            &rig.target(),
-            &settings(&[(&good, 1), (&escaping, 1)]),
-            None,
-        )
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(names(&delivery), ["triage"]);
-        assert!(!rig.data().join("escape").exists());
-        assert!(!rig.target().join("escape").exists());
-        assert!(!rig.target().join("foundry/escape").exists());
-    }
-
-    #[tokio::test]
-    async fn a_bundle_held_under_another_skills_digest_is_left_out() {
-        let rig = Rig::new();
-        let other = bundle("triage", "the other text", &[]);
-        let skill = skill_of(&bundle("weekly-deps", "# Deps", &[]));
-        stored::make_dir(rig.data()).unwrap();
-        std::fs::write(stored::path(rig.data(), &skill.digest), &other.tar).unwrap();
-
-        let delivery = deliver_now(rig.data(), &rig.target(), &settings(&[(&skill, 1)]), None)
-            .unwrap()
-            .unwrap();
-
-        assert!(delivery.skills.is_empty(), "{:?}", delivery.skills);
-        assert!(!rig.target().join("foundry/skills/weekly-deps").exists());
-        assert!(!rig.target().join("foundry/skills/triage").exists());
     }
 
     #[test]
@@ -1427,6 +659,62 @@ mod tests {
 }
 
 #[cfg(test)]
+mod path_refusal {
+    use super::{NAME_FIELD, PREFIX_FIELD, path_refusal};
+
+    #[test]
+    fn the_ustar_fields_are_100_and_155_bytes() {
+        assert_eq!((NAME_FIELD, PREFIX_FIELD), (100, 155));
+    }
+
+    #[test]
+    fn a_path_that_fills_the_ustar_fields_is_kept() {
+        let name = "n".repeat(NAME_FIELD);
+        let split = format!("{}/{}", "p".repeat(PREFIX_FIELD), "n".repeat(NAME_FIELD));
+        for path in [
+            "SKILL.md",
+            "references/notes.md",
+            name.as_str(),
+            split.as_str(),
+        ] {
+            assert_eq!(path_refusal(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_nul_an_absolute_path_or_an_empty_dot_or_two_dot_part_is_refused() {
+        for (path, says) in [
+            ("SKILL.md\0x", "NUL"),
+            ("/etc/passwd", "relative"),
+            ("../SKILL.md", "\"..\""),
+            ("a/../b", "\"..\""),
+            ("./SKILL.md", "\".\""),
+            ("a//b", "empty"),
+            ("a/", "empty"),
+        ] {
+            let refusal = path_refusal(path).expect(path);
+            assert!(refusal.contains(&format!("{path:?}")), "{refusal}");
+            assert!(refusal.contains(says), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_path_too_long_for_the_ustar_fields_is_refused() {
+        let long = "n".repeat(NAME_FIELD + 1);
+        let prefix = format!("{}/{}", "p".repeat(PREFIX_FIELD + 1), "n".repeat(10));
+        let name = format!("{}/{}", "p".repeat(10), "n".repeat(NAME_FIELD + 1));
+        for path in [long, prefix, name] {
+            let refusal = path_refusal(&path).expect("refused");
+            assert!(refusal.contains(&format!("{path:?}")), "{refusal}");
+            assert!(
+                refusal.contains("100") && refusal.contains("155"),
+                "{refusal}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod vims {
     use std::collections::BTreeSet;
     use std::fs;
@@ -1437,8 +725,7 @@ mod vims {
 
     use tempfile::TempDir;
 
-    use super::fixture::{bundle, hold, settings};
-    use super::{SCRIPT, deliver_now, tar_folder, vims_exec};
+    use super::{SCRIPT, tar_folder, vims_exec};
     use crate::factory::vims::LIMIT;
 
     const KEY: &str = "foundry:acme__widgets__7__1:build:skills:1";
@@ -1491,27 +778,25 @@ exec "$REAL_TAR" "$@"
         }
 
         fn tar(&self) -> Vec<u8> {
-            let data = self.root.path().join("data");
-            let weekly = bundle(
-                "weekly-deps",
-                "# Deps",
-                &[
-                    ("references/notes.md", "the notes"),
-                    ("scripts/run.sh", "#!/bin/sh\necho run\n"),
-                ],
-            );
-            let review = bundle("review", "# Review", &[]);
-            let held = [hold(&data, &weekly), hold(&data, &review)];
-            let into = data.join(format!("skills/tmp/s.{}", uuid::Uuid::new_v4()));
-            deliver_now(
-                &data,
-                &into,
-                &settings(&[(&held[0], 1), (&held[1], 1)]),
-                None,
-            )
-            .unwrap()
-            .expect("a delivery");
-            fs::create_dir(into.join(".claude")).unwrap();
+            let into = self.root.path().join("built");
+            let plugin = into.join("foundry");
+            for (path, text, mode) in [
+                (".claude-plugin/plugin.json", r#"{"name":"foundry"}"#, 0o600),
+                ("skills/review/SKILL.md", "# Review", 0o600),
+                ("skills/weekly-deps/SKILL.md", "# Deps", 0o600),
+                ("skills/weekly-deps/references/notes.md", "the notes", 0o600),
+                (
+                    "skills/weekly-deps/scripts/run.sh",
+                    "#!/bin/sh\necho run\n",
+                    0o700,
+                ),
+            ] {
+                let file = plugin.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, text).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            fs::create_dir_all(into.join(".claude")).unwrap();
             tar_folder(&into).unwrap()
         }
 
@@ -1906,153 +1191,6 @@ exec "$REAL_TAR" "$@"
             assert_eq!(rig.log(), "");
             assert!(!rig.session().exists());
         }
-    }
-}
-
-#[cfg(test)]
-mod deliver_cache {
-    use std::fs;
-
-    use super::fixture;
-
-    #[test]
-    fn deliver_cache_reuses_verified_bundle_and_catches_tampering() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let made = fixture::bundle("alpha", "body text", &[("references/a.md", "ref a")]);
-        let skill = fixture::hold(&data, &made);
-        let settings = fixture::settings(&[(&skill, 1)]);
-
-        let out1 = dir.path().join("s1");
-        let d1 = super::deliver_now(&data, &out1, &settings, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(d1.skills.len(), 1);
-        assert_eq!(
-            fs::read_to_string(out1.join("foundry/skills/alpha/references/a.md")).unwrap(),
-            "ref a"
-        );
-
-        let out2 = dir.path().join("s2");
-        let d2 = super::deliver_now(&data, &out2, &settings, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(d2.skills, d1.skills);
-        assert_eq!(
-            fs::read_to_string(out2.join("foundry/skills/alpha/references/a.md")).unwrap(),
-            "ref a"
-        );
-
-        let bundle_path = crate::skills::bundle::path(&data, &skill.digest);
-        let tampered = fixture::bundle("alpha", "tampered", &[("references/a.md", "bad")]);
-        fs::write(&bundle_path, &tampered.tar).unwrap();
-        let out3 = dir.path().join("s3");
-        let d3 = super::deliver_now(&data, &out3, &settings, None)
-            .unwrap()
-            .unwrap();
-        assert!(d3.skills.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod bundle_cache_bytes {
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-
-    use super::{
-        BUNDLE_CACHE_BYTES, BUNDLE_CACHE_CAP, FileStamp, VerifiedEntry, bundle_cache,
-        cached_entries, remember_entries,
-    };
-
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    fn stamp() -> FileStamp {
-        FileStamp::of(&std::fs::metadata(std::env::current_exe().unwrap()).unwrap())
-    }
-
-    fn entries(len: usize) -> Arc<Vec<VerifiedEntry>> {
-        Arc::new(vec![VerifiedEntry {
-            path: "SKILL.md".into(),
-            mode: 0o644,
-            data: vec![0; len],
-        }])
-    }
-
-    fn held() -> usize {
-        bundle_cache()
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|held| held.bytes)
-            .sum()
-    }
-
-    #[test]
-    fn the_bundle_cache_holds_at_most_its_byte_cap_and_drops_the_least_recently_used_first() {
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        bundle_cache().lock().unwrap().clear();
-        let third = BUNDLE_CACHE_BYTES / 3 - 1024;
-        for n in 0..3 {
-            remember_entries(
-                PathBuf::from(format!("/b/{n}")),
-                format!("d{n}"),
-                stamp(),
-                entries(third),
-            );
-            assert!(held() <= BUNDLE_CACHE_BYTES);
-        }
-        assert!(cached_entries(&PathBuf::from("/b/0"), "d0", stamp()).is_some());
-        remember_entries(PathBuf::from("/b/3"), "d3".into(), stamp(), entries(third));
-        assert!(held() <= BUNDLE_CACHE_BYTES);
-        assert!(cached_entries(&PathBuf::from("/b/0"), "d0", stamp()).is_some());
-        assert!(cached_entries(&PathBuf::from("/b/1"), "d1", stamp()).is_none());
-        assert!(cached_entries(&PathBuf::from("/b/2"), "d2", stamp()).is_some());
-        assert!(cached_entries(&PathBuf::from("/b/3"), "d3", stamp()).is_some());
-    }
-
-    #[test]
-    fn a_bundle_larger_than_the_cap_is_not_cached_and_keeps_existing_entries() {
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        bundle_cache().lock().unwrap().clear();
-        remember_entries(
-            PathBuf::from("/small"),
-            "small".into(),
-            stamp(),
-            entries(64),
-        );
-        remember_entries(
-            PathBuf::from("/big"),
-            "big".into(),
-            stamp(),
-            entries(BUNDLE_CACHE_BYTES + 1),
-        );
-        assert!(cached_entries(&PathBuf::from("/big"), "big", stamp()).is_none());
-        assert!(cached_entries(&PathBuf::from("/small"), "small", stamp()).is_some());
-    }
-
-    #[test]
-    fn the_bundle_cache_also_caps_its_entry_count_for_empty_bundles() {
-        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        bundle_cache().lock().unwrap().clear();
-        for n in 0..BUNDLE_CACHE_CAP + 5 {
-            remember_entries(
-                PathBuf::from(format!("/empty/{n}")),
-                format!("e{n}"),
-                stamp(),
-                Arc::new(Vec::new()),
-            );
-        }
-        assert_eq!(bundle_cache().lock().unwrap().len(), BUNDLE_CACHE_CAP);
-        assert!(cached_entries(&PathBuf::from("/empty/0"), "e0", stamp()).is_none());
-        let last = BUNDLE_CACHE_CAP + 4;
-        assert!(
-            cached_entries(
-                &PathBuf::from(format!("/empty/{last}")),
-                &format!("e{last}"),
-                stamp()
-            )
-            .is_some()
-        );
     }
 }
 
@@ -2623,7 +1761,7 @@ mod hub_tar {
     }
 
     mod factory_build_install {
-        pub(super) const HINT: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+        pub(super) const HINT: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
 
         #[test]
         fn the_bare_reason_names_the_hub_and_ends_with_the_command_to_run_on_the_placing_machine() {
@@ -2639,6 +1777,20 @@ mod hub_tar {
                 )
             );
             assert_eq!(super::super::INSTALL_THERE, HINT);
+        }
+
+        #[test]
+        fn the_bare_reason_fits_under_the_cap_on_a_run_reason() {
+            let bare = format!(
+                "{}{}",
+                super::super::HUB_NOT_REACHED,
+                super::super::INSTALL_THERE
+            );
+            assert!(
+                bare.chars().count() <= crate::factory::ledger::list::REASON_MAX_CHARS,
+                "{} characters: {bare}",
+                bare.chars().count()
+            );
         }
 
         #[test]
