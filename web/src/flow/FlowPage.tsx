@@ -21,7 +21,9 @@ import { FlowPeek } from "./FlowPeek";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
-import { SlotsStrip } from "./SlotsStrip";
+import { slow } from "./lanes";
+import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
+import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
 import { useBoard } from "./useFlowBoard";
 import { typing } from "../shortcut";
@@ -170,6 +172,9 @@ export function FlowPage({
   const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const phone = !useMediaQuery(MD, true);
+  const [slotsOpen, setSlotsOpen] = useSlotsView();
+  const slotsToggle = useRef<HTMLButtonElement>(null);
+  const slowBuilding = slow(board.columns.building, factory);
   const shownGroups = useShownGroups();
   const waiting = new Set(upNextGroups(board.columns.next).waiting);
   const anyBlocked = waiting.size > 0;
@@ -273,6 +278,11 @@ export function FlowPage({
   };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (!boardKey(event) || blockedOpen) return;
+    if (event.key.toLowerCase() === "s" && !launchpad) {
+      event.preventDefault();
+      setSlotsOpen(!slotsOpen);
+      return;
+    }
     if (event.key === " ") {
       if (selected === undefined) return;
       event.preventDefault();
@@ -322,6 +332,11 @@ export function FlowPage({
     },
     [chosen],
   );
+  const openSlots = () => {
+    setSlotsOpen(true);
+    slotsToggle.current?.focus();
+    slotsToggle.current?.scrollIntoView?.({ block: "center" });
+  };
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
     return (
@@ -333,6 +348,17 @@ export function FlowPage({
         need={id === "need"}
         tone={look.tone}
         header={header[id]}
+        aside={
+          id === "building" &&
+          slowBuilding > 0 && (
+            <>
+              {header.building.qualifier !== undefined && " · "}
+              <button type="button" onClick={openSlots} className="cursor-pointer text-(--flow-warn) hover:underline">
+                {slowBuilding} past usual
+              </button>
+            </>
+          )
+        }
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
@@ -368,16 +394,35 @@ export function FlowPage({
             backs={backs}
             onBlocked={(open) => (open ? openBlocked() : closeBlocked())}
             slots={
-              <SlotsStrip
-                factory={factory}
-                machines={machines}
-                held={held}
-                settings={settings}
-                max={overview.data?.settings.max_runs}
-                paused={overview.data?.settings.paused ?? false}
-                pool={poolMode(overview.data, settings)}
-                filter={phone ? undefined : filterRow}
-              />
+              <>
+                <SlotsStrip
+                  factory={factory}
+                  machines={machines}
+                  held={held}
+                  settings={settings}
+                  max={overview.data?.settings.max_runs}
+                  paused={overview.data?.settings.paused ?? false}
+                  pool={poolMode(overview.data, settings)}
+                  filter={phone ? undefined : filterRow}
+                  toggle={launchpad ? undefined : { open: slotsOpen, controls: SLOTS_VIEW, onToggle: () => setSlotsOpen(!slotsOpen) }}
+                  toggleRef={slotsToggle}
+                />
+                {slotsOpen && !launchpad && (
+                  <SlotsView
+                    board={all}
+                    factory={factory}
+                    machines={machines}
+                    held={held}
+                    projects={settings.projects}
+                    max={overview.data?.settings.max_runs}
+                    qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings))}
+                    selected={selected?.key}
+                    onGo={(card) => void navigate({ to: ".", search: (s) => ({ ...s, card }) })}
+                    onClose={() => setSlotsOpen(false)}
+                    toggle={slotsToggle}
+                  />
+                )}
+              </>
             }
             filter={phone && filterRow}
             launchpad={

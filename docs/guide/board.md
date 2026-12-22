@@ -26,6 +26,16 @@ Under the top bar, a line says how the factory's run slots are used, such as "SL
 
 On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. A project on Vims adds a `vims` group.
 
+### See what each slot is doing
+
+Click the slot count, or press `S`, to open **Slot by slot** under the strip. It lists every run that holds a slot, under its machine, and stays open until you click the count again, press `S` or click **Hide**.
+
+Each run has a line. It ends where the factory stops the run for taking too long, its time limit, and it fills as the run works. The mark on it is the project's usual time. A run past the mark turns amber there and says by how much, such as `1h 36m past usual`, and while it is building also how long it has to its limit. Time at the gate and waiting for checks does not count.
+
+Above the lines the view says how many runs are past their usual time, and which of those the factory will stop first. Click it, or any run, to open that run's peek. The machines with no run are listed last, with the reason when one is offline or paused.
+
+When a run in **Building** is past its usual time, the column's header says so too, such as `4 past usual`. Click that to open the same view.
+
 ### Filter the board
 
 To see one project's or one machine's cards, pick it in **Filter by project** (**All projects**) or **Filter by machine** (**All machines**), at the right end of the slots strip, or under it on a phone. Clicking a machine's name in the slots strip, or a card's project face, filters by it too, and clicking it again lifts that filter. **Clear** lifts both. The filter is kept in this browser. Opening a card that the filter hides, as from the jump palette, lifts the filter.
@@ -109,6 +119,8 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `Space` opens or closes the peek.
 - `Enter` opens the card's most urgent terminal.
 - `J` and `K` move the selection down and up through the cards, column by column.
+
+With or without a card selected, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing).
 
 While the [changes bar](#what-changed-since-you-looked) shows, with or without a card selected:
 

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { FactoryStatus, MachineHeld, SharedSettings } from "../api";
 import { readyBlocked, upNext } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -7,6 +7,7 @@ import type { PoolMode } from "../generated/wire";
 import { claimsPaused, poolState, poolSuffix, poolWords } from "../factoryReadout";
 import { slotCounts } from "../slots";
 import { toggleMachine, useFlowFilter } from "./filter";
+import { LucideChevronDown } from "./icons";
 
 const shortName = (name: string): string => name.split("-").filter((part) => part !== "foundry")[0] ?? name;
 
@@ -57,6 +58,33 @@ function Meter({ taken, max }: { taken: number; max: number }) {
   );
 }
 
+export function machineNote(m: MachineView, held: Record<string, MachineHeld>): { off: boolean; stopped: boolean; why: string } {
+  const off = m.status === "offline";
+  const limited = m.limits?.max_sessions === 0;
+  const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
+  const why = off
+    ? `${m.name} is offline`
+    : !stopped
+      ? m.name
+      : limited
+        ? `${m.name} is paused: its session limit is 0.`
+        : `${m.name} is paused for the factory: it holds no GitHub login. Tasks you start still run here.`;
+  return { off, stopped, why };
+}
+
+export function slotsQualifier(factory: Record<string, FactoryStatus> | undefined, settings: SharedSettings, paused: boolean, pool: PoolMode | undefined): string {
+  const statuses = Object.values(factory ?? {});
+  return [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
+}
+
+const COUNT = "flex items-center gap-3 max-md:flex-1 max-md:gap-2.5";
+
+export interface SlotsToggle {
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+}
+
 const bars = (n: number) => (n > 0 ? <Bars n={n} /> : null);
 
 export function SlotsStrip({
@@ -68,6 +96,8 @@ export function SlotsStrip({
   paused,
   pool,
   filter,
+  toggle,
+  toggleRef,
 }: {
   factory: Record<string, FactoryStatus> | undefined;
   machines: MachineView[];
@@ -77,37 +107,40 @@ export function SlotsStrip({
   paused: boolean;
   pool: PoolMode | undefined;
   filter?: ReactNode;
+  toggle?: SlotsToggle;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const statuses = Object.values(factory ?? {});
   const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot);
   const taken = slotCounts(statuses).runs;
-  const qualifier = [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
+  const qualifier = slotsQualifier(factory, settings, paused, pool);
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   const chosen = useFlowFilter().machine;
   const names = machines.map((m) => m.name);
+  const count = (
+    <>
+      <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
+      <span className={`font-flow-mono text-xl leading-5 font-medium max-md:text-[15px] max-md:leading-[normal] ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
+        {max === undefined ? `${taken}` : `${taken}/${max}`}
+      </span>
+      {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim) max-md:hidden">{qualifier}</span>}
+      {max !== undefined && <Meter taken={taken} max={max} />}
+    </>
+  );
   return (
     <section aria-label="Slots" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-(--flow-border) px-6 py-[9.5px] font-flow leading-[normal] max-md:min-h-0 max-md:flex-nowrap max-md:px-4 max-md:py-[11px]">
-      <div className="flex items-center gap-3 max-md:flex-1 max-md:gap-2.5">
-        <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
-        <span className={`font-flow-mono text-xl leading-5 font-medium max-md:text-[15px] max-md:leading-[normal] ${max !== undefined && taken === max ? "text-(--flow-warn)" : "text-(--flow-text)"}`}>
-          {max === undefined ? `${taken}` : `${taken}/${max}`}
-        </span>
-        {qualifier && <span className="text-xs leading-[normal] text-(--flow-dim) max-md:hidden">{qualifier}</span>}
-        {max !== undefined && <Meter taken={taken} max={max} />}
-      </div>
+      {toggle === undefined ? (
+        <div className={COUNT}>{count}</div>
+      ) : (
+        <button ref={toggleRef} type="button" aria-expanded={toggle.open} aria-controls={toggle.open ? toggle.controls : undefined} title="See what each slot is doing (S)" onClick={toggle.onToggle} className={`group/slots relative cursor-pointer text-left max-md:-my-[11px] max-md:min-h-11 ${COUNT}`}>
+          {count}
+          <LucideChevronDown className={`size-3 shrink-0 md:absolute md:-left-4 ${toggle.open ? "rotate-180" : "md:opacity-0 md:group-hover/slots:opacity-100 md:group-focus-visible/slots:opacity-100"}`} />
+        </button>
+      )}
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 max-md:hidden">
         <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
           {machines.map((m) => {
-            const off = m.status === "offline";
-            const limited = m.limits?.max_sessions === 0;
-            const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
-            const why = off
-              ? `${m.name} is offline`
-              : !stopped
-                ? m.name
-                : limited
-                  ? `${m.name} is paused: its session limit is 0.`
-                  : `${m.name} is paused for the factory: it holds no GitHub login. Tasks you start still run here.`;
+            const { off, stopped, why } = machineNote(m, held);
             return (
               <li key={m.id} className="flex items-center gap-1.25" title={why}>
                 <button

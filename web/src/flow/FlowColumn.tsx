@@ -8,6 +8,7 @@ export function FlowColumn({
   need = false,
   tone = "text-(--flow-text)",
   header,
+  aside,
   shown,
   more,
   children,
@@ -21,6 +22,7 @@ export function FlowColumn({
   need?: boolean;
   tone?: string;
   header: Header;
+  aside?: ReactNode;
   shown?: number;
   more?: string;
   children: ReactNode[];
@@ -40,7 +42,7 @@ export function FlowColumn({
         </div>
         <div className="flex items-end gap-2.5 max-md:contents">
           <span className={`font-flow-mono text-[30px] leading-none font-medium max-md:text-xs max-md:leading-[normal] max-md:font-semibold ${tone}`}>{header.count}</span>
-          <span className="text-xs leading-[normal] text-(--flow-dim) max-md:ml-auto max-md:text-[11px]">{header.qualifier}</span>
+          <span className="text-xs leading-[normal] text-(--flow-dim) max-md:ml-auto max-md:text-[11px]">{header.qualifier}{aside}</span>
         </div>
       </div>
       {notice}

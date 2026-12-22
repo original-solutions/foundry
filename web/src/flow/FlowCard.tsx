@@ -14,6 +14,7 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
+import { pastUsual } from "./lanes";
 import { longerThanClamp, RunMessage } from "./RunMessage";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -105,6 +106,10 @@ export function directorTokenWait(machines: MachineView[]): string {
   return `Waiting: the Director's token is not set on ${acting?.name ?? "the acting coordinator"}`;
 }
 
+export function activityText(live: LiveRun, machines: MachineView[]): string | null | undefined {
+  return live.activity === "waiting_for_director_token" ? directorTokenWait(machines) : live.activity && ACTIVITY[live.activity];
+}
+
 const KINDS = ["wrong", "stands", "unsure"] as const;
 
 function ArbiterCount({ card }: { card: Placed }) {
@@ -117,7 +122,7 @@ function ArbiterCount({ card }: { card: Placed }) {
 function Activity({ card, machines, now }: { card: Placed; machines: MachineView[]; now: number }) {
   const live = liveOf(card);
   if (!live || (card.column !== "building" && card.column !== "gate")) return null;
-  const text = live.activity === "waiting_for_director_token" ? directorTokenWait(machines) : live.activity && ACTIVITY[live.activity];
+  const text = activityText(live, machines);
   if (!text) return null;
   const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
   const checks = live.activity === "checks";
@@ -201,7 +206,7 @@ function Progress({ card, typical }: { card: Placed; typical: number | undefined
   const live = liveOf(card);
   if (!live || card.waitsForGateSlot || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
   const share = Math.min(live.minutes_used / typical, 1);
-  const warn = card.column === "gate" || live.minutes_used > typical;
+  const warn = card.column === "gate" || pastUsual(live.minutes_used, typical) !== undefined;
   return (
     <div role="progressbar" aria-label={`${live.minutes_used} of a typical ${typical} minutes`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} className="h-[3px] overflow-hidden rounded-full bg-(--flow-raised)">
       <div className={`h-full rounded-full ${warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />

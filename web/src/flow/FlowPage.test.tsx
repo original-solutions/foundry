@@ -250,6 +250,84 @@ describe("flow top bar marks", () => {
   });
 });
 
+describe("slot by slot", () => {
+  const slowFleet = () => {
+    const runs = [holding(1, ME, { title: "Fix the drift", minutes_used: 171, limits_minutes: 180 }), holding(2, OTHER, { title: "Export invoices", minutes_used: 12, limits_minutes: 180 })];
+    return fleet({ factory: { p1: { ...status("p1", { runs, ready: [ready(10)] }), typical_minutes: 75 } } }, { machines: [machine(ME, "studio"), machine(OTHER, "rack-1"), machine("m3", "mini", { status: "offline" })] });
+  };
+  const view = () => screen.queryByRole("region", { name: "Slot by slot" });
+  const toggle = () => within(strip()).getByRole("button", { name: /^SLOTS/ });
+
+  it("opens under the strip from the slot count, with each run under its machine, and closes again", async () => {
+    await showFlow(slowFleet());
+    await within(strip()).findByText("2/4");
+    expect(view()).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const studio = within(view()!).getByRole("list", { name: "studio" });
+    expect(within(studio).getAllByRole("button").map((row) => row.textContent)).toEqual([expect.stringContaining("Fix the drift")]);
+    expect(within(studio).getByText("1h 36m past usual")).toBeDefined();
+    expect(within(studio).getByText("9m to its limit")).toBeDefined();
+    const rack = within(view()!).getByRole("list", { name: "rack-1" });
+    expect(within(rack).getByText("12m of a usual 1h 15m")).toBeDefined();
+    expect(within(view()!).getByText("mini is offline")).toBeDefined();
+    expect(within(view()!).getByText("2 of 4 slots free")).toBeDefined();
+    fireEvent.click(within(view()!).getByRole("button", { name: "Hide slot by slot" }));
+    expect(view()).toBeNull();
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("names the slow run that is closest to being stopped, and opens its peek", async () => {
+    await showFlow(slowFleet());
+    fireEvent.click(toggle());
+    fireEvent.click(within(view()!).getByRole("button", { name: "#1 has 9m of work before the factory stops it" }));
+    expect((await screen.findByRole("complementary", { name: "Peek" })).textContent).toContain("o__r__1__1");
+  });
+
+  it("opens the peek of a run picked from its row, even one a filter hides, and marks the row", async () => {
+    setFlowFilter({ machine: ME });
+    await showFlow(slowFleet());
+    fireEvent.click(toggle());
+    fireEvent.click(within(view()!).getByRole("button", { name: /Export invoices/ }));
+    expect((await screen.findByRole("complementary", { name: "Peek" })).textContent).toContain("o__r__2__1");
+    expect(within(view()!).getByRole("button", { name: /Export invoices/ }).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("opens and closes on S, but not while typing", async () => {
+    await showFlow(slowFleet());
+    fireEvent.keyDown(document.body, { key: "s" });
+    expect(view()).not.toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Filter by project" }), { key: "s" });
+    expect(view()).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: "s" });
+    expect(view()).toBeNull();
+  });
+
+  it("stays open across a reload", async () => {
+    const first = await showFlow(slowFleet());
+    fireEvent.click(toggle());
+    first.unmount();
+    await showFlow(slowFleet());
+    expect(view()).not.toBeNull();
+  });
+
+  it("says in Building's header how many are past their usual time, which opens it too, and nothing while none is", async () => {
+    const shown = await showFlow(slowFleet());
+    const building = () => screen.getByRole("region", { name: "Building" });
+    fireEvent.click(within(building()).getByRole("button", { name: "1 past usual" }));
+    expect(view()).not.toBeNull();
+    shown.unmount();
+    await showFlow(fleet({ factory: { p1: { ...status("p1", { runs: [holding(1, ME, { minutes_used: 75 })] }), typical_minutes: 75 } } }));
+    expect(within(building()).queryByText(/past usual/)).toBeNull();
+  });
+
+  it("does not offer it on the launchpad", async () => {
+    await showFlow(fleet({}));
+    expect(within(strip()).queryByRole("button", { name: /^SLOTS/ })).toBeNull();
+  });
+});
+
 describe("slots strip", () => {
   it("shows the slots held against max_runs, amber only when they are equal", async () => {
     const two = { p1: status("p1", { runs: [holding(1), holding(2), liveRun({ run: "o__r__3__1", holds_slot: false })] }) };
