@@ -728,8 +728,8 @@ fn no_verdict(parsed: &[Result<Verdict, NoVerdict>], turn: u64) -> Option<Counci
 fn given(verdict: &Verdict) -> CouncilVerdict {
     CouncilVerdict {
         ready: verdict.ready,
-        win: verdict.win,
-        risk: verdict.risk,
+        win: Some(verdict.win),
+        risk: Some(verdict.risk),
         findings: verdict
             .findings
             .iter()
@@ -1552,8 +1552,8 @@ mod tests {
                 assert_eq!(seat.turn_two, None);
                 assert_eq!(seat.verdicts.len(), 1);
                 assert!(seat.verdicts[0].ready);
-                assert_eq!(seat.verdicts[0].win, Win::High);
-                assert_eq!(seat.verdicts[0].risk, Risk::Low);
+                assert_eq!(seat.verdicts[0].win, Some(Win::High));
+                assert_eq!(seat.verdicts[0].risk, Some(Risk::Low));
             }
             assert!(host.sent().is_empty());
             all_started_are_ended(&host);

@@ -30,8 +30,6 @@ pub enum Win {
     High,
     Medium,
     Low,
-    #[serde(other)]
-    Unknown,
 }
 
 impl Win {
@@ -40,7 +38,6 @@ impl Win {
             Win::High => "high",
             Win::Medium => "medium",
             Win::Low => "low",
-            Win::Unknown => "unknown",
         }
     }
 }
@@ -51,8 +48,6 @@ pub enum Risk {
     Low,
     Medium,
     High,
-    #[serde(other)]
-    Unknown,
 }
 
 impl Risk {
@@ -61,7 +56,6 @@ impl Risk {
             Risk::Low => "low",
             Risk::Medium => "medium",
             Risk::High => "high",
-            Risk::Unknown => "unknown",
         }
     }
 }
@@ -1695,12 +1689,12 @@ mod tests {
         #[test]
         fn each_win_risk_and_id_has_one_word_the_block_writes() {
             assert_eq!(
-                [Win::High, Win::Medium, Win::Low, Win::Unknown].map(Win::as_str),
-                ["high", "medium", "low", "unknown"]
+                [Win::High, Win::Medium, Win::Low].map(Win::as_str),
+                ["high", "medium", "low"]
             );
             assert_eq!(
-                [Risk::Low, Risk::Medium, Risk::High, Risk::Unknown].map(Risk::as_str),
-                ["low", "medium", "high", "unknown"]
+                [Risk::Low, Risk::Medium, Risk::High].map(Risk::as_str),
+                ["low", "medium", "high"]
             );
             assert_eq!(FindingId::New.as_str(), "new");
             assert_eq!(FindingId::Known("c4".to_owned()).as_str(), "c4");

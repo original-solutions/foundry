@@ -2016,8 +2016,8 @@ mod tests {
                     turn_two: Some(secret.into()),
                     verdicts: vec![CouncilVerdict {
                         ready: false,
-                        win: Win::High,
-                        risk: Risk::Low,
+                        win: Some(Win::High),
+                        risk: Some(Risk::Low),
                         findings: vec![CouncilFindingGiven {
                             id: "c1".into(),
                             site: None,

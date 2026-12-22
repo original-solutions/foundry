@@ -295,11 +295,30 @@ pub struct CouncilFindingGiven {
     pub text: String,
 }
 
+fn known_word<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let said = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(said).ok())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CouncilVerdict {
     pub ready: bool,
-    pub win: crate::factory::council::Win,
-    pub risk: crate::factory::council::Risk,
+    #[serde(
+        default,
+        deserialize_with = "known_word",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub win: Option<crate::factory::council::Win>,
+    #[serde(
+        default,
+        deserialize_with = "known_word",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub risk: Option<crate::factory::council::Risk>,
     #[serde(default)]
     pub findings: Vec<CouncilFindingGiven>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5396,7 +5415,7 @@ mod tests {
         }
 
         #[test]
-        fn a_verdicts_win_and_risk_are_words_and_an_unknown_word_is_unknown() {
+        fn a_verdicts_win_and_risk_are_words_and_a_word_not_known_is_no_rating() {
             for (win, word) in [
                 (Win::High, "high"),
                 (Win::Medium, "medium"),
@@ -5413,19 +5432,37 @@ mod tests {
                 assert_eq!(serde_json::to_value(risk).unwrap(), word);
                 assert_eq!(serde_json::from_value::<Risk>(word.into()).unwrap(), risk);
             }
-            assert_eq!(
-                serde_json::from_value::<Win>("HIGH".into()).unwrap(),
-                Win::Unknown
-            );
-            assert_eq!(
-                serde_json::from_value::<Risk>("".into()).unwrap(),
-                Risk::Unknown
-            );
+            for word in ["HIGH", "", "unknown", "severe"] {
+                assert!(
+                    serde_json::from_value::<Win>(word.into()).is_err(),
+                    "{word}"
+                );
+                assert!(
+                    serde_json::from_value::<Risk>(word.into()).is_err(),
+                    "{word}"
+                );
+            }
+            for (win, risk) in [
+                (serde_json::json!("HIGH"), serde_json::json!("")),
+                (serde_json::json!("severe"), serde_json::json!(7)),
+                (serde_json::Value::Null, serde_json::Value::Null),
+            ] {
+                let verdict = serde_json::json!({
+                    "ready": true, "win": win, "risk": risk, "findings": []
+                });
+                let read: CouncilVerdict = serde_json::from_value(verdict).unwrap();
+                assert_eq!((read.win, read.risk), (None, None));
+            }
+            let bare: CouncilVerdict =
+                serde_json::from_value(serde_json::json!({"ready": false})).unwrap();
+            assert_eq!((bare.win, bare.risk), (None, None));
+            let written = serde_json::to_value(&bare).unwrap();
+            assert!(written.get("win").is_none() && written.get("risk").is_none());
             let verdict = serde_json::json!({
                 "ready": true, "win": "low", "risk": "high", "findings": []
             });
             let read: CouncilVerdict = serde_json::from_value(verdict).unwrap();
-            assert_eq!((read.win, read.risk), (Win::Low, Risk::High));
+            assert_eq!((read.win, read.risk), (Some(Win::Low), Some(Risk::High)));
         }
 
         #[test]
@@ -5439,8 +5476,8 @@ mod tests {
                     turn_two: None,
                     verdicts: vec![CouncilVerdict {
                         ready: false,
-                        win: Win::High,
-                        risk: Risk::Medium,
+                        win: Some(Win::High),
+                        risk: Some(Risk::Medium),
                         findings: vec![CouncilFindingGiven {
                             id: "c3".to_owned(),
                             site: None,
