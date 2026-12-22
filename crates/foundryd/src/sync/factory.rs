@@ -39,7 +39,8 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, DIRECTOR_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, DIRECTOR_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE,
+    PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -117,12 +118,13 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 5] = [
+const HELD_BACK: [(&str, u16); 6] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
     ("director", DIRECTOR_SINCE),
+    ("resume_ask", FACTORY_RESUME_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1362,6 +1364,16 @@ mod tests {
                 host_workspace(4).body,
                 super::accounts::account(5).body,
                 super::director::director(6).body,
+                FactoryBody::ResumeAsk(foundry_proto::factory::ResumeAsk {
+                    run: foundry_proto::factory::RunId::new("acme/widgets", 7, 1).unwrap(),
+                    generation: 1,
+                    session: SessionId::random(),
+                    asked_by: foundry_proto::factory::ResumeAsker::Card {
+                        machine: MachineId::random(),
+                    },
+                    message: None,
+                    state: foundry_proto::factory::ResumeState::Starting,
+                }),
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
