@@ -395,6 +395,11 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     }
 }
 
+fn is_github_sign_in(path: &str) -> bool {
+    let _ = path;
+    false
+}
+
 fn starts(path: &str) -> bool {
     matches!(
         path.strip_prefix("/api/workspaces/")
@@ -1146,6 +1151,42 @@ mod tests {
                 "/api/machines/accounts/sign-in".to_owned(),
             ] {
                 assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
+    mod github_sign_in {
+        use super::*;
+
+        #[test]
+        fn a_sign_in_its_outcome_and_its_cancel_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/github/sign-in"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}/cancel"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                assert!(is_github_sign_in(&path), "{path}");
+            }
+            for other in [
+                "/api/machines/not-an-id/github/sign-in".to_owned(),
+                format!("/api/machines/{id}/github"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}/more"),
+                "/api/machines/github/sign-in".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+            for other in [
+                format!("/api/machines/{id}/github/default"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+                format!("/api/machines/{id}/github/sign-ins"),
+            ] {
+                assert!(!is_github_sign_in(&other), "{other}");
             }
         }
     }
