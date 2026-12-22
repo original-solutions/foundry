@@ -483,7 +483,7 @@ export function NeedActions({ card, now, drafts = true }: { card: Placed; now: n
           </button>
         );
       case "resume":
-        return <SessionResumeButton key={act.key} act={act} name={names.size > 1 ? names.get(act.session.id) : undefined} now={now} primary={primary} before={forgetSent} refocusRef={refocusRef} />;
+        return <SessionResumeButton key={act.key} act={act} name={card.items.length > 1 ? names.get(act.session.id) : undefined} now={now} primary={primary} before={forgetSent} refocusRef={refocusRef} />;
       case "send":
       case "leave":
         return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;
