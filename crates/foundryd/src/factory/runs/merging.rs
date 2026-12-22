@@ -2299,6 +2299,23 @@ mod merging {
         }
 
         #[test]
+        fn the_issue_is_read_from_the_runs_comment_floor_and_not_from_its_pull_request() {
+            let flow = ready();
+            let at = "2026-01-01T00:00:00Z";
+            flow.rig
+                .write(&flow.run, Event::CommentFloor { at: at.into() });
+            let mark = flow.rig.fake.feedback_reads().len();
+            merges(&flow);
+            let reads = flow.rig.fake.feedback_reads().split_off(mark);
+            let issue: Vec<_> = reads
+                .iter()
+                .filter(|(op, _)| *op == Op::ActivitySince)
+                .map(|(_, line)| line.as_str())
+                .collect();
+            assert_eq!(issue, [format!("8 {at} tom")]);
+        }
+
+        #[test]
         fn a_body_edit_no_session_was_given_holds_the_head() {
             let refused = Step::BodyEditDropped {
                 edited_at: EARLY.into(),

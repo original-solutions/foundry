@@ -1,4 +1,4 @@
-# 143. The factory merges a pull request only under the council's merge rule
+# 144. The factory merges a pull request only under the council's merge rule
 
 Status: accepted, 2026-12-23
 
