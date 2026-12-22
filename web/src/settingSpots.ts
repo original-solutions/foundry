@@ -56,6 +56,8 @@ export const directorCopy = {
   stuck_retry: { label: "Stuck on a fault that is not the run's", help: "A server error from the model, or a required check that is red on main too. The factory writes the retry itself." },
   disputed_finding: { label: "Disputed finding", help: "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." },
   answers_per_issue: { label: "Answers per issue", help: "A run that stops again after the Director answered goes to you." },
+  compact_at: { label: "Compact at", help: "The Director's conversation is built again from its records when it reaches this many tokens." },
+  days_kept: { label: "Days kept", help: "Events older than this are summarised by a hand-off, then discarded." },
 } as const;
 
 export const defaultsCopy = {
@@ -95,6 +97,7 @@ export const councilFields = councilLenses.flatMap((l) =>
 );
 
 const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
+const directorModeKeys: (keyof typeof directorCopy)[] = ["needs_info", "stuck_retry", "disputed_finding"];
 
 const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
 
@@ -141,11 +144,13 @@ export function settingsToFind(input: FindInput): Setting[] {
     stuck_retry: mode(director.stuck_retry),
     disputed_finding: mode(director.disputed_finding ?? "off"),
     answers_per_issue: String(director.answers_per_issue),
+    compact_at: String(director.compact_at ?? directorDefaults.compact_at),
+    days_kept: String(director.days_kept ?? directorDefaults.days_kept),
   };
   const defaults = sessionDefaults(input.accounts);
   return [
     ...factoryFields.map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
-    ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], key === "paused" || key === "answers_per_issue" ? "director drafts" : "director mode drafts")),
+    ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], directorModeKeys.includes(key) ? "director mode drafts" : "director drafts")),
     ...councilFields.map((f) => setting("/settings/council", "Council", f, input.council?.[f.lens]?.[f.part] || FACTORYS, "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),

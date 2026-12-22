@@ -8,8 +8,9 @@ use axum::{Json, Router};
 use foundry_proto::factory::{DirectorDecision, DirectorLearning, DirectorStop};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{
-    AnswersPerIssue, DirectorSettings, DisputedFindingMode, Edit, EditId, LEARNING_TEXT_RULE,
-    NeedsInfoMode, SettingKey, SharedSettings, Stamp, StampKey, StuckRetryMode, learning_text,
+    AnswersPerIssue, CompactAt, DaysKept, DirectorSettings, DisputedFindingMode, Edit, EditId,
+    LEARNING_TEXT_RULE, NeedsInfoMode, SettingKey, SharedSettings, Stamp, StampKey, StuckRetryMode,
+    learning_text,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -414,10 +415,12 @@ fn values(
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at,
+            days_kept,
         ] = fields;
         return Err(unprocessable(format!(
             "{other} is not a Director setting; send {needs_info}, {stuck_retry}, \
-             {answers_per_issue}, {paused} and {disputed_finding}"
+             {answers_per_issue}, {paused}, {disputed_finding}, {compact_at} and {days_kept}"
         )));
     }
     let [
@@ -426,6 +429,8 @@ fn values(
         answers_per_issue,
         paused,
         disputed_finding,
+        compact_at,
+        days_kept,
     ] = fields;
     Ok(vec![
         field::<NeedsInfoMode>(base, sent, needs_info, "off or draft")?,
@@ -433,6 +438,13 @@ fn values(
         field::<AnswersPerIssue>(base, sent, answers_per_issue, "a whole number from 1 to 5")?,
         field::<bool>(base, sent, paused, "true or false")?,
         field::<DisputedFindingMode>(base, sent, disputed_finding, "off or rule")?,
+        field::<CompactAt>(
+            base,
+            sent,
+            compact_at,
+            "a whole number of tokens from 50000 to 500000",
+        )?,
+        field::<DaysKept>(base, sent, days_kept, "a whole number of days from 1 to 14")?,
     ])
 }
 

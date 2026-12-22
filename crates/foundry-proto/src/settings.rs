@@ -258,25 +258,119 @@ impl Default for AnswersPerIssue {
     }
 }
 
+fn whole_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Count(i64),
+        Large(u64),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Read::deserialize(deserializer)? {
+        Read::Count(count) => Some(count),
+        Read::Large(count) => Some(i64::try_from(count).unwrap_or(i64::MAX)),
+        Read::Other(_) => None,
+    })
+}
+
 impl<'de> Deserialize<'de> for AnswersPerIssue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Read {
-            Count(i64),
-            Large(u64),
-            Other(serde::de::IgnoredAny),
-        }
-        Ok(match Read::deserialize(deserializer)? {
-            Read::Count(count) => Self::within(count),
-            Read::Large(count) => Self::within(i64::try_from(count).unwrap_or(i64::MAX)),
-            Read::Other(_) => Self::default(),
-        })
+        Ok(whole_number(deserializer)?.map_or_else(Self::default, Self::within))
     }
 }
 
 impl From<AnswersPerIssue> for u8 {
     fn from(value: AnswersPerIssue) -> u8 {
+        value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(into = "u32")]
+pub struct CompactAt(u32);
+
+impl CompactAt {
+    pub const FIRST: u32 = 50_000;
+    pub const LAST: u32 = 500_000;
+    const DEFAULT: Self = Self(150_000);
+
+    pub const fn new(value: u32) -> Option<Self> {
+        if value >= Self::FIRST && value <= Self::LAST {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    fn within(value: i64) -> Self {
+        Self(value.clamp(Self::FIRST.into(), Self::LAST.into()) as u32)
+    }
+}
+
+impl Default for CompactAt {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactAt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(whole_number(deserializer)?.map_or(Self::DEFAULT, Self::within))
+    }
+}
+
+impl From<CompactAt> for u32 {
+    fn from(value: CompactAt) -> u32 {
+        value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(into = "u8")]
+pub struct DaysKept(u8);
+
+impl DaysKept {
+    pub const FIRST: u8 = 1;
+    pub const LAST: u8 = 14;
+    const DEFAULT: Self = Self(7);
+
+    pub const fn new(value: u8) -> Option<Self> {
+        if value >= Self::FIRST && value <= Self::LAST {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    fn within(value: i64) -> Self {
+        Self(value.clamp(Self::FIRST.into(), Self::LAST.into()) as u8)
+    }
+}
+
+impl Default for DaysKept {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl<'de> Deserialize<'de> for DaysKept {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(whole_number(deserializer)?.map_or(Self::DEFAULT, Self::within))
+    }
+}
+
+impl From<DaysKept> for u8 {
+    fn from(value: DaysKept) -> u8 {
         value.0
     }
 }
@@ -382,6 +476,10 @@ pub struct DirectorSettings {
         ts(optional, as = "Option<DisputedFindingMode>")
     )]
     pub disputed_finding: DisputedFindingMode,
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CompactAt>"))]
+    pub compact_at: CompactAt,
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<DaysKept>"))]
+    pub days_kept: DaysKept,
     #[serde(skip)]
     #[cfg_attr(any(test, feature = "ts"), ts(skip))]
     unread: Option<std::sync::Arc<DirectorWords>>,
@@ -390,7 +488,7 @@ pub struct DirectorSettings {
 type DirectorWords = serde_json::Map<String, serde_json::Value>;
 
 impl DirectorSettings {
-    const COUNT: usize = 5;
+    const COUNT: usize = 7;
 
     pub const FIELDS: [&str; Self::COUNT] = [
         "needs_info",
@@ -398,6 +496,8 @@ impl DirectorSettings {
         "answers_per_issue",
         "paused",
         "disputed_finding",
+        "compact_at",
+        "days_kept",
     ];
 
     pub const fn new(
@@ -413,6 +513,8 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at: CompactAt::DEFAULT,
+            days_kept: DaysKept::DEFAULT,
             unread: None,
         }
     }
@@ -449,15 +551,21 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at,
+            days_kept,
         ] = Self::FIELDS;
-        Self::new(
-            word(sent, needs_info),
-            word(sent, stuck_retry),
-            word(sent, answers_per_issue),
-            sent.get(paused)
+        Self {
+            needs_info: word(sent, needs_info),
+            stuck_retry: word(sent, stuck_retry),
+            answers_per_issue: word(sent, answers_per_issue),
+            paused: sent
+                .get(paused)
                 .is_some_and(|paused| paused.as_bool() != Some(false)),
-            word(sent, disputed_finding),
-        )
+            disputed_finding: word(sent, disputed_finding),
+            compact_at: word(sent, compact_at),
+            days_kept: word(sent, days_kept),
+            unread: None,
+        }
     }
 
     fn written(&self) -> DirectorWords {
@@ -467,6 +575,8 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at,
+            days_kept,
             unread: _,
         } = self;
         let values: [serde_json::Value; Self::COUNT] = [
@@ -475,6 +585,8 @@ impl DirectorSettings {
             answers_per_issue.get().into(),
             (*paused).into(),
             disputed_finding.as_str().into(),
+            compact_at.get().into(),
+            days_kept.get().into(),
         ];
         Self::FIELDS
             .into_iter()
@@ -487,15 +599,27 @@ impl DirectorSettings {
 impl From<DirectorWords> for DirectorSettings {
     fn from(sent: DirectorWords) -> Self {
         let settings = Self::read(&sent);
-        let written = settings.written();
-        let read_whole = sent
-            .iter()
-            .all(|(key, value)| written.get(key) == Some(value));
-        Self {
-            unread: (!read_whole).then(|| std::sync::Arc::new(sent)),
-            ..settings
+        let unread = (!read_whole(&sent, &settings.written())).then(|| std::sync::Arc::new(sent));
+        Self { unread, ..settings }
+    }
+}
+
+fn read_whole(sent: &DirectorWords, written: &DirectorWords) -> bool {
+    sent.iter()
+        .all(|(key, value)| written.get(key) == Some(value))
+}
+
+fn write_over(
+    mut unread: DirectorWords,
+    read: &DirectorWords,
+    written: DirectorWords,
+) -> DirectorWords {
+    for (key, value) in written {
+        if read.get(&key) != Some(&value) {
+            unread.insert(key, value);
         }
     }
+    unread
 }
 
 impl From<DirectorSettings> for DirectorWords {
@@ -504,14 +628,9 @@ impl From<DirectorSettings> for DirectorWords {
         let Some(unread) = settings.unread else {
             return written;
         };
-        let mut words = std::sync::Arc::unwrap_or_clone(unread);
+        let words = std::sync::Arc::unwrap_or_clone(unread);
         let read = DirectorSettings::read(&words).written();
-        for (key, value) in written {
-            if read.get(&key) != Some(&value) {
-                words.insert(key, value);
-            }
-        }
-        words
+        write_over(words, &read, written)
     }
 }
 
@@ -6878,15 +6997,11 @@ pub(crate) mod tests {
         mod director_thread {
             use super::*;
 
-            fn as_a_build_without_them_reads(sent: &DirectorWords) -> DirectorSettings {
-                let mut known = sent.clone();
-                known.remove("compact_at");
-                known.remove("days_kept");
-                assert_eq!(known.len() + 2, sent.len());
-                DirectorSettings {
-                    unread: Some(std::sync::Arc::new(sent.clone())),
-                    ..DirectorSettings::from(known)
-                }
+            fn known_without_them(settings: &DirectorSettings) -> DirectorWords {
+                let mut known = settings.written();
+                assert!(known.remove("compact_at").is_some());
+                assert!(known.remove("days_kept").is_some());
+                known
             }
 
             fn chosen() -> DirectorWords {
@@ -6965,16 +7080,20 @@ pub(crate) mod tests {
             }
 
             #[test]
-            fn a_build_without_them_writes_both_back_as_it_read_them() {
+            fn a_build_without_them_keeps_both_when_it_saves_the_fields_it_knows() {
                 let sent = chosen();
-                let older = as_a_build_without_them_reads(&sent);
-                assert_eq!(older.compact_at.get(), 150_000);
-                assert_eq!(older.days_kept.get(), 7);
-                let written = serde_json::to_value(&older).unwrap();
-                assert_eq!(written["compact_at"], 90001);
-                assert_eq!(written["days_kept"], 11);
-                assert_eq!(written, serde_json::Value::Object(sent));
-                let back: DirectorSettings = serde_json::from_value(written).unwrap();
+                let read = known_without_them(&DirectorSettings::read(&sent));
+                assert!(!read_whole(&sent, &read));
+                let saved = known_without_them(&DirectorSettings {
+                    paused: true,
+                    ..DirectorSettings::read(&sent)
+                });
+                let written = write_over(sent.clone(), &read, saved);
+                let mut expected = sent;
+                expected.insert("paused".to_owned(), true.into());
+                assert_eq!(written, expected);
+                let back = DirectorSettings::from(written);
+                assert!(back.paused);
                 assert_eq!(back.compact_at.get(), 90_001);
                 assert_eq!(back.days_kept.get(), 11);
                 assert!(!back.has_unread());
