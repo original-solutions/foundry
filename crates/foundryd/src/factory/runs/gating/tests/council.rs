@@ -255,7 +255,11 @@ impl Flow {
     }
 
     fn last_k(&self) -> u32 {
-        let numbered = ["gate-session-requested ", "council-requested "];
+        let numbered = [
+            "gate-session-requested ",
+            "council-requested ",
+            "review-session-requested ",
+        ];
         self.steps()
             .iter()
             .filter_map(|step| {
@@ -1461,7 +1465,7 @@ mod same_head {
 
     #[test]
     fn a_head_already_reviewed_with_a_finding_open_stops_as_no_change() {
-        for settled in [&[][..], &["c1"][..]] {
+        for (settled, open) in [(&[][..], "c1, c2"), (&["c1"][..], "c2")] {
             let mut flow = again(settled);
             let mut step = flow.gate_passes();
             for _ in 0..3 {
@@ -1475,7 +1479,20 @@ mod same_head {
                 &flow,
                 &step,
                 "review-no-change",
-                "the council was asked to review a head it already reviewed with findings still open",
+                &format!(
+                    "the council was asked to review a head it already reviewed with findings still open, open findings {open}"
+                ),
+            );
+            let told = flow.rig.fake.comments(REPO, 8);
+            let shown = told.last().unwrap();
+            assert!(
+                shown.contains("c2 | src/lib.rs:4 | the c2 fault"),
+                "{shown}"
+            );
+            assert_eq!(
+                shown.contains("c1 | src/lib.rs:4 | the c1 fault"),
+                settled.is_empty(),
+                "{shown}"
             );
             assert_eq!(flow.starts().len(), 1);
             assert_eq!(flow.count("council-requested "), 0);
@@ -1549,5 +1566,456 @@ mod moved_head {
         assert!(flow.could_not().is_empty());
         assert_eq!(flow.count("council-saved "), 1);
         assert_eq!(flow.count("council-finding "), 1);
+    }
+}
+
+mod unreadable_secrets {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const WAITS: &str = "the review's verdict waits: the secret store could not be read";
+
+    fn store(flow: &mut Flow) -> Arc<AtomicBool> {
+        let unreadable = Arc::new(AtomicBool::new(false));
+        let read = unreadable.clone();
+        let hide = move |text: &str| {
+            if read.load(Ordering::SeqCst) {
+                crate::secrets::HIDDEN_UNREADABLE.to_owned()
+            } else {
+                text.to_owned()
+            }
+        };
+        flow.rig.tracker = Hiding::new(flow.rig.fake.clone(), Arc::new(hide))
+            .with_poster(poster())
+            .with_council_poster(flow.rig.fake.council_posting());
+        unreadable
+    }
+
+    #[track_caller]
+    fn waits(flow: &Flow) {
+        match flow.try_go() {
+            Err(RunError::Invalid(why)) => assert_eq!(why, WAITS),
+            other => panic!("{other:?} {:#?}", flow.steps()),
+        }
+    }
+
+    #[test]
+    fn a_finished_council_is_not_recorded_until_the_store_can_be_read() {
+        let mut flow = begin(Review::Council);
+        let unreadable = store(&mut flow);
+        flow.started();
+        unreadable.store(true, Ordering::SeqCst);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        waits(&flow);
+        assert!(!flow.has("council-ended "));
+        assert!(flow.comments().is_empty());
+        flow.unspent();
+        unreadable.store(false, Ordering::SeqCst);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert!(flow.comments()[0].contains("the c1 fault"));
+    }
+
+    #[test]
+    fn a_saved_council_is_not_posted_until_the_store_can_be_read() {
+        let mut flow = begin(Review::Council);
+        let unreadable = store(&mut flow);
+        flow.started();
+        flow.rig.fake.fail(Op::CouncilPost, 1);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(flow.has("council-saved "));
+        unreadable.store(true, Ordering::SeqCst);
+        waits(&flow);
+        assert!(flow.comments().is_empty());
+        assert!(!flow.has("council-posted "));
+        unreadable.store(false, Ordering::SeqCst);
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        let comments = flow.comments();
+        assert_eq!(comments.len(), 1);
+        assert!(comments[0].contains("the c1 fault"), "{comments:?}");
+        assert!(!comments[0].contains(crate::secrets::HIDDEN_UNREADABLE));
+    }
+}
+
+mod second_turn {
+    use super::*;
+
+    fn turns(first: [CouncilVerdict; 3], second: [CouncilVerdict; 3]) -> CouncilReviewRead {
+        let CouncilReviewRead::Done(mut done) = done_with(first, false) else {
+            unreachable!()
+        };
+        for (seat, verdict) in done.seats.iter_mut().zip(second) {
+            seat.turn_two = Some("said again".into());
+            seat.verdicts.push(verdict);
+        }
+        CouncilReviewRead::Done(done)
+    }
+
+    fn yes() -> CouncilVerdict {
+        verdict(true, Vec::new(), &[])
+    }
+
+    fn no() -> CouncilVerdict {
+        verdict(false, vec![found("c1", "the c1 fault")], &[])
+    }
+
+    fn unsure() -> CouncilVerdict {
+        CouncilVerdict {
+            win: Some(Win::Low),
+            risk: Some(Risk::High),
+            ..yes()
+        }
+    }
+
+    #[test]
+    fn a_seat_that_turns_to_no_sends_its_finding_back() {
+        let mut flow = begin(Review::Council);
+        let step = flow.reviewed(turns([yes(), yes(), no()], [no(), yes(), yes()]));
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert_eq!(flow.count("council-finding "), 1);
+        assert!(!flow.has("gate-ready-marked "));
+        let ended = flow.steps()[flow.at("council-ended ")].clone();
+        let Step::CouncilEnded { end, .. } = Step::parse(&ended) else {
+            panic!("{ended}");
+        };
+        assert_eq!(
+            end.seats.iter().map(|seat| seat.ready).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
+
+    #[test]
+    fn a_council_that_agrees_in_its_second_turn_passes_with_that_turns_answers() {
+        let mut flow = begin(Review::Council);
+        let step = flow.reviewed(turns([no(), yes(), yes()], [unsure(), yes(), yes()]));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+        assert_eq!(flow.count("council-finding "), 0);
+        assert!(sends(&flow.rig).is_empty());
+        let ended = flow.steps()[flow.at("council-ended ")].clone();
+        let Step::CouncilEnded { end, .. } = Step::parse(&ended) else {
+            panic!("{ended}");
+        };
+        assert!(!end.clean);
+        assert!(end.seats[0].ready);
+        assert_eq!(end.seats[0].win, Some(Win::Low));
+        assert_eq!(end.seats[0].risk, Some(Risk::High));
+        assert_eq!(end.seats[1].win, Some(Win::High));
+    }
+}
+
+mod pending_checks {
+    use super::*;
+
+    fn started() -> Flow {
+        let mut flow = begin(Review::Council);
+        checks(&flow.rig.fake, HEAD, CheckState::Pending);
+        flow.gate_passes();
+        for _ in 0..6 {
+            if flow.has("council-started ") {
+                break;
+            }
+            flow.gate_is(SessionState::Finished);
+            flow.go();
+        }
+        assert!(flow.has("council-started "), "{:#?}", flow.steps());
+        flow
+    }
+
+    #[test]
+    fn a_council_that_passes_first_waits_for_the_checks_and_is_not_asked_again() {
+        let flow = started();
+        flow.rig.worker.on_council_state(Ok(passed()));
+        for _ in 0..4 {
+            assert_eq!(flow.go(), GateStep::ChecksPending, "{:#?}", flow.steps());
+        }
+        assert_eq!(flow.count("council-requested "), 1);
+        assert_eq!(flow.count("council-posted "), 1);
+        assert!(!flow.has("gate-ready-marked "));
+        checks(&flow.rig.fake, HEAD, CheckState::Passed);
+        let mut step = flow.go();
+        for _ in 0..3 {
+            if step == (GateStep::Passed { pr: 12 }) {
+                break;
+            }
+            step = flow.go();
+        }
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+        assert_eq!(flow.count("council-requested "), 1);
+        assert_eq!(flow.comments().len(), 1);
+    }
+
+    #[test]
+    fn findings_whose_post_was_lost_go_back_once_while_the_checks_still_run() {
+        let flow = started();
+        flow.rig.fake.lose(Op::CouncilPost, 1);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        flow.go();
+        assert!(sends(&flow.rig).is_empty());
+        let mut step = flow.go();
+        for _ in 0..3 {
+            if matches!(step, GateStep::SentBack { .. }) {
+                break;
+            }
+            step = flow.go();
+        }
+        assert!(
+            matches!(step, GateStep::SentBack { .. }),
+            "{step:?} {:#?}",
+            flow.steps()
+        );
+        assert_eq!(flow.comments().len(), 1);
+        assert_eq!(sends(&flow.rig).len(), 1);
+        assert_eq!(flow.count("council-requested "), 1);
+        assert_eq!(flow.count("council-posted "), 1);
+    }
+}
+
+mod changed_setting {
+    use super::*;
+
+    fn runs_until(flow: &mut Flow, prefix: &str) {
+        for _ in 0..6 {
+            if flow.has(prefix) {
+                return;
+            }
+            flow.gate_is(SessionState::Finished);
+            flow.go();
+        }
+        panic!("no {prefix} in {:#?}", flow.steps());
+    }
+
+    #[test]
+    fn a_council_in_flight_is_stopped_and_dropped_for_review_gate() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        configure(&mut flow.rig, Review::ReviewGate);
+        runs_until(&mut flow, "review-session-requested ");
+        assert!(flow.has("review-dropped 2"));
+        assert!(flow.at("review-dropped 2") < flow.at("review-session-requested "));
+        assert!(calls(&flow.rig).iter().any(
+            |call| matches!(call, Call::StopCouncil { workspace } if *workspace == gate_ws(1))
+        ));
+        assert_eq!(flow.count("council-requested "), 1);
+        assert!(flow.comments().is_empty());
+        flow.unspent();
+    }
+
+    #[test]
+    fn a_review_gate_round_in_flight_is_dropped_for_a_council() {
+        let mut flow = begin(Review::ReviewGate);
+        flow.gate_passes();
+        runs_until(&mut flow, "review-session-requested ");
+        configure(&mut flow.rig, Review::Council);
+        runs_until(&mut flow, "council-started ");
+        assert!(flow.has("review-dropped 2"), "{:#?}", flow.steps());
+        assert!(flow.at("review-dropped 2") < flow.at("council-requested "));
+        assert_eq!(flow.count("review-session-requested "), 1);
+        assert_eq!(flow.starts().len(), 1);
+        flow.unspent();
+    }
+}
+
+mod unread_github {
+    use super::*;
+
+    #[track_caller]
+    fn waits_the_unseen_passes(flow: &mut Flow, without: &str) {
+        let had = flow.count(without);
+        let mut passes = 0;
+        while flow.could_not().is_empty() {
+            flow.gate_is(SessionState::Finished);
+            flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+            let step = flow.go();
+            assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+            passes += 1;
+            assert!(passes < 12, "{:?}", flow.steps());
+        }
+        assert_eq!(flow.count("gate-unseen "), 6);
+        assert_eq!(flow.count(without), had);
+        assert!(sends(&flow.rig).is_empty());
+    }
+
+    fn later() -> crate::factory::github::Posting {
+        Arc::new(|| {
+            Err(NoPoster::Later(
+                crate::factory::github::TrackerError::Other {
+                    kind: crate::factory::github::OtherKind::NoAnswer,
+                    message: "no answer".into(),
+                },
+            ))
+        })
+    }
+
+    #[test]
+    fn a_start_waits_for_the_comments_then_starts() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig.fake.fail(Op::TypedComments, 1);
+        assert_eq!(flow.go(), GateStep::BackingOff { passes_left: 5 });
+        assert_eq!(flow.count("gate-unseen "), 1);
+        assert!(flow.starts().is_empty());
+        flow.until("council-started ", 0);
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_start_whose_comments_never_come_could_not_run() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.rig.fake.fail(Op::TypedComments, usize::MAX);
+        waits_the_unseen_passes(&mut flow, "council-started ");
+        assert!(flow.starts().is_empty());
+    }
+
+    #[test]
+    fn a_result_waits_for_the_comments_then_is_recorded_once() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.fake.fail(Op::TypedComments, 1);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.count("gate-unseen "), 1);
+        assert!(!flow.has("council-ended "));
+        flow.unspent();
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert_eq!(flow.count("council-saved "), 1);
+    }
+
+    #[test]
+    fn a_result_whose_comments_never_come_could_not_run() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.fake.fail(Op::TypedComments, usize::MAX);
+        waits_the_unseen_passes(&mut flow, "council-saved ");
+        flow.unspent();
+    }
+
+    #[test]
+    fn a_head_reviewed_before_is_not_reviewed_again_while_its_settles_cannot_be_read() {
+        let mut first = begin(Review::Council);
+        first.rig.config.limits.review_rounds = 1;
+        first.reviewed(finds(&["c1"]));
+        let at = first.after_now();
+        first.says("tom", "User", at, "settle c1: intended");
+        let mut flow = first.second_run(HEAD);
+        flow.rig.fake.fail(Op::TypedComments, 3);
+        flow.k = flow.last_k() + 1;
+        flow.rig.worker.on_create(Ok(gate_ws(flow.k)));
+        flow.rig.worker.on_start_session(Ok(gsession(flow.k)));
+        assert_eq!(flow.go(), GateStep::Running);
+        flow.gate_is(SessionState::Idle);
+        flow.rig
+            .worker
+            .on_factory_file(Ok(receipt_on(PASSING, HEAD)));
+        let mut failed = 0;
+        for _ in 0..8 {
+            if flow.has("council-requested ") {
+                break;
+            }
+            match flow.try_go() {
+                Err(RunError::Tracker(_)) => {
+                    failed += 1;
+                    assert!(!flow.has("council-requested "));
+                }
+                Err(error) => panic!("{error:?}"),
+                Ok(step) => assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}"),
+            }
+            flow.gate_is(SessionState::Finished);
+        }
+        assert_eq!(failed, 3, "{:#?}", flow.steps());
+        assert!(flow.has("council-requested "));
+    }
+
+    #[test]
+    fn a_poster_that_cannot_be_named_yet_holds_the_start() {
+        let mut flow = begin(Review::Council);
+        let fake = flow.rig.fake.clone();
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig.tracker = tracker(&fake, later());
+        assert_eq!(flow.go(), GateStep::BackingOff { passes_left: 5 });
+        assert!(flow.starts().is_empty());
+        flow.rig.tracker = tracker(&fake, poster());
+        flow.until("council-started ", 0);
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_poster_that_cannot_be_named_yet_holds_the_post() {
+        let mut flow = begin(Review::Council);
+        let fake = flow.rig.fake.clone();
+        flow.started();
+        flow.rig.tracker = tracker(&fake, later());
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(flow.comments().is_empty());
+        assert!(sends(&flow.rig).is_empty());
+        flow.rig.tracker = tracker(&fake, poster());
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+        assert_eq!(flow.comments().len(), 1);
+        assert!(flow.could_not().is_empty());
+    }
+}
+
+mod cleanup {
+    use super::*;
+
+    fn stop_of(flow: &Flow, k: u32) -> Option<usize> {
+        calls(&flow.rig).iter().position(
+            |call| matches!(call, Call::StopCouncil { workspace } if *workspace == gate_ws(k)),
+        )
+    }
+
+    fn end_of(flow: &Flow, k: u32, after: usize) -> Option<usize> {
+        calls(&flow.rig)
+            .iter()
+            .skip(after)
+            .position(
+                |call| matches!(call, Call::EndSessions { workspace } if *workspace == gate_ws(k)),
+            )
+            .map(|at| at + after)
+    }
+
+    #[test]
+    fn a_council_running_when_its_issue_is_closed_is_stopped_before_its_session_ends() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.fake.set_closed(REPO, 8, true);
+        assert_eq!(flow.go(), GateStep::Abandoned, "{:#?}", flow.steps());
+        crate::factory::runs::stop::reconcile(&flow.rig.ctx(), &flow.run).unwrap();
+        let stop = stop_of(&flow, 1).expect("the council is stopped");
+        assert!(end_of(&flow, 1, stop).is_some(), "{:#?}", calls(&flow.rig));
+        assert!(flow.comments().is_empty());
+    }
+
+    #[test]
+    fn a_council_left_on_a_machine_that_came_back_is_stopped_before_another_starts() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        let k = flow.k;
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Idle,
+            Some((k, SessionState::Finished)),
+            Some(gate::MACHINE_GONE_AFTER),
+            1,
+        );
+        flow.go();
+        assert_eq!(flow.could_not().len(), 1, "{:#?}", flow.steps());
+        assert_eq!(stop_of(&flow, 1), None);
+        let starts = flow.starts().len();
+        flow.gate_is(SessionState::Finished);
+        flow.go();
+        let stop = stop_of(&flow, 1).expect("the council is stopped");
+        assert!(end_of(&flow, 1, stop).is_some(), "{:#?}", calls(&flow.rig));
+        assert_eq!(flow.starts().len(), starts);
     }
 }

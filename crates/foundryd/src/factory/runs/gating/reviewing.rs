@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
-use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::ids::WorkspaceId;
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
 use foundry_proto::settings::CouncilLens;
 
@@ -142,6 +142,10 @@ fn summary(saved: &Saved, findings: &[String]) -> String {
         text.push_str(finding);
     }
     text
+}
+
+fn store_unread() -> RunError {
+    RunError::Invalid("the review's verdict waits: the secret store could not be read".into())
 }
 
 impl Gate<'_, '_> {
@@ -603,20 +607,15 @@ impl Gate<'_, '_> {
             .collect();
         if !before.is_empty() {
             let record = self.council_record()?;
-            let still = record.open().iter().any(|id| {
+            let mut still = record.open();
+            still.retain(|id| {
                 record
                     .get(id)
                     .is_some_and(|held| held.head.eq_ignore_ascii_case(sha))
                     || before.iter().any(|round| round.open.contains(id))
             });
-            if still {
-                return self.stuck(
-                    Stuck::NoChange.into(),
-                    Stop {
-                        reason: COUNCIL_NO_CHANGE.to_owned(),
-                        ..Stop::default()
-                    },
-                );
+            if !still.is_empty() {
+                return self.council_stop(Stuck::NoChange, COUNCIL_NO_CHANGE, &record, &still);
             }
         }
         let review = u32::try_from(reviews.len()).unwrap_or(u32::MAX - 1) + 1;
@@ -864,12 +863,14 @@ impl Gate<'_, '_> {
                 findings: last
                     .findings
                     .into_iter()
-                    .map(|found| council::Finding {
-                        id: council::FindingId::Known(found.id),
-                        site: council::site_of(found.site.as_ref()),
-                        text: self.ctx.hide(&found.text),
+                    .map(|found| {
+                        Ok(council::Finding {
+                            id: council::FindingId::Known(found.id),
+                            site: council::site_of(found.site.as_ref()),
+                            text: self.hidden(&found.text)?,
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<_, RunError>>()?,
                 still_open: last.still_open,
             });
         }
@@ -979,8 +980,8 @@ impl Gate<'_, '_> {
             }),
             &self.ctx.config.limits,
         );
+        let events = self.ctx.ledger.read(self.run)?;
         let stuck = spend.stuck.map(spent_as).or_else(|| {
-            let events = self.ctx.ledger.read(self.run).ok()?;
             council::no_progress(&council::marks(&events)).then_some(Stuck::NoProgress)
         });
         if let Some(stuck) = stuck {
@@ -999,7 +1000,16 @@ impl Gate<'_, '_> {
         } else {
             COUNCIL_NO_PROGRESS
         };
-        let record = self.council_on_record()?;
+        self.council_stop(stuck, said, &self.council_on_record()?, open)
+    }
+
+    fn council_stop(
+        &self,
+        stuck: Stuck,
+        said: &str,
+        record: &council::Record,
+        open: &[String],
+    ) -> Result<GateStep, RunError> {
         let findings: Vec<String> = open
             .iter()
             .filter_map(|id| record.get(id))
@@ -1056,6 +1066,7 @@ impl Gate<'_, '_> {
                 let record = self.council_on_record()?;
                 let held: Vec<&council::Held> =
                     open.iter().filter_map(|id| record.get(id)).collect();
+                let unread = std::cell::Cell::new(false);
                 let text = council::record_text(
                     &council::Posted {
                         repo,
@@ -1066,8 +1077,16 @@ impl Gate<'_, '_> {
                         open: &held,
                         passed: council.clean(),
                     },
-                    &|text| ctx.hide(text),
+                    &|text| {
+                        self.hidden(text).unwrap_or_else(|_| {
+                            unread.set(true);
+                            String::new()
+                        })
+                    },
                 );
+                if unread.get() {
+                    return Err(store_unread());
+                }
                 match poster.post(repo, self.pr, &text, &marker) {
                     Ok(comment) => comment,
                     Err(error) => {
@@ -1706,13 +1725,16 @@ impl Gate<'_, '_> {
             .unwrap_or_default())
     }
 
-    pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
-        let hidden = self.ctx.hide(tail);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && tail != hidden {
-            return Err(RunError::Invalid(
-                "the review's verdict waits: the secret store could not be read".into(),
-            ));
+    fn hidden(&self, text: &str) -> Result<String, RunError> {
+        let hidden = self.ctx.hide(text);
+        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
+            return Err(store_unread());
         }
+        Ok(hidden)
+    }
+
+    pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
+        let hidden = self.hidden(tail)?;
         let start = if hidden.starts_with("commit: ") {
             Some(0)
         } else {
