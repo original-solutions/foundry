@@ -5180,7 +5180,7 @@ mod the_launch {
             }
 
             #[test]
-            fn the_unread_app_s_own_edit_after_its_label_still_delivers_the_answer() {
+            fn the_unread_app_s_own_edit_after_its_label_is_passed_over_at_the_claim() {
                 let rig = needs_info_rig();
                 answered(&rig, 2, sent(&rig));
                 moved_by(&rig, APP_BOT);
