@@ -2,8 +2,8 @@
 //!
 //! Factory records are kept apart from P1's `records`, under the same rules: one is taken only
 //! from its owner and only when its version is higher than the copy held. The versions are the
-//! owner's own factory counter, which is not P1's. Nothing here reads or orders by a time:
-//! a run's events are ordered by the lease generation they were written under, then by version.
+//! owner's own factory counter, which is not P1's. A run's events are ordered by
+//! the lease generation they were written under, then by version.
 //!
 //! Every row is written under [`FactoryRecord::key`], and the reads below spell out its kind
 //! names and id layouts (`<run>/<owner>/<version>`, `<project>/<owner>`, the machine,

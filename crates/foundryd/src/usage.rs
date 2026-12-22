@@ -4,7 +4,7 @@
 //! stores one row for the minute ([`Store::record_usage`]). CPU is the busy share of all cores
 //! since the tick before, so a row is the minute's average, not a snapshot; the first good
 //! reading only primes it and writes nothing. Memory is the share in use when the tick reads
-//! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
+//! it. Rows and away records past [`KEEP`] go on the first tick and every [`FORGET_EVERY`]th.
 //!
 //! Each machine keeps only its own history. The rows are not records and never sync: a peer
 //! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers from the
@@ -24,10 +24,10 @@ use crate::store::{Store, Sums};
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
 
-/// How long a row is kept, in seconds: 90 days.
+/// How long a usage row or an away record is kept, in seconds: 90 days.
 pub const KEEP: i64 = 90 * 86_400;
 
-/// Rows older than [`KEEP`] are deleted on the first tick and then on every this many ticks.
+/// What is past [`KEEP`] is deleted on the first tick and then on every this many ticks.
 pub const FORGET_EVERY: u64 = 60;
 
 /// One reading of this machine, in percent.
@@ -94,7 +94,7 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
         }
     }
 
-    /// One tick: reads the machine, deletes the rows past [`KEEP`] when it is their tick, and
+    /// One tick: reads the machine, deletes what is past [`KEEP`] when it is due, and
     /// stores the reading for this minute. A reading that fails, or one only priming, writes
     /// nothing. Blocks on the store.
     pub fn tick(&mut self, store: &Mutex<Store>) {
