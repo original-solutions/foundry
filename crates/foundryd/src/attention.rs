@@ -1468,7 +1468,7 @@ impl Attention {
                             _ => Default::default(),
                         };
                         let since = crate::wall::system_ms()
-                            .saturating_sub(LIMIT_TRAIL_DAYS * 24 * 60 * 60 * 1000);
+                            .saturating_sub(crate::usage::KEEP.unsigned_abs() * 1000);
                         let trail = store.over_limit_trails_since(EpochMs(since))?;
                         Ok::<_, StoreError>((
                             held.as_seen(&online),
@@ -1517,8 +1517,6 @@ impl Attention {
         Ok(items)
     }
 }
-
-const LIMIT_TRAIL_DAYS: u64 = 90;
 
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
     let mut slots: BTreeMap<(ScheduleId, EpochMs), Vec<&StoredScheduleEvent>> = BTreeMap::new();

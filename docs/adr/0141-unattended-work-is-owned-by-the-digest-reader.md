@@ -21,7 +21,7 @@ These parts are decided here and built by other issues. Until each lands, Foundr
 - #2011 shows the digest on a page. Today only `GET /api/digest` serves it.
 - #2011 also hands `digest::since` to the webhook poster in `daemon.rs`. Until then the poster sends attention items only, and no digest.
 - #1980 builds the merge the factory makes under `factory.autonomy: merge` and council.md CN8, and the `merge-recorded` step that records it. Until then the factory merges nothing itself, whatever `autonomy` says, and the list of merges the factory made is empty.
-- #2006 writes a schedule's trail when a slot fires, is placed, starts, changes state and ends. The limit pass writes when a session goes over its limit and when its workspace is archived, but only for a session with a schedule's origin. Until #2006 lands nothing writes a trail, so the digest's `scheduled` and `wedged_slots`, and `GET /api/schedules/{id}/runs`, are empty.
+- #2006 writes a schedule's trail when a slot fires, is placed, starts, takes its first prompt (`first_prompt`), is prompted by a person (`prompted`), changes state and ends. The limit pass leaves alone a session whose trail holds `prompted`, so the origin and that event have to land together. The limit pass writes when a session goes over its limit and when its workspace is archived, but only for a session with a schedule's origin. Until #2006 lands nothing writes a trail, so the digest's `scheduled` and `wedged_slots`, and `GET /api/schedules/{id}/runs`, are empty.
 
 ## Consequences
 
