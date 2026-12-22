@@ -201,8 +201,8 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
-    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost,
-    RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
+    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, ResumeState,
+    RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -217,8 +217,10 @@ use super::ledger::Ledger;
 use super::ledger::events::{Event, names};
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
+use super::messages;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
+use super::resume_asks;
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::directing::{self, Checks, Director, Drafter, Room, Rounds};
 use super::runs::feedback::{self, FeedbackStep};
@@ -227,6 +229,7 @@ use super::runs::progress::{
     Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
+use super::runs::resumed;
 use super::runs::ruling;
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -630,20 +633,36 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
 }
 
 fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
-    match known_of(world.ledger, &world.project.repo) {
-        Ok(known) => world.book.finish(
-            ticket,
-            Pass::holding(
-                &known,
-                world.project.id,
-                Some(world.view),
-                Some(world.worker),
-                directing::count_drafting(&directing::records_read(
-                    &world.ledger.director_records(),
-                    &world.project.repo,
-                )),
-            ),
-        ),
+    let drafting = directing::count_drafting(&directing::records_read(
+        &world.ledger.director_records(),
+        &world.project.repo,
+    ));
+    finish_book(
+        world,
+        ticket,
+        drafting,
+        known_of(world.ledger, &world.project.repo),
+    );
+}
+
+fn finish_book(
+    world: &World<'_>,
+    ticket: Ticket,
+    drafting: u32,
+    known: Result<Vec<Known>, StoreError>,
+) {
+    let held = known.and_then(|known| {
+        Ok(Pass::holding(
+            &known,
+            world.project.id,
+            Some(world.view),
+            Some(world.worker),
+            drafting,
+            resume_asks::count_starting(world.ledger, &world.project.repo)?,
+        ))
+    });
+    match held {
+        Ok(held) => world.book.finish(ticket, held),
         Err(error) => tracing::warn!(
             project = %world.project.id,
             "factory: the book was not set from the ledger: {error}"
@@ -770,18 +789,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
-            if let Ok(known) = one.known() {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(
-                        &known,
-                        world.project.id,
-                        Some(world.view),
-                        Some(world.worker),
-                        directing::count_drafting(&one.drafts.borrow()),
-                    ),
-                );
-            }
+            finish_book(
+                world,
+                ticket,
+                directing::count_drafting(&one.drafts.borrow()),
+                known_of(one.ledger, &world.project.repo),
+            );
             let mut report = one.report;
             report.lease_lost = true;
             world.book.stop_waiting(ticket);
@@ -791,18 +804,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
-            if let Ok(known) = one.known() {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(
-                        &known,
-                        world.project.id,
-                        Some(world.view),
-                        Some(world.worker),
-                        directing::count_drafting(&one.drafts.borrow()),
-                    ),
-                );
-            }
+            finish_book(
+                world,
+                ticket,
+                directing::count_drafting(&one.drafts.borrow()),
+                known_of(one.ledger, &world.project.repo),
+            );
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
         }
@@ -1142,7 +1149,7 @@ fn count(n: usize) -> u32 {
 }
 
 /// How many sessions `events` record launched, with the workspace and the id of the newest.
-fn launched(
+pub(crate) fn launched(
     events: &[foundry_proto::factory::RunEvent],
 ) -> (usize, Option<(WorkspaceId, SessionId)>) {
     let mut count = 0;
@@ -1224,7 +1231,14 @@ pub fn seed(
     login: &str,
 ) -> Result<(), StoreError> {
     let known = known_of(ledger, repo)?;
-    let mut held = Pass::holding(&known, project, None, None, 0);
+    let mut held = Pass::holding(
+        &known,
+        project,
+        None,
+        None,
+        0,
+        resume_asks::count_starting(ledger, repo)?,
+    );
     held.queued = known
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
@@ -1325,6 +1339,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(self.world.view),
             Some(self.world.worker),
             directing::count_drafting(&self.drafts.borrow()),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1354,6 +1369,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         view: Option<&dyn FleetView>,
         worker: Option<&dyn Worker>,
         drafting: u32,
+        starting: u32,
     ) -> Held {
         let place = |k: &Known| worker.and_then(|worker| k.place(worker));
         Held {
@@ -1361,7 +1377,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 known
                     .iter()
                     .filter(|k| holds_run_slot(&k.info, place(k).as_ref()))
-                    .count(),
+                    .count()
+                    + usize::try_from(starting).unwrap_or(usize::MAX),
             ),
             gates: count(
                 known
@@ -1405,9 +1422,40 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
     }
 
+    fn resume_asks(&mut self) -> Result<(bool, BTreeSet<RunId>), Ended> {
+        let mut asks = self
+            .world
+            .ledger
+            .resume_asks()
+            .of_project(&self.world.project.repo)?;
+        asks.retain(|held| held.record.starting());
+        self.memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain_unanswered(&asks);
+        let mut moved = false;
+        let mut resumed = BTreeSet::new();
+        for held in asks {
+            let ctx = self.ctx(self.config);
+            let said = match resumed::advance(&ctx, &held) {
+                Ok(step) => {
+                    moved |= step != resumed::ResumedStep::Waiting;
+                    if step == resumed::ResumedStep::Resumed {
+                        resumed.extend(resumed::next_of(&held.record.run));
+                    }
+                    format!("resumed: {step:?}")
+                }
+                Err(error) => ending(error)?,
+            };
+            self.note(&held.record.run, said);
+        }
+        Ok((moved, resumed))
+    }
+
     fn go(&mut self) -> Result<(), Ended> {
         let world = self.world;
-        let known = self.known()?;
+        let mut known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
         let held = Self::holding(
@@ -1416,6 +1464,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(world.view),
             Some(world.worker),
             directing::count_drafting(&self.drafts.borrow()),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1439,6 +1488,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|run| known.iter().any(|k| k.info.id == *run));
+
+        let (moved, just_resumed) = self.resume_asks()?;
+        if moved {
+            known = self.known()?;
+            self.recount()?;
+        }
 
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
@@ -1488,6 +1543,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                     run,
                     "its events cannot be read: nothing was done and it holds a slot",
                 );
+                continue;
+            }
+            if just_resumed.contains(run) {
+                self.note(run, "resumed in this pass: the next one reads its session");
                 continue;
             }
             let stuck = k.info.state == Some(State::Stuck)
@@ -1555,6 +1614,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Some(world.view),
                 Some(world.worker),
                 directing::count_drafting(&self.drafts.borrow()),
+                resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
@@ -1870,7 +1930,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("resume: {other:?}")),
             }
         }
-        if !matches!(state, None | Some(State::Triage | State::NeedsInfo)) {
+        let resuming = ctx.ledger.resume_starting(run)?;
+        if !resuming && !matches!(state, None | Some(State::Triage | State::NeedsInfo)) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged
                 | ReconcileStep::Skipped { .. }
@@ -2842,12 +2903,18 @@ impl<'a, 'w> Pass<'a, 'w> {
                     if kind == HeldUpKind::NeedsInfo && progress.is_some() {
                         visited.insert(done.run.run.clone());
                     }
-                    if let (Some(retrier), Some(seen)) = (retrier, &progress) {
+                    let resuming = self
+                        .ledger
+                        .resume_starting(&done.run.run)
+                        .map_err(|_| Ended::Lost)?;
+                    if let (false, Some(retrier), Some(seen)) = (resuming, retrier, &progress) {
                         retrier
                             .retry(&done.run.run, seen)
                             .map_err(|_| Ended::Lost)?;
                     }
-                    if let (true, Some(events)) = (kind == HeldUpKind::Stuck, &events) {
+                    if let (true, false, Some(events)) =
+                        (kind == HeldUpKind::Stuck, resuming, &events)
+                    {
                         desk.send_held(&done.run.run, events, self.config.gate_in_ci)
                             .map_err(|_| Ended::Lost)?;
                     }
@@ -2868,7 +2935,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .or_else(|| {
                             Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
                         });
-                    let reason = done.reason.clone().unwrap_or_default();
+                    let reason = match self
+                        .ledger
+                        .live_resume_ask(&done.run.run)
+                        .map_err(|_| Ended::Lost)?
+                        .map(|ask| ask.state)
+                    {
+                        Some(ResumeState::Failed { cause, reason }) => {
+                            messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
+                        }
+                        _ => done.reason.clone().unwrap_or_default(),
+                    };
                     self.results.held_up.push(HeldUp {
                         draft: directing::shown(
                             world.store,
@@ -2902,8 +2979,18 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .map_err(|_| Ended::Lost)?;
             }
             if let Some(retrier) = retrier {
+                let mut idle = Vec::with_capacity(left_waiting.len());
+                for record in &left_waiting {
+                    let resuming = self
+                        .ledger
+                        .resume_starting(&record.run)
+                        .map_err(|_| Ended::Lost)?;
+                    if !resuming {
+                        idle.push(record.clone());
+                    }
+                }
                 retrier
-                    .sweep_retries(&left_waiting, &labelled, &newest)
+                    .sweep_retries(&idle, &labelled, &newest)
                     .map_err(|_| Ended::Lost)?;
             }
             drafter
@@ -3298,6 +3385,7 @@ pub(crate) mod testing {
         pub(crate) issues: BTreeMap<u64, HubIssue>,
         /// `(id, issue, author, body)`.
         pub(crate) comments: Vec<(u64, u64, String, String)>,
+        pub(crate) comment_times: BTreeMap<u64, String>,
         pub(crate) next_comment: u64,
         pub(crate) head: String,
         pub(crate) config: String,
@@ -3398,6 +3486,12 @@ pub(crate) mod testing {
             let id = state.next_comment;
             state.next_comment += 1;
             state.comments.push((id, issue, author.into(), body.into()));
+        }
+
+        pub(crate) fn comment_at(&self, issue: u64, author: &str, body: &str, at: &str) {
+            let id = self.lock().next_comment;
+            self.lock().comment_times.insert(id, at.into());
+            self.comment_as(issue, author, body);
         }
 
         pub(crate) fn fail(&self, needle: &str, times: usize) {
@@ -3678,7 +3772,10 @@ pub(crate) mod testing {
                                 .comments
                                 .iter()
                                 .filter(|row| row.1 == n)
-                                .map(|(id, _, author, body)| json!({"id": id, "user": {"login": author}, "body": body}))
+                                .map(|(id, _, author, body)| {
+                                    let at = state.comment_times.get(id).map_or("2026-01-01T00:00:00Z", String::as_str);
+                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at})
+                                })
                                 .collect();
                             Ok(Value::Array(rows).to_string())
                         }
