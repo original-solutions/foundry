@@ -156,6 +156,7 @@ mod actions;
 mod arbiter;
 pub mod assets;
 pub mod attention;
+pub mod away_settings;
 mod briefs;
 mod carry;
 #[cfg(test)]
@@ -329,6 +330,7 @@ pub(crate) struct AppParts {
     pub machine_priority: Router,
     pub director: Router,
     pub council: Router,
+    pub away: Router,
     pub accounts: Router,
     pub factory: Router,
     pub sign_ins: Router,
@@ -352,6 +354,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.machine_priority)
         .merge(parts.director)
         .merge(parts.council)
+        .merge(parts.away)
         .merge(parts.accounts)
         .merge(parts.factory)
         .merge(parts.sign_ins)
