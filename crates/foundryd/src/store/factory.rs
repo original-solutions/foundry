@@ -4345,6 +4345,10 @@ mod schedule_trail {
             (format!("\"{}\"", ScheduleId::random()), "1e300".to_owned()),
             (format!("\"{}\"", ScheduleId::random()), "-5".to_owned()),
             ("null".to_owned(), "1000".to_owned()),
+            (
+                format!("\"{}\"", ScheduleId::random()),
+                "9223372036854775808".to_owned(),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -4358,6 +4362,62 @@ mod schedule_trail {
         assert_eq!(
             read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
             [(schedule, 1_000, 1), (schedule, 1_000, 2)]
+        );
+    }
+
+    #[test]
+    fn a_row_the_trail_reads_cannot_read_or_place_is_warned_of_once_with_its_id() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let (unreadable, misplaced) = (MachineId::random(), MachineId::random());
+        spoil(&store, schedule, 1_000, unreadable, "not a record");
+        let elsewhere = ScheduleId::random();
+        let record = format!(
+            r#"{{"owner":"{misplaced}","version":1,"kind":"schedule_event","body":{{"schedule":5,"slot":1000,"at":4000,"event":{{"event":"over_limit","action":"stop","limit_minutes":120}}}}}}"#
+        );
+        spoil(&store, elsewhere, 7, misplaced, &record);
+        let want = [(schedule, 1_000, 1), (schedule, 1_000, 2)];
+
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        for _ in 0..2 {
+            assert_eq!(
+                read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+                want
+            );
+            assert_eq!(
+                read(
+                    &store
+                        .readable_slot_events(schedule, EpochMs(1_000))
+                        .unwrap()
+                ),
+                want
+            );
+        }
+        drop(_capture);
+
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let unreadable_id = format!("{schedule}/1000/{unreadable}/1");
+        let misplaced_id = format!("{elsewhere}/7/{misplaced}/1");
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|line| line.contains(&unreadable_id))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|line| line.contains(&misplaced_id))
+                .count(),
+            1,
+            "{warnings:?}"
         );
     }
 

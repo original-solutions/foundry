@@ -7388,11 +7388,14 @@ mod limit {
     }
 
     fn trail(run: &Run) -> Vec<TrailEvent> {
-        run.f
-            .store
+        trail_of(&run.f, run.schedule, run.slot)
+    }
+
+    fn trail_of(f: &Fixture, schedule: ScheduleId, slot: EpochMs) -> Vec<TrailEvent> {
+        f.store
             .lock()
             .unwrap()
-            .slot_events(run.schedule, run.slot)
+            .readable_slot_events(schedule, slot)
             .unwrap()
             .into_iter()
             .map(|stored| stored.body.event)
@@ -8061,6 +8064,104 @@ mod limit {
         assert!(overs(&run).is_empty());
         assert_eq!(tried(&run), 0);
         assert!(run.f.sessions.inner.live(run.id).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_written_while_a_retry_waits_for_the_session_ends_the_tries() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        let live = run.f.sessions.inner.live(run.id).unwrap();
+        let held = live.body.lock().await;
+        let inner = run.f.sessions.inner.clone();
+        let retry = tokio::spawn(async move { inner.limit_pass().await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!retry.is_finished());
+        note(&run.f, run.schedule, run.slot, T0, TrailEvent::Prompted);
+        drop(held);
+        retry.await.unwrap();
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    fn spoil_slot(f: &Fixture, schedule: ScheduleId, slot: EpochMs) {
+        let stranger = foundry_proto::ids::MachineId::random();
+        let conn = rusqlite::Connection::open(f.data.path().join("foundry.db")).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        let changed = conn
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('schedule_event', ?1, ?2, 1, 'not a record')",
+                rusqlite::params![
+                    format!("{schedule}/{}/{stranger}/1", slot.0),
+                    stranger.to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_slot_with_a_row_this_build_cannot_read_is_still_stopped_and_so_is_a_clean_one() {
+        let run = scheduled_with(ALIVE, None).await;
+        let other = run.f.start().await;
+        let other_schedule = ScheduleId::random();
+        {
+            let live = run.f.sessions.inner.live(other).unwrap();
+            let mut body = live.body.lock().await;
+            body.origin = Some(Origin::Scheduled {
+                schedule: other_schedule,
+                slot: run.slot,
+            });
+            run.f.sessions.inner.write(body.clone()).await.unwrap();
+        }
+        note(
+            &run.f,
+            other_schedule,
+            run.slot,
+            T0,
+            TrailEvent::Started {
+                session: other,
+                limit_minutes: 120,
+                on_limit: OnLimit::Stop,
+            },
+        );
+        working(&run).await;
+        drive(&run.f, other, Event::Hook(state::Hook::SessionStart)).await;
+        assert_eq!(
+            drive(&run.f, other, Event::Hook(state::Hook::UserPromptSubmit)).await,
+            SessionState::Working
+        );
+        spoil_slot(&run.f, run.schedule, run.slot);
+        assert!(
+            run.f
+                .store
+                .lock()
+                .unwrap()
+                .slot_events(run.schedule, run.slot)
+                .is_err()
+        );
+        stopped_after_the_limit(&run).await;
+        run.f.until_state(other, SessionState::Finished).await;
+        let stop_done = TrailEvent::LimitDone {
+            action: OnLimit::Stop,
+        };
+        until("the clean slot's limit_done to be written", || {
+            trail_of(&run.f, other_schedule, run.slot).contains(&stop_done)
+        })
+        .await;
+        assert!(
+            trail_of(&run.f, other_schedule, run.slot).contains(&TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            })
+        );
     }
 
     #[tokio::test]
