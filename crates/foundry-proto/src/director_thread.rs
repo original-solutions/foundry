@@ -215,6 +215,7 @@ mod tests {
             place: place(9, 1),
             at: "2026-12-22T09:02:00.000Z".into(),
             answer,
+            work: None,
         }
     }
 
@@ -442,6 +443,49 @@ mod tests {
         .unwrap();
         assert!(failed.contains(r#""state":"failed""#), "{failed}");
         parse_error::<DirectorReply>(&failed.replace(r#""reason""#, r#""because""#));
+    }
+
+    mod reply_work {
+        use super::*;
+
+        #[test]
+        fn a_reply_keeps_the_work_behind_it_beside_its_answer() {
+            let work = DirectorWork {
+                machine: machine(2),
+                transcript: "/home/tom/.claude/projects/a/b.jsonl".into(),
+                turn: Some(message().id),
+            };
+            for answer in [
+                DirectorAnswer::Answered {
+                    text: "A person sent it.".into(),
+                },
+                DirectorAnswer::Failed {
+                    reason: "it timed out".into(),
+                },
+            ] {
+                let sent = DirectorReply {
+                    work: Some(work.clone()),
+                    ..reply(answer)
+                };
+                let json = serde_json::to_value(&sent).unwrap();
+                assert_eq!(json["work"], serde_json::to_value(&work).unwrap());
+                assert_round_trip(&sent);
+            }
+        }
+
+        #[test]
+        fn a_reply_written_before_the_field_parses_with_no_work_and_none_is_left_out() {
+            let written = serde_json::json!({
+                "message": message().id,
+                "place": place(9, 1),
+                "at": "2026-12-22T09:02:00.000Z",
+                "state": "answered",
+                "text": "A person sent it.",
+            });
+            let read: DirectorReply = serde_json::from_value(written.clone()).unwrap();
+            assert_eq!(read.work, None);
+            assert_eq!(serde_json::to_value(&read).unwrap(), written);
+        }
     }
 
     #[test]

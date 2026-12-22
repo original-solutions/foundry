@@ -4670,6 +4670,7 @@ mod arrived_as_sent {
                     answer: DirectorAnswer::Answered {
                         text: "It cannot be clicked twice.".into(),
                     },
+                    work: None,
                 }),
                 "/body/later",
                 json!("kept"),

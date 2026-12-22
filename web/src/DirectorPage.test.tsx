@@ -155,6 +155,25 @@ describe("DirectorPage work", () => {
     expect(reads.filter((read) => read.method === "POST")).toEqual([]);
   });
 
+  it("offers a reply's work when the reply has some, and asks for it by the reply's own stamp", async () => {
+    const reply = { kind: "reply", at, message: asked, asked: "Why was 12 refused?" } as const;
+    const { reads } = await openPage({
+      ...threadOf(
+        { ...reply, stamp: { seq: 2, by: ME }, state: "answered", text: "It named no port." },
+        { ...reply, stamp: { seq: 3, by: ME }, state: "answered", text: "It named no host.", work: OTHER },
+        { ...reply, stamp: { seq: 4, by: ME }, state: "failed", reason: "no slot was free", work: OTHER },
+      ),
+      ...workIs(200, { state: "kept", steps: [{ kind: "call", line: "Read docs/specs/P1-core.md" }] }),
+    });
+    const [without, answered, failed] = await screen.findAllByRole("listitem");
+    expect(within(without).queryByRole("button")).toBeNull();
+    expect(within(failed).getByRole("button", { name: "Show work" })).toBeDefined();
+    fireEvent.click(within(answered).getByRole("button", { name: "Show work" }));
+    expect(await within(answered).findByText("Read docs/specs/P1-core.md")).toBeDefined();
+    expect(within(failed).queryByRole("region", { name: "Work" })).toBeNull();
+    expect(reads.filter((read) => read.method === "POST")).toEqual([{ url: `/api/machines/${OTHER}/director/work`, method: "POST", body: { stamp: { seq: 3, by: ME } } }]);
+  });
+
   it("asks the machine that ran the session by the entry's stamp, and shows what it wrote, a line for each tool call, and the reasoning line", async () => {
     const { reads } = await openPage({
       ...threadOf(event(7, { work: OTHER })),

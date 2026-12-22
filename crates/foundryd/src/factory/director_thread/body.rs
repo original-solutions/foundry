@@ -424,6 +424,7 @@ mod tests {
                 place: place(seq, 1),
                 at: format!("time-{seq}"),
                 answer,
+                work: None,
             })
         }
 

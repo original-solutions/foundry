@@ -348,13 +348,14 @@ mod tests {
             DirectorThread::new(store.clone(), machine(1), hiding(SECRET), ticking(T0, 1000));
         let leak = format!("the token is {SECRET}");
         let message = DirectorMessageId(Uuid::from_u128(3));
+        let work = DirectorWork {
+            machine: machine(2),
+            transcript: format!("/tmp/{SECRET}.jsonl"),
+            turn: None,
+        };
         let event = thread
             .event(Happened {
-                work: Some(DirectorWork {
-                    machine: machine(2),
-                    transcript: format!("/tmp/{SECRET}.jsonl"),
-                    turn: None,
-                }),
+                work: Some(work.clone()),
                 ..made(&leak)
             })
             .unwrap();
@@ -368,7 +369,11 @@ mod tests {
             .unwrap();
         thread.message(message, &leak).unwrap();
         thread
-            .reply(message, DirectorAnswer::Answered { text: leak.clone() })
+            .reply(
+                message,
+                DirectorAnswer::Answered { text: leak.clone() },
+                Some(work),
+            )
             .unwrap();
         thread
             .reply(
@@ -376,6 +381,7 @@ mod tests {
                 DirectorAnswer::Failed {
                     reason: leak.clone(),
                 },
+                None,
             )
             .unwrap();
         thread
@@ -412,12 +418,20 @@ mod tests {
         let answer = DirectorAnswer::Answered {
             text: "It cannot be clicked twice.".into(),
         };
-        let reply = thread.reply(id, answer.clone()).unwrap();
+        let work = DirectorWork {
+            machine: machine(2),
+            transcript: "/home/tom/.claude/projects/a/b.jsonl".into(),
+            turn: Some(id),
+        };
+        let reply = thread
+            .reply(id, answer.clone(), Some(work.clone()))
+            .unwrap();
         let summary = thread
             .summary("One draft.", vec![], vec![event.place, message.place])
             .unwrap();
         assert_eq!((message.id, message.text.as_str()), (id, "Why?"));
         assert_eq!((reply.message, &reply.answer), (id, &answer));
+        assert_eq!(reply.work, Some(work));
         assert_eq!(summary.covers, [event.place, message.place]);
         assert_eq!(
             [event.place, message.place, reply.place, summary.place].map(|place| place.seq),

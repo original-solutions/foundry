@@ -719,6 +719,7 @@ mod tests {
                 answer: DirectorAnswer::Answered {
                     text: "Because it was unclear.".into(),
                 },
+                work: None,
             }));
             assert_eq!(served.entries().await, Vec::<Value>::new());
 
@@ -1057,6 +1058,128 @@ mod tests {
             let steps = served.steps(place).await;
             assert!(!steps.to_string().contains(TOKEN), "{steps}");
             assert_eq!(steps, json!([said("The token is ***."), call("Grep ***")]));
+        }
+
+        mod reply_work {
+            use super::*;
+
+            fn answered(
+                place: Stamp,
+                message: DirectorMessageId,
+                work: Option<DirectorWork>,
+            ) -> FactoryBody {
+                FactoryBody::DirectorReply(DirectorReply {
+                    message,
+                    place,
+                    at: AT.into(),
+                    answer: DirectorAnswer::Answered {
+                        text: "Because it was unclear.".into(),
+                    },
+                    work,
+                })
+            }
+
+            fn on(
+                machine: MachineId,
+                path: &Path,
+                turn: Option<DirectorMessageId>,
+            ) -> DirectorWork {
+                DirectorWork {
+                    machine,
+                    transcript: path.to_str().unwrap().into(),
+                    turn,
+                }
+            }
+
+            #[tokio::test]
+            async fn a_reply_shows_only_the_work_of_the_message_it_answers() {
+                let served = Served::new().await;
+                let me = served.me;
+                let prompt = |id: u128| typed(&format!("{}\nWhy?", message_id(id).0));
+                let path = served.transcript(&[
+                    prompt(1),
+                    wrote("Answer one"),
+                    prompt(2),
+                    called("Read", json!({ "file_path": "/w/two.md" })),
+                    result("the file's text"),
+                    wrote("Answer two"),
+                    prompt(3),
+                    wrote("Answer three"),
+                ]);
+                let two = json!([call("Read /w/two.md"), said("Answer two")]);
+                for (seq, turn) in [(1, Some(message_id(2))), (2, None)] {
+                    let place = Stamp { seq, by: me };
+                    served.own(answered(place, message_id(2), Some(on(me, &path, turn))));
+                    assert_eq!(served.steps(place).await, two);
+                }
+            }
+
+            #[tokio::test]
+            async fn a_failed_replys_work_is_served_and_is_gone_with_its_file() {
+                let served = Served::new().await;
+                let me = served.me;
+                let place = Stamp { seq: 1, by: me };
+                let path = served.transcript(&[
+                    typed(&format!("{}\nWhy?", message_id(5).0)),
+                    wrote("Looking first"),
+                ]);
+                served.own(FactoryBody::DirectorReply(DirectorReply {
+                    message: message_id(5),
+                    place,
+                    at: AT.into(),
+                    answer: DirectorAnswer::Failed {
+                        reason: "it timed out".into(),
+                    },
+                    work: Some(on(me, &path, Some(message_id(5)))),
+                }));
+                assert_eq!(served.steps(place).await, json!([said("Looking first")]));
+                std::fs::remove_file(&path).unwrap();
+                assert_eq!(served.work(place).await, (200, json!({ "state": "gone" })));
+            }
+
+            #[tokio::test]
+            async fn a_reply_with_no_work_or_with_another_machines_is_not_found() {
+                let served = Served::new().await;
+                let (me, peer) = (served.me, machine(2));
+                let path = served.transcript(&[
+                    typed(&message_id(5).0.to_string()),
+                    wrote("Not to be served"),
+                ]);
+                let (none, theirs) = (Stamp { seq: 1, by: me }, Stamp { seq: 2, by: me });
+                served.own(answered(none, message_id(5), None));
+                served.own(answered(
+                    theirs,
+                    message_id(5),
+                    Some(on(peer, &path, Some(message_id(5)))),
+                ));
+                for stamp in [none, theirs] {
+                    let (status, answer) = served.work(stamp).await;
+                    assert_eq!(status, 404, "{answer}");
+                    assert!(!answer.to_string().contains("session.jsonl"), "{answer}");
+                }
+            }
+
+            #[tokio::test]
+            async fn the_thread_names_the_machine_that_holds_a_replys_work_and_never_the_path() {
+                let served = Served::new().await;
+                let (me, peer) = (served.me, machine(2));
+                served.own(FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message_id(5),
+                    place: Stamp { seq: 1, by: me },
+                    at: AT.into(),
+                    text: "Why did you ask?".into(),
+                }));
+                served.own(answered(
+                    Stamp { seq: 2, by: me },
+                    message_id(5),
+                    Some(on(peer, Path::new("/home/a/session.jsonl"), None)),
+                ));
+                let entries = served.entries().await;
+                assert_eq!(entries[1]["kind"], "reply");
+                assert_eq!(entries[1]["work"], json!(peer));
+                assert_eq!(entries[1]["state"], "answered");
+                assert!(!entries[1].to_string().contains("session.jsonl"));
+            }
         }
     }
 }
