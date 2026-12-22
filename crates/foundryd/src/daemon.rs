@@ -354,8 +354,6 @@ pub(crate) struct Seams {
     pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
-    #[cfg(test)]
-    pub github: Option<Arc<dyn Http>>,
 }
 
 pub(crate) struct Node {
@@ -568,7 +566,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
-    let sessions = match seams.github {
+    let sessions = match seams.github.clone() {
         Some(http) => sessions.with_github(http),
         None => sessions,
     };
@@ -629,20 +627,17 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
-    let (gh, github) = (
-        Some(seams.gh.unwrap_or_else(|| home.join("no-gh"))),
-        seams.github,
-    );
+    let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
     #[cfg(not(test))]
-    let (gh, github): (Option<PathBuf>, Option<Arc<dyn Http>>) = (None, None);
+    let gh = PathBuf::from("gh");
     let github_sign_ins = crate::github_sign_in::SignIns::new(
         me,
         &home,
-        gh.unwrap_or_else(|| "gh".into()),
+        gh,
         store.clone(),
         terminals.clone(),
         secrets.clone(),
-        github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
+        seams.github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
     );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
