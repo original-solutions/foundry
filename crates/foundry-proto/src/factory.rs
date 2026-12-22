@@ -565,6 +565,8 @@ pub struct DirectorRecord {
     pub decision: Option<DirectorDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<DirectorDecided>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -6416,6 +6418,7 @@ pub(crate) mod tests {
                 comment: None,
                 decision: None,
                 decided: None,
+                posted_by: None,
             }
         }
 
@@ -6524,7 +6527,14 @@ pub(crate) mod tests {
         #[test]
         fn what_is_empty_is_left_out_and_reads_back_as_empty() {
             let json = serde_json::to_value(record()).unwrap();
-            for key in ["reason", "draft", "comment", "decision", "decided"] {
+            for key in [
+                "reason",
+                "draft",
+                "comment",
+                "decision",
+                "decided",
+                "posted_by",
+            ] {
                 assert!(json.get(key).is_none(), "{key} in {json}");
             }
             let read: DirectorRecord = serde_json::from_value(json).unwrap();
@@ -6593,6 +6603,24 @@ pub(crate) mod tests {
                     ..record()
                 };
                 assert_round_trip(&record);
+            }
+        }
+
+        mod the_login_it_was_posted_by {
+            use super::*;
+
+            #[test]
+            fn is_written_by_name_and_reads_back() {
+                let named = DirectorRecord {
+                    posted_by: Some("softfac-bot".into()),
+                    ..record()
+                };
+                let json = serde_json::to_value(&named).unwrap();
+                assert_eq!(json["posted_by"], "softfac-bot", "{json}");
+                assert_eq!(
+                    serde_json::from_value::<DirectorRecord>(json).unwrap(),
+                    named
+                );
             }
         }
 

@@ -63,6 +63,7 @@ pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
 pub const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
+pub const APP_UNKNOWN: &str = "A GitHub App posted the Director's comment, and this machine could not read whether it is the project's own App. It looks again on the next pass.";
 pub const KIND_OFF: &str = "The Director is off for this kind of stop.";
 pub const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
 pub const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
@@ -1675,6 +1676,24 @@ pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity
     identity
 }
 
+pub fn authors_of(
+    project: FactoryIdentity,
+    director: &str,
+    record: &DirectorRecord,
+) -> FactoryIdentity {
+    let mut identity = authors(project, director);
+    match record.posted_by.as_deref() {
+        Some(bot) if is_app_login(bot) => identity.bot = Some(bot.to_owned()),
+        Some(login) => identity = authors(identity, login),
+        None => {}
+    }
+    identity
+}
+
+fn is_app_login(login: &str) -> bool {
+    login.ends_with("[bot]")
+}
+
 enum Read {
     Holds,
     Landed,
@@ -2124,6 +2143,18 @@ impl Desk<'_> {
                 return Ok(());
             }
         }
+        let Some(sending) = &self.settle(
+            run,
+            &from,
+            Move {
+                posted_by: Some(poster.login().to_owned()),
+                ..Move::to(DirectorState::Sending)
+            },
+            None,
+        )?
+        else {
+            return Ok(());
+        };
         self.guard.check()?;
         let posted = match poster.post_comment(self.repo, run.issue(), body) {
             Ok(url) => self.settle(
@@ -2169,7 +2200,7 @@ impl Desk<'_> {
         let found = comments
             .iter()
             .rev()
-            .find(|comment| self.posted_for(comment, run, poster.login()));
+            .find(|comment| self.posted_for(comment, sending, poster.login()));
         match found {
             Some(comment) => {
                 let url = format!(
@@ -2184,12 +2215,15 @@ impl Desk<'_> {
                 self.settle(run, &from, posted, None)
             }
             None => {
-                self.settle(
-                    run,
-                    &from,
-                    Move::to(DirectorState::Drafted),
-                    Some(NOT_REACHED.into()),
-                )?;
+                let unknown = comments
+                    .iter()
+                    .any(|comment| self.may_be_the_app_s(comment, sending));
+                let (to, reason) = if unknown {
+                    (DirectorState::Sending, APP_UNKNOWN)
+                } else {
+                    (DirectorState::Drafted, NOT_REACHED)
+                };
+                self.settle(run, &from, Move::to(to), Some(reason.into()))?;
                 Ok(None)
             }
         }
@@ -2230,15 +2264,13 @@ impl Desk<'_> {
         let readied = DirectorState::Readied {
             attempt: run.attempt() + 1,
         };
-        let mut reason = record.reason.clone();
-        if from != readied {
-            if self
-                .settle(run, &from, Move::to(readied.clone()), None)?
-                .is_none()
-            {
-                return Ok(());
-            }
-            reason = None;
+        let reason = record.reason.clone().filter(|_| from == readied);
+        let moving = Move {
+            posted_by: Some(poster.login().to_owned()),
+            ..Move::to(readied.clone())
+        };
+        if self.settle(run, &from, moving, reason.clone())?.is_none() {
+            return Ok(());
         }
         self.guard.check()?;
         match poster.move_label(
@@ -2287,10 +2319,27 @@ impl Desk<'_> {
         }
     }
 
-    fn posted_for(&self, comment: &IssueComment, run: &RunId, poster: &str) -> bool {
+    fn posted_for(&self, comment: &IssueComment, record: &DirectorRecord, poster: &str) -> bool {
+        let run = &record.run;
         let author = comment.author.as_deref();
-        (self.authors.is_own_comment(author)
-            || author.is_some_and(|author| author.eq_ignore_ascii_case(poster)))
+        let named = |login: &str| author.is_some_and(|author| author.eq_ignore_ascii_case(login));
+        let recorded = record
+            .comment
+            .as_deref()
+            .and_then(|url| url.rsplit_once("#issuecomment-"))
+            .is_some_and(|(_, id)| id == comment.id.to_string());
+        (recorded
+            || self.authors.is_own_comment(author)
+            || named(poster)
+            || record.posted_by.as_deref().is_some_and(named))
+            && director::read_comment(&comment.body, run.issue(), run.attempt())
+    }
+
+    fn may_be_the_app_s(&self, comment: &IssueComment, record: &DirectorRecord) -> bool {
+        let run = &record.run;
+        self.authors.bot.is_none()
+            && record.posted_by.is_none()
+            && comment.author.as_deref().is_some_and(is_app_login)
             && director::read_comment(&comment.body, run.issue(), run.attempt())
     }
 
@@ -2324,8 +2373,9 @@ impl Desk<'_> {
         else {
             return Ok(Read::Dead(NO_STOP_COMMENT));
         };
-        let own_comment =
-            |comment: &IssueComment| own.is_some_and(|login| self.posted_for(comment, run, login));
+        let own_comment = |comment: &IssueComment| {
+            own.is_some_and(|login| self.posted_for(comment, record, login))
+        };
         if comments
             .iter()
             .any(|comment| comment.id > stop && !own_comment(comment))
@@ -2344,7 +2394,10 @@ impl Desk<'_> {
                 issue,
                 &record.approved_at,
                 self.instructors,
-                self.authors.bot.as_deref(),
+                self.authors.bot.as_deref().or(record
+                    .posted_by
+                    .as_deref()
+                    .filter(|login| is_app_login(login))),
             )
             .map_err(hidden)?;
         match check {
@@ -2400,6 +2453,7 @@ impl Desk<'_> {
             && let Ok(Some(held)) = self.records.read(run)
             && held.record.state == *from
             && held.record.reason == to.reason
+            && (to.posted_by.is_none() || held.record.posted_by == to.posted_by)
         {
             return Ok(Some(held.record));
         }

@@ -2884,6 +2884,7 @@ mod director_records {
             comment: None,
             decision: None,
             decided: None,
+            posted_by: None,
         }
     }
 

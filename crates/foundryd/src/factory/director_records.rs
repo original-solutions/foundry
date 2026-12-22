@@ -67,6 +67,7 @@ pub struct Move {
     pub comment: Option<String>,
     pub decision: Option<DirectorDecision>,
     pub digests: Option<(String, String)>,
+    pub posted_by: Option<String>,
 }
 
 impl Move {
@@ -78,6 +79,7 @@ impl Move {
             comment: None,
             decision: None,
             digests: None,
+            posted_by: None,
         }
     }
 }
@@ -146,6 +148,7 @@ impl DirectorRecords {
             comment: None,
             decision: None,
             decided: None,
+            posted_by: None,
             run: new.run,
         };
         self.store(&mut store, record)
@@ -185,6 +188,7 @@ impl DirectorRecords {
         if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
             record.decision = None;
             record.decided = None;
+            record.posted_by = None;
         }
         let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
@@ -201,6 +205,9 @@ impl DirectorRecords {
         }
         if let Some(comment) = to.comment {
             record.comment = Some(self.hidden(&comment));
+        }
+        if let Some(login) = to.posted_by {
+            record.posted_by = Some(self.hidden(&login));
         }
         if let Some((title, body)) = to.digests {
             record.title_digest = title;
@@ -1417,6 +1424,7 @@ mod tests {
                 comment: None,
                 decision: Some(decision),
                 decided: None,
+                posted_by: None,
             };
             let (_, applied) = store
                 .lock()

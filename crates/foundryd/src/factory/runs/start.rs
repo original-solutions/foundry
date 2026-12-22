@@ -33,6 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
+use super::directing;
 use super::progress::{Seen, build_name, read_progress, step_text};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
@@ -174,6 +175,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
                     by,
                     stopped,
                     record,
+                    ..
                 }) => (record.approved_at, record.approved_by, by, Some(stopped)),
             },
             None => match approval {
@@ -252,6 +254,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
 
 struct DirectorLabel {
     by: String,
+    bot: Option<String>,
     stopped: RunId,
     record: DirectorRecord,
 }
@@ -261,40 +264,54 @@ fn director_label(
     issue: u64,
     approval: &Approval,
 ) -> Result<Option<DirectorLabel>, RunError> {
-    let named = match approval {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some((stopped, record)) = readied_record(ctx, issue, next)? else {
+        return Ok(None);
+    };
+    let identity = director_identity(ctx, &record);
+    let as_recorded = if identity.bot == ctx.project.bot {
+        None
+    } else {
+        Some(ctx.tracker()?.approval(
+            ctx.repo(),
+            issue,
+            &ctx.config.instructors,
+            identity.bot.as_deref(),
+        )?)
+    };
+    let by = match as_recorded.as_ref().unwrap_or(approval) {
         Approval::Approved { labeled_by: by, .. }
         | Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
-            if !ctx.project.identity().is_factory(by, None) {
-                return Ok(None);
-            }
-            Some(by.clone())
+            Some(by.clone()).filter(|by| identity.is_factory(by, None))
         }
         Approval::Refused(
             Refusal::EditedAfterLabel { .. }
             | Refusal::EditHistoryIncomplete { .. }
             | Refusal::TimelineShortOfLabel { .. },
-        ) => None,
-        Approval::Refused(_) => return Ok(None),
-    };
-    let Some((stopped, record)) = readied_record(ctx, issue)? else {
-        return Ok(None);
-    };
-    let by = match named {
-        Some(by) => Some(by),
-        None => project_labeller(ctx, issue)?,
+        ) => project_labeller(ctx, issue, &identity)?,
+        Approval::Refused(_) => None,
     };
     Ok(by.map(|by| DirectorLabel {
         by,
+        bot: identity.bot,
         stopped,
         record,
     }))
 }
 
+fn director_identity(ctx: &RunContext<'_>, record: &DirectorRecord) -> FactoryIdentity {
+    directing::authors_of(
+        ctx.project.identity(),
+        &ctx.settings.project.director,
+        record,
+    )
+}
+
 fn readied_record(
     ctx: &RunContext<'_>,
     issue: u64,
+    next: u32,
 ) -> Result<Option<(RunId, DirectorRecord)>, RunError> {
-    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
     let Some(stopped) = stopped_run(ctx, issue, next)? else {
         return Ok(None);
     };
@@ -306,8 +323,11 @@ fn readied_record(
         .map(|record| (stopped, record)))
 }
 
-fn project_labeller(ctx: &RunContext<'_>, issue: u64) -> Result<Option<String>, RunError> {
-    let identity = ctx.project.identity();
+fn project_labeller(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    identity: &FactoryIdentity,
+) -> Result<Option<String>, RunError> {
     let others: Vec<String> = ctx
         .config
         .instructors
@@ -321,7 +341,7 @@ fn project_labeller(ctx: &RunContext<'_>, issue: u64) -> Result<Option<String>, 
                 if identity.is_own_login(&by) {
                     Some(by)
                 } else if identity.is_factory(&by, Some("Bot")) {
-                    identity.bot
+                    identity.bot.clone()
                 } else {
                     None
                 }
@@ -337,7 +357,7 @@ fn director_approval(
     label: DirectorLabel,
 ) -> Result<Result<DirectorLabel, ClaimOutcome>, RunError> {
     let issue = detail.number;
-    let Some(why) = director_check(ctx, detail, &label.record)? else {
+    let Some(why) = director_check(ctx, detail, &label.record, label.bot.as_deref())? else {
         return Ok(Ok(label));
     };
     ctx.held()?;
@@ -400,12 +420,9 @@ fn director_check(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
     record: &DirectorRecord,
+    bot: Option<&str>,
 ) -> Result<Option<String>, RunError> {
-    let approves = ctx
-        .project
-        .bot
-        .as_deref()
-        .is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+    let approves = bot.is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
         || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
     if !approves {
         return Ok(Some(format!(
@@ -426,7 +443,7 @@ fn director_check(
             detail.number,
             &record.approved_at,
             &ctx.config.instructors,
-            ctx.project.bot.as_deref(),
+            bot,
         )? {
             TextCheck::Unchanged => None,
             TextCheck::Changed => Some(
@@ -1137,6 +1154,9 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         labeled_at,
         labeled_by,
     } = approval
+        && !readied_record(ctx, issue, run.attempt())?.is_some_and(|(_, record)| {
+            director_identity(ctx, &record).is_factory(&labeled_by, None)
+        })
     {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }

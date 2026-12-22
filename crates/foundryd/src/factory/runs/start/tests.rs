@@ -5087,12 +5087,43 @@ mod the_launch {
                 taken_as_an_ordinary_approval(&rig, "tom");
             }
 
-            #[test]
-            fn the_stored_director_login_has_no_say_of_its_own() {
+            fn moved_by(rig: &Rig, login: &str) {
+                rig.ctx()
+                    .director
+                    .move_to(
+                        &stopped(),
+                        DirectorStateName::Readied,
+                        Move {
+                            posted_by: Some(login.into()),
+                            ..Move::to(DirectorState::Readied { attempt: 2 })
+                        },
+                    )
+                    .unwrap();
+            }
+
+            fn dora_rig() -> Rig {
                 let mut rig = needs_info_rig();
                 rig.settings.project.director = "dora".into();
+                labelled(&rig, "Dora", &[]);
+                rig
+            }
+
+            #[test]
+            fn the_stored_director_login_s_label_needs_a_readied_record() {
+                let rig = dora_rig();
                 answered(&rig, 2, sent(&rig));
-                labelled(&rig, "dora", &[]);
+                taken_as_the_director_s(&rig, "tom");
+
+                refused_as_a_non_instructor_s_label(&dora_rig());
+
+                let rig = dora_rig();
+                recorded(&rig, needs_info(), "Make it faster");
+                drafted(&rig, answer());
+                refused_as_a_non_instructor_s_label(&rig);
+
+                let mut rig = dora_rig();
+                rig.settings.project.director = String::new();
+                answered(&rig, 2, sent(&rig));
                 refused_as_a_non_instructor_s_label(&rig);
 
                 let mut rig = needs_info_rig();
@@ -5115,6 +5146,156 @@ mod the_launch {
                             labeled_at: LABELED_AT.into()
                         })),
                         "{by}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_stored_director_login_s_label_moves_the_issue_back() {
+                let rig = dora_rig();
+                answered(&rig, 2, sent(&rig));
+                labelled(&rig, "dora", &[(EDITED_AT, "mallory")]);
+                moved_back(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn the_label_of_the_login_the_record_names_is_the_director_s() {
+                for (by, named) in [(APP_SLUG, APP_BOT), ("former-bot", "former-bot")] {
+                    let rig = needs_info_rig();
+                    answered(&rig, 2, sent(&rig));
+                    moved_by(&rig, named);
+                    labelled(&rig, by, &[]);
+                    let run = taken_as_the_director_s(&rig, "tom");
+                    assert_eq!(rig.events(&run)[0].cause.as_ref().unwrap()["actor"], "tom");
+                }
+            }
+
+            #[test]
+            fn an_answer_the_unread_app_itself_approved_is_still_delivered() {
+                let rig = needs_info_rig();
+                answered_for(&rig, APP_BOT);
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[]);
+                taken_as_the_director_s(&rig, APP_BOT);
+            }
+
+            #[test]
+            fn a_person_named_as_the_recorded_app_s_slug_is_not_the_app() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                rig.sim
+                    .set_approval(approval_answer(READIED_AT, APP_SLUG, &[]));
+                refused_as_a_non_instructor_s_label(&rig);
+            }
+
+            #[test]
+            fn the_app_s_label_is_refused_when_neither_the_project_nor_the_record_names_it() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, LOGIN);
+                labelled(&rig, APP_SLUG, &[]);
+                refused_as_a_non_instructor_s_label(&rig);
+            }
+
+            fn cut_off(rig: &Rig, by: &str, connection: &str) {
+                let mut history: serde_json::Value =
+                    serde_json::from_str(&with_the_bot(&approval_answer(READIED_AT, by, &[])))
+                        .unwrap();
+                history["data"]["repository"]["issue"][connection]["totalCount"] = 500.into();
+                rig.sim.set_approval(history.to_string());
+            }
+
+            #[test]
+            fn a_history_too_long_to_judge_after_the_project_s_label_moves_the_issue_back() {
+                for connection in ["userContentEdits", "timelineItems"] {
+                    for by in [LOGIN, APP_SLUG] {
+                        let mut rig = sole_login_rig();
+                        rig.project.bot = Some(APP_BOT.into());
+                        answered_for(&rig, LOGIN);
+                        cut_off(&rig, by, connection);
+                        let judged = rig
+                            .ctx()
+                            .tracker()
+                            .unwrap()
+                            .approval(REPO, ISSUE, &rig.config.instructors, Some(APP_BOT))
+                            .unwrap();
+                        assert!(
+                            matches!(
+                                (connection, &judged),
+                                (
+                                    "userContentEdits",
+                                    Approval::Refused(Refusal::EditHistoryIncomplete { .. })
+                                ) | (
+                                    "timelineItems",
+                                    Approval::Refused(Refusal::TimelineShortOfLabel { .. })
+                                )
+                            ),
+                            "{connection}: {judged:?}"
+                        );
+                        moved_back(&rig, "factory:needs-info");
+                        assert_eq!(
+                            record(&rig).reason.as_deref(),
+                            Some(refusal_reason(&Refusal::EditHistoryIncomplete {
+                                labeled_at: LABELED_AT.into()
+                            })),
+                            "{connection} {by}"
+                        );
+                    }
+                }
+            }
+
+            fn taken_over(rig: &Rig) -> (RunId, StartStep) {
+                let run = run_id(2);
+                rig.sim.set_labels(&["factory:triage"]);
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.foundry_claim(&run, rig.machine);
+                let step = pass(rig, &run);
+                (run, step)
+            }
+
+            #[test]
+            fn a_takeover_of_the_project_s_own_readied_label_goes_stuck_unconfirmed() {
+                let sole = sole_login_rig();
+                answered_for(&sole, LOGIN);
+                let app = app_rig();
+                answered(&app, 2, sent(&app));
+                for rig in [sole, app] {
+                    let (run, step) = taken_over(&rig);
+                    assert_eq!(
+                        step,
+                        StartStep::Stuck {
+                            reason: CANNOT_CONFIRM.into()
+                        }
+                    );
+                    assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                    let steps = rig.steps(&run);
+                    assert!(
+                        !steps.iter().any(
+                            |s| s.starts_with("approved") || s.starts_with("director-accepted")
+                        ),
+                        "{steps:?}"
+                    );
+                    assert!(calls(&rig).is_empty());
+                    assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+                }
+            }
+
+            #[test]
+            fn a_takeover_keeps_an_ordinary_approval() {
+                let beside = needs_info_rig();
+                answered(&beside, 2, sent(&beside));
+                labelled(&beside, "tom", &[]);
+                let unready = sole_login_rig();
+                recorded_by(&unready, needs_info(), "Make it faster", LOGIN);
+                drafted(&unready, answer());
+                for rig in [sole_login_rig(), app_rig(), beside, unready] {
+                    let (run, step) = taken_over(&rig);
+                    assert!(!matches!(step, StartStep::Stuck { .. }), "{step:?}");
+                    assert!(
+                        rig.steps(&run).contains(&format!("approved {READIED_AT}")),
+                        "{:?}",
+                        rig.steps(&run)
                     );
                 }
             }
