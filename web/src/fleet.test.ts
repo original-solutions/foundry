@@ -1406,4 +1406,35 @@ describe("a factory build session", () => {
     const statuses = { ...factoryOf({}), p2: { ...status("p2", 1), held_up: [heldUp({ run: RUN, kind: "stuck" })] } };
     expect(listed(statuses)?.map((s) => s.id)).toEqual(["s1", "s2"]);
   });
+
+  describe("that a lost resume left behind as the next attempt", () => {
+    const NEXT = "o__r__12__2";
+    const left = (run: string, resumedFrom?: string): AnyRecord[] => {
+      const record = built("s3", "t1", run, 6);
+      return [...records.filter((r) => !(r.kind === "session" && r.body.id === "s1")), { ...record, body: { ...record.body, ...(resumedFrom && { resumed_from: resumedFrom }) } } as AnyRecord];
+    };
+    const stuckRun = factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] });
+    const listedOf = (of: AnyRecord[], statuses: Record<string, FactoryStatus>) => withFactory(fleet(of, settings(), {}, undefined, undefined, { now: NOW }), statuses)[0].settled?.map((s) => [s.id, s.run, s.stuck]);
+
+    it("is listed as the stuck run's build session, and its page stays open", () => {
+      const of = left(NEXT, "s1");
+      expect(listedOf(of, stuckRun)).toEqual([["s3", RUN, true], ["s2", undefined, undefined]]);
+      expect(buildSessionLetGo(stuckRun)(settledSessions(of, NOW).find((s) => s.id === "s3")!)).toBe(false);
+    });
+
+    it.each([
+      ["a session of the next attempt that resumed nothing", left(NEXT), stuckRun],
+      ["a session two attempts on", left("o__r__12__3", "s1"), stuckRun],
+      ["a session of another issue's next attempt", left("o__r__13__2", "s1"), stuckRun],
+      ["the replacement once the run is no longer stuck", left(NEXT, "s1"), factoryOf({})],
+    ])("does not list %s", (_, of, statuses) => {
+      expect(listedOf(of, statuses)).toEqual([["s2", undefined, undefined]]);
+      expect(buildSessionLetGo(statuses)(settledSessions(of, NOW).find((s) => s.id === "s3")!)).toBe(true);
+    });
+
+    it("is listed under its own run once that attempt is the stuck one", () => {
+      const statuses = factoryOf({ held_up: [heldUp({ run: NEXT, kind: "stuck" })] });
+      expect(listedOf(left(NEXT, "s1"), statuses)).toEqual([["s3", NEXT, true], ["s2", undefined, undefined]]);
+    });
+  });
 });

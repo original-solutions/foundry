@@ -60,7 +60,7 @@ mod tests;
 pub mod turns;
 mod unsettle;
 
-pub use unsettle::{Forgot, Resume, Unsettled};
+pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -220,6 +220,7 @@ struct Inner {
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
+    identities: factory::Identities,
     config: Config,
     login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
@@ -296,6 +297,7 @@ impl Sessions {
                 folders: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
+                identities: factory::Identities::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
                     config.gateway_url.clone(),
@@ -589,6 +591,7 @@ impl Inner {
             Kind::Factory(launch) => (Some(launch), false, None, &PLAIN),
             Kind::Gate(launch) => (Some(launch), true, None, &PLAIN),
             Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
+            Kind::FactoryResume(launch, resume) => (Some(launch), false, Some(resume), &PLAIN),
         };
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
@@ -1791,6 +1794,7 @@ enum Kind<'a> {
     Factory(&'a FactoryLaunch),
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
+    FactoryResume(&'a FactoryLaunch, &'a Resume),
 }
 
 #[derive(Debug, PartialEq, Eq)]
