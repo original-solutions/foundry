@@ -10,7 +10,7 @@ import { keep, KEEP_AFTER, recall } from "./memory";
 import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { AttentionItem } from "./attention/attention";
-import type { FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
+import type { DirectorThreadList, FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
 import { Backoff } from "./socket";
 import { fakeDaemon, FakeSocket, json, mockFetch, type Call, type FakeDaemon, type Routes } from "./test-utils";
 
@@ -1351,7 +1351,7 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     let palette = await screen.findByRole("dialog", { name: "Jump to" });
     const views = within(palette).getByRole("navigation", { name: "Views" });
-    expect(within(views).getAllByRole("button").map((b) => b.textContent)).toEqual(["Flow", "Machines", "Settings"]);
+    expect(within(views).getAllByRole("button").map((b) => b.textContent)).toEqual(["Flow", "Machines", "Director", "Settings"]);
     expect(within(views).getByRole("button", { name: "Flow" }).getAttribute("aria-current")).toBe("page");
     const lacks = (el: Element, look: string) => look.split(" ").filter((c) => !el.classList.contains(c));
     expect(lacks(within(views).getByRole("button", { name: "Flow" }), viewLook.on)).toEqual([]);
@@ -2780,6 +2780,30 @@ describe("App", () => {
       expect(screen.queryByRole("navigation", { name: "View" })).toBeNull();
       expect(screen.queryByText(/\d+ sessions? ·/)).toBeNull();
       expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+    });
+  });
+
+  describe("the Director page", () => {
+    it("opens from the palette at /director, with the thread, and the palette says Here on it", async () => {
+      const entry: DirectorThreadList["entries"][number] = { kind: "event", stamp: { seq: 1, by: ME }, at: "2026-12-20T09:05:00Z", event: { kind: "ruling_saved" }, text: "The finding stands.", work: OTHER };
+      daemonActions({
+        "GET /api/director/thread": () => json(200, { entries: [entry] } satisfies DirectorThreadList),
+        "POST /api/machines/:id/director/work": () => json(503, { error: "laptop is offline", reason: "offline" }),
+      });
+      const router = await open("/machines", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }) });
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      let palette = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.click(within(within(palette).getByRole("navigation", { name: "Views" })).getByRole("button", { name: "Director" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Director" })).toBeDefined();
+      expect(router.state.location.pathname).toBe("/director");
+      expect(await screen.findByText("The finding stands.")).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Show work" }));
+      expect(await screen.findByText("This work is on laptop, which is offline.")).toBeDefined();
+
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      palette = await screen.findByRole("dialog", { name: "Jump to" });
+      const views = within(within(palette).getByRole("navigation", { name: "Views" })).getAllByRole("button");
+      expect(views.filter((view) => view.getAttribute("aria-current") === "page").map((view) => view.textContent)).toEqual(["Director"]);
     });
   });
 
