@@ -8063,6 +8063,105 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
+                        fn the_second_ruling_of_a_run_writes_its_own_ended_event() {
+                            let mut flow = arbitrated();
+                            flow.started();
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(two_found(1))),
+                                sent_back_at(1)
+                            );
+                            let BuildStep::Ruling(Ruling::Ask(first)) = stops(&mut flow, STOP)
+                            else {
+                                panic!("the first stop did not ask for a ruling");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule(&flow, &first), GateStep::Running);
+                            speaking(&mut flow, None);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::Finished));
+                            assert_eq!(
+                                ruled(&flow, "ruling F1 stands: the case is not covered"),
+                                sent_back_at(1)
+                            );
+
+                            flow.rig.settings.director.paused = false;
+                            fleet(&mut flow, 3, &[], None);
+                            says_only(
+                                &flow,
+                                "F2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck",
+                            );
+                            let step = building::advance(&flow.ruled().ctx(), &flow.run).unwrap();
+                            let BuildStep::Ruling(Ruling::Ask(second)) = step else {
+                                panic!("the second stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            assert_eq!(rule(&flow, &second), GateStep::Running);
+                            fleet_speaking(
+                                &mut flow,
+                                Some(3),
+                                SessionState::Idle,
+                                &[2],
+                                None,
+                                0.0,
+                                None,
+                                RULING_STOP_SINCE,
+                            );
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            pass(&flow);
+
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Finished)),
+                                    DirectorEventKind::RulingSaved,
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::BeforePost)),
+                                ]
+                            );
+                            for step in ["ruling-ended 1", "ruling-ended 2"] {
+                                assert_eq!(step_count(&flow.rig, &flow.run, step), 1, "{step}");
+                            }
+                        }
+
+                        #[test]
+                        fn a_ruling_made_again_after_a_refused_start_writes_its_own_ended_event() {
+                            let mut flow = arbitrated();
+                            start_unanswered(&mut flow);
+                            speaking(&mut flow, None);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::Posting));
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+
+                            flow.rig.settings.director.paused = false;
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-refused 1"), 1);
+                            no_workspace(&mut flow, None);
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
+
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Posting)),
+                                    ended(None),
+                                ]
+                            );
+                        }
+
+                        #[test]
                         fn a_pause_on_a_worker_before_the_stop_protocol_ends_the_ruling_with_no_answer()
                          {
                             let mut flow = arbitrated();

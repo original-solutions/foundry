@@ -280,6 +280,7 @@ impl Log {
                 }
                 Step::RulingRefused { k } => {
                     log.absent.remove(&k);
+                    log.ended.remove(&k);
                 }
                 Step::RulingEnded { k } => {
                     log.ended.insert(k);
