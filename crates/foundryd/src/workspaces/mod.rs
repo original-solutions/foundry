@@ -695,7 +695,6 @@ pub fn branch_refused(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
 }
 
-/// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
 pub const STDERR_TAIL: usize = 1024;
 
 pub fn stderr_tail(text: &str) -> String {
@@ -712,6 +711,7 @@ pub fn stderr_tail(text: &str) -> String {
     said[from..].to_owned()
 }
 
+/// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
 pub fn is_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
         && sha
