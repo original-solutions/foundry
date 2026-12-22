@@ -172,15 +172,18 @@ fn add_runs(
     settings: &SharedSettings,
     digest: &mut Digest,
 ) -> Result<(), StoreError> {
+    let changed = store.read(|store| store.runs_changed(&LISTS_A_RUN, digest.from))?;
     for project in &settings.projects {
         let Some(repo) = github_repo(&project.repo) else {
             continue;
         };
-        for run in store.read(|store| store.runs_of(&repo))? {
-            let events =
-                store.read(|store| store.run_events_if_newer(&run, &LISTS_A_RUN, digest.from));
-            if let Some(events) = readable(events, format_args!("run {run}"))?.flatten() {
-                add_run(project, &run, &events, digest);
+        for run in changed
+            .iter()
+            .filter(|run| run.repo().eq_ignore_ascii_case(&repo))
+        {
+            let events = store.read(|store| store.run_events_unquoted(run));
+            if let Some(events) = readable(events, format_args!("run {run}"))? {
+                add_run(project, run, &events, digest);
             }
         }
     }
