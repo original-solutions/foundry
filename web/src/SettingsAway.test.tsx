@@ -1,0 +1,191 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyState, type MachineView } from "./fleet";
+import { AWAY_SINCE } from "./generated/limits";
+import type { AwayKind, AwaySettings } from "./generated/wire";
+import { browserZone } from "./scheduleApi";
+import { SettingsAway } from "./SettingsAway";
+import type { PageProps } from "./SettingsRow";
+import { settings } from "./test-fixtures";
+import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const TITLES = ["Session waiting for you", "Session stuck", "Session failed", "Run stuck", "Run needs info", "Scheduled session over its limit"];
+const EVERY: AwayKind[] = ["session_waiting", "session_stuck", "session_failed", "run_stuck", "run_needs_info", "scheduled_over_limit"];
+const SAVED: AwaySettings = { digest_at: "06:45", zone: "Asia/Tokyo", notify: ["session_failed", "run_stuck"] };
+
+const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
+const time = () => screen.getByLabelText("Morning digest at") as HTMLInputElement;
+const zone = () => screen.getByLabelText("Zone") as HTMLInputElement;
+const kind = (title: string) => screen.getByRole("checkbox", { name: title }) as HTMLInputElement;
+const checked = () => (screen.getAllByRole("checkbox") as HTMLInputElement[]).filter((box) => box.checked).map((box) => box.labels![0].textContent);
+const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
+const change = (label: string) => within(bar()!).getByRole("listitem", { name: label }).textContent;
+const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+const posted = (calls: { method: string; body: unknown }[]) => calls.filter((c) => c.method === "POST");
+const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({ id, name: id, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [], ...over });
+
+async function show(away: AwaySettings | undefined, { holds = () => undefined, answers = [], ...over }: Partial<PageProps> & { holds?: (machine: string) => boolean | undefined; answers?: Response[] } = {}) {
+  const { calls } = fakeDaemon({}, ...answers);
+  const state = { ...emptyState, synced: true, settings: settings(away ? { away } : {}) };
+  await renderApp(<SettingsAway {...pageProps({ state, ...over })} holds={holds} />);
+  await screen.findByRole("heading", { name: "When nobody is watching" });
+  return calls;
+}
+
+describe("away", () => {
+  describe("the section", () => {
+    it("shows 07:30 in the browser's zone and all six kinds checked while it was never saved, with no bar", async () => {
+      await show(undefined);
+      expect(screen.getByRole("region", { name: "When nobody is watching" })).toBeDefined();
+      expect(screen.getByText("For every machine and browser.")).toBeDefined();
+      expect(time().type).toBe("time");
+      expect(time().value).toBe("07:30");
+      expect(zone().value).toBe(browserZone());
+      expect(checked()).toEqual(TITLES);
+      expect(bar()).toBeNull();
+    });
+
+    it("shows the saved time, zone and kinds", async () => {
+      await show(SAVED);
+      expect(time().value).toBe("06:45");
+      expect(zone().value).toBe("Asia/Tokyo");
+      expect(checked()).toEqual(["Session failed", "Run stuck"]);
+    });
+
+    it("keeps every box unchecked when the saved value sends no kind", async () => {
+      await show({ ...SAVED, notify: [] });
+      expect(checked()).toEqual([]);
+    });
+
+    it("says Scheduled sessions only. on the three session kinds and no other", async () => {
+      await show(undefined);
+      const helped = TITLES.filter((title) => {
+        const by = kind(title).getAttribute("aria-describedby");
+        return by !== null && document.getElementById(by)?.textContent === "Scheduled sessions only.";
+      });
+      expect(helped).toEqual(["Session waiting for you", "Session stuck", "Session failed"]);
+      expect(screen.getAllByText("Scheduled sessions only.")).toHaveLength(3);
+    });
+  });
+
+  describe("saving", () => {
+    it("puts each edit in the bar, posts the whole value and keeps the answer", async () => {
+      const answer: AwaySettings = { digest_at: "08:15", zone: "Asia/Tokyo", notify: ["session_failed", "scheduled_over_limit"] };
+      const calls = await show(SAVED, { answers: [json(200, { settings: answer })] });
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      fireEvent.click(kind("Run stuck"));
+      fireEvent.click(kind("Scheduled session over its limit"));
+      expect(change("Morning digest at")).toContain("Morning digest at 06:45 → 08:15");
+      expect(change("Run stuck")).toContain("Run stuck on → off");
+      expect(change("Scheduled session over its limit")).toContain("Scheduled session over its limit off → on");
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0]).toMatchObject({ url: "/api/away/settings" });
+      expect(posted(calls)[0].body).toEqual(answer);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(time().value).toBe("08:15");
+      expect(checked()).toEqual(["Session failed", "Scheduled session over its limit"]);
+    });
+
+    it("posts the defaults it shows with the one edit when it was never saved", async () => {
+      const calls = await show(undefined, { answers: [json(200, { settings: { digest_at: "07:30", zone: "Europe/London", notify: EVERY } })] });
+      fireEvent.change(zone(), { target: { value: "Europe/London" } });
+      expect(change("Zone")).toContain(`Zone ${browserZone()} → Europe/London`);
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ digest_at: "07:30", zone: "Europe/London", notify: EVERY });
+    });
+
+    it("discards an edit back to the saved value", async () => {
+      await show(SAVED);
+      fireEvent.click(kind("Run stuck"));
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Discard" }));
+      expect(bar()).toBeNull();
+      expect(checked()).toEqual(["Session failed", "Run stuck"]);
+    });
+
+    it.each([
+      ["digest_at", "the digest time is HH:MM, 00:00 to 23:59", () => time()],
+      ["zone", 'zone "Mars" is not a time zone this build knows', () => zone()],
+      ["notify", '"run_stuck" is not a kind the webhook can send', () => kind("Run stuck")],
+    ])("shows a refusal naming %s on its row and keeps the edit in the bar", async (field, message, control) => {
+      await show(SAVED, { answers: [json(422, { error: message, field })] });
+      fireEvent.change(zone(), { target: { value: "Mars" } });
+      await save();
+      const said = await screen.findAllByText(message);
+      expect(said.some((el) => row(control()).contains(el))).toBe(true);
+      expect(said.some((el) => bar()!.contains(el))).toBe(true);
+      expect(zone().value).toBe("Mars");
+    });
+  });
+
+  describe("changed elsewhere", () => {
+    let incoming: (next: { seq: number; away: AwaySettings }) => void = () => {};
+    function Harness() {
+      const [held, set] = useState({ seq: 1, away: SAVED });
+      useEffect(() => {
+        incoming = set;
+      }, []);
+      const state = { ...emptyState, synced: true, settings: settings(held) };
+      return <SettingsAway {...pageProps({ state })} holds={() => undefined} />;
+    }
+
+    it("marks an edit whose value moved and asks for a look, and lets an untouched kind follow", async () => {
+      const { calls } = fakeDaemon({}, json(200, { settings: { ...SAVED, digest_at: "08:15", notify: [] } }));
+      await renderApp(<Harness />);
+      await screen.findByRole("heading", { name: "When nobody is watching" });
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      act(() => incoming({ seq: 2, away: { ...SAVED, digest_at: "09:00", notify: [] } }));
+      expect(checked()).toEqual([]);
+      expect(row(time()).getAttribute("data-stale")).toBe("true");
+      expect(row(time()).textContent).toContain("This changed elsewhere, to 09:00, since you edited it.");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(posted(calls)).toEqual([]);
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(1));
+      expect(posted(calls)[0].body).toEqual({ ...SAVED, digest_at: "08:15", notify: [] });
+    });
+  });
+
+  describe("the machines", () => {
+    it("has one line per ranked machine in coordinator order, each in its state and linking to its page", async () => {
+      const held: Record<string, boolean | undefined> = { "id-a": true, "id-b": false, "id-c": undefined, "id-d": true };
+      const machines = [machine("id-c", { name: "cedar", rank: 3 }), machine("id-d", { name: "dogwood" }), machine("id-a", { name: "alder", rank: 1 }), machine("id-b", { name: "birch", rank: 2 })];
+      await show(undefined, { machines, holds: (id) => held[id] });
+      const lines = within(screen.getByRole("list", { name: "Webhook on each machine" })).getAllByRole("listitem");
+      expect(lines.map((line) => line.textContent)).toEqual(["alder: holds the webhook", "birch: no webhook", "cedar: unknown"]);
+      expect(lines.map((line) => within(line).getByRole("link").getAttribute("href"))).toEqual(["/settings/machines/id-a", "/settings/machines/id-b", "/settings/machines/id-c"]);
+    });
+  });
+
+  describe("access", () => {
+    const PEER = "machine-2";
+    const reason = `A notification setting can be edited once the acting coordinator speaks protocol ${AWAY_SINCE}`;
+    const behind = (speaks: number) =>
+      show(undefined, {
+        state: { ...emptyState, synced: true, settings: settings({ away: SAVED }), protocol: AWAY_SINCE, protocols: { [PEER]: speaks } },
+        machines: [machine("machine-1", { rank: 1 }), machine(PEER, { rank: 2, acting: true })],
+        here: "machine-1",
+      });
+
+    it("locks every control, says why once and takes no edit when the acting coordinator is too old", async () => {
+      const calls = await behind(AWAY_SINCE - 1);
+      expect(screen.getAllByText(reason)).toHaveLength(1);
+      for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(true);
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      expect(bar()).toBeNull();
+      expect(posted(calls)).toEqual([]);
+      expect(screen.getAllByRole("link")).toHaveLength(2);
+    });
+
+    it("leaves the controls open when the acting coordinator speaks the settings' protocol", async () => {
+      await behind(AWAY_SINCE);
+      expect(screen.queryByText(reason)).toBeNull();
+      for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(false);
+    });
+  });
+});
