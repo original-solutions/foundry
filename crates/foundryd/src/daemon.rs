@@ -1341,6 +1341,11 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             Arc::new(crate::factory::Leases::default()),
+            Arc::new(crate::session_keys::SessionKeys::new(
+                Arc::new(crate::clock::FakeClock::new()),
+                Arc::new(crate::session_keys::Http),
+                Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
+            )),
         );
         placements.wait(
             Want {
@@ -1889,41 +1894,118 @@ mod tests {
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
         }
 
+        async fn held_by(node: &mut Node) -> Option<foundry_proto::factory::SessionKeys> {
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let (_, held) = node.services.swap_remove(at);
+            let task = tokio::spawn(held);
+            let mut reported = None;
+            for _ in 0..2_000 {
+                reported = node
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .held(node.me)
+                    .unwrap();
+                if reported.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            task.abort();
+            reported.and_then(|held| held.session_keys)
+        }
+
         #[tokio::test]
         async fn the_held_loop_reports_the_mode_the_start_was_given() {
             for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
                 let dir = tempfile::tempdir().unwrap();
                 let (node, _, _) = started_in(dir.path(), keys).await;
-                let mut node = node.unwrap();
-                let at = node
-                    .services
-                    .iter()
-                    .position(|(name, _)| *name == "the logins and skill this machine holds")
-                    .unwrap();
-                let (_, held) = node.services.swap_remove(at);
-                let task = tokio::spawn(held);
-                let mut reported = None;
-                for _ in 0..2_000 {
-                    reported = node
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .held(node.me)
-                        .unwrap();
-                    if reported.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                task.abort();
+                let reported = held_by(&mut node.unwrap()).await;
                 assert_eq!(
-                    reported.and_then(|held| held.session_keys),
+                    reported,
                     Some(foundry_proto::factory::SessionKeys {
                         mode: keys,
                         epoch: None,
                         refused: None,
                     }),
                     "{keys:?}"
+                );
+            }
+        }
+
+        struct Revokes;
+
+        impl crate::session_keys::Transport for Revokes {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                Ok(crate::session_keys::Answer {
+                    status: 403,
+                    retry_after: None,
+                    body: br#"{"error":"revoked"}"#.to_vec(),
+                })
+            }
+        }
+
+        fn revoke_in(data: &Path) {
+            make_home(data).unwrap();
+            let keys = crate::session_keys::SessionKeys::new(
+                clock::system(),
+                Arc::new(Revokes),
+                Keys::open(Arc::new(secrets::MemorySecrets::default())).unwrap(),
+            )
+            .with_mode(KeysMode::IssuedOrStatic, data, Some(URL));
+            let refused = keys.start(URL, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, crate::session_keys::Refusal::Revoked);
+        }
+
+        async fn raised(node: &Node) -> Vec<String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let app = node.app.clone();
+            let served = tokio::spawn(async move { axum::serve(listener, app).await });
+            let body = tokio::task::spawn_blocking(move || {
+                ureq::get(format!("http://{at}/api/attention"))
+                    .call()
+                    .unwrap()
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            served.abort();
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = body["items"].as_array().unwrap();
+            items
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_revoke_kept_before_the_start_is_raised_and_reported_under_the_opt_in_alone() {
+            for (keys, stands) in [(KeysMode::IssuedOrStatic, true), (KeysMode::Issued, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                revoke_in(&dir.path().join("data"));
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let raised = raised(&node).await;
+                assert_eq!(
+                    raised.iter().any(|kind| kind == "gateway_refuses_keys"),
+                    stands,
+                    "{raised:?}"
+                );
+                assert_eq!(
+                    held_by(&mut node).await.unwrap().refused.as_deref(),
+                    stands.then_some("revoked")
                 );
             }
         }

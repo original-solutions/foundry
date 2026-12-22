@@ -1880,6 +1880,200 @@ mod tests {
         assert!(reader.items(&machine.fleet()).is_empty());
     }
 
+    mod session_key_items {
+        use super::*;
+        use crate::clock::FakeClock;
+        use crate::join::Keys;
+        use crate::secrets::MemorySecrets;
+        use crate::session_keys::{Answer, BACK_OFF, Refusal, SessionKeys, Transport, Unreached};
+
+        const URL: &str = "https://user:pass-word-9c1@gw.example";
+        const RISK: &str = "a key in a session's environment can be copied and spends the whole \
+                            pool until it is replaced everywhere";
+
+        struct Answers(Mutex<Option<Result<(u16, String), Unreached>>>);
+
+        impl Transport for Answers {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<Answer, Unreached> {
+                let answer = self.0.lock().unwrap().take().expect("an answer set");
+                answer.map(|(status, body)| Answer {
+                    status,
+                    retry_after: None,
+                    body: body.into_bytes(),
+                })
+            }
+        }
+
+        struct Rig {
+            answers: Arc<Answers>,
+            clock: Arc<FakeClock>,
+            keys: Arc<SessionKeys>,
+            source: SessionKeyItems,
+            machine: Machine,
+        }
+
+        fn rig() -> Rig {
+            let answers = Arc::new(Answers(Mutex::new(None)));
+            let clock = Arc::new(FakeClock::new());
+            let keys = Arc::new(SessionKeys::new(
+                clock.clone(),
+                answers.clone(),
+                Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+            ));
+            Rig {
+                answers,
+                clock,
+                source: SessionKeyItems::new(keys.clone()),
+                keys,
+                machine: Machine::new(None),
+            }
+        }
+
+        impl Rig {
+            fn items(&self) -> Vec<Item> {
+                self.source.items(&self.machine.fleet())
+            }
+
+            fn refused(&self, answer: Result<(u16, &str), Unreached>) -> Refusal {
+                *self.answers.0.lock().unwrap() = Some(answer.map(|(status, code)| {
+                    let body = serde_json::json!({ "error": code, "message": "body-text-4e" });
+                    (status, body.to_string())
+                }));
+                self.clock.advance(BACK_OFF);
+                self.keys.start(URL, "s-1", None).unwrap_err().why
+            }
+
+            fn issued(&self) {
+                let body = serde_json::json!({
+                    "key": format!("fsk_{}", "a".repeat(43)),
+                    "expires_at": "2026-12-22T12:00:00Z",
+                    "ttl_seconds": 3000,
+                    "epoch": 1,
+                });
+                *self.answers.0.lock().unwrap() = Some(Ok((200, body.to_string())));
+                self.clock.advance(BACK_OFF);
+                self.keys.start(URL, "s-1", None).unwrap();
+            }
+        }
+
+        #[test]
+        fn nothing_is_raised_before_the_first_answer() {
+            assert_eq!(rig().items(), Vec::new());
+        }
+
+        #[test]
+        fn a_refused_key_raises_the_item_with_its_reason_until_a_key_is_issued() {
+            let rig = rig();
+            rig.refused(Ok((403, "not-enrolled")));
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            let me = rig.machine.me;
+            assert_eq!(item.kind, Kind::GatewayRefusesKeys);
+            assert_eq!(item.id, format!("gateway_refuses_keys:{me}"));
+            assert_eq!(item.machine, me);
+            assert_eq!(item.title.as_deref(), Some("Gateway refuses session keys"));
+            assert!(item.todo.contains("foundryd keys show"), "{}", item.todo);
+            rig.clock.advance(BACK_OFF * 100);
+            assert_eq!(rig.items(), items);
+            rig.issued();
+            assert_eq!(rig.items(), Vec::new());
+        }
+
+        #[test]
+        fn each_refusal_names_its_reason_and_what_to_do_and_nothing_secret() {
+            let cases: [(Result<(u16, &str), Unreached>, &str, &str); 10] = [
+                (Ok((401, "bad-signature")), "bad-signature", "daemon log"),
+                (Ok((401, "stale-request")), "clock", "clock"),
+                (Ok((401, "nonce-reused")), "nonce-reused", "daemon log"),
+                (
+                    Ok((403, "not-enrolled")),
+                    "not enrolled",
+                    "foundryd keys show",
+                ),
+                (Ok((403, "revoked")), "revoked this machine", "enroll"),
+                (Ok((429, "rate-limited")), "rate limiting", "daemon log"),
+                (Ok((503, "unavailable")), "unavailable", "daemon log"),
+                (Err(Unreached::TimedOut), "did not answer", "daemon log"),
+                (Err(Unreached::Failed), "could not be reached", "daemon log"),
+                (Ok((500, "unheard-of")), "answered 500", "daemon log"),
+            ];
+            for (answer, reason, todo) in cases {
+                let rig = rig();
+                let why = rig.refused(answer);
+                let items = rig.items();
+                assert_eq!(items.len(), 1, "{why:?}");
+                let detail = items[0].detail.clone().unwrap();
+                assert!(detail.contains(reason), "{why:?}: {detail}");
+                assert!(items[0].todo.contains(todo), "{why:?}: {}", items[0].todo);
+                assert_eq!(
+                    items[0].what,
+                    format!("Gateway refuses session keys: {detail}")
+                );
+                let named_clock = format!("{detail} {}", items[0].todo).contains("clock");
+                assert_eq!(named_clock, why == Refusal::StaleRequest, "{why:?}");
+                let shown = serde_json::to_string(&items).unwrap();
+                for hidden in ["pass-word-9c1", "gw.example", "body-text-4e", "unheard-of"] {
+                    assert!(!shown.contains(hidden), "{shown}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_reason_follows_the_last_failed_issue() {
+            let rig = rig();
+            rig.refused(Ok((401, "stale-request")));
+            rig.refused(Ok((503, "unavailable")));
+            let items = rig.items();
+            assert_eq!(items.len(), 1);
+            let detail = items[0].detail.clone().unwrap();
+            assert!(detail.contains("unavailable"), "{detail}");
+            assert!(!detail.contains("clock"), "{detail}");
+        }
+
+        #[test]
+        fn the_static_key_item_stands_from_the_first_session_to_the_last_one_ended() {
+            let rig = rig();
+            rig.keys.static_key_began("s-1");
+            rig.keys.static_key_began("round-1");
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            let me = rig.machine.me;
+            assert_eq!(item.kind, Kind::StaticKeyInUse);
+            assert_eq!(item.id, format!("static_key_in_use:{me}"));
+            assert_eq!(item.machine, me);
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Sessions use the static gateway key")
+            );
+            assert_eq!(item.detail.as_deref(), Some(RISK));
+            rig.keys.static_key_ended("s-1");
+            assert_eq!(rig.items(), items);
+            rig.keys.static_key_ended("round-1");
+            assert_eq!(rig.items(), Vec::new());
+        }
+
+        #[test]
+        fn both_items_stand_at_once_and_a_key_issued_clears_only_the_refusal() {
+            let rig = rig();
+            rig.refused(Ok((503, "unavailable")));
+            rig.keys.static_key_began("s-1");
+            let kinds = |items: Vec<Item>| items.iter().map(|item| item.kind).collect::<Vec<_>>();
+            assert_eq!(
+                kinds(rig.items()),
+                [Kind::GatewayRefusesKeys, Kind::StaticKeyInUse]
+            );
+            rig.issued();
+            assert_eq!(kinds(rig.items()), [Kind::StaticKeyInUse]);
+        }
+    }
+
     mod title_and_detail {
         use super::*;
 

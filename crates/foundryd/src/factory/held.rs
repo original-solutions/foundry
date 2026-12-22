@@ -718,6 +718,31 @@ mod tests {
         path
     }
 
+    fn keys_in(mode: KeysMode) -> Arc<crate::session_keys::SessionKeys> {
+        struct Unasked;
+
+        impl crate::session_keys::Transport for Unasked {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                panic!("the held loop asked the gateway for a session key")
+            }
+        }
+
+        let keys = crate::join::Keys::open(Arc::new(crate::secrets::MemorySecrets::default()));
+        Arc::new(
+            crate::session_keys::SessionKeys::new(
+                Arc::new(FakeClock::new()),
+                Arc::new(Unasked),
+                keys.unwrap(),
+            )
+            .with_mode(mode, Path::new("unused"), None),
+        )
+    }
+
     fn rig_with(
         dir: tempfile::TempDir,
         review: Option<ReviewCheck>,
@@ -740,7 +765,7 @@ mod tests {
             me,
             counting,
             None,
-            KeysMode::Static,
+            keys_in(KeysMode::Static),
             Some(skill.clone()),
             review,
             claude,
@@ -1109,6 +1134,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         )
         .unwrap();
         let version = version_of(&store, me);
@@ -1121,6 +1147,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            None,
             Some(first.clone()),
             None,
         )
@@ -1175,6 +1202,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -1225,6 +1253,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -1247,6 +1276,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
@@ -1264,6 +1294,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
+                None,
                 Some(first.clone()),
                 None
             )
@@ -1291,6 +1322,7 @@ mod tests {
                 None,
                 KeysMode::Static,
                 None,
+                None,
                 None
             )
             .is_err()
@@ -1312,6 +1344,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(first.logins, ["octocat"]);
@@ -1327,6 +1360,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            None,
             Some(first),
             None,
         )
@@ -1418,7 +1452,7 @@ mod tests {
                 lists: lists.clone(),
             }),
             None,
-            KeysMode::Static,
+            keys_in(KeysMode::Static),
             None,
             None,
             Vec::new(),
@@ -1509,6 +1543,7 @@ mod tests {
             KeysMode::Static,
             None,
             None,
+            None,
         );
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
@@ -1555,6 +1590,7 @@ mod tests {
                 false,
                 install,
                 KeysMode::Static,
+                None,
                 None,
                 None,
             )
@@ -1605,6 +1641,7 @@ mod tests {
                     KeysMode::Static,
                     None,
                     None,
+                    None,
                 )
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
@@ -1628,6 +1665,15 @@ mod tests {
             install: Option<&str>,
             keys: KeysMode,
         ) -> Option<SessionKeys> {
+            refused_of(secrets, install, keys, None)
+        }
+
+        fn refused_of(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+            refused: Option<&str>,
+        ) -> Option<SessionKeys> {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
             check(
@@ -1638,6 +1684,7 @@ mod tests {
                 false,
                 install,
                 keys,
+                refused.map(str::to_owned),
                 None,
                 None,
             )
@@ -1683,6 +1730,99 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_refusal_that_stands_is_reported_by_its_code_and_only_with_a_gateway() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(
+                    refused_of(&secrets, Some(INSTALL), mode, Some("not-enrolled")),
+                    Some(SessionKeys {
+                        mode,
+                        epoch: None,
+                        refused: Some("not-enrolled".to_owned()),
+                    })
+                );
+                assert_eq!(refused_of(&secrets, None, mode, Some("not-enrolled")), None);
+            }
+        }
+
+        struct Answers(Mutex<bool>);
+
+        impl crate::session_keys::Transport for Answers {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                let issues = *self.0.lock().unwrap();
+                let (status, body) = if issues {
+                    let key = format!("fsk_{}", "a".repeat(43));
+                    let body = serde_json::json!({
+                        "key": key,
+                        "expires_at": "2026-12-22T12:00:00Z",
+                        "ttl_seconds": 3000,
+                        "epoch": 1,
+                    });
+                    (200, body)
+                } else {
+                    (403, serde_json::json!({ "error": "not-enrolled" }))
+                };
+                Ok(crate::session_keys::Answer {
+                    status,
+                    retry_after: None,
+                    body: body.to_string().into_bytes(),
+                })
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_loop_reports_a_refusal_and_drops_it_once_a_key_is_issued() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let me = MachineId::random();
+            let clock = Arc::new(FakeClock::new());
+            let answers = Arc::new(Answers(Mutex::new(false)));
+            let keys = Arc::new(
+                crate::session_keys::SessionKeys::new(
+                    clock.clone(),
+                    answers.clone(),
+                    crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+                )
+                .with_mode(KeysMode::Issued, dir.path(), Some(INSTALL)),
+            );
+            let task = tokio::spawn(run_with(
+                store.clone(),
+                me,
+                Arc::new(MemorySecrets::default()),
+                Some(INSTALL.to_owned()),
+                keys.clone(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                clock.clone(),
+            ));
+            let refused = || {
+                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = store.held(me).unwrap()?;
+                Some(held.session_keys.unwrap().refused)
+            };
+            wait_for(|| refused() == Some(None)).await;
+            for (issues, expected) in [(false, Some("not-enrolled".to_owned())), (true, None)] {
+                *answers.0.lock().unwrap() = issues;
+                clock.advance(crate::session_keys::BACK_OFF);
+                assert_eq!(keys.start(INSTALL, "s-1", None).is_ok(), issues);
+                clock.advance(CHECK_EVERY);
+                tokio::time::advance(POLL * 2).await;
+                wait_for(|| refused().as_ref() == Some(&expected)).await;
+                assert_eq!(refused(), Some(expected));
+            }
+            task.abort();
+        }
+
         #[tokio::test(start_paused = true)]
         async fn the_loop_writes_the_mode_into_the_record() {
             let dir = tempfile::tempdir().unwrap();
@@ -1695,7 +1835,7 @@ mod tests {
                 me,
                 Arc::new(MemorySecrets::default()),
                 Some(INSTALL.to_owned()),
-                KeysMode::Issued,
+                keys_in(KeysMode::Issued),
                 None,
                 None,
                 Vec::new(),
@@ -2301,6 +2441,7 @@ mod tests {
                 KeysMode::Static,
                 None,
                 None,
+                None,
             )
             .unwrap()
             .gateway
@@ -2372,6 +2513,7 @@ mod tests {
                     false,
                     None,
                     KeysMode::Static,
+                    None,
                     None,
                     None,
                 )

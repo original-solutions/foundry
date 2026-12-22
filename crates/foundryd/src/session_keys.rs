@@ -1501,6 +1501,423 @@ mod tests {
         assert!(!line.contains('\n'));
     }
 
+    mod refusals_and_the_opt_in {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::sync::OnceLock;
+
+        use super::*;
+
+        const OTHER: &str = "https://user:pass-word-9c1@other.example/gw";
+        const MODES: [KeysMode; 3] = [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static];
+
+        type Refusing = (fn() -> Result<Answer, Unreached>, Refusal, &'static str);
+
+        const REFUSING: [Refusing; 10] = [
+            (
+                || refusal(401, "bad-signature"),
+                Refusal::BadSignature,
+                "bad-signature",
+            ),
+            (
+                || refusal(401, "stale-request"),
+                Refusal::StaleRequest,
+                "stale-request",
+            ),
+            (
+                || refusal(401, "nonce-reused"),
+                Refusal::NonceReused,
+                "nonce-reused",
+            ),
+            (
+                || refusal(403, "not-enrolled"),
+                Refusal::NotEnrolled,
+                "not-enrolled",
+            ),
+            (|| refusal(403, "revoked"), Refusal::Revoked, "revoked"),
+            (
+                || refusal(429, "rate-limited"),
+                Refusal::RateLimited,
+                "rate-limited",
+            ),
+            (
+                || refusal(503, "unavailable"),
+                Refusal::Unavailable,
+                "unavailable",
+            ),
+            (|| Err(Unreached::TimedOut), Refusal::TimedOut, "timed-out"),
+            (
+                || Err(Unreached::Failed),
+                Refusal::Failed { status: None },
+                "unreachable",
+            ),
+            (
+                || refusal(500, SENTINEL_MESSAGE),
+                Refusal::Failed { status: Some(500) },
+                "status-500",
+            ),
+        ];
+
+        fn in_mode(stub: &Arc<Stub>, mode: KeysMode, data: &Path) -> (SessionKeys, Arc<FakeClock>) {
+            let (keys, clock) = cache(stub);
+            (keys.with_mode(mode, data, Some(GATEWAY)), clock)
+        }
+
+        fn opted(stub: &Arc<Stub>, data: &Path) -> (SessionKeys, Arc<FakeClock>) {
+            in_mode(stub, KeysMode::IssuedOrStatic, data)
+        }
+
+        fn refused(keys: &SessionKeys, gateway: &str) -> Refusal {
+            keys.start(gateway, "s-1", None).unwrap_err().why
+        }
+
+        fn marks(data: &Path) -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(data)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect()
+        }
+
+        #[test]
+        fn the_opt_in_allows_the_static_key_after_every_refusal_but_revoked() {
+            for (answer, why, _) in REFUSING {
+                let data = tempfile::tempdir().unwrap();
+                let (keys, _) = opted(&Stub::answering(vec![answer()]), data.path());
+                let got = refused(&keys, GATEWAY);
+                assert_eq!(got, why);
+                assert_eq!(
+                    keys.static_key_allowed(&got),
+                    why != Refusal::Revoked,
+                    "{why:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_ended_session_is_never_given_the_static_key() {
+            let data = tempfile::tempdir().unwrap();
+            let (keys, _) = opted(&Stub::answering(vec![]), data.path());
+            keys.end("s-1");
+            let why = refused(&keys, GATEWAY);
+            assert_eq!(why, Refusal::Ended);
+            assert!(!keys.static_key_allowed(&why));
+        }
+
+        #[test]
+        fn without_the_opt_in_no_refusal_allows_the_static_key() {
+            for mode in [KeysMode::Issued, KeysMode::Static] {
+                for (answer, why, _) in REFUSING {
+                    let data = tempfile::tempdir().unwrap();
+                    let (keys, _) = in_mode(&Stub::answering(vec![answer()]), mode, data.path());
+                    let got = refused(&keys, GATEWAY);
+                    assert_eq!(got, why);
+                    assert!(!keys.static_key_allowed(&got), "{mode:?} {why:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn session_keys_given_no_mode_allow_no_static_key() {
+            let (keys, _) = cache(&Stub::answering(vec![]));
+            for (_, why, _) in REFUSING {
+                assert!(!keys.static_key_allowed(&why), "{why:?}");
+            }
+        }
+
+        #[test]
+        fn revoked_holds_across_the_back_off_and_each_later_failure_until_a_key_is_issued() {
+            let data = tempfile::tempdir().unwrap();
+            let stub = Stub::answering(vec![refusal(403, "revoked")]);
+            let (keys, clock) = opted(&stub, data.path());
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked);
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked);
+            assert_eq!(stub.count(), 1);
+            let mut asked = 1;
+            for (answer, why, _) in REFUSING {
+                clock.advance(BACK_OFF);
+                stub.queue(vec![answer()]);
+                let got = refused(&keys, GATEWAY);
+                asked += 1;
+                assert_eq!(stub.count(), asked);
+                assert_eq!(got, Refusal::Revoked, "{why:?}");
+                assert!(!keys.static_key_allowed(&got));
+                assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked, "{why:?}");
+                assert_eq!(keys.refused().as_deref(), Some("revoked"));
+            }
+            clock.advance(BACK_OFF);
+            stub.queue(vec![issued('a', 3000), refusal(503, "unavailable")]);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            assert_eq!(marks(data.path()), Vec::<std::path::PathBuf>::new());
+            let after = keys.start(GATEWAY, "s-2", None).unwrap_err().why;
+            assert_eq!(after, Refusal::Unavailable);
+            assert!(keys.static_key_allowed(&after));
+        }
+
+        #[test]
+        fn revoked_holds_across_a_restart_until_a_key_is_issued() {
+            let data = tempfile::tempdir().unwrap();
+            let (keys, _) = opted(&Stub::answering(vec![refusal(403, "revoked")]), data.path());
+            refused(&keys, GATEWAY);
+            drop(keys);
+
+            let stub = Stub::answering(vec![
+                refusal(503, "unavailable"),
+                Err(Unreached::TimedOut),
+                issued('a', 3000),
+            ]);
+            let (keys, clock) = opted(&stub, data.path());
+            assert_eq!(keys.refused().as_deref(), Some("revoked"));
+            for _ in 0..2 {
+                let got = refused(&keys, GATEWAY);
+                assert_eq!(got, Refusal::Revoked);
+                assert!(!keys.static_key_allowed(&got));
+                clock.advance(BACK_OFF);
+            }
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            assert_eq!(keys.refused(), None);
+            drop(keys);
+
+            let (keys, _) = opted(
+                &Stub::answering(vec![refusal(503, "unavailable")]),
+                data.path(),
+            );
+            assert_eq!(keys.refused(), None);
+            let got = refused(&keys, GATEWAY);
+            assert_eq!(got, Refusal::Unavailable);
+            assert!(keys.static_key_allowed(&got));
+        }
+
+        #[test]
+        fn a_mark_holds_for_its_own_gateway_alone() {
+            let data = tempfile::tempdir().unwrap();
+            let stub = Stub::answering(vec![
+                refusal(403, "revoked"),
+                refusal(503, "unavailable"),
+                issued('a', 3000),
+                refusal(503, "unavailable"),
+            ]);
+            let (keys, clock) = opted(&stub, data.path());
+            assert_eq!(refused(&keys, OTHER), Refusal::Revoked);
+            let got = refused(&keys, GATEWAY);
+            assert_eq!(got, Refusal::Unavailable);
+            assert!(keys.static_key_allowed(&got));
+            clock.advance(BACK_OFF);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            assert_eq!(refused(&keys, OTHER), Refusal::Revoked);
+            drop(keys);
+            let (keys, _) = opted(&Stub::answering(vec![]), data.path());
+            assert_eq!(keys.refused(), None);
+        }
+
+        #[test]
+        fn a_trailing_slash_names_the_same_gateway() {
+            let data = tempfile::tempdir().unwrap();
+            let stub = Stub::answering(vec![refusal(403, "revoked"), refusal(503, "unavailable")]);
+            let (keys, _) = opted(&stub, data.path());
+            refused(&keys, GATEWAY);
+            assert_eq!(refused(&keys, &format!("{GATEWAY}/")), Refusal::Revoked);
+        }
+
+        #[test]
+        fn the_mark_is_private_and_holds_nothing_of_the_url_or_the_answer() {
+            let data = tempfile::tempdir().unwrap();
+            let stub = Stub::answering(vec![refusal(403, "revoked"), refusal(503, "unavailable")]);
+            let (keys, clock) = opted(&stub, data.path());
+            let logged = Logged::default();
+            {
+                let _capture = logged.capture();
+                refused(&keys, OTHER);
+                clock.advance(BACK_OFF);
+                refused(&keys, OTHER);
+            }
+            let marks = marks(data.path());
+            assert_eq!(marks.len(), 1, "{marks:?}");
+            let mode = std::fs::metadata(&marks[0]).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            let name = marks[0].file_name().unwrap().to_str().unwrap();
+            let text = std::fs::read_to_string(&marks[0]).unwrap();
+            let log = logged.text();
+            assert!(log.contains("(503)"), "{log}");
+            for hidden in ["pass-word-9c1", "other.example", SENTINEL_MESSAGE] {
+                for (at, held) in [("name", name), ("file", &text), ("log", &log)] {
+                    assert!(!held.contains(hidden), "the {at} holds {hidden}: {held}");
+                }
+            }
+        }
+
+        #[test]
+        fn without_the_opt_in_no_mark_is_kept_and_none_is_read() {
+            let marked = tempfile::tempdir().unwrap();
+            let (keys, _) = opted(
+                &Stub::answering(vec![refusal(403, "revoked")]),
+                marked.path(),
+            );
+            refused(&keys, GATEWAY);
+            for mode in [KeysMode::Issued, KeysMode::Static] {
+                let data = tempfile::tempdir().unwrap();
+                let stub =
+                    Stub::answering(vec![refusal(403, "revoked"), refusal(503, "unavailable")]);
+                let (keys, clock) = in_mode(&stub, mode, data.path());
+                refused(&keys, GATEWAY);
+                assert_eq!(marks(data.path()), Vec::<std::path::PathBuf>::new());
+                clock.advance(BACK_OFF);
+                assert_eq!(refused(&keys, GATEWAY), Refusal::Unavailable);
+
+                let stub = Stub::answering(vec![refusal(503, "unavailable")]);
+                let (keys, _) = in_mode(&stub, mode, marked.path());
+                assert_eq!(keys.refused(), None);
+                assert_eq!(refused(&keys, GATEWAY), Refusal::Unavailable);
+            }
+        }
+
+        #[test]
+        fn a_key_issued_in_issued_mode_takes_the_mark_away() {
+            let data = tempfile::tempdir().unwrap();
+            let (keys, _) = opted(&Stub::answering(vec![refusal(403, "revoked")]), data.path());
+            refused(&keys, GATEWAY);
+            let (keys, _) = in_mode(
+                &Stub::answering(vec![issued('a', 3000)]),
+                KeysMode::Issued,
+                data.path(),
+            );
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            assert_eq!(marks(data.path()), Vec::<std::path::PathBuf>::new());
+        }
+
+        #[test]
+        fn revoked_holds_in_memory_when_the_mark_cannot_be_written_and_is_written_once_it_can() {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let stub = Stub::answering(vec![
+                refusal(403, "revoked"),
+                refusal(503, "unavailable"),
+                refusal(503, "unavailable"),
+            ]);
+            let (keys, clock) = opted(&stub, &data);
+            let logged = Logged::default();
+            {
+                let _capture = logged.capture();
+                refused(&keys, GATEWAY);
+            }
+            assert!(
+                logged.text().contains("could not be kept"),
+                "{}",
+                logged.text()
+            );
+            clock.advance(BACK_OFF);
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked);
+            std::fs::create_dir(&data).unwrap();
+            clock.advance(BACK_OFF);
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked);
+            assert_eq!(marks(&data).len(), 1);
+        }
+
+        #[test]
+        fn a_mark_that_cannot_be_looked_for_counts_as_standing() {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            std::fs::write(&data, "a file, not a directory").unwrap();
+            let (keys, _) = opted(&Stub::answering(vec![refusal(503, "unavailable")]), &data);
+            let got = refused(&keys, GATEWAY);
+            assert_eq!(got, Refusal::Revoked);
+            assert!(!keys.static_key_allowed(&got));
+        }
+
+        #[test]
+        fn the_code_of_each_refusal_is_reported_while_it_stands() {
+            for mode in MODES {
+                for (answer, _, code) in REFUSING {
+                    let data = tempfile::tempdir().unwrap();
+                    let stub = Stub::answering(vec![answer(), issued('a', 3000)]);
+                    let (keys, clock) = in_mode(&stub, mode, data.path());
+                    assert_eq!(keys.refused(), None);
+                    refused(&keys, GATEWAY);
+                    assert_eq!(keys.refused().as_deref(), Some(code));
+                    clock.advance(BACK_OFF * 10);
+                    assert_eq!(keys.refused().as_deref(), Some(code));
+                    keys.start(GATEWAY, "s-1", None).unwrap();
+                    assert_eq!(keys.refused(), None);
+                }
+            }
+        }
+
+        #[test]
+        fn a_refused_renewal_is_reported_and_marked_as_a_refused_start_is() {
+            let data = tempfile::tempdir().unwrap();
+            let stub = Stub::answering(vec![issued('a', 1800), refusal(403, "revoked")]);
+            let (keys, clock) = opted(&stub, data.path());
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(1000));
+            keys.key(GATEWAY, "s-1").unwrap();
+            assert_eq!(keys.refused().as_deref(), Some("revoked"));
+            assert_eq!(marks(data.path()).len(), 1);
+            clock.advance(BACK_OFF);
+            stub.queue(vec![issued('b', 3000)]);
+            keys.key(GATEWAY, "s-1").unwrap();
+            assert_eq!(keys.refused(), None);
+            assert_eq!(marks(data.path()).len(), 0);
+        }
+
+        struct EndsMidIssue {
+            stub: Arc<Stub>,
+            keys: OnceLock<Arc<SessionKeys>>,
+        }
+
+        impl Transport for EndsMidIssue {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&'static str, String)],
+                body: &[u8],
+            ) -> Result<Answer, Unreached> {
+                if let Some(keys) = self.keys.get()
+                    && self.stub.count() == 1
+                {
+                    lock(&keys.state).end("s-1", Duration::ZERO);
+                }
+                self.stub.post(url, headers, body)
+            }
+        }
+
+        #[test]
+        fn a_key_issued_as_its_session_ends_still_clears_the_refusal() {
+            let data = tempfile::tempdir().unwrap();
+            let transport = Arc::new(EndsMidIssue {
+                stub: Stub::answering(vec![refusal(403, "revoked"), issued('a', 3000)]),
+                keys: OnceLock::new(),
+            });
+            let clock = Arc::new(FakeClock::new());
+            let keys = Arc::new(
+                SessionKeys::new(clock.clone(), transport.clone(), machine_keys()).with_mode(
+                    KeysMode::IssuedOrStatic,
+                    data.path(),
+                    Some(GATEWAY),
+                ),
+            );
+            assert!(transport.keys.set(keys.clone()).is_ok());
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Revoked);
+            clock.advance(BACK_OFF);
+            assert_eq!(refused(&keys, GATEWAY), Refusal::Ended);
+            assert_eq!(keys.refused(), None);
+            assert_eq!(marks(data.path()).len(), 0);
+        }
+
+        #[test]
+        fn the_static_key_is_in_use_from_the_first_began_to_the_last_ended() {
+            let (keys, _) = cache(&Stub::answering(vec![]));
+            assert!(!keys.static_key_in_use());
+            keys.static_key_began("s-1");
+            keys.static_key_began("s-1");
+            keys.static_key_began("r-1");
+            assert!(keys.static_key_in_use());
+            keys.static_key_ended("s-1");
+            keys.static_key_ended("never-began");
+            assert!(keys.static_key_in_use());
+            keys.static_key_ended("r-1");
+            assert!(!keys.static_key_in_use());
+        }
+    }
+
     mod ended_and_coalesced {
         use std::sync::mpsc;
 
