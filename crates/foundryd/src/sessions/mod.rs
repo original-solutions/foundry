@@ -794,6 +794,7 @@ impl Inner {
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
+                origin: None,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -2370,6 +2371,7 @@ mod adopt_tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         }));
         for record in &records {
@@ -2757,6 +2759,7 @@ mod adopt_tests {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             store.apply(&session, me).unwrap();
