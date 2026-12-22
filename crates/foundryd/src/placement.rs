@@ -2162,3 +2162,337 @@ mod schedule_effort {
         );
     }
 }
+
+#[cfg(test)]
+mod skill_placement {
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, HubSkill, MachineHeld};
+    use foundry_proto::hex::Hex;
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+
+    const SKILL: &str = "bold-ux-loop";
+
+    fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 3,
+            deleted: false,
+            body: MachineSample {
+                load_per_core,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
+                sessions,
+                ..MachineSample::fixture()
+            },
+        }
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            max_sessions: 4,
+            max_load_per_core: 1.0,
+            min_free_disk: Bytes(10_000_000_000),
+        }
+    }
+
+    fn settings(machines: &[(MachineId, &str)]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines = machines
+            .iter()
+            .map(|(id, name)| foundry_proto::settings::Machine {
+                id: *id,
+                name: (*name).to_owned(),
+                address: String::new(),
+                key: Hex::default(),
+            })
+            .collect();
+        settings.limits = machines.iter().map(|(id, _)| (*id, limits())).collect();
+        settings
+    }
+
+    fn held(skills: &[&str]) -> MachineHeld {
+        MachineHeld {
+            hub: Some(
+                skills
+                    .iter()
+                    .map(|name| HubSkill {
+                        name: (*name).to_owned(),
+                        description: String::new(),
+                        alias: None,
+                    })
+                    .collect(),
+            ),
+            ..MachineHeld::default()
+        }
+    }
+
+    fn hubs(machines: &[(MachineId, MachineHeld)]) -> BTreeMap<MachineId, MachineHeld> {
+        machines.iter().cloned().collect()
+    }
+
+    fn texts(reasons: &[Reason], names: &BTreeMap<MachineId, &str>) -> Vec<String> {
+        reasons.iter().map(|r| r.text(names[&r.machine])).collect()
+    }
+
+    #[test]
+    fn a_prompt_names_a_skill_only_when_its_first_word_is_a_slash_and_a_hub_skill() {
+        let helds = hubs(&[
+            (MachineId::random(), held(&[])),
+            (MachineId::random(), held(&[SKILL, "x"])),
+            (MachineId::random(), MachineHeld::default()),
+        ]);
+        assert_eq!(named_skill("/bold-ux-loop --rounds 25", &helds), Some(SKILL));
+        assert_eq!(named_skill("/bold-ux-loop", &helds), Some(SKILL));
+        assert_eq!(named_skill("/bold-ux-loop\n--rounds 25", &helds), Some(SKILL));
+        for prompt in [
+            "/code-review",
+            "/Users/x",
+            "/foundry:x",
+            " /bold-ux-loop",
+            "do /bold-ux-loop",
+            "/bold-ux-loopy",
+            "/Bold-ux-loop",
+            "/bold-ux-loop/x",
+            "/",
+            "",
+        ] {
+            assert_eq!(named_skill(prompt, &helds), None, "{prompt:?}");
+        }
+        assert_eq!(named_skill("/x", &helds), Some("x"));
+    }
+
+    #[test]
+    fn a_skill_prompt_passes_over_the_roomier_machine_whose_hub_lacks_the_skill() {
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let samples = [sample(mac, 2, 0.8), sample(w3, 0, 0.1)];
+        let limits = BTreeMap::from([(mac, limits()), (w3, limits())]);
+        let online = BTreeSet::from([mac, w3]);
+        let helds = hubs(&[(mac, held(&[SKILL])), (w3, held(&["other"]))]);
+        let skill = Skill {
+            name: SKILL,
+            hubs: &helds,
+        };
+        assert_eq!(
+            place(&samples, &limits, &online, &BTreeSet::new(), Some(skill)),
+            Ok(mac)
+        );
+        assert_eq!(
+            place(&samples, &limits, &online, &BTreeSet::new(), None),
+            Ok(w3)
+        );
+    }
+
+    #[test]
+    fn the_only_machine_with_the_skill_over_its_limits_gives_a_wait_naming_the_other() {
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let samples = [sample(mac, 4, 0.2), sample(w3, 0, 0.1)];
+        let limits = BTreeMap::from([(mac, limits()), (w3, limits())]);
+        let online = BTreeSet::from([mac, w3]);
+        let helds = hubs(&[(mac, held(&[SKILL])), (w3, held(&[]))]);
+        let skill = Skill {
+            name: SKILL,
+            hubs: &helds,
+        };
+        let refused = place(&samples, &limits, &online, &BTreeSet::new(), Some(skill))
+            .unwrap_err();
+        let names = BTreeMap::from([(mac, "mac"), (w3, "foundry-w3")]);
+        assert_eq!(
+            texts(&refused, &names),
+            [
+                "mac: sessions 4 at limit 4",
+                "foundry-w3: no bold-ux-loop skill"
+            ]
+        );
+        assert_eq!(refused[1].why, Why::NoSkill(SKILL.to_owned()));
+    }
+
+    #[test]
+    fn a_machine_that_reported_no_hub_is_passed_over_for_a_skill_prompt() {
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let samples = [sample(mac, 3, 0.9), sample(w3, 0, 0.0)];
+        let limits = BTreeMap::from([(mac, limits()), (w3, limits())]);
+        let online = BTreeSet::from([mac, w3]);
+        let helds = hubs(&[(mac, held(&[SKILL])), (w3, MachineHeld::default())]);
+        let skill = Skill {
+            name: SKILL,
+            hubs: &helds,
+        };
+        assert_eq!(
+            place(&samples, &limits, &online, &BTreeSet::new(), Some(skill)),
+            Ok(mac)
+        );
+        let none_held = BTreeMap::new();
+        let refused = place(
+            &samples[1..],
+            &limits,
+            &online,
+            &BTreeSet::new(),
+            Some(Skill {
+                name: SKILL,
+                hubs: &none_held,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(refused[0].text("foundry-w3"), "foundry-w3: no bold-ux-loop skill");
+    }
+
+    fn view(machines: &[(MachineId, &str, Record<MachineSample>, MachineHeld)]) -> View {
+        View {
+            samples: machines.iter().map(|m| m.2.clone()).collect(),
+            settings: settings(&machines.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>()),
+            online: machines.iter().map(|m| m.0).collect(),
+            helds: machines.iter().map(|m| (m.0, m.3.clone())).collect(),
+        }
+    }
+
+    #[test]
+    fn a_pick_reads_the_skill_from_the_prompt_and_a_prompt_naming_none_ignores_the_hubs() {
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let queue = Queue::new(mac);
+        let shown = view(&[
+            (mac, "mac", sample(mac, 2, 0.8), held(&[SKILL])),
+            (w3, "foundry-w3", sample(w3, 0, 0.1), MachineHeld::default()),
+        ]);
+        let (picked, _kept) = queue
+            .pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop --rounds 25"))
+            .unwrap();
+        assert_eq!(picked, mac);
+        for prompt in [None, Some("/code-review"), Some("Fix the login page."), Some("/Users/x")] {
+            let (picked, _kept) = queue.pick(&shown, &BTreeSet::new(), prompt).unwrap();
+            assert_eq!(picked, w3, "{prompt:?}");
+        }
+    }
+
+    #[test]
+    fn a_pick_for_a_skill_no_machine_with_room_holds_says_which_lack_it() {
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let queue = Queue::new(mac);
+        let shown = view(&[
+            (mac, "mac", sample(mac, 4, 0.2), held(&[SKILL])),
+            (w3, "foundry-w3", sample(w3, 0, 0.1), held(&["other"])),
+        ]);
+        let Err(reasons) = queue.pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop")) else {
+            panic!("placed on a machine without the skill");
+        };
+        assert_eq!(
+            reasons,
+            ["mac: sessions 4 at limit 4", "foundry-w3: no bold-ux-loop skill"]
+        );
+    }
+
+    struct Places {
+        store: Arc<Mutex<Store>>,
+        online: BTreeSet<MachineId>,
+        created: Mutex<Vec<(String, MachineId)>>,
+    }
+
+    impl Makes for Places {
+        fn store(&self) -> &Arc<Mutex<Store>> {
+            &self.store
+        }
+
+        fn online(&self) -> BTreeSet<MachineId> {
+            self.online.clone()
+        }
+
+        fn create_on<'a>(
+            &'a self,
+            machine: MachineId,
+            _: ProjectId,
+            _: &'a str,
+            name: &'a str,
+        ) -> BoxFuture<'a, Result<Created, CallError>> {
+            lock(&self.created).push((name.to_owned(), machine));
+            Box::pin(async { Ok(Created::Made(WorkspaceId::random())) })
+        }
+
+        fn start_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: WorkspaceId,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Started, CallError>> {
+            Box::pin(async { Ok(Ok(())) })
+        }
+    }
+
+    fn fleet(data: &std::path::Path, mac: MachineId, w3: MachineId) -> Places {
+        let mut store = Store::open(data.join("foundry.db")).unwrap();
+        store
+            .apply_settings(settings(&[(mac, "mac"), (w3, "foundry-w3")]))
+            .unwrap();
+        for (owner, sessions, load, skills) in [(mac, 2, 0.8, vec![SKILL]), (w3, 0, 0.1, vec![])] {
+            let record = AnyRecord::MachineSample(Record {
+                version: 1,
+                ..sample(owner, sessions, load)
+            });
+            store.apply(&record, owner).unwrap();
+            let held = FactoryRecord {
+                owner,
+                version: 2,
+                body: FactoryBody::Held(held(&skills)),
+            };
+            store.apply_factory(&held, owner).unwrap();
+        }
+        Places {
+            store: Arc::new(Mutex::new(store)),
+            online: BTreeSet::from([mac, w3]),
+            created: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn want(name: &str, prompt: &str) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: Some(prompt.to_owned()),
+            effort: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_run_with_a_skill_prompt_is_never_given_to_a_machine_without_the_skill() {
+        let data = tempfile::tempdir().unwrap();
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let places = Arc::new(fleet(data.path(), mac, w3));
+        let api: Arc<dyn Makes> = places.clone();
+        let queue = Arc::new(Queue::new(mac));
+        queue.wait(want("loop", "/bold-ux-loop --rounds 25"), Vec::new());
+        queue.wait(want("review", "/code-review"), Vec::new());
+        let mut placing = JoinSet::new();
+        queue.retry(&api, &mut placing).await.unwrap();
+        while let Some(ended) = placing.join_next().await {
+            ended.unwrap();
+        }
+        let mut created = lock(&places.created).clone();
+        created.sort();
+        assert_eq!(
+            created,
+            [("loop".to_owned(), mac), ("review".to_owned(), w3)]
+        );
+        assert!(queue.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_create_with_a_skill_prompt_goes_to_a_machine_whose_hub_holds_it() {
+        let data = tempfile::tempdir().unwrap();
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let api = fleet(data.path(), mac, w3);
+        let queue = Queue::new(mac);
+        for (prompt, to) in [(Some("/bold-ux-loop --rounds 25"), mac), (None, w3)] {
+            let sent = queue
+                .create(&api, prompt, |machine| {
+                    Box::pin(async move { Ok::<_, CallError>(machine) })
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sent.machine, to, "{prompt:?}");
+        }
+    }
+}
