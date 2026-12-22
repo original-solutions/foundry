@@ -6447,7 +6447,7 @@ pub(crate) mod tests {
             let json = serde_json::json!({
                 "providers": {
                     "claude": {"order": [identity(1)]},
-                    "gemini": {"order": [identity(2)]},
+                    "grok": {"order": [identity(2)]},
                     "gemini": {"removed": [identity(3)]},
                 },
             });

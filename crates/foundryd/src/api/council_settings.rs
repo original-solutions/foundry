@@ -56,7 +56,7 @@ fn read_seat(
         .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex"))
     {
         return Err(unprocessable(format!(
-            "a council seat takes model and effort only; {name} sends \"{key}\""
+            "a council seat takes model, effort and codex only; {name} sends \"{key}\""
         )));
     }
     let model_field = format!("{name}_model");
@@ -457,7 +457,7 @@ mod tests {
             let (error, _) = served.refused(body).await;
             assert_eq!(
                 error,
-                "a council seat takes model and effort only; shipping_risk sends \"budget\""
+                "a council seat takes model, effort and codex only; shipping_risk sends \"budget\""
             );
         }
 
