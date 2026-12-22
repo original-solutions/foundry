@@ -44,7 +44,7 @@ Each field on **Factory**, **Director** and **Council** ends its help with its d
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, **Skills** and their lessons, **AI accounts** and **Integrations**.
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, **Pause Director** and a machine's **Pause this machine** switch. A machine's name and limits, the factory's settings, the Director's kinds and its answers per issue, the council's seats, each project's factory switches and Vims's settings all go through the bar.
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, **Pause Director** and a machine's **Pause this machine** switch. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory switches and Vims's settings all go through the bar.
 
 ## Factory
 
@@ -70,7 +70,7 @@ Beside **Run needs info** and **Stuck on a fault that is not the run's**, a line
 
 Under **Learnings**, the chosen project's learnings are listed, highest number first. A learning is a short rule you write for the Director, from 1 to 500 characters. Each Director session for the project is given the project's learnings, and an answer that rests on one cites it by number. Only a person writes a learning: no session, run or factory step adds or changes one. A learning never overrides an issue: where a learning and the issue's text or an instructor's comment disagree, the issue wins and the Director leaves the stop to you. **Add a learning** opens a field with **Save** and **Cancel**. **Edit** turns a row into the same field, and **Discard** asks once before it deletes. Each saves at once, not through the bar. A number is never given to another learning, even after its learning is discarded, and a draft keeps the text of each learning it cited, so a later edit or discard does not change what a past draft says it used. The list shows the 20 highest numbers, and **N more** shows the rest.
 
-Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** and **+** after it. A run that stops again after the Director answered that many times goes to you. The kinds and the number save through the bar.
+Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** and **+** after it. A run that stops again after the Director answered that many times goes to you. **Compact at** is a number of tokens from 50000 to 500000, 150000 by default: the size at which the Director's conversation is to be built again from its records. **Days kept** is a number of days from 1 to 14, 7 by default: events older than that are to be summarised by a hand-off, then discarded. **Compact at** and **Days kept** are saved, but have no effect yet, and each says so under its field. The kinds and the three limits save through the bar.
 
 ## Council
 
