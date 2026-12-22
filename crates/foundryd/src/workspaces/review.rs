@@ -38,6 +38,7 @@ const RESULT: &str = REVIEW_RESULT;
 const REVIEWED: &str = REVIEW_REVIEWED;
 const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+const STDERR_TAIL: usize = 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
 
@@ -219,6 +220,7 @@ impl Ended {
 struct Exited {
     code: Option<i32>,
     stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
 static WATCHED: AtomicI32 = AtomicI32::new(-1);
@@ -873,7 +875,11 @@ impl Round<'_> {
     }
 
     fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
-        let Exited { code, stdout, .. } = self.execute(
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(
             command,
             at,
             name,
@@ -881,7 +887,16 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: {name} exited {code:?}");
+            let said = stderr_tail(
+                &self
+                    .tools
+                    .hide(foundryd::secrets::redact(&String::from_utf8_lossy(&stderr))),
+            );
+            if said.is_empty() {
+                eprintln!("foundryd review-round: {name} exited {code:?}");
+            } else {
+                eprintln!("foundryd review-round: {name} exited {code:?}: {said}");
+            }
             return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(stdout)
@@ -1300,14 +1315,29 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
         thread::sleep(POLL);
     }
     let (stdout, over_out) = stdout.join().unwrap_or_default();
-    let (_, over_err) = stderr.join().unwrap_or_default();
+    let (stderr, over_err) = stderr.join().unwrap_or_default();
     if over_out || over_err {
         return Waited::TooMuch;
     }
     Waited::Exited(Exited {
         code: status.and_then(|status| status.code()),
         stdout,
+        stderr,
     })
+}
+
+fn stderr_tail(text: &str) -> String {
+    let said = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let mut from = said.len().saturating_sub(STDERR_TAIL);
+    while !said.is_char_boundary(from) {
+        from += 1;
+    }
+    said[from..].to_string()
 }
 
 fn exited(child: &Child) -> io::Result<bool> {
