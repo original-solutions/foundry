@@ -8821,6 +8821,358 @@ mod view_tests {
         }
     }
 
+    mod settle_from_foundry {
+        use foundry_proto::factory::CouncilSettleRecord;
+
+        use super::*;
+        use crate::factory::ledger::events::Outcome;
+        use crate::factory::ledger::steps::{CouncilKind, CouncilSettle, CouncilSite, Step};
+
+        const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+        const PR: u64 = 12;
+
+        fn path(route: &str) -> String {
+            format!("/api/factory/runs/{}/{route}", run_id())
+        }
+
+        fn write(machine: &Served, event: &Event) {
+            machine
+                .ledger(3)
+                .write(&run_id(), event, &Cause::new(CauseStep::Gate, "test"))
+                .unwrap();
+        }
+
+        fn step(machine: &Served, step: &Step) {
+            write(
+                machine,
+                &Event::StepChanged {
+                    step: step.to_string(),
+                },
+            );
+        }
+
+        fn raised(id: &str, site: Option<(&str, u32)>, text: &str) -> Step {
+            Step::CouncilFinding {
+                pr: PR,
+                kind: CouncilKind::Review,
+                id: id.to_owned(),
+                head: HEAD.to_owned(),
+                site: site.map(|(path, line)| CouncilSite {
+                    path: path.to_owned(),
+                    line,
+                }),
+                text: text.to_owned(),
+            }
+        }
+
+        fn configured(machine: &Served, review: &str) {
+            machine.hub.set_tip(REPO, "main", HEAD);
+            machine.hub.put_file(
+                REPO,
+                ".dw/config.yml",
+                HEAD,
+                &format!(
+                    "factory:\n  instructors: [softfac-bot]\n  base: main\n  provision: []\n  \
+                     gate: [cargo test]\n  review: {review}\n  \
+                     limits: {{ minutes: 90, gate_retries: 2 }}\n  autonomy: pr\n"
+                ),
+            );
+        }
+
+        fn stuck(machine: &Served) {
+            machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
+            building_run(machine, 3);
+            write(
+                machine,
+                &Event::PrOpened {
+                    pr: PR,
+                    url: format!("https://github.com/{REPO}/pull/{PR}"),
+                },
+            );
+            step(machine, &raised("c1", Some(("src/a.rs", 7)), "It leaks."));
+            step(machine, &raised("c2", None, "No test covers it."));
+            step(machine, &raised("c3", Some(("src/b.rs", 1)), "Wrong name."));
+            step(
+                machine,
+                &Step::CouncilSaved {
+                    pr: PR,
+                    kind: CouncilKind::Review,
+                    review: 1,
+                    head: HEAD.to_owned(),
+                    base: HEAD.to_owned(),
+                    clean: false,
+                    open: vec!["c1".to_owned(), "c2".to_owned()],
+                    closed: Vec::new(),
+                    settled: vec![CouncilSettle {
+                        id: "c3".to_owned(),
+                        login: "octocat".to_owned(),
+                        reason: "fine".to_owned(),
+                    }],
+                },
+            );
+            machine
+                .ledger(3)
+                .finish(
+                    &run_id(),
+                    Outcome::Stuck,
+                    None,
+                    None,
+                    &Cause::new(CauseStep::Gate, "test"),
+                    None,
+                )
+                .unwrap();
+        }
+
+        async fn one_stuck(review: &str) -> Vec<Served> {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            configured(&fleet[0], review);
+            stuck(&fleet[0]);
+            fleet
+        }
+
+        fn settles(machine: &Served) -> Vec<CouncilSettleRecord> {
+            machine
+                .store
+                .lock()
+                .unwrap()
+                .council_settles_of_issue(REPO, run_id().issue())
+                .unwrap()
+        }
+
+        fn states(answer: &Value) -> Vec<(String, String)> {
+            answer["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{answer}"))
+                .iter()
+                .map(|finding| {
+                    (
+                        finding["id"].as_str().unwrap().to_owned(),
+                        finding["state"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        }
+
+        fn held(states: &[(&str, &str)]) -> Vec<(String, String)> {
+            states
+                .iter()
+                .map(|(id, state)| ((*id).to_owned(), (*state).to_owned()))
+                .collect()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_findings_of_a_stuck_run_are_its_open_and_settled_ones() {
+            let fleet = one_stuck("council").await;
+            let (status, answer) = fleet[0].get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                json!({ "findings": [
+                    { "id": "c1", "text": "It leaks.", "path": "src/a.rs", "line": 7, "state": "open" },
+                    { "id": "c2", "text": "No test covers it.", "state": "open" },
+                    { "id": "c3", "text": "Wrong name.", "path": "src/b.rs", "line": 1, "state": "settled" },
+                ] })
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_with_no_council_review_has_no_findings_and_an_unknown_run_is_404() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let alone = &fleet[0];
+            configured(alone, "council");
+            let (status, answer) = alone.get(&path("findings")).await;
+            assert_eq!(status, 404, "{answer}");
+            alone.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
+            let ask = json!({ "ids": ["c1"], "reason": "fine" });
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 404, "{answer}");
+
+            building_run(alone, 3);
+            let (status, answer) = alone.get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, json!({ "findings": [] }));
+            write(
+                alone,
+                &Event::PrOpened {
+                    pr: PR,
+                    url: format!("https://github.com/{REPO}/pull/{PR}"),
+                },
+            );
+            let (status, answer) = alone.get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, json!({ "findings": [] }));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settle_of_a_finished_run_writes_one_record_per_id_and_answers_the_findings() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            let ask = json!({ "ids": ["c1", "c2", "c1"], "reason": "  out of scope \n" });
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                states(&answer),
+                held(&[("c1", "settled"), ("c2", "settled"), ("c3", "settled")])
+            );
+            let written = settles(alone);
+            assert_eq!(written.len(), 2, "{written:?}");
+            for (record, id) in written.iter().zip(["c1", "c2"]) {
+                assert_eq!(record.run, run_id());
+                assert_eq!(record.repo, REPO);
+                assert_eq!(record.pr, PR);
+                assert_eq!(record.finding, id);
+                assert_eq!(record.reason, "out of scope");
+                assert!(record.ms > 0);
+            }
+            let (_, read) = alone.get(&path("findings")).await;
+            assert_eq!(read, answer);
+            assert_eq!(alone.hub.writes(), [], "nothing is written to GitHub");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn asking_again_for_a_settled_id_answers_200_and_writes_no_second_record() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            let first = json!({ "ids": ["c1"], "reason": "first" });
+            let (status, answer) = alone.post(&path("settle"), Some(first)).await;
+            assert_eq!(status, 200, "{answer}");
+            let again = json!({ "ids": ["c1", "c2"], "reason": "second" });
+            let (status, answer) = alone.post(&path("settle"), Some(again)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                states(&answer),
+                held(&[("c1", "settled"), ("c2", "settled"), ("c3", "settled")])
+            );
+            let reasons: Vec<(String, String)> = settles(alone)
+                .into_iter()
+                .map(|record| (record.finding, record.reason))
+                .collect();
+            assert_eq!(reasons, held(&[("c1", "first"), ("c2", "second")]));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_refused_settle_is_422_names_the_field_and_writes_nothing() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            for (ask, field, says) in [
+                (json!({ "ids": [], "reason": "fine" }), "ids", "finding"),
+                (
+                    json!({ "ids": ["c1", "c9"], "reason": "fine" }),
+                    "ids",
+                    "c9",
+                ),
+                (
+                    json!({ "ids": ["c1", "c3"], "reason": "fine" }),
+                    "ids",
+                    "c3",
+                ),
+                (
+                    json!({ "ids": ["c1"], "reason": " \n\t" }),
+                    "reason",
+                    "reason",
+                ),
+            ] {
+                let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+                assert_eq!(status, 422, "{answer}");
+                assert_eq!(answer["field"], json!(field), "{answer}");
+                assert!(answer["error"].as_str().unwrap().contains(says), "{answer}");
+                assert_eq!(settles(alone), []);
+            }
+            let (_, answer) = alone.get(&path("findings")).await;
+            assert_eq!(
+                states(&answer),
+                held(&[("c1", "open"), ("c2", "open"), ("c3", "settled")])
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settle_in_a_project_without_the_council_is_422_on_review() {
+            for review in ["review-gate", "shadow", "off", "nonsense"] {
+                let fleet = one_stuck(review).await;
+                let ask = json!({ "ids": ["c1"], "reason": "fine" });
+                let (status, answer) = fleet[0].post(&path("settle"), Some(ask)).await;
+                assert_eq!(status, 422, "{review}: {answer}");
+                assert_eq!(answer["field"], json!("review"), "{review}: {answer}");
+                assert_eq!(settles(&fleet[0]), [], "{review}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settles_reason_is_cut_and_stored_with_a_known_secret_hidden() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            let reason = format!("{} {TOKEN} tail", "x".repeat(480));
+            let ask = json!({ "ids": ["c1"], "reason": reason });
+            let (status, body) = alone.send("POST", &path("settle"), Some(ask), &[]).await;
+            assert_eq!(status, 200, "{body}");
+            assert!(!body.contains(TOKEN), "{body}");
+            let long = json!({ "ids": ["c2"], "reason": "y".repeat(900) });
+            let (status, answer) = alone.post(&path("settle"), Some(long)).await;
+            assert_eq!(status, 200, "{answer}");
+            let written = settles(alone);
+            assert_eq!(written[0].reason, format!("{} *** tail", "x".repeat(480)));
+            assert_eq!(
+                written[1].reason,
+                crate::factory::council::settle_reason(&"y".repeat(900))
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settle_sent_to_a_machine_that_is_not_the_holder_is_written_by_the_holder() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            configured(holder, "council");
+            stuck(holder);
+            holder.write_status(holding(3, 4));
+            until(|| other.statuses().len() == 1).await;
+
+            let ask = json!({ "ids": ["c2"], "reason": "fine" });
+            let (status, answer) = other.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                states(&answer),
+                held(&[("c1", "open"), ("c2", "settled"), ("c3", "settled")])
+            );
+            assert_eq!(settles(holder).len(), 1);
+            assert_eq!(other.hub.calls(), [], "only the holder reads GitHub");
+            until(|| settles(other).len() == 1).await;
+            let (status, answer) = other.get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(states(&answer)[1], ("c2".to_owned(), "settled".to_owned()));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settle_already_carried_or_whose_lease_was_lost_writes_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let alone = &fleet[0];
+            let ask = json!({ "ids": ["c1"], "reason": "fine" });
+            let (status, body) = alone
+                .send(
+                    "POST",
+                    &path("settle"),
+                    Some(ask.clone()),
+                    &[(CARRIED, "1")],
+                )
+                .await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains("lease"), "{body}");
+
+            configured(alone, "council");
+            stuck(alone);
+            alone.hold(
+                LeaseState::Held { generation: 3 },
+                Arc::new(crate::factory::worker::Lost),
+            );
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                answer["error"].as_str().unwrap().contains("lease was lost"),
+                "{answer}"
+            );
+            assert_eq!(settles(alone), []);
+        }
+    }
+
     mod issue_labels_from_the_board {
         use super::*;
         use crate::factory::github::fake::{FakeIssue, Op};
