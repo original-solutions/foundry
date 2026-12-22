@@ -7507,6 +7507,45 @@ exec "$agent" "$@""#;
             assert_eq!(f.sessions.all_factory_sessions(), [id]);
         }
 
+        #[tokio::test]
+        async fn a_session_the_director_owns_is_swept_though_its_turns_were_never_recorded() {
+            let f = Fx::new(&format!(
+                "{IDLE}- stop: {{last_assistant_message: \"bye\"}}\n- wait_input\n"
+            ))
+            .await;
+            let project = ProjectId::random();
+            let id = draft(&f, project).await;
+            let workspace = {
+                let mut state = crate::sessions::lock(&f.sessions.inner.factory);
+                state.marks.insert(
+                    id,
+                    Mark {
+                        owner: MarkOwner::Director,
+                        kind: Some(MarkKind::Conversation),
+                    },
+                );
+                state.workspaces[&id]
+            };
+            until("the turn's file", || f.turn_file(id, 1).is_file()).await;
+            f.sessions.end_factory(workspace).await.unwrap();
+            until("the session to end", || {
+                matches!(
+                    f.state(id),
+                    Some(SessionState::Finished | SessionState::Failed)
+                )
+            })
+            .await;
+            let behind = f.sessions.inner.tally(id).await.unwrap();
+            assert_ne!(behind.want, behind.stored);
+            let folder = f.sessions_dir().join(id.to_string());
+            assert!(folder.exists());
+
+            f.archive(workspace, project, true);
+
+            until("the folder to go", || !folder.exists()).await;
+            assert_eq!(f.turn_of(id), None);
+        }
+
         #[test]
         fn forgetting_a_session_drops_its_transcript() {
             let mut state = FactoryState::default();
