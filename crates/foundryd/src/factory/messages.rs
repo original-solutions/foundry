@@ -1274,11 +1274,9 @@ const MAX_NEEDS_PERSON: usize = 10;
 
 fn needs_person_field(text: &str) -> String {
     let text = check_field(text)
-        .replace('\\', "\\\\")
-        .replace('&', "&amp;")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace('<', "&lt;")
+        .replace('&', "&\u{200b}")
+        .replace(']', "]\u{200b}")
+        .replace('<', "<\u{200b}")
         .replace('@', "@\u{200b}")
         .replace("://", ":\u{200b}//")
         .replace('#', "#\u{200b}");
@@ -4674,10 +4672,26 @@ mod arbiter_ruled {
                 1
             );
             assert!(!text.contains("@name"), "{text}");
-            assert!(!text.contains("[click]"), "{text}");
+            assert!(!text.contains("]("), "{text}");
             assert!(!text.contains("https://"), "{text}");
             assert!(!text.contains("<!--"), "{text}");
-            assert!(!text.contains('<'), "{text}");
+            assert!(!text.contains("<!"), "{text}");
+        }
+
+        #[test]
+        fn text_in_backticks_reads_as_written_once_the_breaks_are_taken_out() {
+            let criterion =
+                "It writes `gate-receipt-needs-person <k> <json>` and keeps `#[ignore]`.";
+            let what = "a person runs `a && b` and reads `\\n` in `[x]`";
+            let text = super::super::needs_person_section(SHA, &[item(criterion, what)]);
+            let last = text.lines().last().unwrap();
+            for escape in ["&lt;", "&amp;", "\\[", "\\]", "\\\\"] {
+                assert!(!last.contains(escape), "{escape} in {last}");
+            }
+            assert_eq!(
+                last.replace('\u{200b}', ""),
+                format!("- [ ] {criterion}: {what}")
+            );
         }
 
         #[test]
@@ -4737,7 +4751,7 @@ mod arbiter_ruled {
             );
             assert!(!text.contains('\u{202e}'), "{text}");
             assert!(!text.contains("@team"), "{text}");
-            assert!(!text.contains("[x]"), "{text}");
+            assert!(!text.contains("]("), "{text}");
             assert!(!text.contains("<!--"), "{text}");
         }
 
