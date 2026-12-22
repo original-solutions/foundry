@@ -12140,6 +12140,25 @@ mod settling {
         }
     }
 
+    #[tokio::test]
+    async fn a_live_workspaces_old_copy_does_not_take_the_place_of_its_own_empty_folder() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "emptied").await;
+            let own = setup.folder_of(remote.project, id);
+            std::fs::remove_dir_all(&own).unwrap();
+            std::fs::create_dir(&own).unwrap();
+            let copy = put_aside(&setup, id);
+
+            by.settles(&setup.workspaces).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert!(copy.join("old.txt").exists(), "{by:?}");
+            assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0, "{by:?}");
+        }
+    }
+
     fn git_held_at_removal(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let (script, armed, held, go) = holding_git(dir);
         let text = std::fs::read_to_string(&script).unwrap();
