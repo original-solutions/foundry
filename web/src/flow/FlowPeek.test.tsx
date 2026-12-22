@@ -1609,8 +1609,8 @@ describe("flow peek director", () => {
 
   describe("review round 1: a waiting session's message on a run whose draft shows THE RUN ASKED", () => {
     const said = "Which base branch should the seed go on?\n\nI found two.";
-    const waiting = (draft: Draft): Placed => {
-      const session = { id: "s1", model: "opus", name: "claude", state: "waiting_for_you" as const, terminal: "t1", said };
+    const waiting = (draft: Draft, words = said): Placed => {
+      const session = { id: "s1", model: "opus", name: "claude", state: "waiting_for_you" as const, terminal: "t1", said: words };
       const workspace = view({ sessions: [session] });
       const lead = sessionRow("waiting_for_you", { machine: { ...studio, workspaces: [workspace] } });
       const asking: AttentionItem = { ...notice, id: "w1", kind: "session_waiting", what: "Session waiting", terminal: "t1" };
@@ -1629,6 +1629,13 @@ describe("flow peek director", () => {
     it("shows the session's message on a run with no lead item, whose reason comes from the waiting lead", async () => {
       const drawer = await peekAs({ ...waiting(drafted()), items: [] });
       expect(runOf(drawer)?.querySelector("[data-run-text]")?.textContent).toBe("Which base branch should the seed go on?");
+    });
+
+    it("leaves the block out when the waiting session's message is the draft's questions", async () => {
+      const asked = "Which base branch should the seed go on?";
+      const drawer = await peekAs(waiting(drafted({ questions: asked }), asked));
+      expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
+      expect(runOf(drawer)).toBeNull();
     });
 
     it("leaves the block out when the reason is the run's own and THE RUN ASKED shows", async () => {

@@ -610,6 +610,15 @@ describe("flow card title", () => {
           expect(whole(six)).toBeNull();
         });
 
+        it("shows no Whole reason on a waiting session's card whose short reason has seven lines", async () => {
+          const said = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
+          const sessions: SessionView[] = [{ id: "s1", model: "opus", name: "claude", state: "waiting_for_you", terminal: "t1", said }];
+          const lead = sessionRow("waiting_for_you");
+          const card = await showNeed(placed({ column: "need", workspaces: [{ workspace: view({ sessions }), machine: studio }], terminals: [lead], lead }));
+          expect(reasonOf(card).textContent).toBe(said);
+          expect(whole(card)).toBeNull();
+        });
+
         it("counts a line too long for one row of the card as the rows it wraps to", async () => {
           const said = `one\ntwo\nthree\nfour\n${"word ".repeat(20).trim()}`;
           expect(said.length).toBeLessThanOrEqual(160);
