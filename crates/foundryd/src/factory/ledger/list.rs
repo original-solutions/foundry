@@ -327,6 +327,8 @@ pub struct RunSummary {
     pub finished: bool,
     /// The `finished` event's `total_ms`.
     pub total_ms: Option<u64>,
+    pub build_ms: Option<u64>,
+    pub ready_ms: Option<u64>,
     /// The run's events could not be read; every other field is empty.
     pub unreadable: bool,
 }
@@ -345,6 +347,8 @@ impl RunSummary {
             pr_end: None,
             finished: false,
             total_ms: None,
+            build_ms: None,
+            ready_ms: None,
             unreadable: true,
         }
     }
@@ -390,6 +394,16 @@ impl RunSummary {
                     _ => None,
                 })
         };
+        let claimed = events
+            .iter()
+            .find(|event| event.event == names::CLAIMED)
+            .map(|event| event.ms);
+        let since_claim = |reached: &dyn Fn(&Event) -> bool| {
+            let at = events
+                .iter()
+                .find(|event| decode(event).is_some_and(|decoded| reached(&decoded)))?;
+            at.ms.checked_sub(claimed?)
+        };
         let step = match (facts.finished, last(names::STEP_CHANGED)) {
             (false, Some(Event::StepChanged { step })) => Some(step),
             _ => None,
@@ -412,6 +426,16 @@ impl RunSummary {
             pr_end,
             finished: facts.finished,
             total_ms,
+            build_ms: since_claim(&|event| matches!(event, Event::PrOpened { .. })),
+            ready_ms: since_claim(&|event| {
+                matches!(
+                    event,
+                    Event::StateChanged {
+                        to: State::PrOpen,
+                        ..
+                    }
+                )
+            }),
             unreadable: false,
             id,
         }
@@ -999,6 +1023,8 @@ mod tests {
             pr_end: None,
             finished: false,
             total_ms: None,
+            build_ms: None,
+            ready_ms: None,
             unreadable: false,
         }
     }

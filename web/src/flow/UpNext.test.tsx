@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type FactoryWaiting, type Project, setIssueLabels } from "../api";
 import type { IssueRef } from "../generated/wire";
@@ -45,7 +45,7 @@ const after = (...numbers: number[]): { blocked_by: IssueRef[] } => ({ blocked_b
 
 const claimable = (count: number, from = 1) => Array.from({ length: count }, (_, at) => entry(from + at));
 
-type Opts = { phone?: boolean; open?: boolean; onOpen?: () => void; selected?: string; onPick?: (card: FlowCard) => void; wrap?: (ui: ReactNode) => ReactNode };
+type Opts = { phone?: boolean; open?: boolean; onOpen?: () => void; selected?: string; starts?: ComponentProps<typeof UpNext>["starts"]; onPick?: (card: FlowCard) => void; wrap?: (ui: ReactNode) => ReactNode };
 
 function ui(cards: FlowCard[], opts: Opts = {}) {
   const queue = (
@@ -57,6 +57,7 @@ function ui(cards: FlowCard[], opts: Opts = {}) {
       open={opts.open ?? false}
       onOpen={opts.onOpen ?? (() => {})}
       selected={opts.selected}
+      starts={opts.starts ?? new Map()}
       onPick={(card) => opts.onPick?.(card)}
     />
   );
@@ -105,6 +106,14 @@ describe("Up next queue", () => {
       show(claimable(3));
       expect(within(then()).queryByText("issue 1")).toBeNull();
     });
+  });
+
+  it("carries when an entry is likely to start, on the Next card and on its row, and nothing where there is no estimate", () => {
+    const starts = new Map([1, 2].map((n) => [`p1#${n}`, { left: n * 4, after: entry(9) }]));
+    show(claimable(3), { starts });
+    expect(within(article("p1#1")).getByText("Likely to start in about 4m")).toBeDefined();
+    expect(within(article("p1#2")).getByText("Likely to start in about 8m")).toBeDefined();
+    expect(within(article("p1#3")).queryByText(/Likely to start/)).toBeNull();
   });
 
   describe("the Then list", () => {
@@ -397,7 +406,7 @@ describe("Up next queue", () => {
 
     function Queue() {
       const board = useBoard();
-      return <UpNext cards={board.columns.next} projects={projects} machines={[studio]} phone={false} open={false} onOpen={() => {}} selected={undefined} onPick={() => {}} />;
+      return <UpNext cards={board.columns.next} projects={projects} machines={[studio]} phone={false} open={false} onOpen={() => {}} selected={undefined} starts={new Map()} onPick={() => {}} />;
     }
 
     function tree(ready: FactoryWaiting[]) {

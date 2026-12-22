@@ -39,6 +39,8 @@ import {
   LucideX,
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import type { Ahead } from "./ahead";
+import { AheadPart } from "./AheadView";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
 import { onThis, PeekTerminal } from "./PeekTerminal";
@@ -478,7 +480,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   );
 }
 
-export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: Ahead; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -543,6 +545,7 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
         <MergeActions card={card} projects={projects} />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
+        {ahead && <AheadPart card={card} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         {stepsOf?.kind === "session" && !stepsOf.settled && (
           <StepsPart key={stepsOf.session} session={stepsOf.session} state={stepsOf.state} name={shownRows.filter((t) => t.kind === "session").length > 1 ? rowLook(stepsOf, card, 0).name : undefined} />

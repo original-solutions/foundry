@@ -2648,6 +2648,80 @@ mod flow_board_fields {
             assert_eq!(rig.status().typical_minutes, Some(15));
         }
 
+        fn passed(rig: &mut Rig, issue: u64, built: Option<u64>, ready: Option<u64>) {
+            let begun = system_ms() - 24 * 60 * 60 * 1000;
+            at(rig, begun);
+            let run = rig.run_in(issue, 1, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let opened = |pr: u64| Event::PrOpened {
+                pr,
+                url: format!("https://github.com/{REPO}/pull/{pr}"),
+            };
+            if let Some(ms) = built {
+                at(rig, begun + ms);
+                rig.ledger.write(&run, &opened(issue), &cause).unwrap();
+                at(rig, begun + ms + 600_000);
+                rig.ledger.write(&run, &opened(issue), &cause).unwrap();
+            }
+            if let Some(ms) = ready {
+                at(rig, begun + ms);
+                rig.ledger
+                    .write(
+                        &run,
+                        &Event::StateChanged {
+                            from: State::Building,
+                            to: State::PrOpen,
+                        },
+                        &cause,
+                    )
+                    .unwrap();
+            }
+            at(rig, begun + 20 * 60 * 60 * 1000);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &cause,
+                )
+                .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        }
+
+        #[test]
+        fn a_build_runs_to_its_first_pull_request_and_ready_to_the_gate_passing() {
+            let mut rig = Rig::new();
+            passed(&mut rig, 1, Some(1_200_000), Some(3_000_000));
+            passed(&mut rig, 2, Some(1_800_000), Some(3_600_000));
+            passed(&mut rig, 3, Some(2_400_000), Some(5_400_000));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let status = rig.status();
+            assert_eq!(status.typical_build_minutes, Some(30));
+            assert_eq!(status.typical_ready_minutes, Some(60));
+            assert_eq!(status.typical_minutes, Some(1200));
+        }
+
+        #[test]
+        fn a_run_that_never_got_that_far_takes_no_place_in_that_median() {
+            let mut rig = Rig::new();
+            passed(&mut rig, 1, Some(1_200_000), Some(3_000_000));
+            passed(&mut rig, 2, Some(1_800_000), Some(3_600_000));
+            passed(&mut rig, 3, Some(2_400_000), None);
+            passed(&mut rig, 4, None, None);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let status = rig.status();
+            assert_eq!(status.typical_build_minutes, Some(30));
+            assert_eq!(status.typical_ready_minutes, None);
+        }
+
         #[test]
         fn a_stuck_or_needs_info_run_is_never_counted() {
             let mut rig = Rig::new();

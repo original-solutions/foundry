@@ -1,7 +1,10 @@
 import { type RefObject, useState } from "react";
 import type { FactoryStatus, MachineHeld, Project } from "../api";
 import type { MachineView } from "../fleet";
+import { NO_RUN_SLOT } from "../generated/limits";
 import { readStored, store } from "../storage";
+import { about, type Ahead } from "./ahead";
+import { ComingUp } from "./AheadView";
 import { activityText, projectChip } from "./FlowCard";
 import { closestToLimit, type Lane, lanesOf } from "./lanes";
 import { TONE } from "./NeedYou";
@@ -42,7 +45,7 @@ function Track({ lane }: { lane: Lane }) {
   );
 }
 
-function Row({ lane, projects, machines, selected, onGo }: { lane: Lane; projects: Project[]; machines: MachineView[]; selected: boolean; onGo: (key: string) => void }) {
+function Row({ lane, frees, projects, machines, selected, onGo }: { lane: Lane; frees: number | undefined; projects: Project[]; machines: MachineView[]; selected: boolean; onGo: (key: string) => void }) {
   const chip = projectChip(lane.project, projects);
   const state = stateOf(lane, machines);
   const key = lane.card?.key;
@@ -71,6 +74,7 @@ function Row({ lane, projects, machines, selected, onGo }: { lane: Lane; project
               <span className="shrink-0 text-(--flow-text)">{span(lane.left)} to its limit</span>
             </>
           )}
+          {lane.past === undefined && frees !== undefined && <span className="shrink-0 text-(--flow-text)">{`· frees in ~${about(frees)}`}</span>}
         </span>
       </span>
     </>
@@ -100,6 +104,7 @@ export function SlotsView({
   max,
   qualifier,
   selected,
+  ahead,
   onGo,
   onClose,
   toggle,
@@ -112,6 +117,7 @@ export function SlotsView({
   max: number | undefined;
   qualifier: string;
   selected: string | undefined;
+  ahead: Ahead;
   onGo: (key: string) => void;
   onClose: () => void;
   toggle: RefObject<HTMLButtonElement | null>;
@@ -126,6 +132,7 @@ export function SlotsView({
     { id: "elsewhere", name: "A machine not on this fleet", lanes: lanes.filter((lane) => !lane.vims && !known.has(lane.machine)) },
   ].filter((group) => group.lanes.length > 0);
   const empty = machines.filter((m) => !groups.some((group) => group.id === m.id));
+  const rounds = Object.values(factory ?? {}).flatMap((status) => status.feedback_waiting).filter(({ reason }) => reason === NO_RUN_SLOT).length;
   const free = max === undefined ? 0 : max - lanes.length;
   return (
     <section id={SLOTS_VIEW} aria-label="Slot by slot" className="flex shrink-0 flex-col gap-4 border-b border-(--flow-border) px-6 pt-3.5 pb-5 font-flow leading-[normal] text-(--flow-text) max-md:px-4">
@@ -159,6 +166,7 @@ export function SlotsView({
           </kbd>
         </button>
       </div>
+      <ComingUp ahead={ahead} rounds={rounds} projects={projects} onGo={onGo} />
       <div className="-mx-2 grid grid-cols-1 items-start gap-x-4 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
         {groups.map((group) => (
           <div key={group.id} className="min-w-0">
@@ -167,7 +175,7 @@ export function SlotsView({
             </h3>
             <ul aria-label={group.name}>
               {group.lanes.map((lane) => (
-                <Row key={lane.run} lane={lane} projects={projects} machines={machines} selected={lane.run === selected} onGo={onGo} />
+                <Row key={lane.run} lane={lane} frees={ahead.runs.get(lane.run)?.build?.left} projects={projects} machines={machines} selected={lane.run === selected} onGo={onGo} />
               ))}
             </ul>
           </div>

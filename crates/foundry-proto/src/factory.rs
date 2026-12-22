@@ -1159,6 +1159,12 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub typical_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_build_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_ready_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
     pub unreadable: Vec<RunId>,
@@ -2624,6 +2630,8 @@ pub(crate) mod tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
@@ -3145,7 +3153,11 @@ pub(crate) mod tests {
 
         const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
         const HELD_KEYS: &[&str] = &["held_since", "title", "code"];
-        const STATUS_KEYS: &[&str] = &["typical_minutes"];
+        const STATUS_KEYS: &[&str] = &[
+            "typical_minutes",
+            "typical_build_minutes",
+            "typical_ready_minutes",
+        ];
 
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
             let fields = value.as_object().unwrap();
@@ -3173,6 +3185,8 @@ pub(crate) mod tests {
         fn bare_status() -> FactoryStatus {
             FactoryStatus {
                 typical_minutes: None,
+                typical_build_minutes: None,
+                typical_ready_minutes: None,
                 runs: vec![bare_run()],
                 held_up: vec![bare_held()],
                 ..status()
@@ -3228,11 +3242,15 @@ pub(crate) mod tests {
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
+                typical_build_minutes: Some(31),
+                typical_ready_minutes: Some(44),
                 ..bare_status()
             };
             assert_round_trip(&status);
             let json = serde_json::to_value(&status).unwrap();
             assert_eq!(json["typical_minutes"], 53, "{json}");
+            assert_eq!(json["typical_build_minutes"], 31, "{json}");
+            assert_eq!(json["typical_ready_minutes"], 44, "{json}");
         }
 
         const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false}"#;
@@ -3261,6 +3279,8 @@ pub(crate) mod tests {
 
             let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
+            assert_eq!(read.typical_build_minutes, None);
+            assert_eq!(read.typical_ready_minutes, None);
             assert_eq!(read.runs[0].claimed_at, None);
             assert_eq!(read.held_up[0].held_since, None);
             assert_eq!(read.held_up[0].code, None);
@@ -3746,6 +3766,8 @@ pub(crate) mod tests {
                         credential: None,
                         pool: None,
                         typical_minutes: None,
+                        typical_build_minutes: None,
+                        typical_ready_minutes: None,
                         unreadable: vec![],
                         gate_infra_detail: vec![],
                         director_token_missing: vec![],

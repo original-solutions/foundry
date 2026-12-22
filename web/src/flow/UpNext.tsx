@@ -3,6 +3,8 @@ import type { Project } from "../api";
 import type { MachineView } from "../fleet";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
+import type { Ahead } from "./ahead";
+import { StartsIn } from "./AheadView";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
@@ -115,6 +117,7 @@ type Shared = {
   selected: string | undefined;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   counts: Map<string, number>;
+  starts: Ahead["starts"];
   choices: (card: FlowCard) => LabelChoices | undefined;
   picked: Set<string> | undefined;
   onCheck: (card: FlowCard) => void;
@@ -153,9 +156,12 @@ function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boole
   );
 }
 
+const GIVES_WAY = "pointer-fine:md:max-xl:group-focus-within/column:hidden pointer-fine:md:max-xl:group-hover/column:hidden";
+
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
   const count = shared.counts.get(card.key);
   const high = card.ready?.high_priority === true;
+  const starts = shared.starts.get(card.key)?.left;
   return (
     <Entry
       card={card}
@@ -165,14 +171,15 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-1 border-b border-(--flow-border) px-2.5 py-2 last:border-b-0 ${on ? "outline-[1.5px] outline-offset-[-1.5px] outline-(--flow-accent) outline-solid" : ""}`}
     >
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center gap-1.5 ${starts === undefined ? "" : "pointer-coarse:flex-wrap"}`}>
         <Check card={card} shared={shared} />
-        {place !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{place}</span>}
+        {place !== undefined && <span className={`font-flow-mono text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>{place}</span>}
         <Head card={card} projects={shared.projects} machines={shared.machines} />
         <ChangeFlag card={card} inline />
+        <StartsIn left={starts} />
         {(count !== undefined || high) && <span className="flex-1" />}
         <Unlocks count={count} />
-        {high && <span className="text-[11px] text-(--flow-dim)">high</span>}
+        {high && <span className={`text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>high</span>}
       </div>
       <h3 className="text-xs leading-4 font-normal break-words text-(--flow-text)">{titleOf(card)}</h3>
     </Entry>
@@ -210,8 +217,9 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
         <Unlocks count={shared.counts.get(card.key)} />
       </div>
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
-      <div data-meta className="text-[11px] text-(--flow-dim)">
+      <div data-meta className="flex items-baseline gap-2 text-[11px] text-(--flow-dim)">
         {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
+        <StartsIn left={shared.starts.get(card.key)?.left} words />
       </div>
     </Entry>
   );
@@ -241,6 +249,7 @@ export function UpNext({
   open,
   onOpen,
   selected,
+  starts,
   onPick,
 }: {
   cards: FlowCard[];
@@ -250,6 +259,7 @@ export function UpNext({
   open: boolean;
   onOpen: () => void;
   selected: string | undefined;
+  starts: Ahead["starts"];
   onPick: (card: FlowCard, event: MouseEvent) => void;
 }) {
   const shown = useShownGroups();
@@ -285,7 +295,7 @@ export function UpNext({
       if (!now.delete(card.key)) now.add(card.key);
       return now;
     });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), choices, picked, onCheck };
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), starts, choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   const onBulk = (bulk: Bulk) => {
     if (picked === undefined) return;

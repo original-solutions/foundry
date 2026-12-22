@@ -296,6 +296,18 @@ describe("slot by slot", () => {
     expect(within(view()!).getByRole("button", { name: /Export invoices/ }).getAttribute("aria-current")).toBe("true");
   });
 
+  it("says what is likely next, on the view and on the queue, leaving out a run on an offline machine", async () => {
+    const ago = (minutes: number) => ({ claimed_at: Date.now() - minutes * 60_000 });
+    const runs = [holding(1, ME, ago(10)), holding(2, OTHER, ago(28))];
+    const factory = { p1: { ...status("p1", { runs, ready: [ready(10), ready(11)] }), typical_build_minutes: 30 } };
+    await showFlow(fleet({ factory }, { machines: [machine(ME, "studio"), machine(OTHER, "rack-1", { status: "offline" })] }));
+    fireEvent.click(toggle());
+    const next = within(within(view()!).getByRole("region", { name: "Likely next" }));
+    expect(next.getAllByRole("listitem").map((one) => one.textContent)).toEqual([expect.stringMatching(/#1 frees its slot.*#10 starts/)]);
+    expect(within(within(view()!).getByRole("list", { name: "studio" })).getByText("· frees in ~20m")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Up next" })).getAllByText("Likely to start in about 20m")).toHaveLength(1);
+  });
+
   it("opens and closes on S, but not while typing", async () => {
     await showFlow(slowFleet());
     fireEvent.keyDown(document.body, { key: "s" });
@@ -1761,6 +1773,37 @@ describe("opening a card from the jump palette", () => {
     await waitFor(() => expect(screen.queryByRole("article", { name: "two" })).toBeNull());
     expect(document.activeElement?.tagName).toBe("ARTICLE");
     expect(document.activeElement).toBe(screen.getAllByRole("article")[0]);
+  });
+
+  it("leaves the keyboard where it is while a cold load still brings the board in, even as an alert turns into its run's card", async () => {
+    const run = "o__r__7__1";
+    const item: AttentionItem = { id: `run_stuck:${run}`, kind: "run_stuck", project: "p1", machine: ME, machine_name: "studio", what: "Run stuck: o/r#7", todo: "retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    const on = settings({ project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+    function Loading() {
+      const [loaded, setLoaded] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setLoaded(true)}>
+            Loaded
+          </button>
+          {withFleet(
+            withBoard(
+              <Shell.Provider value={noShell}>
+                <FlowRoute />
+              </Shell.Provider>,
+            ),
+            fleet({ factory: loaded ? { p1: status("p1", { held_up: [heldUp({ run, title: "held run" })] }) } : {}, records, settings: on }, { machines: [studio()] }),
+          )}
+        </>
+      );
+    }
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/attention": () => json(200, { items: [item] }) });
+    await renderApp(<Loading />, "/");
+    await screen.findByRole("article", { name: /Run stuck/ });
+    fireEvent.click(screen.getByRole("button", { name: "Loaded" }));
+    await screen.findByRole("article", { name: "held run" });
+    expect(screen.queryByRole("article", { name: /Run stuck/ })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("selects nothing for a key that is not on the board, and still takes card out of the address", async () => {

@@ -14,6 +14,7 @@ import { lostFocus, useFocusBack } from "../Modal";
 import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
 import { FlowCard, focusCard, leadOf } from "./FlowCard";
+import { aheadOf } from "./ahead";
 import { FlowBody } from "./FlowBody";
 import { waitsFor } from "./holds";
 import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
@@ -175,6 +176,7 @@ export function FlowPage({
   const { stale, contact = IN_CONTACT } = useFleetView();
   const reachOf = useMemo(() => reachIn(machines, contact), [machines, contact]);
   const now = useNow(30_000);
+  const ahead = useMemo(() => aheadOf(all, factory, now, (card) => reachOf(card) !== undefined), [all, factory, now, reachOf]);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
   const router = useRouter();
@@ -366,12 +368,14 @@ export function FlowPage({
   const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
   const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
   const shownKeys = useRef(cardKeys);
+  const loaded = useRef(false);
   useEffect(() => {
     const was = shownKeys.current.split("\n");
     shownKeys.current = cardKeys;
     const now = new Set(cardKeys.split("\n"));
-    if (was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusFirst();
-  }, [cardKeys, focusFirst]);
+    if (loaded.current && was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusFirst();
+    if (statusesIn) loaded.current = true;
+  }, [cardKeys, statusesIn, focusFirst]);
   useEffect(() => {
     holdBoardFocus(focusFirst);
     return () => releaseBoardFocus(focusFirst);
@@ -444,7 +448,7 @@ export function FlowPage({
         notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
@@ -513,6 +517,7 @@ export function FlowPage({
                     max={overview.data?.settings.max_runs}
                     qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings), machines)}
                     selected={selected?.key}
+                    ahead={ahead}
                     onGo={(card) => void navigate({ to: ".", search: (s) => ({ ...s, card }) })}
                     onClose={() => setSlotsOpen(false)}
                     toggle={slotsToggle}
@@ -567,7 +572,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
+      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} ahead={ahead} onClose={closePeek} />}
     </div>
   );
 }
