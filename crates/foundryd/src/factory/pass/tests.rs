@@ -14240,6 +14240,100 @@ mod director {
                 assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
             }
 
+            mod guarding_a_resumed_run {
+                use super::*;
+                use crate::factory::ledger::testing::put_resume_ask;
+                use crate::factory::runs::directing::LEFT_STUCK;
+                use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+
+                fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+                    put_resume_ask(
+                        &rig.ledger,
+                        me(),
+                        1,
+                        ResumeAsk {
+                            run: run.clone(),
+                            generation: 1,
+                            session: SessionId::random(),
+                            asked_by: ResumeAsker::Card { machine: me() },
+                            message: None,
+                            state,
+                        },
+                    );
+                }
+
+                #[test]
+                fn a_stuck_run_whose_ask_is_starting_is_not_retried_and_is_once_the_ask_is_deleted() {
+                    let mut rig = Rig::new();
+                    let sends = sends(&mut rig);
+                    ask_for(&rig, &sends.run, ResumeState::Starting);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(record(&rig, &sends.run), None);
+                    nothing_sent(&rig, &sends);
+
+                    ask_for_version(&rig, &sends.run, ResumeState::Deleted);
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(sends.hand.log(), posted_and_moved());
+                }
+
+                fn ask_for_version(rig: &Rig, run: &RunId, state: ResumeState) {
+                    put_resume_ask(
+                        &rig.ledger,
+                        me(),
+                        2,
+                        ResumeAsk {
+                            run: run.clone(),
+                            generation: 1,
+                            session: SessionId::random(),
+                            asked_by: ResumeAsker::Card { machine: me() },
+                            message: None,
+                            state,
+                        },
+                    );
+                }
+
+                #[test]
+                fn a_held_retry_is_not_sent_while_its_runs_ask_is_starting() {
+                    let mut rig = Rig::new();
+                    let sends = held_on_checks(&mut rig);
+                    ask_for(&rig, &sends.run, ResumeState::Starting);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(state_of(&rig, &sends.run), Some(("held", None)));
+                    nothing_sent(&rig, &sends);
+                }
+
+                #[test]
+                fn a_drafted_retry_is_not_buried_while_its_runs_ask_is_starting() {
+                    let mut rig = Rig::new();
+                    let sends = sends(&mut rig);
+                    rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                    directed(&mut rig, DIRECTOR);
+                    assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+
+                    ask_for(&rig, &sends.run, ResumeState::Starting);
+                    rig.hub.edit(5, |issue| issue.labels.clear());
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
+
+                    ask_for_version(&rig, &sends.run, ResumeState::Deleted);
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(
+                        state_of(&rig, &sends.run),
+                        Some(("dead", Some(LEFT_STUCK.into())))
+                    );
+                }
+            }
+
             fn sent_by_nobody(reason: &str) -> Vec<String> {
                 vec![director::retry_comment(
                     5,
