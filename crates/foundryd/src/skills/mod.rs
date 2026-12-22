@@ -199,6 +199,8 @@ mod library_removal {
             data.join("skills").join(format!("{DIGEST}.zip")),
             data.join("skills").join("backup.tar"),
             data.join("skills").join("notes.v1.part"),
+            data.join("skills").join(format!("{}.tar", &DIGEST[1..])),
+            data.join("skills").join(format!("{DIGEST}0.tar")),
             data.join("skills")
                 .join(format!("{}.tar", DIGEST.to_uppercase())),
             data.join("skills")
