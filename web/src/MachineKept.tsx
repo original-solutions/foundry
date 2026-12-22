@@ -8,6 +8,7 @@ import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSec
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { button, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
+import { SignInWithGithub } from "./SignInWithGithub";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
 
@@ -49,7 +50,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
   return (
     <Section title="Kept on this machine">
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
-      <Logins machine={machine} held={held} editable={access.editable} prefill={login} />
+      <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
     </Section>
@@ -76,7 +77,7 @@ function Sub({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Logins({ machine, held, editable, prefill }: { machine: MachineView; held?: MachineHeld; editable: boolean; prefill?: string }) {
+function Logins({ machine, held, editable, here, prefill }: { machine: MachineView; held?: MachineHeld; editable: boolean; here?: string; prefill?: string }) {
   const logins = held?.logins ?? [];
   const def = held?.default ?? null;
   return (
@@ -97,6 +98,7 @@ function Logins({ machine, held, editable, prefill }: { machine: MachineView; he
           )}
         </ul>
       )}
+      <SignInWithGithub machine={machine} editable={editable} here={here} />
       <AddToken machine={machine} editable={editable} logins={logins} defaultLogin={def} prefill={prefill} />
     </Sub>
   );
