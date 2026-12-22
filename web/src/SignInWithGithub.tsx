@@ -1,0 +1,107 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Dialog } from "radix-ui";
+import { useEffect, useState } from "react";
+import { Result, scrim, settled, Signing, type Running } from "./AddAccount";
+import { get, post, refused } from "./api";
+import type { MachineView } from "./fleet";
+import { primaryButton } from "./Modal";
+
+const TITLE = "Sign in with GitHub";
+const OWNER = "If the repo belongs to an organisation, an owner may need to give this account access or approve GitHub CLI.";
+
+interface Repo {
+  project: string;
+  repo: string;
+}
+
+type Outcome = { state: "pending" } | { state: "signed_in"; login: string; no_push: Repo[]; unchecked: Repo[] } | { state: "failed"; reason: string };
+
+const signIns = (machine: string) => `/api/machines/${encodeURIComponent(machine)}/github/sign-in`;
+const one = ({ machine, sign_in }: Running) => `${signIns(machine)}/${encodeURIComponent(sign_in)}`;
+const keyOf = ({ machine, sign_in }: Running) => ["github-sign-in", machine, sign_in];
+
+async function start(machine: string): Promise<Running> {
+  const { status, json } = await post(signIns(machine));
+  if (status !== 200) throw refused(status, json);
+  return { machine, sign_in: String(json.sign_in), terminal: String(json.terminal) };
+}
+
+const ask = async (running: Running) => (await get(one(running))) as unknown as Outcome;
+
+function Repos({ title, repos }: { title: string; repos: Repo[] }) {
+  if (repos.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <p>{title}:</p>
+      <ul aria-label={title} className="mt-1 list-disc pl-5">
+        {repos.map(({ project, repo }) => (
+          <li key={`${project} ${repo}`} className="break-words">{`${project} (${repo})`}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function shown(outcome: Outcome, name: string) {
+  switch (outcome.state) {
+    case "signed_in":
+      return (
+        <Result testId="signed-in-modal" title={TITLE} ok>
+          <p>{`Signed in as ${outcome.login} on ${name}.`}</p>
+          <Repos title={`${outcome.login} cannot push to`} repos={outcome.no_push} />
+          <Repos title="Could not be checked" repos={outcome.unchecked} />
+          {outcome.no_push.length + outcome.unchecked.length > 0 && <p className="mt-3">{OWNER}</p>}
+        </Result>
+      );
+    case "failed":
+      return <Result testId="sign-in-failed-modal" title={TITLE} ok={false}>{outcome.reason}</Result>;
+    case "pending":
+      return undefined;
+  }
+}
+
+export function SignInWithGithub({ machine, editable, here }: { machine: MachineView; editable: boolean; here?: string }) {
+  const [running, setRunning] = useState<Running>();
+  const client = useQueryClient();
+  const opening = useMutation({ mutationFn: start, onSuccess: setRunning });
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) post(`${one(running)}/cancel`).catch(() => {});
+    };
+  }, [client, running]);
+  return (
+    <>
+      {editable && (
+        <div className="mt-2">
+          <button type="button" className={primaryButton} disabled={opening.isPending} onClick={() => opening.mutate(machine.id)}>
+            Sign in with GitHub
+          </button>
+          <p className="mt-1 text-xs text-neutral-400">GitHub's own sign-in, in a terminal on {machine.name}. There is no token to make. To use a token made by hand, paste it below.</p>
+        </div>
+      )}
+      {opening.error && (
+        <p role="alert" className="mt-1 text-xs text-red-300">
+          {opening.error.message}
+        </p>
+      )}
+      <Dialog.Root open={running !== undefined} onOpenChange={(open) => !open && setRunning(undefined)}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={scrim} />
+          {running && (
+            <Signing
+              key={running.sign_in}
+              running={running}
+              name={machine.name}
+              title={TITLE}
+              here={here}
+              queryKey={keyOf(running)}
+              ask={() => ask(running)}
+              show={(outcome) => shown(outcome, machine.name)}
+            />
+          )}
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}

@@ -125,20 +125,20 @@ function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; titl
   );
 }
 
-interface Running {
+export interface Running {
   machine: string;
   sign_in: string;
   terminal: string;
 }
 
-function Result({ testId, title, ok, children }: { testId: string; title: string; ok: boolean; children: ReactNode }) {
+export function Result({ testId, title, ok, children }: { testId: string; title: string; ok: boolean; children: ReactNode }) {
   const focus = useReturnFocus();
   return (
     <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
       <DialogHead title={title} />
       <div className="flex w-full shrink-0 items-start gap-2.5 px-5 pt-3 pb-5">
         {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
-        <p className="flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</p>
+        <div className="flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</div>
       </div>
       <Footer>
         <Done />
@@ -164,7 +164,7 @@ function outcomeShown(outcome: SignInOutcome, name: string, title: string) {
   }
 }
 
-const settled = (outcome: SignInOutcome | undefined) => outcome !== undefined && outcome.state !== "pending";
+export const settled = (outcome: { state: string } | undefined) => outcome !== undefined && outcome.state !== "pending";
 
 const linkDownFor = 30000;
 const checkHeldFor = 180000;
@@ -175,14 +175,23 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-function Signing({ running, name, title, here, onSignedIn }: { running: Running; name: string; title: string; here?: string; onSignedIn?: () => void }) {
+export function Signing<O extends { state: string }>({ running, name, title, here, queryKey, ask, show, onSignedIn }: {
+  running: Running;
+  name: string;
+  title: string;
+  here?: string;
+  queryKey: readonly string[];
+  ask: () => Promise<O>;
+  show: (outcome: O) => ReactNode;
+  onSignedIn?: () => void;
+}) {
   const [endedAt, setEndedAt] = useState<number>();
   const [releasedAt, setReleasedAt] = useState<number>();
   const ended = endedAt !== undefined;
   const focus = useReturnFocus();
   const outcome = useQuery({
-    queryKey: ["sign-in", running.machine, running.sign_in],
-    queryFn: () => signInOutcome(running.machine, running.sign_in),
+    queryKey,
+    queryFn: ask,
     retry: 2,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -198,7 +207,7 @@ function Signing({ running, name, title, here, onSignedIn }: { running: Running;
     const timer = setTimeout(() => setReleasedAt(endedAt), Math.max(0, endedAt + checkHeldFor - Date.now()));
     return () => clearTimeout(timer);
   }, [endedAt]);
-  const shown = outcome.data && outcomeShown(outcome.data, name, title);
+  const shown = outcome.data && show(outcome.data);
   if (shown) return shown;
   const failed = failedAfter(outcome, endedAt);
   if (failed) return <Result testId="sign-in-failed-modal" title={title} ok={false}>{failed.message}</Result>;
@@ -240,7 +249,17 @@ export function AddClaudeAccount({ open, onClose, onSignedIn, machines, here }: 
         <Dialog.Overlay className={scrim} />
         {open !== undefined &&
           (running ? (
-            <Signing key={running.sign_in} running={running} name={nameOf(running.machine)} title={title} here={here} onSignedIn={onSignedIn} />
+            <Signing
+              key={running.sign_in}
+              running={running}
+              name={nameOf(running.machine)}
+              title={title}
+              here={here}
+              queryKey={["sign-in", running.machine, running.sign_in]}
+              ask={() => signInOutcome(running.machine, running.sign_in)}
+              show={(outcome) => outcomeShown(outcome, nameOf(running.machine), title)}
+              onSignedIn={onSignedIn}
+            />
           ) : (
             <Pick open={open} title={title} machines={machines} onStarted={(machine, started) => setRunning({ machine, ...started })} />
           ))}
