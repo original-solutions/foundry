@@ -9,7 +9,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { FactoryConfig, MachineList, Placement, PlacementPreview, Shipping, UsageAnswer } from "./generated/rest";
+import type { FactoryConfig, MachineList, Placement, PlacementPreview, RunFindings, Shipping, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
@@ -72,6 +72,7 @@ const daemonDefaults: Routes = {
   "/api/machines": () => json(200, { me: "me", machines: [] } satisfies MachineList),
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
+  "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),
   "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
   "POST /api/issues/search": () => json(200, { items: [], skipped: [] } satisfies IssueSearch),
 };
