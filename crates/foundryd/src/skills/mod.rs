@@ -202,7 +202,7 @@ mod library_removal {
             data.join("skills").join(format!("{}.tar", &DIGEST[1..])),
             data.join("skills").join(format!("{DIGEST}0.tar")),
             data.join("skills")
-                .join(format!("{}.tar", DIGEST.to_uppercase())),
+                .join(format!("{}.tar", DIGEST.replace('0', "e").to_uppercase())),
             data.join("skills")
                 .join("tmp")
                 .join("mine")
