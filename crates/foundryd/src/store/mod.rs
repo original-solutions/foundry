@@ -335,6 +335,7 @@ impl From<Arc<Mutex<Store>>> for SharedStore {
 pub(crate) enum Op {
     Apply(&'static str),
     ApplyFactory,
+    DirectorThread,
     SessionTurn,
     SessionsOf,
     Since,

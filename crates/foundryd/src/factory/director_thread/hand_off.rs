@@ -307,16 +307,16 @@ fn still_due(
 }
 
 fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<Given>, StoreError> {
-    let thread = lock(store).director_thread()?;
     let kept = u64::from(days_kept.get()) * DAY_MS;
     let past = |at: &str| parse_ts(at).is_some_and(|at| now.saturating_sub(at) > kept);
-    let newest = thread.iter().rev().find_map(|entry| match entry {
-        FactoryBody::DirectorSummary(summary) => Some(summary),
-        _ => None,
-    });
-    if newest.is_some_and(|summary| parse_ts(&summary.at).is_some() && !past(&summary.at)) {
-        return Ok(Vec::new());
-    }
+    let thread = {
+        let store = lock(store);
+        let newest = store.newest_director_summary()?;
+        if newest.is_some_and(|summary| parse_ts(&summary.at).is_some() && !past(&summary.at)) {
+            return Ok(Vec::new());
+        }
+        store.director_thread()?
+    };
     let mut messages: BTreeMap<uuid::Uuid, &DirectorMessage> = BTreeMap::new();
     let mut settled: BTreeMap<uuid::Uuid, &DirectorReply> = BTreeMap::new();
     for entry in &thread {
@@ -346,9 +346,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
     Ok(thread
         .iter()
         .filter_map(|entry| match entry {
-            FactoryBody::DirectorEvent(event)
-                if event.event != DirectorEventKind::Unknown && past(&event.at) =>
-            {
+            FactoryBody::DirectorEvent(event) if readable(&event.event) && past(&event.at) => {
                 Some(given_event(event))
             }
             FactoryBody::DirectorMessage(message) if pair_past(&message.id) => {
@@ -365,6 +363,16 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             _ => None,
         })
         .collect())
+}
+
+fn readable(event: &DirectorEventKind) -> bool {
+    !matches!(
+        event,
+        DirectorEventKind::Unknown
+            | DirectorEventKind::RulingEnded {
+                answer: Some(RulingEnd::Unknown)
+            }
+    )
 }
 
 fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> bool {
@@ -691,7 +699,7 @@ mod tests {
 
     use foundry_proto::director_thread::{
         DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-        DirectorReply, DirectorSaved, DirectorSummary, ProposedLearning,
+        DirectorReply, DirectorSaved, DirectorSummary, ProposedLearning, RulingEnd,
     };
     use foundry_proto::factory::{FactoryBody, FactoryRecord, FactorySettings};
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
@@ -708,7 +716,7 @@ mod tests {
     use crate::factory::ledger::{Hide, WallClock, format_ts};
     use crate::factory::messages::LINE_LIMIT;
     use crate::factory::worker::WorkerError;
-    use crate::store::{Applied, Store};
+    use crate::store::{Applied, Op, Store};
 
     const DAY: u64 = 24 * 60 * 60 * 1000;
     const MINUTE: u64 = 60 * 1000;
@@ -1245,6 +1253,23 @@ mod tests {
     }
 
     #[test]
+    fn a_young_summary_holds_the_next_one_back_without_a_read_of_the_thread() {
+        let mut rig = Rig::holding(vec![
+            summary(place(3, 2), 6, vec![]),
+            event(place(1, 1), 20),
+        ]);
+        rig.store.lock().unwrap().fail(Op::DirectorThread, 1);
+        rig.tick();
+        assert_eq!(rig.started(), 0);
+        assert_eq!(rig.store.lock().unwrap().failing(Op::DirectorThread), 1);
+        rig.pass(DAY + 1);
+        rig.tick();
+        assert_eq!(rig.store.lock().unwrap().failing(Op::DirectorThread), 0);
+        rig.tick();
+        assert_eq!(rig.started(), 1);
+    }
+
+    #[test]
     fn it_asks_for_a_hand_off_session_and_starts_nothing_when_refused() {
         let mut rig = Rig::holding(vec![event(place(1, 1), 20)]);
         rig.sessions.0.lock().unwrap().full = true;
@@ -1421,20 +1446,57 @@ mod tests {
     }
 
     #[test]
-    fn an_event_of_a_kind_this_build_does_not_know_is_neither_given_nor_discarded() {
-        let mut unknown = event(place(1, 1), 20);
-        let FactoryBody::DirectorEvent(event_here) = &mut unknown else {
-            unreachable!()
-        };
-        event_here.event = DirectorEventKind::Unknown;
-        let mut rig = Rig::holding(vec![unknown]);
+    fn an_event_this_build_cannot_read_in_full_is_neither_given_nor_discarded() {
+        for kind in [
+            DirectorEventKind::Unknown,
+            DirectorEventKind::RulingEnded {
+                answer: Some(RulingEnd::Unknown),
+            },
+        ] {
+            let mut unknown = event(place(1, 1), 20);
+            let FactoryBody::DirectorEvent(event_here) = &mut unknown else {
+                unreachable!()
+            };
+            event_here.event = kind;
+            let mut rig = Rig::holding(vec![unknown]);
+            rig.tick();
+            assert_eq!(rig.sessions.0.lock().unwrap().asked_for, vec![]);
+            rig.put(event(place(2, 1), 20));
+            rig.tick();
+            rig.says(NONE_PROPOSED);
+            assert_eq!(rig.summaries()[0].covers, vec![place(2, 1)]);
+            assert_eq!(rig.held(), vec![place(1, 1), rig.summaries()[0].place]);
+        }
+    }
+
+    #[test]
+    fn a_ruling_that_ended_with_an_answer_this_build_reads_or_none_is_covered() {
+        for answer in [None, Some(RulingEnd::Finished)] {
+            let mut ended = event(place(1, 1), 20);
+            let FactoryBody::DirectorEvent(event_here) = &mut ended else {
+                unreachable!()
+            };
+            event_here.event = DirectorEventKind::RulingEnded { answer };
+            let mut rig = Rig::holding(vec![ended]);
+            rig.tick();
+            rig.says(NONE_PROPOSED);
+            assert_eq!(rig.summaries()[0].covers, vec![place(1, 1)]);
+        }
+    }
+
+    #[test]
+    fn a_reply_that_settles_the_message_first_while_a_session_reads_stores_no_summary() {
+        let mut rig = Rig::holding(vec![message(place(1, 1), 20, 7), reply(place(3, 1), 20, 7)]);
         rig.tick();
-        assert_eq!(rig.sessions.0.lock().unwrap().asked_for, vec![]);
-        rig.put(event(place(2, 1), 20));
-        rig.tick();
+        assert_eq!(rig.started(), 1);
+        rig.put(reply(place(2, 2), 20, 7));
         rig.says(NONE_PROPOSED);
-        assert_eq!(rig.summaries()[0].covers, vec![place(2, 1)]);
-        assert_eq!(rig.held(), vec![place(1, 1), rig.summaries()[0].place]);
+        rig.failed(3);
+        rig.tick();
+        assert_eq!(rig.started(), 2);
+        assert!(rig.events(1).contains("answer 7 from 2"));
+        rig.says(NONE_PROPOSED);
+        assert_eq!(rig.held(), vec![rig.summaries()[0].place]);
     }
 
     #[test]

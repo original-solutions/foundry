@@ -33,6 +33,10 @@ function Proposed({ summary, index, proposal }: { summary: Stamp; index: number;
   useEffect(() => {
     if (save.isSuccess && lostFocus()) said.current?.focus();
   }, [save.isSuccess]);
+  const pressed = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (save.isError && lostFocus()) pressed.current?.focus();
+  }, [save.isError]);
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-2 py-3 text-[13px]">
       <div className="min-w-0 flex-1 basis-56">
@@ -51,7 +55,7 @@ function Proposed({ summary, index, proposal }: { summary: Stamp; index: number;
           Saved
         </span>
       ) : (
-        <button type="button" aria-label={`Save the learning: ${proposal.text}`} onClick={() => save.mutate()} disabled={save.isPending} className={button}>
+        <button ref={pressed} type="button" aria-label={`Save the learning: ${proposal.text}`} onClick={() => save.mutate()} disabled={save.isPending} className={button}>
           Save
         </button>
       )}

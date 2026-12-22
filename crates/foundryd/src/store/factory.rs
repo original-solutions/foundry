@@ -712,6 +712,8 @@ impl Store {
     }
 
     pub fn director_thread(&self) -> Result<Vec<FactoryBody>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::DirectorThread)?;
         let mut query = self.db.read(
             "SELECT kind, id, version, record FROM factory_records
              WHERE kind IN ('director_event', 'director_message', 'director_reply',
@@ -744,6 +746,26 @@ impl Store {
         }
         thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
         Ok(thread.into_iter().map(|(_, body)| body).collect())
+    }
+
+    pub fn newest_director_summary(&self) -> Result<Option<DirectorSummary>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT MAX(id), record FROM factory_records
+             WHERE kind = 'director_summary' AND id < ?1",
+        )?;
+        let mut below = "~".to_owned();
+        loop {
+            let (id, json): (Option<String>, Option<String>) =
+                query.query_row([&below], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let Some((id, json)) = id.zip(json) else {
+                return Ok(None);
+            };
+            match decode_row("director_summary", &id, &json) {
+                Ok(FactoryBody::DirectorSummary(summary)) => return Ok(Some(summary)),
+                Ok(body) => return Err(wrong_kind_of("director_summary", &id, &body)),
+                Err(_) => below = id,
+            }
+        }
     }
 
     pub fn director_summary(&self, place: &Stamp) -> Result<Option<DirectorSummary>, StoreError> {
@@ -5992,6 +6014,66 @@ mod hand_off {
         put(&mut store, 1, 1, summary(place(1, 1), vec![]));
         put(&mut store, 1, 2, summary(place(2, 1), vec![place(1, 1)]));
         assert_eq!(places(&store), [place(1, 1), place(2, 1)]);
+    }
+
+    #[test]
+    fn the_newest_summary_is_the_last_by_place_and_none_when_there_is_no_summary() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, event(place(90, 1)));
+        assert_eq!(store.newest_director_summary().unwrap(), None);
+        for (by, version, seq) in [(1, 2, 9), (2, 1, 10), (1, 3, 10)] {
+            let stored = put(&mut store, by, version, summary(place(seq, by), vec![]));
+            assert_eq!(stored, Applied::Stored);
+        }
+        let newest = store.newest_director_summary().unwrap().unwrap();
+        assert_eq!(newest.place, place(10, 2));
+        assert_eq!(
+            places(&store),
+            [place(9, 1), place(10, 1), place(10, 2), place(90, 1)]
+        );
+    }
+
+    #[test]
+    fn a_summary_this_build_cannot_read_is_passed_over_for_the_newest_it_can() {
+        let (_dir, mut store) = open();
+        for seq in 1..=4 {
+            put(&mut store, 1, seq, summary(place(seq, 1), vec![]));
+        }
+        let unread = |seq: u64| {
+            store
+                .db
+                .conn()
+                .execute(
+                    "UPDATE factory_records SET record = '{}' WHERE id LIKE ?1",
+                    [format!("{seq:020}/%")],
+                )
+                .unwrap()
+        };
+        assert_eq!(unread(4) + unread(3), 2);
+        let newest = store.newest_director_summary().unwrap().unwrap();
+        assert_eq!(newest.place, place(2, 1));
+        assert_eq!(unread(2) + unread(1), 2);
+        assert_eq!(store.newest_director_summary().unwrap(), None);
+    }
+
+    #[test]
+    fn a_batch_that_fails_after_a_summary_still_discards_what_it_lists() {
+        let (_dir, mut store) = open();
+        let owner = machine(1);
+        let record = |version, body| FactoryRecord {
+            owner,
+            version,
+            body,
+        };
+        let batch = [
+            record(1, event(place(1, 1))),
+            record(2, summary(place(2, 1), vec![place(1, 1)])),
+            record(u64::MAX, event(place(3, 1))),
+        ];
+        let failed = store.apply_factory_batch(&batch, owner, |_| {}, |_| {});
+        assert!(failed.is_err());
+        assert_eq!(places(&store), [place(2, 1)]);
+        assert!(!stored_text(&store).contains("the secret of"));
     }
 
     #[test]

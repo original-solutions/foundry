@@ -102,6 +102,44 @@ describe("hand off", () => {
     await waitFor(() => expect(document.activeElement).toBe(saved));
   });
 
+  it("leaves focus where the person moved it when a Save is answered", async () => {
+    let answer: (response: Response) => void = () => {};
+    fakeDaemon({ [`POST ${saveOf(0)}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await renderApp(<DirectorProposals summary={summary({ text: "First" }, { text: "Second" })} />);
+    fireEvent.click(save(item("First"))!);
+    await waitFor(() => expect((save(item("First")) as HTMLButtonElement).disabled).toBe(true));
+    const second = save(item("Second"))!;
+    second.focus();
+    answer(json(200, { saved: true }));
+    await within(item("First")).findByText("Saved");
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("returns focus to Save after each refusal that finds it lost, and not when the person moved it", async () => {
+    let answer: ((response: Response) => void) | undefined;
+    fakeDaemon({ [`POST ${saveOf(0)}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await renderApp(<DirectorProposals summary={summary({ text: "First" }, { text: "Second" })} />);
+    const refused = async (whilePending: () => void) => {
+      const pressed = save(item("First")) as HTMLButtonElement;
+      pressed.focus();
+      fireEvent.click(pressed);
+      await waitFor(() => expect(pressed.disabled && answer).toBeTruthy());
+      whilePending();
+      answer!(json(503, { error: "not now" }));
+      answer = undefined;
+      await waitFor(() => expect(pressed.disabled).toBe(false));
+      return pressed;
+    };
+    const blur = () => (document.activeElement as HTMLElement).blur();
+    for (let press = 0; press < 2; press++) {
+      const pressed = await refused(blur);
+      await waitFor(() => expect(document.activeElement).toBe(pressed));
+    }
+    const second = save(item("Second"))!;
+    await refused(() => second.focus());
+    expect(document.activeElement).toBe(second);
+  });
+
   it("leaves focus alone when a proposal is Saved from the start", async () => {
     fakeDaemon({});
     await renderApp(<DirectorProposals summary={summary({ saved: true })} />);

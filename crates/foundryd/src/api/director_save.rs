@@ -8,16 +8,17 @@ use axum::{Json, Router};
 use foundry_proto::director_thread::{DirectorSaved, ProposedLearning};
 use foundry_proto::factory::FactoryBody;
 use foundry_proto::ids::MachineId;
-use foundry_proto::settings::{Edit, EditId, LEARNING_TEXT_RULE, Stamp};
+use foundry_proto::settings::{Edit, EditId, Stamp};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{ApiError, answered, edit_status, not_carried, on_store, unprocessable_field};
+use super::director_settings::learning_refusal;
+use super::{ApiError, answered, not_carried, on_store};
 use crate::attention::{Acting, acting_for};
-use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::coordinator::Coordinator;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
-use crate::sync::call::CARRIED;
+use crate::sync::call::{CARRIED, CallError};
 
 struct Held {
     coordinator: Arc<Coordinator>,
@@ -67,26 +68,6 @@ fn proposed(
         .and_then(|held| held.learnings.into_iter().nth(proposal as usize)))
 }
 
-fn learning_refusal(error: CoordinatorError) -> ApiError {
-    if let CoordinatorError::Refused {
-        reason,
-        field: Some(field),
-    }
-    | CoordinatorError::Conflict {
-        reason,
-        field: Some(field),
-        ..
-    } = &error
-    {
-        match field.as_str() {
-            "text" => return unprocessable_field(LEARNING_TEXT_RULE.to_owned(), "text"),
-            "project" => return ApiError::NotFound(reason.clone()),
-            _ => {}
-        }
-    }
-    ApiError::Rejected(edit_status(&error), error.to_string())
-}
-
 async fn save(
     State(held): State<Arc<Held>>,
     Path((seq, by, index)): Path<(String, String, String)>,
@@ -115,6 +96,15 @@ async fn save(
             );
             return Ok(match held.peers.call(acting, &path, None, &[]).await {
                 Ok(answer) => answered(answer),
+                Err(CallError::Older(name)) => {
+                    return Err(ApiError::Rejected(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!(
+                            "{name} runs an older Foundry, which cannot save a proposed \
+                             learning: update {name}"
+                        ),
+                    ));
+                }
                 Err(refused) => not_carried(&refused),
             });
         }
@@ -161,7 +151,7 @@ mod tests {
     use foundry_proto::factory::FactoryBody;
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, ProjectId};
-    use foundry_proto::messages::{PROTOCOL, PeerMessage};
+    use foundry_proto::messages::{DIRECTOR_SAVE_SINCE, PROTOCOL, PeerMessage};
     use foundry_proto::settings::{Edit, Machine, Project, Stamp};
     use futures::future::BoxFuture;
     use serde_json::{Value, json};
@@ -213,6 +203,10 @@ mod tests {
         }
 
         async fn with(acting: Option<MachineId>) -> Self {
+            Self::speaking(acting, PROTOCOL).await
+        }
+
+        async fn speaking(acting: Option<MachineId>, protocol: u16) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let project = ProjectId::random();
@@ -259,12 +253,12 @@ mod tests {
                 _server: server,
             };
             if let Some(peer) = acting {
-                served.link(peer).await;
+                served.link(peer, protocol).await;
             }
             served
         }
 
-        async fn link(&self, peer: MachineId) {
+        async fn link(&self, peer: MachineId, protocol: u16) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -272,13 +266,13 @@ mod tests {
             });
             let Conn { send, mut recv } = theirs;
             let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
+                protocol,
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
             };
             let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
+                protocol,
                 records: Vec::new(),
             };
             for message in [hello, nothing] {
@@ -566,6 +560,23 @@ mod tests {
         assert_eq!((status, answer), (200, json!({ "saved": true })));
         assert_eq!(*served.called.lock().unwrap(), [path(summary, 0)]);
         assert_eq!(served.learnings(), []);
+        assert!(!served.saved(summary, 0));
+    }
+
+    #[tokio::test]
+    async fn a_press_with_an_older_acting_machine_is_503_saying_to_update_it_and_sends_nothing() {
+        let acting = MachineId::random();
+        let served = Served::speaking(Some(acting), DIRECTOR_SAVE_SINCE - 1).await;
+        let summary = served.summarised(&["Name the file."]);
+
+        let answer = served.press(summary, 0).await;
+
+        let error = format!(
+            "{acting} runs an older Foundry, which cannot save a proposed learning: update {acting}"
+        );
+        assert_eq!(answer, (503, json!({ "error": error })));
+        assert!(served.called.lock().unwrap().is_empty());
+        assert_eq!(served.learnings(), vec![]);
         assert!(!served.saved(summary, 0));
     }
 
