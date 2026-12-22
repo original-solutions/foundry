@@ -60,8 +60,9 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::ACCOUNTS_SINCE;
+use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -379,7 +380,13 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    let body = if starts(parts.uri.path()) && older(api.peers.protocols().get(&owner).copied()) {
+    let speaks = api.peers.protocols().get(&owner).copied();
+    if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE)
+        && names_codex(parts.uri.path(), &body)
+    {
+        return older_for_codex(&machine_name(&api, owner).await);
+    }
+    let body = if starts(parts.uri.path()) && older(speaks) {
         if chooses(parts.uri.path(), &body) {
             return older_for_choice(&machine_name(&api, owner).await);
         }
@@ -438,6 +445,23 @@ fn starts(path: &str) -> bool {
     )
 }
 
+fn signs_in(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/machines/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "accounts", "sign-in"])
+    )
+}
+
+fn names_codex(path: &str, body: &[u8]) -> bool {
+    (starts(path) || signs_in(path))
+        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
+            body.get("provider")
+                .is_some_and(|provider| provider == Provider::Codex.as_str())
+        })
+}
+
 fn chooses(path: &str, body: &[u8]) -> bool {
     if !starts(path) {
         return false;
@@ -448,6 +472,7 @@ fn chooses(path: &str, body: &[u8]) -> bool {
     let set = |name: &str| fields.get(name).is_some_and(|value| !value.is_null());
     set("account")
         || set("effort")
+        || set("provider")
         || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
 }
 
@@ -472,6 +497,13 @@ pub(super) fn start_body(
 
 fn older(speaks: Option<u16>) -> bool {
     speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
+}
+
+fn older_for_codex(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot run Codex. Update it first."),
+    )
 }
 
 fn older_for_choice(name: &str) -> Response {
