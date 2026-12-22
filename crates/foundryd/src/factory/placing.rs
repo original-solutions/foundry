@@ -32,6 +32,7 @@ use foundry_proto::messages::{
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
+use crate::factory::held::SANDBOX_REASON;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
@@ -668,6 +669,9 @@ fn not_held(
         Need::Run | Need::Gate | Need::GateSession | Need::Council
     ) {
         why.extend(claude_code_reason(held));
+    }
+    if matches!(need, Need::Run | Need::GateSession) && !held.sandbox {
+        why.push(SANDBOX_REASON.to_owned());
     }
     (!why.is_empty()).then(|| why.join(", "))
 }

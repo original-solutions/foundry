@@ -4929,6 +4929,7 @@ mod tests {
             let held = foundry_proto::factory::MachineHeld {
                 logins: vec![LOGIN.into()],
                 skill: true,
+                sandbox: true,
                 ..Default::default()
             };
             store

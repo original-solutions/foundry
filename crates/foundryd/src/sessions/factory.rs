@@ -29,6 +29,7 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use crate::factory::held::{SANDBOX_REASON, SandboxCheck};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::terminals::TerminalError;
@@ -436,6 +437,12 @@ fn owner_setup_refusal(home: Option<&Path>, worktree: &Path) -> Result<(), Sessi
     git_refusal(git, netrc.as_deref(), worktree)
 }
 
+fn sandbox_refusal(check: Option<&SandboxCheck>) -> Result<(), SessionError> {
+    check
+        .map_or(Ok(()), |check| check.run(&*crate::clock::system()))
+        .map_err(|why| SessionError::Refused(format!("{SANDBOX_REASON}; {why}")))
+}
+
 /// One thing in the owner's git setup that would answer github.com before the askpass: what it
 /// is, the config key (or netrc entry) it is in, and the file. No value: a header, a URL's
 /// password and a netrc password are secrets.
@@ -836,9 +843,11 @@ impl Sessions {
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
             let hub_home = inner.hub_home();
+            let sandbox = inner.sandbox_check();
             let (env, hub) = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
+                sandbox_refusal(sandbox.as_ref())?;
                 let hub = crate::skills::hub::find(hub_home)
                     .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
                 let Some(hub) = hub else {
@@ -993,7 +1002,14 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let (home, checked) = (inner.git_home(), worktree.clone());
-            blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
+            let sandbox = matches!(args, FactoryArgs::Local)
+                .then(|| inner.sandbox_check())
+                .flatten();
+            blocking(move || {
+                owner_setup_refusal(home.as_deref(), &checked)?;
+                sandbox_refusal(sandbox.as_ref())
+            })
+            .await??;
             let launch = FactoryLaunch {
                 project: start.project,
                 effort: start.effort,
@@ -1207,6 +1223,14 @@ impl Inner {
         #[cfg(not(test))]
         {
             None
+        }
+    }
+
+    fn sandbox_check(&self) -> Option<SandboxCheck> {
+        match self.sandbox.get() {
+            Some(check) => check.clone(),
+            None if cfg!(test) => None,
+            None => SandboxCheck::of_this_machine(),
         }
     }
 

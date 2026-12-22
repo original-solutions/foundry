@@ -1117,6 +1117,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
     }
 
     mod sandbox {
+        use super::super::gate_session_retries_writes_and_waits::{crash, crashed_four_times};
         use super::*;
 
         #[test]
@@ -1145,7 +1146,20 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             assert_eq!(passes, [1, 3, 6, 11, 20]);
             assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 5);
             assert!(!has_step(&rig, &run, "gate-session-retried"));
-            assert_eq!(Log::read(&rig.events(&run)).tally(2).gate_retries, 0);
+            assert!(!has_step(&rig, &run, "gate-failing"));
+            assert_eq!(Log::read(&rig.events(&run)).max_attempt, 1);
+        }
+
+        #[test]
+        fn a_gate_session_that_exits_at_every_start_sticks_and_spends_no_gate_retry() {
+            let (mut rig, run, _hub) = on();
+            placed(&mut rig, &run, 1);
+            crashed_four_times(&mut rig, &run);
+            crash(&mut rig, &run, 1);
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(starts(&rig).len(), 5);
+            assert!(!has_step(&rig, &run, "gate-failing"));
+            assert_eq!(Log::read(&rig.events(&run)).max_attempt, 1);
         }
 
         #[test]

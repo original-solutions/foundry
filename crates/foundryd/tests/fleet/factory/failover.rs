@@ -719,7 +719,8 @@ async fn rig_machine(
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         )
-        .with_secrets(held.clone()),
+        .with_secrets(held.clone())
+        .with_sandbox(None),
     );
     let hook_router = sessions.router();
     let api = Api::new(

@@ -482,6 +482,7 @@ fn gate_machine(view: FleetViewBuilder) -> FleetViewBuilder {
             MachineHeld {
                 logins: vec![LOGIN.into()],
                 skill: true,
+                sandbox: true,
                 ..Default::default()
             },
         )

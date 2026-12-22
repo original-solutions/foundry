@@ -2008,6 +2008,7 @@ mod tests {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: true,
                     ..Default::default()
                 },
             )
@@ -5193,6 +5194,7 @@ mod tests {
                         MachineHeld {
                             logins: vec![LOGIN.into()],
                             skill: true,
+                            sandbox: true,
                             ..Default::default()
                         },
                     )
@@ -8139,6 +8141,7 @@ mod tests {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: true,
                         ..Default::default()
                     },
                 )

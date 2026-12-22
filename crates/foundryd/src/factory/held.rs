@@ -120,7 +120,117 @@ pub struct SandboxCheck {
 
 impl SandboxCheck {
     pub fn of_this_machine() -> Option<Self> {
-        None
+        cfg!(target_os = "linux").then(|| Self {
+            bwrap: PathBuf::from("bwrap"),
+            socat: PathBuf::from("socat"),
+        })
+    }
+
+    pub(crate) fn run(&self, clock: &dyn Clock) -> Result<(), String> {
+        ran(
+            "a user namespace inside bwrap",
+            Command::new(&self.bwrap).args([
+                "--unshare-user",
+                "--unshare-pid",
+                "--dev-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "unshare",
+                "-Ur",
+                "true",
+            ]),
+            clock,
+        )?;
+        ran("socat -V", Command::new(&self.socat).arg("-V"), clock)?;
+        Ok(())
+    }
+}
+
+struct SandboxWatch {
+    check: Option<SandboxCheck>,
+    running: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    began: Option<Duration>,
+    able: bool,
+    unable: Option<String>,
+}
+
+impl SandboxWatch {
+    fn new(check: Option<SandboxCheck>) -> Self {
+        Self {
+            able: check.is_none(),
+            check,
+            running: None,
+            began: None,
+            unable: None,
+        }
+    }
+
+    fn begin_when_due(&mut self, clock: &Arc<dyn Clock>) {
+        let now = clock.now();
+        if let Some(check) = &self.check
+            && self.running.is_none()
+            && self
+                .began
+                .is_none_or(|at| now.saturating_sub(at) >= SANDBOX_CHECK_EVERY)
+        {
+            let (check, clock) = (check.clone(), clock.clone());
+            self.running = Some(tokio::task::spawn_blocking(move || check.run(&*clock)));
+            self.began = Some(now);
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+    }
+
+    async fn first(&mut self, clock: &Arc<dyn Clock>, until: Duration) {
+        while let Some(running) = self.running.as_mut()
+            && clock.now() < until
+        {
+            let done = tokio::select! {
+                done = running => Some(done),
+                () = tokio::time::sleep(POLL) => None,
+            };
+            if let Some(done) = done {
+                self.running = None;
+                self.read(done);
+            }
+        }
+    }
+
+    async fn read_finished(&mut self) {
+        if let Some(done) = self.running.take_if(|running| running.is_finished()) {
+            self.read(done.await);
+        }
+    }
+
+    fn read(&mut self, done: Result<Result<(), String>, tokio::task::JoinError>) {
+        let result = done.unwrap_or_else(|error| {
+            Err(if error.is_panic() {
+                "the sandbox check panicked"
+            } else {
+                "the sandbox check was cancelled"
+            }
+            .to_owned())
+        });
+        self.able = result.is_ok();
+        match result {
+            Ok(()) => {
+                if self.unable.take().is_some() {
+                    tracing::info!("this machine can start the sandbox again");
+                }
+            }
+            Err(why) => {
+                if self.unable.as_ref() != Some(&why) {
+                    tracing::warn!(%why, "{SANDBOX_REASON}");
+                    self.unable = Some(why);
+                }
+            }
+        }
     }
 }
 
@@ -200,6 +310,8 @@ pub(crate) async fn run_with(
             .flatten()
     });
     let mut reading = Some(read_in_background(&claude, &clock));
+    let mut sandbox = SandboxWatch::new(sandbox);
+    sandbox.begin_when_due(&clock);
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
     {
@@ -212,6 +324,7 @@ pub(crate) async fn run_with(
             reading = None;
         }
     }
+    sandbox.first(&clock, started + CHECK_EVERY).await;
     loop {
         let checked = clock.now();
         if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
@@ -236,8 +349,10 @@ pub(crate) async fn run_with(
             probing = Some(tokio::task::spawn_blocking(move || probe(&review, &*clock)));
             probed_at = Some(checked);
         }
+        sandbox.read_finished().await;
+        sandbox.begin_when_due(&clock);
+        let able = sandbox.able;
         // No `last` makes the check write whatever it finds.
-        let unchecked = sandbox.is_none();
         let (store, secrets, install, watch, link, probed, last, claude_code, command, path) = (
             store.clone(),
             secrets.clone(),
@@ -269,7 +384,7 @@ pub(crate) async fn run_with(
                 &*secrets,
                 &watch,
                 review_ok(&review),
-                unchecked,
+                able,
                 install.as_deref(),
                 keys,
                 last,
@@ -313,6 +428,7 @@ pub(crate) async fn run_with(
             && !probing
                 .as_ref()
                 .is_some_and(tokio::task::JoinHandle::is_finished)
+            && !sandbox.finished()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;

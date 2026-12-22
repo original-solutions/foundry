@@ -2846,6 +2846,7 @@ pub(crate) mod tests {
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
             writes_lessons: false,
+            sandbox: false,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3318,6 +3319,7 @@ pub(crate) mod tests {
             held,
             MachineHeld {
                 writes_lessons: false,
+                sandbox: false,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,
