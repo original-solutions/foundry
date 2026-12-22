@@ -532,7 +532,9 @@ impl Reader {
             Ok((reading, health)) => {
                 let keys_epoch = reading.keys_epoch;
                 self.keep_reading(Some(reading));
-                source.session_keys.pool_read(url, keys_epoch, read_at);
+                source
+                    .session_keys
+                    .pool_read(url, keys_epoch, read_at + STALE_AFTER);
                 health
             }
             Err(why) => {
@@ -2540,6 +2542,22 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_read_keeps_a_key_past_five_minutes_until_the_read_is_stale() {
+            let stub = Stub::answering(200, free(1)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            let url = &stub.url;
+            rig.session_keys.start(url, "s-1", None).unwrap();
+            rig.clock.advance(Duration::from_secs(301));
+            rig.read().await;
+            rig.clock.advance(STALE_AFTER);
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 1);
+            rig.clock.advance(Duration::from_secs(1));
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
         async fn a_session_of_another_gateway_keeps_its_key_and_renews_by_the_five_minute_rule() {
             const OLD: &str = "http://old.example";
             let stub = Stub::answering(200, free(9)).await;
@@ -2577,7 +2595,8 @@ mod tests {
             });
             rig.session_keys.start(&url, "s-1", None).unwrap();
             rig.clock.advance(Duration::from_secs(301));
-            rig.session_keys.pool_read(&url, 1, rig.clock.now());
+            rig.session_keys
+                .pool_read(&url, 1, rig.clock.now() + STALE_AFTER);
             assert!(matches!(rig.read().await, Health::Unanswered(_)));
             let items = rig.items();
             assert!(!one(&items).what.contains(GATEWAY_MANAGEMENT));

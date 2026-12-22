@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::base64::encode_url;
 use crate::clock::Clock;
-use crate::gateway::STALE_AFTER;
 use crate::join::Keys;
 use crate::lock::lock;
 use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, in_issued_key};
@@ -406,7 +405,7 @@ struct Held {
 #[derive(Clone, Copy, Default)]
 struct Seen {
     epoch: u64,
-    read_at: Option<Duration>,
+    fresh_until: Option<Duration>,
 }
 
 fn base(gateway: &str) -> &str {
@@ -448,8 +447,8 @@ impl State {
     fn renews(&self, held: &Held, now: Duration) -> bool {
         let unseen = self
             .seen(&held.gateway)
-            .read_at
-            .is_none_or(|read_at| now.saturating_sub(read_at) > STALE_AFTER);
+            .fresh_until
+            .is_none_or(|fresh_until| now > fresh_until);
         held.expires.saturating_sub(now) <= RENEW_UNDER
             || (unseen && now.saturating_sub(held.issued_at) > RENEW_UNSEEN)
     }
@@ -570,19 +569,19 @@ impl SessionKeys {
         }
     }
 
-    pub fn pool_read(&self, gateway: &str, keys_epoch: u64, read_at: Duration) {
+    pub fn pool_read(&self, gateway: &str, keys_epoch: u64, fresh_until: Duration) {
         lock(&self.state).see(
             gateway,
             Seen {
                 epoch: keys_epoch,
-                read_at: Some(read_at),
+                fresh_until: Some(fresh_until),
             },
         );
     }
 
     pub fn pool_unanswered(&self, gateway: &str) {
         if let Some(seen) = lock(&self.state).seen.get_mut(base(gateway)) {
-            seen.read_at = None;
+            seen.fresh_until = None;
         }
     }
 
@@ -711,6 +710,7 @@ mod tests {
 
     const GATEWAY: &str = "https://gw.example";
     const SENTINEL_MESSAGE: &str = "sentinel-message-text-7f3a";
+    const FRESH_FOR: Duration = Duration::from_secs(30);
 
     fn machine_keys() -> Keys {
         Keys::open(Arc::new(MemorySecrets::default())).unwrap()
@@ -1225,7 +1225,7 @@ mod tests {
         let first = keys.start(GATEWAY, "s-1", None).unwrap();
         assert_eq!(first.expose(), fsk('a'));
         clock.advance(secs(899));
-        keys.pool_read(GATEWAY, 1, clock.now());
+        keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('a'));
         assert_eq!(stub.count(), 1);
     }
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
         assert_eq!(stub.count(), 2);
         clock.advance(secs(899));
-        keys.pool_read(GATEWAY, 1, clock.now());
+        keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
         clock.advance(secs(2));
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('c'));
@@ -1262,7 +1262,7 @@ mod tests {
         clock.advance(secs(10_000));
         keys.start(GATEWAY, "s-1", None).unwrap();
         clock.advance(secs(2699));
-        keys.pool_read(GATEWAY, 1, clock.now());
+        keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('a'));
         clock.advance(secs(2));
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
@@ -1932,7 +1932,6 @@ mod tests {
 
     mod pool_epoch {
         use super::*;
-        use crate::gateway::STALE_AFTER;
 
         const OTHER: &str = "https://other.example";
 
@@ -1957,7 +1956,7 @@ mod tests {
             keys.start(GATEWAY, "s-1", None).unwrap();
             keys.start(GATEWAY, "s-2", None).unwrap();
             keys.start(OTHER, "s-3", None).unwrap();
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             assert_eq!(key(&keys, OTHER, "s-3"), fsk('c'));
             assert_eq!(stub.count(), 3);
             assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('d'));
@@ -1971,7 +1970,7 @@ mod tests {
             let stub = Stub::answering(vec![at_epoch('a', 1), refusal(503, "unavailable")]);
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             assert!(keys.key(GATEWAY, "s-1").is_err());
             assert!(keys.key(GATEWAY, "s-1").is_err());
             assert_eq!(stub.count(), 2);
@@ -1983,7 +1982,7 @@ mod tests {
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
             for epoch in [2, 1] {
-                keys.pool_read(GATEWAY, epoch, clock.now());
+                keys.pool_read(GATEWAY, epoch, clock.now() + FRESH_FOR);
                 assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
             }
             assert_eq!(stub.count(), 1);
@@ -1994,8 +1993,8 @@ mod tests {
             let stub = Stub::answering(vec![at_epoch('a', 7), at_epoch('b', 0)]);
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
-            keys.pool_read(GATEWAY, 7, clock.now());
-            keys.pool_read(GATEWAY, 0, clock.now());
+            keys.pool_read(GATEWAY, 7, clock.now() + FRESH_FOR);
+            keys.pool_read(GATEWAY, 0, clock.now() + FRESH_FOR);
             keys.start(GATEWAY, "s-2", None).unwrap();
             assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('b'));
             assert_eq!(stub.count(), 2);
@@ -2007,11 +2006,11 @@ mod tests {
             let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 2)]);
             let (keys, clock) = cache(&stub);
             keys.start(&slashed, "s-1", None).unwrap();
-            keys.pool_read(GATEWAY, 1, clock.now());
+            keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
             clock.advance(secs(600));
-            keys.pool_read(GATEWAY, 1, clock.now());
+            keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
             assert_eq!(key(&keys, &slashed, "s-1"), fsk('a'));
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             assert_eq!(key(&keys, &slashed, "s-1"), fsk('b'));
         }
 
@@ -2055,7 +2054,7 @@ mod tests {
                 at_epoch('e', 2),
             ]);
             let (keys, clock) = cache(&stub);
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             assert_eq!(keys.start(GATEWAY, "s-1", None).unwrap().expose(), fsk('b'));
             assert_eq!(stub.count(), 2);
             assert!(keys.key(GATEWAY, "s-2").is_err());
@@ -2075,7 +2074,7 @@ mod tests {
         fn a_start_answered_twice_below_the_known_epoch_is_refused_and_says_why() {
             let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
             let (keys, clock) = cache(&stub);
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
             assert_eq!(
                 refused.to_string(),
@@ -2092,7 +2091,7 @@ mod tests {
         fn a_second_issue_call_that_fails_is_refused_and_backs_off() {
             let stub = Stub::answering(vec![at_epoch('a', 1), refusal(503, "unavailable")]);
             let (keys, clock) = cache(&stub);
-            keys.pool_read(GATEWAY, 2, clock.now());
+            keys.pool_read(GATEWAY, 2, clock.now() + FRESH_FOR);
             let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
             assert_eq!(refused.why, Refusal::Unavailable);
             assert_eq!(stub.count(), 2);
@@ -2138,8 +2137,8 @@ mod tests {
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
             clock.advance(secs(1200));
-            keys.pool_read(GATEWAY, 1, clock.now());
-            clock.advance(STALE_AFTER);
+            keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
+            clock.advance(FRESH_FOR);
             assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
             assert_eq!(stub.count(), 1);
             clock.advance(secs(1));
@@ -2152,7 +2151,7 @@ mod tests {
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
             clock.advance(secs(301));
-            keys.pool_read(GATEWAY, 1, clock.now());
+            keys.pool_read(GATEWAY, 1, clock.now() + FRESH_FOR);
             keys.pool_unanswered(OTHER);
             assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
             keys.pool_unanswered(GATEWAY);
@@ -2165,10 +2164,10 @@ mod tests {
             let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
             let (keys, clock) = cache(&stub);
             keys.start(GATEWAY, "s-1", None).unwrap();
-            keys.pool_read(OTHER, 9, clock.now());
+            keys.pool_read(OTHER, 9, clock.now() + FRESH_FOR);
             assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
             clock.advance(secs(301));
-            keys.pool_read(OTHER, 9, clock.now());
+            keys.pool_read(OTHER, 9, clock.now() + FRESH_FOR);
             assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
             assert_eq!(stub.count(), 2);
         }
@@ -2202,7 +2201,9 @@ mod tests {
             ) -> Result<Answer, Unreached> {
                 let answer = self.stub.post(url, headers, body);
                 if let Some(keys) = self.keys.lock().unwrap().take() {
-                    keys.upgrade().unwrap().pool_read(GATEWAY, 2, secs(1000));
+                    keys.upgrade()
+                        .unwrap()
+                        .pool_read(GATEWAY, 2, secs(1000) + FRESH_FOR);
                 }
                 answer
             }
