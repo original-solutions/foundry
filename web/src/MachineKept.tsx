@@ -53,7 +53,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
       <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
-      <NotifyWebhook machine={machine} held={held} editable={access.editable} here={here} />
+      <NotifyWebhook machine={machine} held={held} editable={access.editable} capabilities={capabilities} here={here} />
     </Section>
   );
 }
@@ -254,9 +254,17 @@ function HostTokens({ machine, held, capabilities, here }: { machine: MachineVie
   );
 }
 
-function NotifyWebhook({ machine, held, editable, here }: { machine: MachineView; held?: MachineHeld; editable: boolean; here?: string }) {
+function NotifyWebhook({ machine, held, editable, capabilities, here }: { machine: MachineView; held?: MachineHeld; editable: boolean; capabilities: Record<string, Capabilities>; here?: string }) {
   const flag = held?.notify_webhook;
   const takes = machine.id === here || typeof flag === "boolean";
+  const older = typeof held?.vims === "boolean" || !capabilities[machine.id]?.hosts;
+  const why = !held ? (
+    <Unknown>{machine.name} has not reported what it keeps yet.</Unknown>
+  ) : older ? (
+    <Older machine={machine} />
+  ) : (
+    <Unknown>{machine.name} did not report whether it holds a webhook.</Unknown>
+  );
   return (
     <Sub title="Notification webhook">
       <div className="mt-1">
@@ -266,7 +274,7 @@ function NotifyWebhook({ machine, held, editable, here }: { machine: MachineView
           name="notify-webhook"
           flag={flag}
           editable={editable && takes}
-          lock={editable && !takes ? held ? <Older machine={machine} /> : <Unreported machine={machine} /> : undefined}
+          lock={editable && !takes ? why : undefined}
           stored="Stored. Only the acting coordinator posts."
         />
         <p className="mt-1 text-xs text-neutral-400">Foundry posts nothing to it yet.</p>
@@ -281,8 +289,8 @@ function Older({ machine }: { machine: MachineView }) {
   );
 }
 
-function Unreported({ machine }: { machine: MachineView }) {
-  return <p className="mt-1 text-xs text-neutral-400">{machine.name} has not reported what it keeps yet.</p>;
+function Unknown({ children }: { children: ReactNode }) {
+  return <p className="mt-1 text-xs text-neutral-400">{children}</p>;
 }
 
 const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
