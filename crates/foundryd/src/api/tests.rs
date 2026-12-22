@@ -259,6 +259,7 @@ impl Daemon {
                 host_names: Some(names.iter().map(|n| (*n).to_owned()).collect()),
                 user_home: Some(home.path().to_path_buf()),
                 stop: Some(crate::sync::call::Stop::new(|| {})),
+                github: None,
                 gh: gh.map(Path::to_path_buf),
                 github: Some(Arc::new(github_sign_in_routes::Offline)),
             },
