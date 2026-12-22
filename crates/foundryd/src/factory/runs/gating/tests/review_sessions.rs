@@ -8641,15 +8641,57 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             }
                         }
 
-                        fn untold_with_the_build_session_unread(flow: &Flow) {
+                        type CutShort = fn(&Flow);
+
+                        fn down() -> WorkerError {
+                            WorkerError::Unreachable("the build session's machine is down".into())
+                        }
+
+                        const CUT_SHORT: [(&str, CutShort); 3] = [
+                            ("the build session is not read", |flow| {
+                                flow.rig.worker.fail_next_turn(down());
+                            }),
+                            ("the build session is not ended", |flow| {
+                                flow.rig.worker.on_end_sessions(Err(down()));
+                            }),
+                            ("the workspace is not kept", |flow| {
+                                flow.rig.worker.on_keep(Err(down()));
+                            }),
+                        ];
+
+                        fn left_by(cut: &str) -> (SessionState, GateStep) {
+                            match cut {
+                                "the workspace is not kept" => {
+                                    (SessionState::Finished, GateStep::Resuming { attempt: 1 })
+                                }
+                                _ => (SessionState::Idle, sent_back_at(1)),
+                            }
+                        }
+
+                        fn ruled_after(flow: &mut Flow, cut: &str) {
+                            let (build_session, step) = left_by(cut);
+                            fleet_speaking(
+                                flow,
+                                Some(2),
+                                build_session,
+                                &[1],
+                                None,
+                                0.0,
+                                None,
+                                RULING_STOP_SINCE,
+                            );
+                            finishes(flow);
+                            assert_eq!(pass(flow), step, "{cut}");
+                            saved_as(flow, RULED);
+                        }
+
+                        fn untold_when(flow: &Flow, cut_short: CutShort) {
                             let BuildStep::Ruling(ruled) =
                                 building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
                             else {
                                 panic!("the build pass did not hand the run to the arbiter");
                             };
-                            flow.rig.worker.fail_next_turn(WorkerError::Unreachable(
-                                "the build session's machine is down".into(),
-                            ));
+                            cut_short(flow);
                             let error = ruling::advance(
                                 &flow.ruled().ctx(),
                                 &flow.run,
@@ -8705,12 +8747,15 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
-                        fn a_stopped_ruling_nobody_answers_for_ends_once_the_build_session_is_read()
-                        {
-                            for (which, stopped) in STOPPED {
-                                println!("{which}");
+                        fn a_stopped_ruling_nobody_answers_for_ends_once_the_build_session_is_let_go()
+                         {
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
                                 let mut flow = paused_and(stopped);
-                                untold_with_the_build_session_unread(&flow);
+                                untold_when(&flow, cut_short);
                                 stopped(&mut flow);
                                 let step = pass(&flow);
                                 ended_unposted(&flow, &step, PAUSED);
@@ -8720,15 +8765,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
-                        fn a_machine_back_after_an_unread_build_session_ends_the_ruling_with_its_answer()
-                         {
-                            for (which, stopped) in STOPPED {
-                                println!("{which}");
+                        fn a_machine_back_after_a_stop_cut_short_ends_the_ruling_with_its_answer() {
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
                                 let mut flow = paused_and(stopped);
-                                untold_with_the_build_session_unread(&flow);
-                                speaking(&mut flow, None);
+                                untold_when(&flow, cut_short);
                                 stops_with(&flow, Ok(RulingStop::Finished));
-                                saves(&flow, None);
+                                ruled_after(&mut flow, cut);
                                 assert_eq!(
                                     kinds(&flow),
                                     [
@@ -8741,13 +8787,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         }
 
                         #[test]
-                        fn a_stopped_ruling_nobody_answers_for_on_a_moved_head_ends_once_the_build_session_is_read()
+                        fn a_stopped_ruling_nobody_answers_for_on_a_moved_head_ends_once_the_build_session_is_let_go()
                          {
-                            for (which, stopped) in STOPPED {
-                                println!("{which}");
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
                                 let mut flow = paused_and(stopped);
                                 pushed(&flow.hub, 7);
-                                untold_with_the_build_session_unread(&flow);
+                                untold_when(&flow, cut_short);
                                 stopped(&mut flow);
                                 let step = pass(&flow);
                                 stuck_as(&flow, &step, "arbiter-could-not-rule");
@@ -9069,42 +9118,50 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             }
 
                             #[test]
-                            fn a_failure_whose_build_session_cannot_be_read_closes_nothing_and_the_ruling_can_still_be_saved()
+                            fn a_failure_whose_stop_is_cut_short_closes_nothing_and_the_ruling_can_still_be_saved()
                              {
-                                let mut flow = arbitrated();
-                                running(&mut flow);
-                                speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
-                                flow.arbiter
-                                    .on_arbiter_read(Err(WorkerError::Unreachable("down".into())));
-                                untold_with_the_build_session_unread(&flow);
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let mut flow = arbitrated();
+                                    running(&mut flow);
+                                    speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                                    flow.arbiter.on_arbiter_read(Err(WorkerError::Unreachable(
+                                        "down".into(),
+                                    )));
+                                    untold_when(&flow, cut_short);
 
-                                speaking(&mut flow, None);
-                                finishes(&flow);
-                                assert_eq!(pass(&flow), sent_back_at(1));
-                                assert_eq!(
-                                    kinds(&flow),
-                                    [
-                                        DirectorEventKind::RulingAsked,
-                                        DirectorEventKind::RulingSaved
-                                    ]
-                                );
-                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                    ruled_after(&mut flow, cut);
+                                    assert_eq!(
+                                        kinds(&flow),
+                                        [
+                                            DirectorEventKind::RulingAsked,
+                                            DirectorEventKind::RulingSaved
+                                        ]
+                                    );
+                                    assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                }
                             }
 
                             #[test]
-                            fn a_ruling_not_sent_again_closes_once_the_build_session_is_read() {
-                                let flow = not_sent_again(speaking);
-                                untold_with_the_build_session_unread(&flow);
-                                closes_not_sent_again(&flow);
+                            fn a_ruling_not_sent_again_closes_once_the_build_session_is_let_go() {
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let flow = not_sent_again(speaking);
+                                    untold_when(&flow, cut_short);
+                                    closes_not_sent_again(&flow);
+                                }
                             }
 
                             #[test]
-                            fn a_ruling_whose_findings_are_gone_closes_once_the_build_session_is_read()
+                            fn a_ruling_whose_findings_are_gone_closes_once_the_build_session_is_let_go()
                              {
-                                let flow = findings_gone(speaking);
-                                untold_with_the_build_session_unread(&flow);
-                                sticks(&flow);
-                                closes(&flow, FINDINGS_GONE, None);
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let flow = findings_gone(speaking);
+                                    untold_when(&flow, cut_short);
+                                    sticks(&flow);
+                                    closes(&flow, FINDINGS_GONE, None);
+                                }
                             }
 
                             #[test]

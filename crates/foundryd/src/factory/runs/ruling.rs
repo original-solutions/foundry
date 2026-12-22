@@ -830,11 +830,20 @@ impl Arbiter<'_, '_> {
     }
 
     fn stuck(&self, code: StuckCode, stop: Stop) -> Result<GateStep, RunError> {
+        self.stuck_telling(code, stop, None)
+    }
+
+    fn stuck_telling(
+        &self,
+        code: StuckCode,
+        stop: Stop,
+        tell: Option<&dyn Fn() -> Result<(), RunError>>,
+    ) -> Result<GateStep, RunError> {
         let seen = self.ctx.seen(self.run)?;
         let mut at = progress_from(self.run, CauseStep::Gate, &seen, State::Building);
         let reason = recorded_reason(&stop);
         Ok(stuck_step(
-            go_stuck(self.ctx, self.run.issue(), &mut at, code, stop, None)?,
+            go_stuck(self.ctx, self.run.issue(), &mut at, code, stop, tell)?,
             GateStep::Stuck { reason },
             GateStep::Abandoned,
             GateStep::Ended,
@@ -870,10 +879,12 @@ impl Arbiter<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let text = arbiter::could_not_rule_text(failure, posted);
         let stop = self.stop_saying(text.clone())?;
-        if stopping.is_none() {
-            self.tell_ended(log, k, None, &text, work)?;
-        }
-        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
+        let tell = || self.tell_ended(log, k, None, &text, work.clone());
+        self.stuck_telling(
+            arbiter::Stuck::CouldNotRule.into(),
+            stop,
+            stopping.is_none().then_some(&tell),
+        )
     }
 
     fn ask(
@@ -1361,10 +1372,8 @@ impl Arbiter<'_, '_> {
             pull_request: self.url.clone(),
         });
         let stop = self.stop_saying(format!("{}; {why}. {posted}", result_line::SAID_STUCK))?;
-        if !told {
-            self.tell_ended(log, ask.k, None, why, None)?;
-        }
-        self.stuck(StuckCode::SessionStuck, stop)
+        let tell = || self.tell_ended(log, ask.k, None, why, None);
+        self.stuck_telling(StuckCode::SessionStuck, stop, (!told).then_some(&tell))
     }
 
     fn not_on_record(&self) -> Result<GateStep, RunError> {
@@ -1374,8 +1383,8 @@ impl Arbiter<'_, '_> {
 
     fn asked_not_on_record(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
         let stop = self.stop_saying(NOT_ON_RECORD.into())?;
-        self.tell_ended(log, ask.k, None, NOT_ON_RECORD, None)?;
-        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
+        let tell = || self.tell_ended(log, ask.k, None, NOT_ON_RECORD, None);
+        self.stuck_telling(arbiter::Stuck::CouldNotRule.into(), stop, Some(&tell))
     }
 
     fn found_owned(
@@ -1589,10 +1598,12 @@ impl Arbiter<'_, '_> {
             .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&ask.head));
         if moved {
             let stop = self.stop_saying(arbiter::could_not_rule_text(&Failure::HeadMoved, None))?;
-            if !told {
-                self.tell_ended(log, ask.k, None, why, None)?;
-            }
-            return self.stuck(arbiter::Stuck::CouldNotRule.into(), stop);
+            let tell = || self.tell_ended(log, ask.k, None, why, None);
+            return self.stuck_telling(
+                arbiter::Stuck::CouldNotRule.into(),
+                stop,
+                (!told).then_some(&tell),
+            );
         }
         self.searched_or_stuck(log, ask, why, told)
     }
