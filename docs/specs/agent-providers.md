@@ -1,0 +1,427 @@
+# Agent providers
+
+Product: Foundry, a dark software factory that also runs manual sessions.
+
+Status: draft. See [docs/specs/README.md](README.md) for build status. Written from issue #2097, against `main` at `7dd25e0d3`. This is phase 3 of [onboarding-personas.md](onboarding-personas.md) and step 2 of [optional-gateway.md](optional-gateway.md). Vendor pages were read on 2026-12-22. Tom approves it by merging the pull request.
+
+## Why
+
+Foundry runs one agent, Claude Code. A person with a ChatGPT plan, an OpenAI key or a Gemini plan cannot start a session. A council has three seats from one vendor, and [council.md](council.md) says those seats can share blind spots.
+
+The parts that assume Claude Code are spread over the daemon: `Provider` is `{Claude, Unknown}`, the launch is `claude` with its flags, state comes from its hooks, and a sign-in is read from `claude auth status --json`. If each new agent adds its own exceptions to those places, the fourth will cost as much as the first.
+
+There is a second gap. [ADR 0112](../adr/0112-foundry-never-holds-a-model-credential.md) says Foundry never holds a model credential. That rule protects subscriptions, where the vendor forbids anyone else to hold the token. An API key is different: the vendor issues it to be put in a program. The `gateway` key is one, and Foundry already stores it. OpenAI also points automation at API keys, so factory work on Codex needs one.
+
+## Goal
+
+- One list of what an agent must supply. An agent that fits it can be added without a new design.
+- Codex CLI sessions a person starts by hand, on a ChatGPT plan, an API key or an endpoint. Then Codex council seats. Then Codex factory builds.
+- An API key, or an endpoint's URL and key, added from Settings and kept on the machine that uses it.
+- A ChatGPT plan, a Google plan and a Grok plan used only as the vendor's terms allow.
+- Work cut so that sign-in, launch, session state and the web are built at the same time.
+
+## Out
+
+- A design for Antigravity CLI, Gemini CLI or Grok Build. This spec has only the table of what they supply.
+- The Director, the arbiter and review-gate on another agent. They stay on Claude: review-gate's reviewers run `claude` ([P2b-review-stage.md](P2b-review-stage.md), R8).
+- Codex on Vims. A Vims run stays on Claude.
+- Pooling accounts, or moving to another account, to get round a limit.
+- Foundry calling a model API itself. The vendor's CLI makes every model call.
+- Moving a conversation from one agent to another.
+- Copying a key from one machine to another. A person adds it on each machine, as with the `gateway` key.
+- An Anthropic-compatible endpoint that reads only `X-Api-Key`. Foundry sends a gateway key as a bearer token.
+- Keys that Foundry issues per session. [scoped-session-credentials.md](scoped-session-credentials.md) covers those for a Foundry gateway.
+
+## Terms used here
+
+- **Agent**: a vendor's own CLI that runs a session, such as Claude Code or Codex CLI.
+- **Provider**: the vendor in Foundry's records, `Provider` in `crates/foundry-proto/src/factory.rs`.
+- **Account**: one way to pay for an agent on a machine. It is a **subscription** (a plan signed in through the vendor's flow) or an **API key**.
+- **Endpoint**: a URL and key, set for one provider on one machine, that every session of that provider there uses. Claude's endpoint is the machine's gateway.
+- **Factory work**: a build, a gate session, a council seat, or a scheduled session. Nobody is at the terminal.
+- **Seat**: a council seat, as [council.md](council.md) defines it.
+
+New names in this spec, such as `AGENT_PROVIDERS_SINCE`, are marked *new*. Every other name exists on `main` at `7dd25e0d3`.
+
+## What was checked, and how
+
+| Agent | Version | Checked by |
+|---|---|---|
+| Claude Code | 2.1.355 | `claude --version`, `claude --help`, `claude auth status --help`; the code on `main`; [its authentication page][cc-auth] |
+| Codex CLI | 0.179.0, released 2026-12-17 | `codex --help` and each subcommand's `--help`; OpenAI's documentation; offline runs of the official Linux x86_64 binary, signed out |
+| Gemini CLI | 0.74.1, released 2026-12-17 | documentation at the tag `v0.74.1`; not run |
+| Antigravity CLI (`agy`) | 1.5.30, released 2026-12-12, from [its release list][ag-rel] | documentation only; not run |
+| Grok Build | 1.0.116, from [xAI's stable pointer][gk-stable] | documentation only; not run |
+
+- OpenAI's, Google's Antigravity and xAI's pages name no CLI version. They describe the product on the day they were read, and some Antigravity pages describe flags from 1.6.0, which is not yet the released version.
+- "Offline run" below means a run of Codex 0.179.0 with no sign-in and no model call. Those runs were on Linux only.
+- **`unknown`** means that no page or `--help` says it and no offline run could show it. A contract test settles each Codex one that the design rests on (Testing).
+
+## The shared shape
+
+An agent supplies nine things. "May lack it" says whether Foundry can run the agent without that row.
+
+| # | What the agent supplies | Claude Code today, and where | May lack it? | What Foundry does without it |
+|---|---|---|---|---|
+| S1 | **Sign-in and a status check.** A command that signs in through the vendor's flow, and one that says whether a sign-in works | `claude auth login` in a terminal (`SignIns`, `crates/foundryd/src/accounts.rs`). `claude auth status --json` (`crates/foundryd/src/claude_auth.rs`), read by `read_auth_status` (`crates/foundry-proto/src/factory.rs`) | Sign-in: yes, if an API key works. Status: no, for a subscription. The account's name in the status: yes | No sign-in: the agent runs on keys and endpoints only. No status: no subscription for that agent. No name: the person types a label (AP7) |
+| S2 | **Launch arguments** for the model, the effort, the first message and resume | `--model` and `--effort` in `Inner::launch` (`crates/foundryd/src/sessions/mod.rs`); `--resume` from `resume_args` (`crates/foundryd/src/sessions/claude.rs`); the first message typed by `type_first`, or read from a file when `first_typed` says so | Model and first message: no. Effort and resume: yes | No effort: the effort control is hidden. No resume: a session that ended cannot be continued, and the web does not offer it |
+| S3 | **Settings isolation.** One folder per account, and settings for one session that do not change the person's own | `CLAUDE_CONFIG_DIR` (`CONFIG_DIR_VAR`, `claude_auth.rs`) set to `$FOUNDRY_HOME/accounts/<local id>`; `--settings <file>` written by `write_settings`; `--setting-sources` for factory kinds (`factory_args`, `council_factory_args`) | A folder per account: yes. Settings per session: no | No folder: one account per machine user for that agent. No per-session settings: the agent is not added, since Foundry's hooks would land in the person's own settings |
+| S4 | **Session state.** Hooks that say a prompt was sent, a tool ran, the agent waits for a person, and the turn ended | `EVENTS` (`claude.rs`) posted to `hooks::hook` (`crates/foundryd/src/sessions/hooks.rs`), read by `Hook::from_payload` and `next_state` (`crates/foundryd/src/sessions/state.rs`). Waiting is `Notification`. Turn ended is `Stop` or `StopFailure` | Waiting and turn ended: no. A failed turn as its own event: yes | Without waiting or turn ended the agent is not added: a session that needs a person would look like one that is working. No failed-turn event: AP12 |
+| S5 | **The last message** when a turn ends | `last_assistant_message`, read by `text_of` (`hooks.rs`) | For manual sessions, yes. For factory work, no | Manual: the session shows no last line. Factory: refused, because the build's result line and a seat's verdict are read from it |
+| S6 | **The transcript.** Where the agent keeps it | `transcript_path`, read by `prompted_of` (`hooks.rs`), kept in `Session.transcript` (`crates/foundry-proto/src/record.rs`) | Yes | `Session.transcript` stays empty. Foundry never parses another agent's transcript |
+| S7 | **The permission bound.** Something that limits what a factory build reads, writes and reaches | [session-permissions.md](session-permissions.md) SP1 to SP8: Claude Code's own sandbox. Approved; on `main` only its contract tests are built. Today a build runs with `--dangerously-skip-permissions` (`factory_args`) and a hook that refuses permission requests (`PERMISSION_REFUSED`) | For manual sessions, yes. For factory work, no | Manual: the agent's own prompts are the bound, as SP10 says. Factory: refused |
+| S8 | **A read-only start** for a seat, which reads only its own files | [council.md](council.md) CN2: `--tools Read,Grep,Glob` and `--setting-sources ""` from `council_factory_args`; the read check is `seat_decision` (`hooks.rs`) and `seat_check_command` (`claude.rs`) | Yes | The agent cannot take a seat |
+| S9 | **The model list**, with the efforts each model takes | A fixed list: `KNOWN_MODELS` and `EFFORTS` (`crates/foundry-proto/src/settings.rs`), sent to the web by `crates/foundryd/src/web_limits.rs` | Yes | The model is a free-text box, and every effort in `EFFORTS` is offered |
+
+An agent must also run with no Node on the machine ("One binary per machine, with no runtime to install", `AGENTS.md`).
+
+## Decisions: every provider
+
+| # | Decision | Detail |
+|---|---|---|
+| AP1 | One agent per session | `Provider` gains `Codex` (*new*), written `codex` on the wire. A session's provider is fixed when it starts and is kept on its record. A resume always uses the provider of the session it continues |
+| AP2 | One module per agent | An agent's launch lives in its own module beside `sessions/claude.rs`: `sessions/codex.rs` (*new*). It answers the nine rows of the shape. `Inner::launch` asks for argv, environment and session settings by provider, and keeps everything that is the same for all: the terminal, the record, the lessons, the first message file |
+| AP3 | One wire change, first | Every field below lands in one issue (A), behind `AGENT_PROVIDERS_SINCE` (*new*), set as `AGENTS.md` says. Until a later issue uses them, the fields do nothing and Codex is refused with "This build cannot run Codex yet." |
+| AP4 | An older machine never starts the wrong agent | `Start` (`crates/foundryd/src/api/actions.rs`) is `deny_unknown_fields`, so a machine below `AGENT_PROVIDERS_SINCE` refuses a start that names a provider. The web does not offer Codex on such a machine. A settings edit that names Codex is refused until every machine speaks the constant, by the rule `crates/foundryd/src/coordinator/edit_rules.rs` already applies to other settings |
+| AP5 | Claude is the default and does not change | A record, start or setting with no provider means Claude. No Claude launch argument, hook, environment variable or account rule changes, except that a Claude account may now be an API key (AP19) |
+| AP6 | A machine reports its agents | `MachineHeld` gains `agents` (*new*): for each provider but Claude, the CLI's version, its models with their efforts, whether an endpoint is set, and whether the machine can run a read-only seat and a sandboxed build, with the reason when it cannot. No `codex` on the machine: no entry, and New Session says "Codex is not installed on \<machine>." Claude keeps its own field, `claude: Option<ClaudeCode>` |
+
+### The wire change
+
+All fields are `#[serde(default)]`, skipped when empty and optional in TypeScript.
+
+| Type, file | Field (*new*) | Meaning |
+|---|---|---|
+| `Provider`, `crates/foundry-proto/src/factory.rs` | variant `Codex` | A build before this one reads it as `Unknown` and leaves the record alone |
+| `AccountRecord`, same file | `kind: AccountKind`, `subscription` (default) or `api_key` | Never the key |
+| `MachineHeld`, same file | `agents: Vec<AgentHeld>` | AP6 |
+| `FactorySettings`, same file | `provider: Provider` | The agent for builds. Used from step 3 |
+| `Session`, `crates/foundry-proto/src/record.rs` | `provider: Provider` | AP1 |
+| `CouncilSeat`, `crates/foundry-proto/src/settings.rs` | `provider: Provider` | Used from step 2 |
+| `Schedule`, same file | `provider: Provider` | Used from step 3 |
+| `Start`, `crates/foundryd/src/api/actions.rs` | `provider: Provider` | The agent for this start |
+
+`SessionDefaults.provider` is already a string and needs no change. `AccountSettings.providers` is already keyed by `Provider`.
+
+## Decisions: Codex, step 1, manual sessions
+
+This step comes first and ships without the other two. It gives a person a Codex session in a terminal, on a subscription, a key or an endpoint.
+
+| # | Shape | Decision | Detail |
+|---|---|---|---|
+| AP7 | S1 | **Codex's own sign-in, one folder per account** | Add account opens an ordinary terminal that runs `codex login` with `CODEX_HOME` set to `$FOUNDRY_HOME/accounts/<local id>`, mode 0700, as `SignIns` does for Claude. A second button runs `codex login --device-auth`, for a machine whose browser is not the person's; OpenAI calls it beta, and the person first turns it on in ChatGPT ([auth][cx-auth]). Before the sign-in Foundry writes a `config.toml` there with `cli_auth_credentials_store = "file"` and `forced_login_method = "chatgpt"`. Without the first line Codex may use the system keyring ([auth][cx-auth]), which is not tied to the folder. Foundry never opens, copies or sends the folder's `auth.json` |
+| AP8 | S1 | **Status is the exit code; the name is typed** | Foundry runs `codex login status` with the folder's `CODEX_HOME`, at most 10 seconds, as `LOGIN_WITHIN` does. Exit 0 is Ready. Exit 1 with "Not logged in" is Signed out (offline run). Anything else is Unknown, with no text from the CLI kept. There is no JSON form (`codex login status --help`), and whether the text names the account is `unknown`. So the person types a label when adding the account, up to 64 characters, and `IdentityKey` is `chatgpt/<label>`. The form says: "Use the same name on each machine for the same ChatGPT account." Two machines with one label are one account on the person's word. A label already in use on that machine is refused |
+| AP9 | S1 | **The person's own `~/.codex` is left alone** | Foundry does not list it as an account and never writes to it. A person who has already signed in to Codex signs in once more in Foundry. The reason is AP11: Foundry would have to write a file per session into that folder |
+| AP10 | S2 | **Launch** | `codex -p foundry-<session> -m <model> --no-daemon --dangerously-bypass-hook-trust [PROMPT]`, in the worktree. Resume is `codex resume` with the same flags, then the conversation id, then the prompt (`codex resume --help`). There is no effort flag, so the effort goes in the session's profile file as `model_reasoning_effort` (AP11). `--no-daemon` is there because Codex starts a shared background server by default, and a session must be the process in its own terminal (`codex --help`). The first message goes in as the `[PROMPT]` argument. `first_typed` still decides its form, so a long one stays in the 0600 file and the argument is the line that names the file. Later messages are typed into the terminal, as today; whether Codex takes a bracketed paste there is `unknown` |
+| AP11 | S3 | **One profile file per session** | Foundry writes `$CODEX_HOME/foundry-<session>.config.toml`, mode 0600, and passes its name with `-p`, which layers it over the folder's `config.toml` (`codex --help`). It holds: the effort; the hooks (AP12); the project's trust (AP14); the lessons, as `developer_instructions`, in place of `--append-system-prompt`; the provider and shell environment when a key is used (AP21); and `check_for_update_on_startup = false`. An offline run loaded one file with these tables. Foundry does not use `-c`, which 0.179.0 marks "Deprecated". It never writes a key into the file. The file is removed when the session's record is removed, not when the session ends, because a resume needs it |
+| AP12 | S4 | **State comes from Codex's own hooks** | The profile's `[hooks]` table posts each event to `hooks::hook` with the same command and token as Claude's (`post_command`), and `next_state` gains Codex's names. The map is the table below. `--dangerously-bypass-hook-trust` is needed because Codex otherwise asks the person to trust each hook; OpenAI documents it for "automation that already vets hook sources outside Codex" ([hooks][cx-hooks]). The hook prints nothing: `Stop` reads standard output as JSON |
+| AP13 | S5, S6 | **Last message and transcript** | The `Stop` event has `last_assistant_message`, and every event has `transcript_path`, which may be null ([hooks][cx-hooks]). Both go where Claude's go. Foundry keeps the path and never parses the file: OpenAI says "the transcript format isn't a stable interface for hooks and may change over time" |
+| AP14 | S7 | **The person's prompts are the bound** | No sandbox or approval setting is written for a manual session, as SP10 leaves Claude's. Codex then runs its default: commands in the workspace sandbox, and a question to the person to go beyond it ([approvals][cx-approve]). The profile marks the worktree `trusted`, as `mark_trusted` does for Claude, so the repo's `AGENTS.md`, `.codex/` settings and hooks load. Whether that also skips Codex's question about the folder is `unknown` |
+| AP15 | S9 | **The model list comes from the CLI** | `codex debug models` prints JSON with each model's `slug`, `visibility` and `supported_reasoning_levels`, and works signed out (offline run). The machine reads it when it reads the version and reports it (AP6), with only the efforts that are also in `EFFORTS`. So Codex's `ultra` and `persistent` are not offered. When the command fails or its JSON does not parse, the list is empty and the model is free text |
+| AP16 | S1 | **No At limit for Codex** | No Codex page says how a plan's limit reaches a hook (`unknown`), and there is no `StopFailure`. Foundry never sets At limit for a Codex account. The person reads Codex's own message in the terminal and picks another account themselves |
+| AP17 | none | **Skills** | Codex reads skills from `.agents/skills` in the repo and in the home folder ([skills][cx-skills]); no page names a folder per start. A manual Codex session therefore sees those, and not the machine's hub stage. New Session says so when the machine has a hub: "Codex reads its own skills folder, not this machine's skills hub." |
+
+### Codex's events
+
+| Codex event | Foundry state | Note |
+|---|---|---|
+| `SessionStart` | Idle when Starting | Whether it fires before the first prompt is `unknown`. If it does not, the session stays Starting until the first prompt, then moves on |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | Working | `PreToolUse` covers `Bash`, `apply_patch`, MCP and other local tools, not hosted ones such as web search ([hooks][cx-hooks]) |
+| `PermissionRequest` | Waiting for you | It "runs when Codex is about to ask for approval" ([hooks][cx-hooks]). The hook gives no decision, so the person decides. Whether a question that is not an approval fires it is `unknown` |
+| `Stop` | Idle, with the last message | |
+| `Interrupt` | Idle | Codex allows it 1 to 3 seconds, so its post has no retries |
+| `SessionEnd` | Finished | It can also fire after 30 idle minutes with no client. The terminal's exit decides when the two disagree |
+| none for a failed turn | Working until the stuck watch | Whether `Stop` fires after a failed model call is `unknown`. `PostModelRequest` carries `status: failed` ([hooks][cx-hooks]), and is the fallback if the contract test shows `Stop` does not |
+
+`Event::Output`, `Event::Stalled` and `Event::Exited` do not depend on the agent and stay as they are.
+
+## Decisions: Codex, step 2, council seats
+
+This step needs step 1's launcher. It does not need step 3.
+
+| # | Decision | Detail |
+|---|---|---|
+| AP18 | **A Codex seat is bound by the operating system, not by a tool list** | Codex has no `--tools`. It reads files by running commands, so CN2's list has no equivalent. The seat's profile file instead sets `approval_policy = "never"`, `web_search = "disabled"`, no MCP server, the project `untrusted` (so none of the repo's `.codex/` settings or hooks load), and `default_permissions` naming a profile that denies everything except: read on `:minimal`, on the seat's workspace, on its own message files and on the folder that holds the `codex` program. The network is off for commands. In an offline run this profile read a file inside, could not see one outside ("No such file or directory") and could not write ("Read-only file system"). Without read on the program's folder no command starts |
+
+The rest of CN2 holds as written:
+
+- The seat gets no GitHub token, no skills hub and no lessons.
+- `PermissionRequest` answers `deny`, and `PreToolUse` refuses `apply_patch`. These are a second line only: OpenAI says to treat tool hooks "as a useful guardrail, not a complete enforcement boundary", and an error in one can let the tool run ([hooks][cx-hooks]).
+- A seat that writes fails, and the check that finds it does not change.
+- The verdict block is read from `last_assistant_message`, as CN3 says.
+- A machine whose sandbox does not start takes no Codex seat. Foundry finds out by running the seat's profile on a fixed harmless command (`codex sandbox`) when it reads the version, and reports the result in `agents` (AP6).
+- A seat is factory work, so AP24 decides what may pay for it.
+- Codex also takes a project's `AGENTS.md` as instructions. A pull request can change that file, so a seat must not follow it. In offline runs (`codex debug prompt-input`) the file was left out of the prompt when the project was `untrusted`, and also when `project_doc_max_bytes = 0`. The seat sets both.
+
+`SettingsCouncil.tsx` gains a provider for each seat. The note "One vendor: these seats can share blind spots." shows only when all three seats have one provider.
+
+## Decisions: Codex, step 3, factory builds
+
+This step waits for session-permissions SP1 to SP8 to be built for Claude, so that both agents share one list of roots. Codex keeps its own prompts off with `approval_policy = "never"`, and its sandbox is the bound. A build never passes `--dangerously-bypass-approvals-and-sandbox`.
+
+| session-permissions | Codex |
+|---|---|
+| SP1, the agent's own sandbox, on and required | A permission profile in the session's file, picked by `default_permissions`. Foundry never also passes `--sandbox`, which makes Codex use its older settings ([permissions][cx-perm]). OpenAI marks these profiles beta. On macOS Codex refuses a command it cannot sandbox ([permissions][cx-perm]); on Linux the machine's check (AP18's) must pass first |
+| SP2, write roots | `write` on the worktree, the session folder's `gh/` and `tmp/`, and `<home>/cache`. In the clone: `objects/`, `refs/`, `logs/` and `worktrees/<name>/`, minus SP2's exceptions. Codex keeps the git directory read-only by default, and an offline run showed that a commit in a linked worktree fails until these are added, then works. The clone's `config` and the worktree's `.git` file stayed read-only |
+| SP3, the tool hook that fails closed | It cannot fail closed on Codex. The hook runs the same check, but the sandbox is what holds. No MCP server is configured, and `web_search` is `disabled`, since neither passes through the sandbox ([permissions][cx-perm]) |
+| SP4, the no-read list | `deny` on the same list, plus every folder under `$FOUNDRY_HOME/accounts`, the session's own `CODEX_HOME` included. An offline run refused a read of a denied folder inside a readable root. `SSH_AUTH_SOCK` and `GPG_AGENT_INFO` are removed from the environment, as session-permissions' issue 2 does for Claude |
+| SP5, the network | On, as SP5 has it, but Codex's is off by default, so the profile turns it on. `network.domains` allows every host and denies the fleet's addresses. That needs Codex's network proxy, `features.network_proxy`. The proxy blocks local addresses by default ([permissions][cx-perm]), so the profile also sets `allow_local_binding` for a build's own test servers. Whether a denied address then stays denied by IP is `unknown` |
+| SP6, a machine that cannot sandbox | It takes no Codex build. The reason comes from `agents` (AP6) |
+| SP7, a denial is a step | The same text and the same `stuck` rule |
+| SP8, read-only sessions | AP18 |
+
+Three more differences:
+
+- **The skill.** Claude is started on `/factory-build`. Codex reads no hub stage (AP17), so its first message says to read `<hub stage>/.claude/skills/factory-build/SKILL.md` and follow it, then gives the same arguments. The profile grants read on the stage. The project is `untrusted`, so the repo's own Codex settings and hooks do not load. That also keeps `AGENTS.md` out of the prompt (offline run), so the first message says to read the worktree's `AGENTS.md` too.
+- **The choice.** `FactorySettings.provider` picks the agent for builds, beside `model` and `effort`. One value for the fleet. A machine with no Codex that can build takes no run while it says Codex.
+- **A failed model call.** The factory retries a Claude turn that ended with `server_error`. Codex has no such event, so a failed turn is found by the stuck watch, unless `PostModelRequest` proves enough.
+
+A scheduled session follows the same rules as a build, because nobody is at the terminal. Schedules run Claude only until this step, and then take a provider.
+
+## Decisions: API keys and endpoints
+
+Today a Claude session is paid for by a signed-in account or by the machine's gateway. This adds two things: an API key as an account, for Claude and for Codex, and an endpoint for Codex.
+
+| # | Decision | Detail |
+|---|---|---|
+| AP19 | **An API key is an account** | It is an `AccountRecord` with `kind: api_key`, in the same preference order, with the same Disable and Remove. Add account gains "API key" beside the sign-in. The person types a label and pastes the key, for each machine they tick. The browser sends it to the new route `POST /api/machines/{id}/accounts/key`, with `provider`, `label` and `key`. That machine makes the account's folder, stores the key and writes the record. The key is kept in the machine's secret store (`FileSecrets`, `crates/foundryd/src/secrets.rs`) under `provider-key:<local id>` (*new*). The identity is `key/<label>`, never the key or a hash of it. Replacing a key keeps the row. Remove deletes the stored key at once. This differs from a subscription, whose folder keeps its sign-in (ai-accounts, A14) |
+| AP20 | **A subscription is only ever signed in through the vendor's flow** | Foundry never holds its token, and has no box to paste one into. This holds for `CLAUDE_CODE_OAUTH_TOKEN`, for Codex's access tokens (`codex login --with-access-token`) and for a copied `auth.json`. Foundry does not use `codex login --with-api-key` either: it would put a second copy of the key in the folder, out of reach of Remove |
+| AP21 | **The key reaches the agent in its environment only** | **Codex:** the session's profile sets `model_provider = "foundry"` and a provider table with `base_url = "https://api.openai.com/v1"` and `env_key = "FOUNDRY_PROVIDER_KEY"`. The value is only in the environment of the `codex` process. `CODEX_API_KEY` cannot be used, because OpenAI supports it for `codex exec` and not for the terminal app ([environment variables][cx-env]). The profile also drops the variable from every command Codex runs, with `filters = { "FOUNDRY_PROVIDER_KEY" = "exclude" }` under `[shell_environment_policy]`. Codex keeps names with `KEY` or `TOKEN` in them by default ([configuration][cx-ref]). An offline run showed that the filter drops this variable and keeps `GH_TOKEN`, which a build needs to push. `ignore_default_excludes = false` drops both, so it is not used. **Claude:** `ANTHROPIC_API_KEY`, which Anthropic gives for "direct Anthropic API access with a key from the Claude Console" ([authentication][cc-auth]). Claude's own commands can read it, as they can read the gateway key today. **Both:** a session on an account or endpoint does not also get a model key the daemon inherited. For Codex that means `OPENAI_API_KEY` and `CODEX_API_KEY` |
+| AP22 | **An endpoint is per machine and per provider** | Claude's is the existing gateway: `gateway-url` and `gateway`. It must speak Anthropic's API and take a bearer token. Codex's is a second pair, `endpoint-url:codex` and `endpoint:codex` (*new*), which fills the same provider table as AP21. It must speak OpenAI's Responses API, because Codex's `wire_api` has `responses` as "the only supported value" ([configuration][cx-ref]). An endpoint that has only Chat Completions cannot serve Codex, and the form says so: "Codex needs an endpoint that speaks OpenAI's Responses API." A URL with no key refuses the start, as the gateway does. A key with no URL cannot be saved. The page repeats `MachineGateway.tsx`'s warning for its own vendor: the endpoint is for upstreams the person is permitted to call, and never one that routes calls through a subscription |
+| AP23 | **How a session picks** | In this order. (1) The machine has an endpoint for the session's provider: it is used, and the account list does not apply there (ai-accounts, A12). (2) The person picked an account: that one. (3) Otherwise the first account of that provider in the preference order that is not Disabled and is on the machine (A6). The chosen account must be Ready, or the start is refused with the reason. Foundry never goes on to the next one, so a subscription at its limit never turns into spending on a key. The start dialog names what pays: "Subscription", "API key" or "Endpoint" |
+| AP24 | **What may pay for factory work** | **Claude:** no change (A8). A key is one more kind of account in the order. **Codex:** an endpoint or an API key only. In step 3 of AP23 a ChatGPT subscription is not a candidate, wherever it is in the order. With neither, the run is held with "Codex factory work needs an OpenAI API key or an endpoint on \<machine>." The Codex sign-in form says: "A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key." The reason is in Vendor terms. A later agent's spec sets its own line here |
+| AP25 | **Is the key good?** | Foundry does not call the vendor to find out. A Codex key is Ready once stored. A Claude key needs one more step: in the terminal app Claude Code asks once whether to use the key and remembers the answer ([authentication][cc-auth]). An unattended session would stop at that question. So adding a Claude key opens an ordinary session in that account's folder, and the account stays `Unknown` until a turn completes there. That costs one short model call, and the form says so. Replacing a Claude key starts this again. A refused key shows as the CLI's own error in the terminal |
+
+### How a key stays out of logs, records and answers
+
+| Where it could leak | What stops it |
+|---|---|
+| The request | The key is in the JSON body, never in a URL. The route is relayed between machines as the gateway's is, and the relay logs no body |
+| The daemon's store | `secrets.json`, mode 0600, as today. The new names go in `storable` and in `is_hidden_name` (`secrets.rs`), in one change. A name in the first and not the second would be stored and not hidden |
+| Log lines, errors, a session's trail and briefs | `hide_known` and `redact` hide every value under a hidden name. The session's own value goes in its given file through `given_json` (`claude.rs`), so it stays hidden after the key is replaced |
+| Debug output | The type that holds an endpoint or key prints `<redacted>`, as `Gateway` does (`crates/foundryd/src/gateway.rs`) |
+| Records and sync | `AccountRecord` has the label and the kind. `MachineHeld` has whether an endpoint is set. Neither has the value, a part of it or a hash |
+| Answers | No route returns a key. The new route answers with the record. Settings shows "Set" and a Replace button |
+| The profile file | It names the variable and never holds the value |
+| The process list | The value is never an argument |
+| The agent's commands | Codex: dropped (AP21). Claude: readable, as the gateway key is. This is the one gap, and it is in Risks |
+
+### The exact change to ADR 0112
+
+The issue that builds AP19 makes this change (issue F). The file keeps its name, so links to it hold.
+
+1. The title becomes `# 112. Foundry never holds a subscription's credential`.
+2. The status line becomes `Status: accepted, 2026-12-16; amended <the day it lands>`.
+3. In Context, this paragraph is added at the end:
+
+   > An API key is not a subscription. The vendor issues it to be put in a program, and OpenAI names it as the way to authenticate automation. Foundry already kept one kind, the `gateway` key, as a machine secret. `docs/specs/agent-providers.md` extends that to a provider's own key.
+
+4. In Decision, the first bullet's opening, "Claude Code holds the credential (A2).", becomes "The vendor's CLI holds a subscription's credential (A2)." The rest of the bullet is unchanged.
+5. In Decision, these two bullets are added at the end:
+
+   > - An API key may be kept as a machine secret, as the `gateway` key is: in the secret store of the machine that uses it, added there by a person, and given to a session in its environment only. No record, log line, error or API response holds it. It is an account of kind `api_key` or a provider's endpoint key. A subscription's token, a `CLAUDE_CODE_OAUTH_TOKEN`, a Codex access token and an `auth.json` are never kept this way.
+   > - A start never moves from a subscription to a key by itself.
+
+6. In Code, `crates/foundryd/src/secrets.rs`: `storable`, `is_hidden_name` is added, and `AccountKind` joins the names under `crates/foundry-proto/src/factory.rs`.
+
+The issue that builds Codex's sign-in (B) adds one more bullet to Decision:
+
+> - Codex holds its own credential in the same way. Each sign-in is a folder with `CODEX_HOME` set to it, made by the unmodified `codex login`. Foundry reads only the exit code of `codex login status`, and never opens `auth.json`.
+
+## Antigravity, Gemini CLI and Grok
+
+No design follows from this table. It says where each agent stands against the shape today. Versions are in "What was checked". `missing` means that the vendor's own reference lists the commands, flags or events of that kind and this is not among them.
+
+| Shape | Antigravity CLI (`agy`) | Gemini CLI | Grok Build |
+|---|---|---|---|
+| S1 sign-in | supported: `agy login`, `--no-browser` ([reference][ag-ref]) | supported, in the terminal app only, for an enterprise licence ([authentication][gm-auth]) | supported: `grok login`, `--device-auth` ([reference][gk-ref]) |
+| S1 status check | supported: `agy login --status` exits 0 or 1 ([reference][ag-ref]) | missing ([reference][gm-ref]) | missing ([reference][gk-ref]) |
+| S2 model | supported: `--model` ([reference][ag-ref]) | supported: `--model` ([reference][gm-ref]) | supported: `--model` ([reference][gk-ref]) |
+| S2 effort | supported: `--effort` ([reference][ag-ref]) | missing as an argument; a thinking level is in settings ([configuration][gm-conf]) | supported: `--effort` ([reference][gk-ref]) |
+| S2 first message | supported: `--prompt-interactive` ([reference][ag-ref]) | supported: `--prompt-interactive` ([reference][gm-ref]) | unknown: the reference lists one for headless runs only ([reference][gk-ref]) |
+| S2 resume | supported: `--conversation <id>` ([reference][ag-ref]) | supported: `--resume` ([reference][gm-ref]) | supported: `--resume <id>` ([reference][gk-ref]) |
+| S3 a folder per account | missing: the sign-in is in the system keyring ([troubleshooting][ag-trouble]) and no page names a folder setting | supported: `GEMINI_CLI_HOME` ([enterprise][gm-ent]) | supported: `GROK_HOME` ([settings][gk-set]) |
+| S3 settings for one session | missing for hooks: `--settings` covers `settings.json` ([reference][ag-ref]), and hooks are read from a workspace, global or plugin `hooks.json` ([hooks][ag-hooks]) | supported: `GEMINI_CLI_SYSTEM_SETTINGS_PATH` ([configuration][gm-conf]) | unknown: hooks are read from the home folder or the project ([hooks][gk-hooks]), and no page names a file for one session |
+| S4 waiting for a person | missing: no such event ([hooks][ag-hooks]) | supported: `Notification` with `ToolPermission` ([hooks][gm-hooks]) | unknown: `Notification` is "The agent sends a notification", and the page does not say when ([hooks][gk-hooks]) |
+| S4 turn ended | supported: `Stop` ([hooks][ag-hooks]) | supported: `AfterAgent` ([hooks][gm-hooks]) | supported: `Stop`, and `StopFailure` for a failed turn ([hooks][gk-hooks]) |
+| S5 last message | missing from the `Stop` event ([hooks][ag-hooks]) | supported: `prompt_response` ([hooks][gm-hooks]) | unknown: the fields of `Stop` are not listed ([hooks][gk-hooks]) |
+| S6 transcript | supported: `transcriptPath` ([hooks][ag-hooks]) | supported: `transcript_path` ([hooks][gm-hooks]) | unknown: no path is listed ([hooks][gk-hooks]) |
+| S7 permission bound | unknown: there is a sandbox, but `--sandbox` has "no effect" where the machine cannot run one ([sandbox][ag-sand]), and no page gives a way to require it | unknown: Seatbelt on macOS, but a container tool on Linux ([sandbox][gm-sand]) | unknown: sandbox profiles on both systems, but a command's network is held on Linux only ([sandbox][gk-sand]) |
+| S8 read-only start | unknown: `--mode plan` "outlines a plan before making edits" ([settings][ag-agent]); no page says it cannot write or read outside | unknown: plan mode allows writes to `.md` plan files, and no page says that it bounds reads ([plan mode][gm-plan]) | unknown: `--tools` and a `strict` sandbox profile exist ([reference][gk-ref], [sandbox][gk-sand]); whether they give a seat's bound was not tested |
+| S9 model list | supported: `agy models` ([reference][ag-ref]) | missing ([reference][gm-ref]) | supported: `grok models` ([reference][gk-ref]) |
+| Runs with no Node | unknown: no page says | missing: the npm package needs Node 20 or later ([package][gm-npm]) | supported: the installer fetches a native binary ([installer][gk-inst]) |
+| API key | supported: `GEMINI_API_KEY` with `modelProvider: "gemini"` ([reference][ag-ref]) | supported: `GEMINI_API_KEY` ([authentication][gm-auth]) | supported: `XAI_API_KEY` ([enterprise][gk-ent]) |
+| **What blocks it** | No event for a session that waits for a person. No last message. One sign-in per machine user. Hooks cannot be set for one session | It needs Node on the machine. A Google AI Pro, Ultra or free plan no longer works in it: "Free individual access and Google AI Pro / Ultra (Google One) moved to Antigravity CLI" ([README][gm-readme]) | The four `unknown` rows for hooks: one session's settings, waiting, last message and transcript. An offline and a signed-in test of 1.0.116 would settle them |
+
+So Grok Build is the closest to the shape. Gemini CLI has the hooks and fails on Node and on plans. Antigravity CLI is the only one that takes a Google plan, and it fails on hooks. Phase 4 of onboarding-personas.md stays blocked.
+
+## Vendor terms
+
+Read on 2026-12-22. The question for each is whether a subscription may run with nobody at the terminal. This is a reading by an engineer, not legal advice.
+
+### OpenAI
+
+- [CI guide][oa-ci]: "The right way to authenticate automation is with an API key. Use this guide only if you specifically need to run the workflow as your Codex account." It calls that an "advanced workflow for enterprise and other trusted private automation", and says "Do not use this workflow for public or open-source repositories." and "Do not share the same file across concurrent jobs or multiple machines."
+- [Authentication][cx-auth]: "Use API key authentication for programmatic Codex CLI workflows, such as CI/CD jobs."
+- [Non-interactive mode][cx-exec]: "API keys are the right default for automation because they are simpler to provision and rotate."
+- [Terms of Use][oa-tou], effective 2026-01-01, under "What you cannot do": "Automatically or programmatically extract data or Output", and "circumvent any rate limits or restrictions".
+
+**Factory work on a ChatGPT plan: no.** The terms do not forbid it in one sentence. OpenAI's guidance points automation at a key, and its one exception is narrow: trusted, private, one job at a time for each sign-in. A factory runs several sessions at once, and may build public repositories. Whether to use the exception is AP-Q1. Manual sessions on a plan are the product's ordinary use.
+
+### Google
+
+- [Antigravity Additional Terms][ag-terms] forbid "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime" and "sharing, pooling, or reselling individual entitlements across multiple users". They then say: "However, running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode, or configuring it through supported customization and extension mechanisms (such as custom agents, MCP servers, skills, rules, hooks, plugins, or supported prompt extensions)—is permitted."
+- [Gemini CLI's terms page][gm-tos]: "Directly accessing the services powering Gemini CLI (for example, the Gemini Code Assist service) using third-party software, tools, or services (for example, using OpenClaw with Gemini CLI OAuth) is a violation of applicable terms and policies."
+
+**Factory work on a Google plan: probably allowed through the unmodified `agy`, not through Gemini CLI.** Headless use of `agy` is permitted in those words. They do not say "unattended", so it is AP-Q2. Gemini CLI no longer takes a personal plan.
+
+### xAI
+
+- [Terms of Service, consumer][xa-tos], last updated 2026-10-27: "You may not share your account credentials or make your account available to anyone else".
+- [Acceptable Use Policy][xa-aup], effective 2026-08-14, forbids "Accessing the Services through unauthorized automated or non-human means, whether through a bot, script, or otherwise".
+- [Grok Build, enterprise][gk-ent] gives browser sign-in for "Interactive terminals with a browser" and an API key for "Scripts, CI/CD, headless automation".
+
+**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3. Until it is answered, the answer is no.
+
+## Testing
+
+Tests first, as `AGENTS.md` says. No test but the contract tests makes a model call.
+
+**Fake agent.** `crates/foundry-fake-agent` gains a Codex mode: it takes AP10's arguments, reads the profile file, and posts Codex's events. Without it no fleet test can run a Codex session.
+
+**Unit and API tests**
+
+- The wire: a record, a start and a settings copy with no provider mean Claude; an unknown one is `Unknown`; each new field is absent when empty.
+- An unchanged Claude launch: argv, environment and settings file are the same as before, for each kind of session.
+- Codex's argv, profile file and environment for a start, a resume, a long first message, and each of a subscription, a key and an endpoint.
+- Each row of "Codex's events", from a recorded payload.
+- AP23's order, with one test for each refusal. A subscription at the top of the order is never used for Codex factory work (AP24), and a subscription that is not Ready never falls to a key.
+- Each row of "How a key stays out": a marker value is stored, used, replaced and removed, and is then looked for in the log, the records, every answer, the trail and the profile file.
+- `codex login status` read by exit code, with a time limit, and its text never kept.
+
+**Fleet tests.** A two-machine fleet starts a Codex session on the other machine. A machine below `AGENT_PROVIDERS_SINCE` refuses it and starts nothing. Removing a key account clears the key on that machine only.
+
+**Contract tests.** A new file, `crates/foundryd/tests/codex_contract.rs`, `#[ignore]`, run by hand with `FOUNDRY_CODEX_CONTRACT=1` (*new*) on a Mac and a Linux machine. Each settles an `unknown` above. If one fails, the last column is what the issue that needs it does.
+
+| # | Question | If the answer is no |
+|---|---|---|
+| C1 | With AP10 and AP11, does Codex start with no question about the folder, the hooks or the sign-in? | The session shows Waiting for you, and the person answers once. Factory work waits for a fix |
+| C2 | Does a hook from the profile file reach the daemon on localhost? | Step 1 does not ship: there is no session state |
+| C3 | Does `SessionStart` fire before the first prompt? | The session is Idle when its terminal first goes quiet |
+| C4 | Does `Stop` fire after a failed model call, and does anything name a plan's limit? | `PostModelRequest` with `failed` ends the turn. AP16 stays |
+| C5 | Does a question that is not an approval fire `PermissionRequest`? | It stays Working, and the guide says so |
+| C6 | Does a pasted message of several lines arrive as one prompt? | The web sends a long message as a file, as `first_typed` does |
+| C7 | Does the provider table in AP21 work with only the variable, on a folder with no sign-in? | The folder's `forced_login_method` is `api` and the person signs in with the key themselves. AP20 is then revisited |
+| C8 | Does `codex login status` name the account? | Nothing changes: the label stays typed |
+| C9 | On a Mac, does the seat's profile hold as it did on Linux, and is `apply_patch` refused? | A Mac takes no Codex seat |
+| C10 | Do the build's profile and network rules hold, on both systems, and does a denied fleet address stay denied by IP? | That system takes no Codex build |
+| C11 | Is a seat's prompt free of the workspace's `AGENTS.md`? | No Codex seat ships |
+
+One Claude contract test is added to `claude_contract.rs`: a key approved once in a `CLAUDE_CONFIG_DIR` is not asked about again in that folder. If it is asked again, Claude keys are for manual sessions only.
+
+**On a real fleet**, before step 1 is called done: journey J6 of onboarding-personas.md on one Mac, by hand.
+
+## Risks
+
+- **Codex changes under us.** It released 0.179.0 five days before this was written, and marks permission profiles beta. An update can rename a key, and Codex may ignore a key it does not know. The contract tests are run by hand, so they notice only when someone runs them. The machine reports the CLI's version, so a person can see that it moved.
+- **`--dangerously-bypass-hook-trust` with a trusted project runs the repo's own Codex hooks with no review.** Manual sessions have this. It matches Claude today, where `mark_trusted` lets a repo's hooks run. A person who opens a repo they do not trust should not start a session on it. Factory work marks the project `untrusted`.
+- **More prompts in a manual Codex session.** A worktree's git folder is in the clone, outside Codex's workspace, so Codex asks before each `git commit`. The person can allow it for the session. AP-Q7 is whether Foundry should.
+- **Claude's commands can read a Claude API key.** The gateway key has the same gap today. A person who minds uses a key with a spending limit.
+- **A key spends money with no plan limit to stop it.** Foundry never picks one by itself after a refusal (AP23), but a key that is first in the order pays for every run. The vendor's own spending limit is the stop.
+- **A typed label can be wrong.** Two accounts with one label look like one across machines. The effect is on what the page shows and on the order, not on which folder a session uses.
+- **Tool hooks do not bound Codex.** They can be missed or fail open. AP18 and step 3 rest on the operating system's sandbox, and a machine without it takes no Codex factory work.
+- **Terms change.** The quotes are from one day. Each later step reads them again before it ships.
+
+## Changes to other documents
+
+Made by the build issues, not by this spec. This pull request changes only [README.md](README.md).
+
+| Document | Change | Issue |
+|---|---|---|
+| [ADR 0112](../adr/0112-foundry-never-holds-a-model-credential.md) | As written above | F, B |
+| `AGENTS.md`, the session invariant | "Its state comes from Claude Code's hooks, never from reading the screen, and every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and on the account its start chose (ai-accounts.md) when the machine has no gateway." becomes "Its state comes from its agent's own hooks, never from reading the screen (`docs/specs/agent-providers.md`, AP12), and every model call it makes goes through the machine's endpoint for its provider when there is one (for Claude, the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and on the account its start chose (ai-accounts.md) when there is none." | D |
+| `AGENTS.md`, the area table | A row, "Agent providers", with this spec and `crates/foundryd/src/sessions/codex.rs` | C |
+| [onboarding-personas.md](onboarding-personas.md) | Phase 3 points here. OP-Q2 is answered: manual sessions on a plan, factory work on a key. In Out, "Foundry holding any model credential or API key (ADR 0112)" becomes "Foundry holding a subscription's credential (ADR 0112)". OP6's "Foundry holds no key" gains "for a sign-in". Phase 4's blockers point to the table above | Q |
+| [optional-gateway.md](optional-gateway.md) | Step 2 points here. The Out line on "A provider added as a raw API key" is replaced by a pointer to AP19. Its last sentence, that Foundry never calls a model API itself, stays | Q |
+| [ai-accounts.md](ai-accounts.md) | A1, A2 and A3 gain Codex and keys (AP7, AP8, AP19). A8 gains AP24. A12 becomes per provider (AP22). A14 gains the removal of a stored key. A18's rail shows Codex. In Out, the line on Codex points here, and Grok and Gemini stay | Q |
+| [council.md](council.md) | CN1 gains a provider for each seat. CN2 gains the Codex bound (AP18). In Out, "Seats that are not sessions" loses Codex, and "holding a model credential" becomes "holding a subscription's credential" | M |
+| [session-permissions.md](session-permissions.md) | A pointer from SP1 to the Codex table | O |
+| `docs/guide/`, `docs/install.md`, `docs/feature-map/settings-accounts.md` | How to add a key, an endpoint and a Codex sign-in; that Codex must be installed | Q |
+
+## Open questions for Tom
+
+Each has a recommended answer, and the spec is written to it.
+
+- **AP-Q1. Should factory work ever run on a ChatGPT plan, under OpenAI's exception for trusted private automation?** Recommended: no. A key is what OpenAI recommends, and the exception needs one job at a time and no public repository.
+- **AP-Q2. Do Google's words permit `agy` on a personal plan with nobody at the terminal?** Recommended: read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. It is blocked today for other reasons.
+- **AP-Q3. May a Grok plan run unattended?** The terms do not say. Recommended: no. Take an API key only, unless xAI says otherwise in writing.
+- **AP-Q4. Should Foundry check a key with the vendor when it is added?** Recommended: no. Foundry calls no model API, and a wrong key shows itself in the first session.
+- **AP-Q5. Is a typed label good enough to say that two sign-ins are one account?** Recommended: yes, for keys and for Codex. The other way is to read `auth.json`, which ADR 0112 forbids.
+- **AP-Q6. Should the person's existing `~/.codex` sign-in be listed, as Claude's default login is (A13)?** Recommended: no. Foundry would write files into it, and one more sign-in is cheap.
+- **AP-Q7. Should a manual Codex session be allowed to write the clone's git folders, so that a commit does not ask?** Recommended: not in step 1. It would replace the person's own permission settings.
+- **AP-Q8. One agent for all builds, or one for each project?** Recommended: one for the fleet, as `model` and `effort` are. A project's own value can be added later without a new shape.
+- **AP-Q9. Should a Claude key be allowed for factory work?** Recommended: yes. Anthropic's documentation gives a key for direct API access, and a person with no plan has no other way to run the factory.
+
+## The cut
+
+"Waits for" lists only what the issue's code needs. Issue A is the one wire change. After it, B to K run side by side. An issue that also raises `PROTOCOL` does not make another wait: each takes the next number when it lands. Every issue brings its own tests.
+
+| Issue | Content | Files | Waits for |
+|---|---|---|---|
+| A | The wire change (AP1, AP3, AP4, AP5): the variant, the fields and `AGENT_PROVIDERS_SINCE`; every use of Codex refused | `crates/foundry-proto/src/messages.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/record.rs`, `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/api/actions.rs`, `crates/foundryd/src/coordinator/edit_rules.rs`, `web/src/generated/wire.ts` | none |
+| B | Codex sign-in, status and label (AP7, AP8, AP9, AP16); its bullet in ADR 0112 | `crates/foundryd/src/codex_auth.rs` (*new*), `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/api/accounts.rs`, `docs/adr/0112-foundry-never-holds-a-model-credential.md` | A |
+| C | Codex launch, resume and profile file (AP2, AP10, AP11, AP14); the account's folder, key and endpoint are inputs to it | `crates/foundryd/src/sessions/codex.rs` (*new*), `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/daemon.rs`, `AGENTS.md` | A |
+| D | Codex session state, last message and transcript (AP12, AP13) | `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/sessions/state.rs`, `crates/foundryd/src/sessions/turns.rs`, `AGENTS.md` | A |
+| E | What a machine reports: version, models, sandbox check (AP6, AP15) | `crates/foundryd/src/codex_models.rs` (*new*), `crates/foundryd/src/factory/held.rs` | A |
+| F | API keys as accounts, for Claude and Codex: store, hide, route, remove, and the Claude environment (AP19, AP20, AP21, AP25); ADR 0112 | `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/api/accounts.rs`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sync/call.rs`, `docs/adr/0112-foundry-never-holds-a-model-credential.md` | A |
+| G | Codex's endpoint: store, hide, route (AP22) | `crates/foundryd/src/endpoint.rs` (*new*), `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/api/machine_settings.rs` | A |
+| H | Web, accounts: the Codex sign-in, the API key form, the endpoint form | `web/src/AddAccount.tsx`, `web/src/SettingsAccounts.tsx`, `web/src/accounts.ts`, `web/src/accountIcons.tsx`, `web/src/MachineGateway.tsx` | A |
+| I | Web, starting: the provider rail, models, efforts, what pays, "not installed" | `web/src/NewSession.tsx`, `web/src/ModelPicker.tsx`, `web/src/EffortPicker.tsx`, `web/src/launch.ts` | A |
+| J | The fake agent's Codex mode | `crates/foundry-fake-agent/src/main.rs` | none |
+| K | The Codex contract tests C1 to C11, and the Claude one, run and recorded on a Mac and a Linux machine | `crates/foundryd/tests/codex_contract.rs` (*new*), `crates/foundryd/tests/claude_contract.rs` | none |
+| L | The pick (AP23) joined to B, C, F and G; the fleet tests; Codex no longer refused for manual sessions. **Step 1 ships here** | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/tests/fleet/accounts.rs` | B, C, D, F, G, J |
+| M | Codex council seats (AP18, AP24) | `crates/foundryd/src/factory/council.rs`, `crates/foundryd/src/sessions/codex.rs`, `crates/foundryd/src/sessions/hooks.rs`, `docs/specs/council.md` | E, L |
+| N | Web, council: a provider for each seat | `web/src/SettingsCouncil.tsx` | A |
+| O | Codex factory builds (step 3, AP24) | `crates/foundryd/src/sessions/codex.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/factory/worker.rs`, `crates/foundryd/src/factory/placing.rs`, `docs/specs/session-permissions.md` | E, L, session-permissions issues 2, 3 and 4 |
+| P | Codex for schedules, and the web's choice of agent for builds and schedules | `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/api/schedules.rs`, `web/src/SettingsFactory.tsx`, `web/src/ScheduleFields.tsx` | O |
+| Q | The other documents and the guide | `docs/specs/onboarding-personas.md`, `docs/specs/optional-gateway.md`, `docs/specs/ai-accounts.md`, `docs/guide/settings.md`, `docs/install.md`, `docs/feature-map/settings-accounts.md` | L |
+
+Issues that touch one file at the same time stay in separate functions, as `AGENTS.md` asks: B and F in `accounts.rs`, F and G in `secrets.rs`. K is not needed to build any issue. Its results decide whether L, M and O ship, so those three do not turn Codex on until the rows they rest on have passed.
+
+[cc-auth]: https://code.claude.com/docs/en/authentication
+[cx-auth]: https://learn.chatgpt.com/docs/auth
+[cx-hooks]: https://learn.chatgpt.com/docs/hooks
+[cx-approve]: https://learn.chatgpt.com/docs/agent-approvals-security
+[cx-skills]: https://learn.chatgpt.com/docs/build-skills
+[cx-perm]: https://learn.chatgpt.com/docs/permissions
+[cx-ref]: https://learn.chatgpt.com/docs/config-file/config-reference
+[cx-env]: https://learn.chatgpt.com/docs/config-file/environment-variables
+[cx-exec]: https://learn.chatgpt.com/docs/non-interactive-mode
+[oa-ci]: https://learn.chatgpt.com/docs/auth/ci-cd-auth
+[oa-tou]: https://openai.com/policies/row-terms-of-use/
+[ag-rel]: https://antigravity.google/api/releases.json
+[ag-ref]: https://antigravity.google/docs/cli/reference/
+[ag-trouble]: https://antigravity.google/docs/cli/troubleshooting/
+[ag-hooks]: https://antigravity.google/docs/hooks/
+[ag-sand]: https://antigravity.google/docs/sandbox/
+[ag-agent]: https://antigravity.google/docs/agent-settings/
+[ag-terms]: https://antigravity.google/terms/
+[gm-readme]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/README.md
+[gm-ref]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/cli-reference.md
+[gm-conf]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/configuration.md
+[gm-ent]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/enterprise.md
+[gm-hooks]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/hooks/reference.md
+[gm-sand]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/sandbox.md
+[gm-plan]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/cli/plan-mode.md
+[gm-tos]: https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/resources/tos-privacy.md
+[gm-auth]: https://geminicli.com/docs/get-started/authentication/
+[gm-npm]: https://registry.npmjs.org/@google%2fgemini-cli/0.74.1
+[gk-stable]: https://x.ai/cli/stable
+[gk-inst]: https://x.ai/cli/unified/install.sh
+[gk-ref]: https://docs.grok.com/build/cli/reference
+[gk-hooks]: https://docs.grok.com/build/features/hooks
+[gk-sand]: https://docs.grok.com/build/features/sandbox
+[gk-set]: https://docs.grok.com/build/settings
+[gk-ent]: https://docs.grok.com/build/enterprise
+[xa-tos]: https://spacexsi.com/legal/terms-of-service
+[xa-aup]: https://spacexsi.com/legal/acceptable-use-policy
