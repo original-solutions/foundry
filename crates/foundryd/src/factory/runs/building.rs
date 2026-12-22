@@ -107,6 +107,7 @@ use foundry_proto::state::SessionState;
 
 use super::binding::{self, Unbound};
 use super::progress::{self, Seen, SendTries, pending_relaunch, read_progress};
+use super::resumed::{self, Carried};
 use super::round::stuck_step;
 use super::ruling::{self, Dispute};
 use super::start::{self, StartStep};
@@ -362,7 +363,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
             // the result: a done message wins over the way the session ended.
             let message = read_turn(ctx, session, turn.turn)?.message;
             match result_line::read(Some(&message), ctx.repo()) {
-                SessionResult::Done { pr, url } => step.done(&mut at, &turn, pr, &url, &message),
+                SessionResult::Done { pr, url } if !step.carried(&turn)?.holds_the_turn() => {
+                    step.done(&mut at, &turn, pr, &url, &message)
+                }
                 _ => Ok(BuildStep::Interrupted),
             }
         }
@@ -785,6 +788,9 @@ impl Step<'_, '_> {
             };
             return self.stuck(at, StuckCode::SessionApiError, stop);
         }
+        if let Some(step) = self.send_carried_failure(at, turn, &message)? {
+            return Ok(step);
+        }
         match result_line::read(Some(&message), self.ctx.repo()) {
             SessionResult::Done { pr, url } => self.done(at, turn, pr, &url, &message),
             SessionResult::NeedsInfo { questions } => {
@@ -929,6 +935,65 @@ impl Step<'_, '_> {
             }
             // A send that may have typed (the key stays pending under its count), no prompt count
             // to send under, or a lost lease: an error, and the next pass sends again.
+            Err(error) => Err(error),
+        }
+    }
+
+    fn carried(&self, turn: &SessionTurn) -> Result<Carried, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        let carried = resumed::carried(self.ctx, self.run, &events, self.seen, turn.turn)?;
+        if let Carried::Taken { key } = &carried {
+            record_send_typed(self.ctx, self.run, CauseStep::Advance, key)?;
+        }
+        Ok(carried)
+    }
+
+    fn send_carried_failure(
+        &self,
+        at: &mut Progress,
+        turn: &SessionTurn,
+        message: &str,
+    ) -> Result<Option<BuildStep>, RunError> {
+        let (from, events) = match self.carried(turn)? {
+            Carried::Nothing => return Ok(None),
+            Carried::Taken { .. } => {
+                at.seen = self.ctx.seen(self.run)?;
+                return Ok(None);
+            }
+            Carried::Sent => {
+                self.mark_read(turn.turn)?;
+                return Ok(Some(BuildStep::Running));
+            }
+            Carried::Owed { from, events } => (from, events),
+        };
+        let Some(failure) = gating::unsent_failure(self.ctx, &from, &events)? else {
+            return Ok(None);
+        };
+        let key = resumed::owed_failure_key(turn.turn);
+        match send_once(self.ctx, at, self.session, failure, &key) {
+            Ok(()) => {
+                self.mark_read(turn.turn)?;
+                Ok(Some(BuildStep::Running))
+            }
+            Err(
+                RunError::SendPending { .. }
+                | RunError::Send(SendRefused::CountRose { .. } | SendRefused::NotIdle),
+            ) => Ok(Some(BuildStep::Running)),
+            Err(RunError::Send(SendRefused::NoSuchSession)) => self
+                .stuck(at, StuckCode::SessionGone, Stop::new(SESSION_GONE))
+                .map(Some),
+            Err(RunError::Send(
+                refused @ (SendRefused::BodyWithoutPath | SendRefused::SecretsUnreadable),
+            )) => {
+                let reason = format!("the gate failure run {from} owed its session was not sent");
+                let stop = Stop {
+                    detail: Some(format!("{reason}; Foundry refused it: {refused}")),
+                    reason,
+                    session_text: prepared(message),
+                    ..Stop::default()
+                };
+                self.stuck(at, StuckCode::GateFailureUnsent, stop).map(Some)
+            }
             Err(error) => Err(error),
         }
     }
@@ -6860,6 +6925,13 @@ mod tests {
         }
 
         impl FleetView for Refusing<'_> {
+            fn workspace(
+                &self,
+                id: WorkspaceId,
+            ) -> Option<&foundry_proto::record::Record<foundry_proto::record::Workspace>>
+            {
+                self.inner.workspace(id)
+            }
             fn workspaces_named(
                 &self,
                 project: ProjectId,

@@ -8044,6 +8044,142 @@ mod the_launch {
     }
 }
 
+mod guarding_a_resumed_run {
+    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+    use foundry_proto::ids::{SessionId, WorkspaceId};
+
+    use super::super::super::testing::*;
+    use super::super::*;
+    use crate::factory::ledger::events::{Event, ResumedFrom};
+    use crate::factory::ledger::testing::put_resume_ask;
+    use crate::factory::lifecycle::State;
+
+    fn ask_for(rig: &Rig, run: &RunId, version: u64, state: ResumeState) {
+        put_resume_ask(
+            &rig.ledger,
+            rig.machine,
+            version,
+            ResumeAsk {
+                run: run.clone(),
+                generation: 1,
+                session: SessionId::random(),
+                asked_by: ResumeAsker::Card {
+                    machine: rig.machine,
+                },
+                message: None,
+                state,
+            },
+        );
+    }
+
+    fn finished_first(rig: &Rig) -> RunId {
+        let first = run_id(1);
+        rig.step(&first, &format!("approved {LABELED_AT}"));
+        rig.moved(&first, State::Ready, State::Triage);
+        rig.moved(&first, State::Triage, State::Stuck);
+        rig.ledger
+            .finish(
+                &first,
+                Outcome::Stuck,
+                None,
+                None,
+                &Cause::new(CauseStep::Start, "test"),
+                None,
+            )
+            .unwrap();
+        first
+    }
+
+    fn resumed_second(rig: &Rig, resumed: bool) -> RunId {
+        let first = finished_first(rig);
+        let run = run_id(2);
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: rig.machine.to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.step(&run, &format!("approved {LABELED_AT}"));
+        rig.write(
+            &run,
+            Event::SessionLaunched {
+                thread_id: SessionId::random().to_string(),
+                worktree: Some(WorkspaceId(uuid::Uuid::from_u128(0xa11)).to_string()),
+                branch: Some("fac/8-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: resumed.then(|| ResumedFrom {
+                    run: first.to_string(),
+                    branch: "fac/8-1".into(),
+                }),
+                base: None,
+                title: None,
+            },
+        );
+        rig.moved(&run, State::Triage, State::Building);
+        rig.sim.set_labels(&["factory:ready"]);
+        rig.sim.set_assignees(&["someone-else"]);
+        run
+    }
+
+    #[test]
+    fn advance_does_not_release_a_resumed_run_whose_issue_is_not_building() {
+        let rig = Rig::new();
+        let run = resumed_second(&rig, true);
+        let before = rig.events(&run);
+
+        let step = advance(&rig.ctx(), &run).unwrap();
+
+        assert!(matches!(step, StartStep::Skipped { .. }), "{step:?}");
+        assert_eq!(rig.events(&run), before);
+        assert!(!rig.finished(&run));
+    }
+
+    #[test]
+    fn advance_still_releases_a_run_that_was_not_resumed_when_its_issue_is_taken() {
+        let rig = Rig::new();
+        let run = resumed_second(&rig, false);
+
+        let step = advance(&rig.ctx(), &run).unwrap();
+
+        assert!(matches!(step, StartStep::Released { .. }), "{step:?}");
+    }
+
+    #[test]
+    fn a_claim_is_refused_while_the_ask_of_the_issues_newest_run_is_starting() {
+        let rig = Rig::new();
+        let first = finished_first(&rig);
+        ask_for(&rig, &first, 1, ResumeState::Starting);
+        let before = rig.events(&first);
+
+        let outcome = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap();
+
+        assert!(
+            matches!(outcome, ClaimOutcome::Skipped { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(rig.events(&first), before);
+        assert_eq!(rig.ledger.next_attempt(REPO, ISSUE).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_claim_goes_ahead_once_the_ask_is_deleted() {
+        let rig = Rig::new();
+        let first = finished_first(&rig);
+        ask_for(&rig, &first, 1, ResumeState::Starting);
+        ask_for(&rig, &first, 2, ResumeState::Deleted);
+
+        let outcome = claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap();
+
+        assert!(
+            matches!(outcome, ClaimOutcome::Claimed { .. }),
+            "{outcome:?}"
+        );
+    }
+}
+
 mod typed_launch_step {
     use foundry_proto::factory::RunEvent;
     use serde_json::json;

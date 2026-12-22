@@ -88,6 +88,7 @@ Because the hold is a wait in the claim step and nothing else, everything around
 - The count rises only when runs run, so re-labelling alone never makes a hold longer.
 - The hold forms on the pass after something sets `factory:ready` again, so the loop still works the issue's last stuck ending once before the hold bites.
 - A run claimed before its issue reached the cap finishes as P2 runs it. Feedback rounds, gates, resumes and schedules do not consult the count.
+- A stuck run resumed as attempt N+1 ([P2-factory.md](P2-factory.md), step 4) is a run of its own: a resume does not consult the count, and when the resumed attempt ends stuck, `session-failed-at-launch` included, that ending counts as one more.
 
 ## Changes to other documents
 

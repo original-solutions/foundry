@@ -38,6 +38,7 @@ pub mod feedback;
 pub mod gating;
 pub mod progress;
 pub mod resume;
+pub mod resumed;
 mod round;
 pub mod ruling;
 pub mod shadow;
@@ -72,6 +73,7 @@ use crate::clock::Clock;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
+use crate::store::factory::StoredResumeAsk;
 use progress::{Current, Seen, SendTries};
 
 /// What a step of a run can fail with.
@@ -226,6 +228,19 @@ pub const RUN_READS_BACKSTOP: Duration = Duration::from_secs(30 * 60);
 pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
     pub(super) shadows: shadow::Shadows,
+    unanswered: BTreeMap<RunId, Unanswered>,
+}
+
+#[derive(Debug)]
+struct Unanswered {
+    version: u64,
+    since: Duration,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NotShown {
+    online: bool,
+    since: Duration,
 }
 
 /// What one run keeps.
@@ -238,6 +253,7 @@ struct Kept {
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
     conflicting: bool,
+    not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
 }
@@ -277,6 +293,44 @@ impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
+    }
+
+    pub(super) fn not_shown_for(&mut self, run: &RunId, online: bool, now: Duration) -> Duration {
+        let kept = self.runs.entry(run.clone()).or_default();
+        let wait = kept
+            .not_shown
+            .filter(|wait| wait.online == online)
+            .unwrap_or(NotShown { online, since: now });
+        kept.not_shown = Some(wait);
+        now.saturating_sub(wait.since)
+    }
+
+    pub(super) fn is_shown(&mut self, run: &RunId) {
+        if let Some(kept) = self.runs.get_mut(run) {
+            kept.not_shown = None;
+        }
+    }
+
+    pub(super) fn unanswered_for(&mut self, ask: &StoredResumeAsk, now: Duration) -> Duration {
+        let kept = self
+            .unanswered
+            .entry(ask.record.run.clone())
+            .or_insert(Unanswered {
+                version: ask.version,
+                since: now,
+            });
+        if kept.version != ask.version {
+            *kept = Unanswered {
+                version: ask.version,
+                since: now,
+            };
+        }
+        now.saturating_sub(kept.since)
+    }
+
+    pub(crate) fn retain_unanswered(&mut self, starting: &[StoredResumeAsk]) {
+        self.unanswered
+            .retain(|run, _| starting.iter().any(|ask| ask.record.run == *run));
     }
 
     /// Whether anything is kept for `run`.
@@ -571,6 +625,11 @@ impl<'a> RunContext<'a> {
     /// `event` written to `run`'s ledger.
     pub fn record(&self, run: &RunId, event: Event, cause: &Cause) -> Result<(), RunError> {
         self.ledger.write(run, &event, cause)?;
+        Ok(())
+    }
+
+    pub fn record_all(&self, run: &RunId, events: &[(Event, Cause)]) -> Result<(), RunError> {
+        self.ledger.write_all(run, events)?;
         Ok(())
     }
 
