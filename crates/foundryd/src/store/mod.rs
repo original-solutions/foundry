@@ -125,6 +125,12 @@ const MIGRATIONS: &[&str] = &[
          only INTEGER PRIMARY KEY CHECK (only = 1),
          measurement TEXT NOT NULL
      );",
+    "CREATE INDEX factory_records_schedule_event_name
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END
+         )
+         WHERE kind = 'schedule_event';",
 ];
 
 /// The session row with an id, by the records table's key.

@@ -346,11 +346,17 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT DISTINCT json_extract(record, '$.body.schedule'), \
-     json_extract(record, '$.body.slot') FROM factory_records \
-     WHERE kind = 'schedule_event' AND json_valid(record) \
-     AND json_extract(record, '$.body.event.event') = 'over_limit' \
-     AND json_extract(record, '$.body.at') > ?1";
+pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT DISTINCT \
+     CASE WHEN NOT json_valid(record) THEN NULL \
+     WHEN json_type(record, '$.body.schedule') = 'text' \
+     THEN json_extract(record, '$.body.schedule') END, \
+     CASE WHEN NOT json_valid(record) THEN NULL \
+     WHEN json_type(record, '$.body.slot') = 'integer' \
+     THEN json_extract(record, '$.body.slot') END \
+     FROM factory_records INDEXED BY factory_records_schedule_event_name \
+     WHERE kind = 'schedule_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END = 'over_limit' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END > ?1";
 
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \

@@ -98,10 +98,14 @@ fn checked(state: SessionState) -> bool {
     )
 }
 
-fn limit_of(settings: &SharedSettings, one: &Owned) -> Option<(u32, OnLimit)> {
+fn limit_of(
+    settings: &SharedSettings,
+    one: &Owned,
+    trail: &[ScheduleEvent],
+) -> Option<(u32, OnLimit)> {
     match settings.schedules.get(&one.schedule) {
         Some(schedule) => Some((schedule.limit_minutes(), schedule.on_limit())),
-        None => started(&one.trail, one.body.id).map(|s| (s.limit_minutes, s.on_limit)),
+        None => started(trail, one.body.id).map(|s| (s.limit_minutes, s.on_limit)),
     }
 }
 
@@ -229,25 +233,23 @@ impl Inner {
                 }
             }
             None => {
-                if prompted(trail) || !checked(one.body.state) {
-                    return;
-                }
-                let Some((limit_minutes, action)) = limit_of(settings, one) else {
-                    return;
-                };
-                let Some(age) = self.age(live, one) else {
-                    return;
-                };
-                if age < u64::from(limit_minutes) * MINUTE_MS {
+                if prompted(trail)
+                    || !checked(one.body.state)
+                    || self.past_limit(live, settings, one, trail).is_none()
+                {
                     return;
                 }
                 let body = live.body.lock().await;
-                let Some(trail) = self.trail_now(one).await else {
+                let Some((settings, trail)) = self.read_again(one).await else {
                     return;
                 };
                 if prompted(&trail) || over_limit(&trail).is_some() || !checked(body.state) {
                     return;
                 }
+                let Some((limit_minutes, action)) = self.past_limit(live, &settings, one, &trail)
+                else {
+                    return;
+                };
                 let over = TrailEvent::OverLimit {
                     action,
                     limit_minutes,
@@ -277,13 +279,25 @@ impl Inner {
         }
     }
 
-    fn age(&self, live: &Live, one: &Owned) -> Option<u64> {
+    fn past_limit(
+        &self,
+        live: &Live,
+        settings: &SharedSettings,
+        one: &Owned,
+        trail: &[ScheduleEvent],
+    ) -> Option<(u32, OnLimit)> {
+        let (limit_minutes, action) = limit_of(settings, one, trail)?;
+        let age = self.age(live, one, trail)?;
+        (age >= u64::from(limit_minutes) * MINUTE_MS).then_some((limit_minutes, action))
+    }
+
+    fn age(&self, live: &Live, one: &Owned, trail: &[ScheduleEvent]) -> Option<u64> {
         match live.begun {
             Some(begun) => Some(
                 u64::try_from(self.clock_now().saturating_sub(begun).as_millis())
                     .unwrap_or(u64::MAX),
             ),
-            None => started(&one.trail, one.body.id)
+            None => started(trail, one.body.id)
                 .map(|started| self.wall_now().saturating_sub(started.at.0)),
         }
     }
@@ -293,7 +307,7 @@ impl Inner {
         if lock(&self.limit.given_up).contains(&id) {
             return;
         }
-        let Some(trail) = self.trail_now(one).await else {
+        let Some((_, trail)) = self.read_again(one).await else {
             return;
         };
         if prompted(&trail) || limit_done(&trail) || live.body.lock().await.state.is_ended() {
@@ -314,15 +328,23 @@ impl Inner {
         self.limit_stop(live, one.body.terminal).await;
     }
 
-    async fn trail_now(&self, one: &Owned) -> Option<Vec<ScheduleEvent>> {
+    async fn read_again(&self, one: &Owned) -> Option<(Arc<SharedSettings>, Vec<ScheduleEvent>)> {
         let (schedule, slot) = (one.schedule, one.slot);
         match self
-            .on_store(move |store| store.readable_slot_events(schedule, slot))
+            .on_store(move |store| {
+                Ok((
+                    store.settings_shared()?,
+                    store.readable_slot_events(schedule, slot)?,
+                ))
+            })
             .await
         {
-            Ok(trail) => Some(trail.into_iter().map(|stored| stored.body).collect()),
+            Ok((settings, trail)) => Some((
+                settings,
+                trail.into_iter().map(|stored| stored.body).collect(),
+            )),
             Err(error) => {
-                tracing::warn!(session = %one.body.id, %error, "the time limit pass could not read the trail again");
+                tracing::warn!(session = %one.body.id, %error, "the time limit pass could not read the settings and the trail again");
                 None
             }
         }
