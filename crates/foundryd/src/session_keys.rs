@@ -1898,6 +1898,29 @@ mod tests {
         }
 
         #[test]
+        fn the_mark_keeps_its_name_so_a_later_build_still_finds_it() {
+            const MARK: &str = "session-key-revoked-ik-fLEptfaU8YX7ygFGhXubxpjftbj8JXXxDTGOjHZI";
+            let written = tempfile::tempdir().unwrap();
+            let (keys, _) = opted(
+                &Stub::answering(vec![refusal(403, "revoked")]),
+                written.path(),
+            );
+            refused(&keys, GATEWAY);
+            assert_eq!(marks(written.path()), [written.path().join(MARK)]);
+
+            for url in [GATEWAY.to_owned(), format!("{GATEWAY}/")] {
+                let kept = tempfile::tempdir().unwrap();
+                std::fs::write(kept.path().join(MARK), "").unwrap();
+                let stub = Stub::answering(vec![refusal(503, "unavailable")]);
+                let (keys, _) = opted(&stub, kept.path());
+                assert_eq!(keys.refused(&url).as_deref(), Some("revoked"), "{url}");
+                let got = refused(&keys, &url);
+                assert_eq!(got, Refusal::Revoked, "{url}");
+                assert!(!keys.static_key_allowed(&got), "{url}");
+            }
+        }
+
+        #[test]
         fn a_mark_holds_for_its_own_gateway_alone() {
             let data = tempfile::tempdir().unwrap();
             let stub = Stub::answering(vec![
