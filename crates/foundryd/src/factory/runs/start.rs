@@ -33,6 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
+use super::directing::stop_label;
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -310,15 +311,20 @@ fn director_approval(
 ) -> Result<Result<(RunId, DirectorRecord), ClaimOutcome>, RunError> {
     let (repo, issue) = (ctx.repo(), detail.number);
     let next = ctx.ledger.next_attempt(repo, issue)?;
-    let readied = match stopped_run(ctx, issue, next)? {
+    let recorded = match stopped_run(ctx, issue, next)? {
         Some(stopped) => ctx
             .director
             .read(&stopped)?
-            .map(|stored| stored.record)
-            .filter(|record| readied_for(record, stopped.attempt(), next))
-            .map(|record| (stopped, record)),
+            .map(|stored| (stopped, stored.record)),
         None => None,
     };
+    if let Some((_, record)) = &recorded
+        && record.state == DirectorState::Refused
+    {
+        let why = record.reason.clone().unwrap_or_default();
+        return put_back(ctx, issue, record, &why).map(Err);
+    }
+    let readied = recorded.filter(|(stopped, record)| readied_for(record, stopped.attempt(), next));
     let Some((stopped, record)) = readied else {
         let refusal = Refusal::LabeledByNonInstructor {
             by: Some(by.to_owned()),
@@ -330,13 +336,6 @@ fn director_approval(
         return Ok(Ok((stopped, record)));
     };
     ctx.held()?;
-    ctx.set_state(
-        issue,
-        match record.stop {
-            DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
-            DirectorStop::StuckRetry { .. } => State::Stuck,
-        },
-    )?;
     let refused = Happened {
         project: Some(ctx.project.id),
         issue: Some(issue),
@@ -356,9 +355,20 @@ fn director_approval(
             |_| Some(refused),
         )
         .map_err(director_error)?;
-    Ok(Err(ClaimOutcome::Refused {
+    put_back(ctx, issue, &record, &why).map(Err)
+}
+
+fn put_back(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    record: &DirectorRecord,
+    why: &str,
+) -> Result<ClaimOutcome, RunError> {
+    ctx.held()?;
+    ctx.set_state(issue, stop_label(&record.stop))?;
+    Ok(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
-    }))
+    })
 }
 
 fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {

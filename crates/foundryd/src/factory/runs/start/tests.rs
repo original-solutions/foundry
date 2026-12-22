@@ -5017,6 +5017,13 @@ mod the_launch {
             use super::*;
             use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
             use foundry_proto::factory::FactoryBody;
+            use foundry_proto::settings::DirectorSettings;
+            use std::sync::Arc;
+
+            use crate::factory::github::{
+                DirectorPoster, DirectorPosting, Hiding, IssueComment, TrackerError,
+            };
+            use crate::factory::runs::directing::{Desk, Sending};
 
             fn events(rig: &Rig) -> Vec<DirectorEvent> {
                 rig.ledger
@@ -5050,21 +5057,116 @@ mod the_launch {
                 assert_eq!(events[0].work, None);
             }
 
+            #[derive(Debug)]
+            struct Director;
+
+            impl DirectorPoster for Director {
+                fn login(&self) -> &str {
+                    DIRECTOR
+                }
+
+                fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+                    panic!("a readied answer posts no comment")
+                }
+
+                fn issue_comments(
+                    &self,
+                    _: &str,
+                    _: u64,
+                ) -> Result<Vec<IssueComment>, TrackerError> {
+                    panic!("a readied answer reads no comment as the director")
+                }
+
+                fn move_label(
+                    &self,
+                    _: &str,
+                    _: u64,
+                    _: State,
+                    _: State,
+                ) -> Result<(), TrackerError> {
+                    panic!("an answer whose label landed moves no label")
+                }
+            }
+
+            fn carried_on(rig: &Rig) {
+                let tracker = Hiding::new(rig.sim.clone(), Arc::new(|text: &str| text.into()))
+                    .with_director_poster(DirectorPosting::new(
+                        || Ok(()),
+                        || Ok(Arc::new(Director) as Arc<dyn DirectorPoster>),
+                    ));
+                let mut settings = DirectorSettings::default();
+                settings.needs_info = NeedsInfoMode::Draft;
+                let records = rig.ledger.director_records();
+                Desk {
+                    project: rig.ctx().project.id,
+                    repo: REPO,
+                    me: rig.machine,
+                    sending: &Sending::default(),
+                    guard: rig.guard.as_ref(),
+                    tracker: &tracker,
+                    records: &records,
+                    settings: &settings,
+                    refusal: None,
+                    instructors: &["tom".into()],
+                    bot: None,
+                }
+                .carry_on(&stopped(), &rig.ledger.read(&stopped()).unwrap())
+                .expect("the lease is held");
+            }
+
+            fn one_refusal(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(rig).reason);
+            }
+
             #[test]
             fn a_refusal_whose_event_was_not_stored_is_not_stored_and_the_next_claim_writes_both() {
                 let rig = needs_info_rig();
                 answered(&rig, 2, sent(&rig));
+                let readied = record(&rig);
                 rig.sim.set_body("Do another thing.");
                 rig.ledger.fail(crate::store::Op::ThreadEntry, 1);
                 assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
                 assert!(events(&rig).is_empty());
-                assert_ne!(record(&rig).state, DirectorState::Refused);
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
 
-                rig.sim.set_labels(&["factory:ready"]);
+                carried_on(&rig);
+                assert_eq!(record(&rig), readied);
+
                 moved_back(&rig, "factory:needs-info");
-                let events = events(&rig);
-                assert_eq!(events.len(), 1, "{events:?}");
-                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                one_refusal(&rig);
+            }
+
+            fn a_label_that_did_not_move_is_moved_by_the_next_claim(rig: &Rig, label: &str) {
+                rig.sim.set_body("Do another thing.");
+                rig.sim.fail("--add-label", 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+                assert_eq!(record(rig).state, DirectorState::Refused);
+                one_refusal(rig);
+
+                moved_back(rig, label);
+                one_refusal(rig);
+            }
+
+            #[test]
+            fn a_refused_answer_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn a_refused_retry_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = rig_stopped(Outcome::Stuck, State::Stuck);
+                recorded(&rig, stuck_retry(), "Make it faster");
+                drafted(&rig, retry());
+                readied(&rig, 2, DirectorDecision::Director);
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:stuck");
             }
 
             #[test]
