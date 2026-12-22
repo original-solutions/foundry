@@ -17,8 +17,8 @@ const EVERY: AwayKind[] = ["session_waiting", "session_stuck", "session_failed",
 const SAVED: AwaySettings = { digest_at: "06:45", zone: "Asia/Tokyo", notify: ["session_failed", "run_stuck"] };
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
-const time = () => screen.getByLabelText("Morning digest at") as HTMLInputElement;
-const zone = () => screen.getByLabelText("Zone") as HTMLInputElement;
+const time = () => screen.getByLabelText("Morning digest at", { selector: "input" }) as HTMLInputElement;
+const zone = () => screen.getByLabelText("Zone", { selector: "input" }) as HTMLInputElement;
 const kind = (title: string) => screen.getByRole("checkbox", { name: title }) as HTMLInputElement;
 const checked = () => (screen.getAllByRole("checkbox") as HTMLInputElement[]).filter((box) => box.checked).map((box) => box.labels![0].textContent);
 const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
