@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
@@ -191,6 +191,13 @@ pub struct RoundWorkspace {
     round: (RoundKind, u32),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchedOn {
+    pub provider: Provider,
+    pub model: String,
+    pub effort: String,
+}
+
 /// A run's progress, read from its events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -248,6 +255,7 @@ pub struct Seen {
     /// The model id in a `launch-model <model>` step: the model the first launch call was decided
     /// on, when it is not the project's.
     pub launch_model: Option<String>,
+    pub launch_provider: Option<LaunchedOn>,
     /// The `approval-rechecked` step: the issue text was checked again before the launch was sent.
     pub rechecked: bool,
     /// The `approval-withdrawn` step: the approval was taken back before the session started and
@@ -1012,8 +1020,20 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         launch_pull_request = url.clone().map(|url| (branch.clone(), url));
                     }
                     Step::LaunchBase { branch } => seen.launch_base = Some(branch.clone()),
+                    Step::LaunchProvider {
+                        provider,
+                        model,
+                        effort,
+                    } => {
+                        seen.launch_provider = Some(LaunchedOn {
+                            provider: *provider,
+                            model: model.clone(),
+                            effort: effort.clone(),
+                        });
+                    }
                     Step::LaunchModel { model } => {
                         seen.launch_model = Some(model.clone());
+                        seen.launch_provider = None;
                         seen.launch_base = None;
                         seen.launch_resumed_from = None;
                         seen.launch_resumed_pr = None;

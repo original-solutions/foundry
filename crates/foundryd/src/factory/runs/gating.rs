@@ -1650,6 +1650,7 @@ impl Log {
             | Step::LaunchPullRequest { .. }
             | Step::LaunchBase { .. }
             | Step::LaunchModel { .. }
+            | Step::LaunchProvider { .. }
             | Step::LaunchResuming { .. }
             | Step::LaunchResending { .. }
             | Step::LaunchEndingSessions

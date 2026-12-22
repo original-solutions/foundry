@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
@@ -182,6 +182,12 @@ const NONE_GIVEN: &str = "-";
 fn canonical_machine(text: &str) -> Option<MachineId> {
     let machine = MachineId(Uuid::parse_str(text).ok()?);
     (machine.to_string() == text).then_some(machine)
+}
+
+fn named_provider(text: &str) -> Option<Provider> {
+    [Provider::Claude, Provider::Codex]
+        .into_iter()
+        .find(|provider| provider.as_str() == text)
 }
 
 fn shadow_given(text: &str) -> Option<Vec<String>> {
@@ -650,6 +656,11 @@ pub enum Step {
     LaunchModel {
         model: String,
     },
+    LaunchProvider {
+        provider: Provider,
+        model: String,
+        effort: String,
+    },
     LaunchResuming {
         branch: String,
     },
@@ -908,6 +919,20 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("launch-model", Some(rest)) => Some(Step::LaunchModel {
             model: rest.to_owned(),
         }),
+        ("launch-provider", Some(rest)) => {
+            let words: Vec<&str> = rest.split(' ').collect();
+            let [provider, model, effort] = words[..] else {
+                return None;
+            };
+            if model.is_empty() || effort.is_empty() {
+                return None;
+            }
+            Some(Step::LaunchProvider {
+                provider: named_provider(provider)?,
+                model: model.to_owned(),
+                effort: effort.to_owned(),
+            })
+        }
         ("launch-resuming", Some(rest)) => Some(Step::LaunchResuming {
             branch: rest.to_owned(),
         }),
@@ -1931,6 +1956,11 @@ impl fmt::Display for Step {
             }
             Step::LaunchBase { branch } => write!(f, "launch-base {branch}"),
             Step::LaunchModel { model } => write!(f, "launch-model {model}"),
+            Step::LaunchProvider {
+                provider,
+                model,
+                effort,
+            } => write!(f, "launch-provider {} {model} {effort}", provider.as_str()),
             Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
             Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
             Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
@@ -2155,6 +2185,7 @@ mod tests {
             send_forms,
         };
         use crate::factory::council::Win;
+        use foundry_proto::factory::Provider;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
 
@@ -2926,7 +2957,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 121);
+            assert_eq!(named.len(), 122);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5246,8 +5277,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 19);
+    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 20);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
