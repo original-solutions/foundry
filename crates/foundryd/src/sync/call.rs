@@ -1613,6 +1613,47 @@ mod tests {
         }
     }
 
+    mod storage {
+        use foundry_proto::messages::STORAGE_SINCE;
+
+        use super::*;
+
+        fn paths() -> [String; 2] {
+            let id = uuid::Uuid::new_v4();
+            ["storage", "cleanups"].map(|route| format!("/api/machines/{id}/{route}"))
+        }
+
+        #[test]
+        fn only_a_machines_storage_and_cleanups_need_the_constant() {
+            for path in paths() {
+                assert_eq!(needs(&path, b""), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&path, br#"{"before":7}"#), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&format!("{path}/more"), b""), MIN_PROTOCOL, "{path}");
+            }
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(&format!("/api/machines/{id}/usage"), b"{}"),
+                MIN_PROTOCOL
+            );
+        }
+
+        #[tokio::test]
+        async fn neither_call_is_sent_to_a_machine_below_the_constant() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, STORAGE_SINCE - 1, link);
+            for path in paths() {
+                match peers.call(old, &path, None, b"").await {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("{path} not refused as older: {other:?}"),
+                }
+            }
+            assert!(lock(&dialed).is_empty(), "a storage call was sent");
+        }
+    }
+
     mod unsettle {
         use foundry_proto::messages::SETTLE_SINCE;
 

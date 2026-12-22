@@ -2449,6 +2449,69 @@ mod tests {
         assert!(world.of(Kind::DiskLow).is_empty());
     }
 
+    mod cleanup_failed {
+        use super::*;
+
+        fn failing(world: &mut World, machine: MachineId, cleanup_failed: u32) {
+            let body = MachineSample {
+                cleanup_failed,
+                ..MachineSample::fixture()
+            };
+            let record = world.record(machine, false, body);
+            world.put(AnyRecord::MachineSample(record));
+        }
+
+        #[test]
+        fn a_machine_whose_cleanups_keep_failing_raises_cleanup_failed() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 3);
+            let items = world.of(Kind::CleanupFailed);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].id, format!("cleanup_failed:{peer}"));
+            assert_eq!(items[0].machine, peer);
+            assert_eq!(items[0].title, "Cleanup failed on trilogy-mac");
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("Foundry could not delete 3 folders and keeps trying.")
+            );
+        }
+
+        #[test]
+        fn one_folder_is_named_in_the_singular() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 1);
+            assert_eq!(
+                world.of(Kind::CleanupFailed)[0].detail.as_deref(),
+                Some("Foundry could not delete 1 folder and keeps trying.")
+            );
+        }
+
+        #[test]
+        fn the_item_goes_when_a_newer_sample_counts_none() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 2);
+            assert_eq!(world.of(Kind::CleanupFailed).len(), 1);
+            failing(&mut world, peer, 0);
+            assert!(world.of(Kind::CleanupFailed).is_empty());
+        }
+
+        #[test]
+        fn a_removed_sample_raises_nothing() {
+            let mut world = World::new();
+            let peer = world.peer;
+            let body = MachineSample {
+                cleanup_failed: 2,
+                ..MachineSample::fixture()
+            };
+            let record = world.record(peer, true, body);
+            world.put(AnyRecord::MachineSample(record));
+            assert!(world.of(Kind::CleanupFailed).is_empty());
+        }
+    }
+
     // --- setting overwritten ---
 
     fn overwrite_project(world: &mut World) -> (SettingKey, Project) {

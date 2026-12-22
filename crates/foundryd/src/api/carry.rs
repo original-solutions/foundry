@@ -893,6 +893,29 @@ mod tests {
         }
     }
 
+    mod machine_storage {
+        use super::*;
+
+        #[test]
+        fn a_machines_storage_and_cleanups_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for route in ["storage", "cleanups"] {
+                let path = format!("/api/machines/{id}/{route}");
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                for other in [
+                    format!("/api/machines/not-an-id/{route}"),
+                    format!("/api/machines/{id}/{route}/more"),
+                    format!("/api/machines/{route}"),
+                ] {
+                    assert!(!carries(&other), "{other}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));

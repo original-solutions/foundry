@@ -870,7 +870,7 @@ mod tests {
         #[test]
         fn a_council_settle_needs_the_protocol_after_the_council_review_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_SETTLE_SINCE, COUNCIL_REVIEW_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_SETTLE_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_SETTLE_SINCE) };
         }
 
         #[test]
@@ -887,6 +887,16 @@ mod tests {
             assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
             let parsed: Capabilities = serde_json::from_value(older).unwrap();
             assert!(!parsed.council_settle);
+        }
+    }
+
+    mod storage {
+        use super::super::*;
+
+        #[test]
+        fn a_storage_read_needs_the_protocol_after_the_council_settle_and_this_build_speaks_it() {
+            assert_eq!(STORAGE_SINCE, COUNCIL_SETTLE_SINCE + 1);
+            assert_eq!(PROTOCOL, STORAGE_SINCE);
         }
     }
 

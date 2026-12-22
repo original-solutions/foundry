@@ -1289,6 +1289,85 @@ mod tests {
         );
     }
 
+    mod cleanup_failed {
+        use super::*;
+        use crate::store::cleanups::Cleaned;
+
+        struct Folder {
+            store: Mutex<Store>,
+            me: MachineId,
+            folder: WorkspaceId,
+            dir: tempfile::TempDir,
+        }
+
+        impl Folder {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                Self {
+                    store: Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap()),
+                    me: MachineId::random(),
+                    folder: WorkspaceId::random(),
+                    dir,
+                }
+            }
+
+            fn starts(&self) -> i64 {
+                let cleaned = Cleaned {
+                    project: None,
+                    workspace: None,
+                    name: None,
+                    kind: "worktree",
+                    reason: "archived",
+                };
+                let mut store = self.store.lock().unwrap();
+                store.start_cleanup(self.folder, 1, &cleaned).unwrap()
+            }
+
+            fn fails(&self) {
+                let id = self.starts();
+                let mut store = self.store.lock().unwrap();
+                store.fail_cleanup(id, "permission denied").unwrap();
+            }
+
+            fn sampled(&self) -> u32 {
+                let refusals = ArchiveRefusals::default();
+                write_sample(&self.store, self.me, self.dir.path(), &refusals)
+                    .unwrap()
+                    .body
+                    .cleanup_failed
+            }
+        }
+
+        #[test]
+        fn a_folder_counts_from_its_third_failed_try_until_it_is_deleted() {
+            let folder = Folder::new();
+            assert_eq!(folder.sampled(), 0);
+            folder.fails();
+            folder.fails();
+            assert_eq!(folder.sampled(), 0, "two failed tries");
+            folder.fails();
+            assert_eq!(folder.sampled(), 1, "three failed tries");
+            let fourth = folder.starts();
+            assert_eq!(folder.sampled(), 1, "a fourth try in progress");
+            folder
+                .store
+                .lock()
+                .unwrap()
+                .finish_cleanup(fourth, 9)
+                .unwrap();
+            assert_eq!(folder.sampled(), 0, "deleted");
+        }
+
+        #[test]
+        fn a_deletion_that_only_takes_long_is_never_counted() {
+            let folder = Folder::new();
+            for _ in 0..5 {
+                folder.starts();
+                assert_eq!(folder.sampled(), 0);
+            }
+        }
+    }
+
     mod title_and_detail {
         use super::*;
 

@@ -454,6 +454,29 @@ pub(crate) mod tests {
         assert_round_trip(&record);
     }
 
+    mod cleanup_failed {
+        use super::*;
+
+        const BEFORE: &str = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+
+        #[test]
+        fn a_sample_from_before_cleanup_failures_reads_with_none_and_writes_none() {
+            let sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            assert_eq!(sample.cleanup_failed, 0);
+            assert_eq!(serde_json::to_string(&sample).unwrap(), BEFORE);
+        }
+
+        #[test]
+        fn a_sample_with_failing_cleanups_carries_their_number() {
+            let mut sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            sample.cleanup_failed = 2;
+            let sent = serde_json::to_value(&sample).unwrap();
+            assert_eq!(sent["cleanup_failed"], serde_json::json!(2), "{sent}");
+            let read: MachineSample = serde_json::from_value(sent).unwrap();
+            assert_eq!(read, sample);
+        }
+    }
+
     mod settled_sessions {
         use super::*;
 

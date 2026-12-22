@@ -165,7 +165,7 @@ pub trait Source: Send + Sync {
 mod notify_webhook {
     use super::*;
 
-    const TITLES: [(Kind, &str); 21] = [
+    const TITLES: [(Kind, &str); 22] = [
         (Kind::MachineOffline, "Machine offline"),
         (Kind::SessionStuck, "Session stuck"),
         (Kind::SessionWaiting, "Session waiting for you"),
@@ -173,6 +173,7 @@ mod notify_webhook {
         (Kind::SetupFailed, "Setup failed"),
         (Kind::GatewayUnhealthy, "Gateway unhealthy"),
         (Kind::DiskLow, "Disk low"),
+        (Kind::CleanupFailed, "Cleanup failed"),
         (Kind::PlacementWaiting, "Waiting for a machine"),
         (Kind::SettingOverwritten, "Setting overwritten"),
         (Kind::UpdateRefused, "Update rolled back"),
