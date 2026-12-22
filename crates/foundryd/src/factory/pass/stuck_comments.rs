@@ -149,7 +149,7 @@ impl Pass<'_, '_> {
         let asking = Asking {
             ledger: world.ledger,
             project: project.id,
-            book: &world.book,
+            book: world.book,
             online: &|| world.view_online(),
             asked_by: asked_by.clone(),
             message: message.clone(),
