@@ -52,7 +52,7 @@ describe("Machines when its reads fail", () => {
   it("says it could not read which machine this is and which have room, instead of dropping This machine, the room and New task here without a word", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await renderApp(<Machines machines={live(records, twoMachines, {}, [ME])} history={{}} connected onCreate={() => {}} />);
-    await waitFor(() => expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringMatching(/^Could not read which machine this is: Can't reach the daemon/), expect.stringMatching(/^Could not read which machines have room: Can't reach the daemon/)]));
+    await waitFor(() => expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringMatching(/^Could not read which machine this is: Can't reach the daemon/), expect.stringMatching(/^Could not read which machines have room: Can't reach the daemon/), expect.stringMatching(/^Could not read the storage: Can't reach the daemon/)]));
   });
 
   it("says nothing of this machine when it knows which it is", async () => {
@@ -639,7 +639,7 @@ describe("what fills each disk", () => {
   });
 
   it("says it is loading until the machine answers, and only on a card that asks", async () => {
-    let answer = (_: Response) => {};
+    let answer: (response: Response) => void = () => {};
     const slow = new Promise<Response>((resolve) => (answer = resolve));
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => slow });
     await page([ME]);

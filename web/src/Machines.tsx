@@ -267,7 +267,7 @@ function MachineCard({
 
 function CardStorage({ machine, online, older, now }: { machine: string; online: boolean; older: boolean; now: number }) {
   const asks = online && !older;
-  const { data, error } = useQuery({
+  const { data, error, isPending } = useQuery({
     queryKey: storageKey(machine),
     queryFn: ({ signal }) => fetchStorage(machine, signal),
     enabled: asks,
@@ -285,7 +285,16 @@ function CardStorage({ machine, online, older, now }: { machine: string; online:
       {measured && <p className="text-neutral-500">{measuredAgo(measured.at, now)}</p>}
       {measured === null && <p className="text-neutral-500">{NOT_MEASURED}</p>}
       {online && older && <p className="text-neutral-500">Update this machine to see its storage.</p>}
-      {asks && !data && error && <p className="text-red-300">{couldNot("read the storage", error)}</p>}
+      {asks && isPending && (
+        <p role="status" className="text-neutral-500">
+          Loading storage…
+        </p>
+      )}
+      {asks && error && (
+        <p role="alert" className="text-red-300">
+          {couldNot("read the storage", error)}
+        </p>
+      )}
       <Link to="/machines/$machine/storage" params={{ machine }} className="text-sky-300 hover:underline">
         Storage
       </Link>
