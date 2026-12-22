@@ -517,7 +517,7 @@ fn bound<G: Tracker + ?Sized>(
 #[allow(clippy::module_inception)]
 mod merging {
     use crate::factory::config::Review;
-    use foundry_proto::factory::ProjectFactory;
+    use foundry_proto::factory::{CouncilSettleRecord, ProjectFactory};
 
     use super::*;
     use crate::factory::council::MERGE_LOST;
@@ -970,7 +970,7 @@ mod merging {
 
     #[test]
     fn a_gate_review_pass_is_never_merged() {
-        let mut flow = begin(Review::Off);
+        let flow = begin(Review::Off);
         assert_eq!(flow.go(), GateStep::Passed { pr: PR });
         let flow = allowed(flow);
         assert_eq!(flow.step(), LATER);
@@ -1382,6 +1382,27 @@ mod merging {
         flow.sent_back(&["c1"]);
         let at = flow.after_now();
         flow.says("tom", "User", at, "settle c1: that is intended");
+        assert_eq!(settled_after_the_next_pass(flow), Some(true));
+
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        let settle = CouncilSettleRecord {
+            run: flow.run.clone(),
+            repo: REPO.into(),
+            pr: PR,
+            finding: "c1".into(),
+            reason: "that is intended".into(),
+            ms: 0,
+        };
+        assert_eq!(flow.rig.ledger.settle_council(&[settle]).unwrap(), 1);
+        assert_eq!(settled_after_the_next_pass(flow), Some(true));
+
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        assert_eq!(settled_after_the_next_pass(flow), Some(false));
+    }
+
+    fn settled_after_the_next_pass(mut flow: Flow) -> Option<bool> {
         flow.pushes(NEXT);
         assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
         let flow = allowed(flow);
@@ -1396,7 +1417,7 @@ mod merging {
             pass: gating::council_pass(&events).unwrap(),
             pr: PR,
         };
-        assert_eq!(merging.settled().unwrap(), Some(true));
+        merging.settled().unwrap()
     }
 
     #[test]

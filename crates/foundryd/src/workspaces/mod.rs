@@ -74,15 +74,15 @@
 //! worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the
 //! second leaves the terminals closed and the worktree as it is. Only a forced archive passes
 //! `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved
-//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
-//! the background. With the folder moved, git no longer reads it, so the second check is the last
+//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, the record is stored as
+//! archived, and the folder is renamed and deleted in the background. With the folder moved, git no longer reads it, so the second check is the last
 //! one; it reads what git's own check reads and refuses any checked-out submodule. A refusal from
 //! git, such as of a locked worktree, puts the folder back. A folder left in `removing/`, by a
-//! daemon that stopped before the delete ended or before the record said archived, is deleted by
-//! the next start only when its workspace's record is archived or gone; a live workspace's folder
-//! is put back where its worktree belongs. The same start removes a folder of `files/`, the
-//! files sent to a workspace, that an archive left, when its workspace's record is archived; a
-//! folder whose workspace has no record is left, as a store made again holds none.
+//! daemon that stopped before the delete ended or before the record said archived, or by a delete
+//! that failed, is deleted by the next start or tidy only when its workspace's record is archived
+//! or gone; a live workspace's folder is put back where its worktree belongs. A start removes a
+//! folder of `files/`, the files sent to a workspace, that an archive left, when its workspace's
+//! record is archived; one whose workspace has no record is left, as a store made again holds none.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
@@ -128,10 +128,12 @@ mod create;
 mod git;
 mod pr;
 mod restore;
+mod settle;
 mod sweep;
 #[cfg(test)]
 mod tests;
 pub mod tidy;
+mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
@@ -453,6 +455,16 @@ pub enum WorkspaceError {
     Interrupted(#[from] tokio::task::JoinError),
     #[error("this machine cannot run a review round: {0}")]
     ReviewNotReady(String),
+    #[error(
+        "the folder workspace {workspace} left when it was archived could not be cleared, so \
+         nothing was changed: {why}"
+    )]
+    Unsettled { workspace: WorkspaceId, why: String },
+    #[error(
+        "the only copy of workspace {workspace}'s folder is in removing/ and could not be put \
+         back, so the workspace was not archived: {why}"
+    )]
+    Stranded { workspace: WorkspaceId, why: String },
 }
 
 /// Work an archive would take out of the worktree or leave only on this machine, and the
@@ -719,6 +731,10 @@ pub fn is_commit_id(sha: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub(crate) fn clone_path(data: &Path, project: ProjectId) -> PathBuf {
+    data.join("clones").join(format!("{project}.git"))
+}
+
 pub(crate) fn folder_in(data: &Path, body: &Workspace) -> PathBuf {
     let project = data.join("worktrees").join(body.project.to_string());
     let by_id = project.join(body.id.to_string());
@@ -807,6 +823,8 @@ struct Inner {
     /// The workspaces whose worktree an archive is removing, from just before it starts to
     /// after the record says archived ([`Removing`]).
     removing: Mutex<HashSet<WorkspaceId>>,
+    deleting: Arc<Mutex<HashSet<WorkspaceId>>>,
+    mounts: writable::MountsIn,
     /// The project of each workspace a factory marker of this machine names: read from the
     /// markers on disk at the start, then kept by [`Inner::mark`] and [`Inner::drop_marker`].
     factory: Mutex<HashMap<WorkspaceId, ProjectId>>,
@@ -861,6 +879,8 @@ impl Workspaces {
                 projects: Mutex::default(),
                 lifecycle: Mutex::default(),
                 removing: Mutex::default(),
+                deleting: Arc::default(),
+                mounts: writable::system_mounts(),
                 factory,
                 gateway_url: None,
                 review_link: None,
@@ -942,6 +962,14 @@ impl Workspaces {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
             .gh_within = within;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_mounts(mut self, mounts: writable::MountsIn) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .mounts = mounts;
         self
     }
 
@@ -1244,7 +1272,7 @@ impl Workspaces {
     /// stopped in, and leaves the rest for the next start.
     /// It first deletes the index copies of reads a stopped daemon left ([`READS`]), then
     /// settles what an archive moved aside and did not finish with
-    /// ([`Inner::delete_moved_aside`]), within the same deadline. It also removes the `files/`
+    /// ([`Workspaces::settle_removing`]), within the same deadline. It also removes the `files/`
     /// folder of each workspace whose record is archived, and never one that has no record.
     pub async fn sweep(&self) -> Result<(), WorkspaceError> {
         self.inner.sweep(SWEEP_WITHIN).await
@@ -1338,7 +1366,7 @@ impl Inner {
     }
 
     fn clone_path(&self, project: ProjectId) -> PathBuf {
-        self.data.join("clones").join(format!("{project}.git"))
+        clone_path(&self.data, project)
     }
 
     /// The folder of a project's worktrees and markers, `worktrees/<project>`.
@@ -1430,7 +1458,7 @@ impl Inner {
         let mut tasks = Vec::new();
         let mut cloned = HashSet::new();
         for (project, repo, logins) in projects {
-            let clone = self.data.join("clones").join(format!("{project}.git"));
+            let clone = self.clone_path(project);
             if !matches!(tokio::fs::try_exists(&clone).await, Ok(true)) {
                 continue;
             }
@@ -1797,8 +1825,8 @@ async fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes `folder`, a worktree or build cache in `removing/` or a workspace's folder of `files/`,
-/// in the background. One that cannot be deleted is logged and stays where it is for the next
+/// Deletes `folder`, an archived workspace's folder of `files/`, in the
+/// background. One that cannot be deleted is logged and stays where it is for the next
 /// start to try again.
 fn delete_in_background(folder: PathBuf) {
     tokio::spawn(async move {
@@ -1806,7 +1834,7 @@ fn delete_in_background(folder: PathBuf) {
             tracing::warn!(
                 folder = %folder.display(),
                 %error,
-                "a folder moved aside could not be deleted; the next start tries again"
+                "an archived workspace's files folder could not be deleted; the next start tries again"
             );
         }
     });

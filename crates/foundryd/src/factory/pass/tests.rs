@@ -10259,6 +10259,8 @@ mod director {
             comment: None,
             decision: None,
             decided: None,
+            posted_by: None,
+            apps: Vec::new(),
         }
     }
 
@@ -12260,7 +12262,7 @@ mod director {
     }
 
     #[test]
-    fn the_waiting_reason_is_the_pause_then_the_refusal_then_the_poster_that_can_never_post() {
+    fn the_waiting_reason_is_the_pause_then_the_poster_that_can_never_post() {
         let mut rig = Rig::new();
         rig.fleet_settings(|f| f.max_gates = 0);
         rig.shared.director.needs_info = NeedsInfoMode::Draft;
@@ -12272,14 +12274,6 @@ mod director {
         assert_eq!(state_of(&rig, &run), Some(("waiting", Some(PAUSED.into()))));
         rig.shared.director.paused = false;
         directed(&mut rig, "");
-        assert_eq!(
-            state_of(&rig, &run),
-            Some((
-                "waiting",
-                Some("the project names no Director login".into())
-            ))
-        );
-        directed(&mut rig, DIRECTOR);
         assert_eq!(
             state_of(&rig, &run),
             Some((
@@ -12298,36 +12292,29 @@ mod director {
         );
     }
 
-    #[test]
-    fn a_refused_director_login_leaves_the_stop_waiting_until_one_is_named() {
-        let mut rig = Rig::new();
-        drafting(&mut rig);
-        rig.hub.issue(5, &["factory:needs-info"]);
-        let run = stopped(&rig, 5, 1, Stop::default());
-        directed(&mut rig, "");
-        assert_eq!(
-            state_of(&rig, &run),
-            Some((
-                "waiting",
-                Some("the project names no Director login".into())
-            ))
-        );
-        directed(&mut rig, "tom");
-        assert_eq!(
-            state_of(&rig, &run),
-            Some((
-                "waiting",
-                Some(crate::factory::config::DirectorRefusal::Instructor("tom".into()).to_string())
-            ))
-        );
-        directed(&mut rig, DIRECTOR);
-        assert_eq!(
-            state_of(&rig, &run),
-            Some((
-                "waiting",
-                Some(crate::factory::runs::directing::NO_SLOT.into())
-            ))
-        );
+    mod project_connection {
+        use super::*;
+
+        #[test]
+        fn a_stop_is_drafted_whatever_the_director_field_names() {
+            for director in ["", "tom", LOGIN, "bad login", DIRECTOR] {
+                let mut rig = Rig::new();
+                drafting(&mut rig);
+                rig.hub.issue(5, &["factory:needs-info"]);
+                let run = stopped(&rig, 5, 1, Stop::default());
+
+                directed(&mut rig, director);
+
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some((
+                        "waiting",
+                        Some(crate::factory::runs::directing::NO_SLOT.into())
+                    )),
+                    "{director:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -12937,7 +12924,7 @@ mod director {
         use super::*;
         use crate::factory::director;
         use crate::factory::director_records::DirectorRecords;
-        use crate::factory::github::Gh;
+        use crate::factory::github::{FactoryIdentity, Gh};
         use crate::factory::runs::directing;
         use crate::factory::runs::directing::Desk;
         use crate::factory::runs::testing::approval_answer;
@@ -12947,6 +12934,7 @@ mod director {
         use std::collections::VecDeque;
 
         const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
+        const APP_UNKNOWN: &str = "A GitHub App posted the Director's comment, and this machine could not read whether it is the project's own App. It looks again on the next pass.";
         const KIND_OFF: &str = "The Director is off for this kind of stop.";
         const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
         const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
@@ -12982,6 +12970,7 @@ mod director {
         struct Hand {
             hub: Arc<Hub>,
             faults: Arc<Mutex<Faults>>,
+            named: Arc<Mutex<Option<&'static str>>>,
         }
 
         impl std::fmt::Debug for Hand {
@@ -12998,6 +12987,10 @@ mod director {
         }
 
         impl Hand {
+            fn posts_as(&self, login: &'static str) {
+                *self.named.lock().unwrap() = Some(login);
+            }
+
             fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
                 self.faults.lock().unwrap()
             }
@@ -13020,7 +13013,7 @@ mod director {
 
         impl DirectorPoster for Hand {
             fn login(&self) -> &str {
-                DIRECTOR
+                self.named.lock().unwrap().unwrap_or(DIRECTOR)
             }
 
             fn post_comment(
@@ -13045,7 +13038,7 @@ mod director {
                     return Err(timeout());
                 }
                 let id = self.hub.lock().next_comment;
-                self.hub.comment_as(issue, DIRECTOR, text);
+                self.hub.comment_as(issue, self.login(), text);
                 if let Some(hook) = hook {
                     hook(&self.hub);
                 }
@@ -13148,6 +13141,7 @@ mod director {
             let hand = Hand {
                 hub: rig.hub.clone(),
                 faults: Arc::default(),
+                named: Arc::default(),
             };
             let poster = hand.clone();
             rig.tracker = Hiding::new(gh, Arc::new(|text: &str| text.to_string()))
@@ -13227,11 +13221,7 @@ mod director {
             (run, hand)
         }
 
-        fn at_desk<T>(
-            rig: &Rig,
-            refusal: Option<&str>,
-            act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T,
-        ) -> T {
+        fn at_desk<T>(rig: &Rig, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
             let records = rig.ledger.director_records();
             let instructors = vec!["tom".to_string()];
             let desk = Desk {
@@ -13242,9 +13232,8 @@ mod director {
                 tracker: &rig.tracker,
                 records: &records,
                 settings: &rig.shared.director,
-                refusal: refusal.map(str::to_owned),
                 instructors: &instructors,
-                bot: None,
+                authors: directing::authors(rig.project.identity(), DIRECTOR),
             };
             let run = RunId::new(REPO, 5, 1).unwrap();
             let events = rig.ledger.read(&run).unwrap();
@@ -13302,9 +13291,11 @@ mod director {
                     tracker: &self.tracker,
                     records: &self.records,
                     settings: &self.settings,
-                    refusal: None,
                     instructors: &instructors,
-                    bot: None,
+                    authors: FactoryIdentity {
+                        logins: vec![LOGIN.into(), DIRECTOR.into()],
+                        bots: Vec::new(),
+                    },
                 };
                 act(&desk, &self.events)
             }
@@ -13315,14 +13306,14 @@ mod director {
         }
 
         fn send_from(rig: &Rig, run: &RunId, machine: MachineId, name: &str) -> Result<(), String> {
-            at_desk(rig, None, |desk, events| {
+            at_desk(rig, |desk, events| {
                 desk.send(run, events, machine, name)
                     .expect("the lease is held")
             })
         }
 
         fn leave(rig: &Rig, run: &RunId) -> Result<(), String> {
-            at_desk(rig, None, |desk, _| {
+            at_desk(rig, |desk, _| {
                 desk.leave(run, me()).expect("the lease is held")
             })
         }
@@ -13574,40 +13565,22 @@ mod director {
 
         #[test]
         fn each_gate_failure_refuses_the_send_before_a_decision() {
-            type Gate = (
-                &'static str,
-                fn(&mut Rig),
-                Option<&'static str>,
-                &'static str,
-            );
-            let gates: [Gate; 5] = [
-                (
-                    "paused",
-                    |rig| rig.shared.director.paused = true,
-                    None,
-                    PAUSED,
-                ),
+            type Gate = (&'static str, fn(&mut Rig), &'static str);
+            let gates: [Gate; 4] = [
+                ("paused", |rig| rig.shared.director.paused = true, PAUSED),
                 (
                     "off",
                     |rig| rig.shared.director.needs_info = NeedsInfoMode::Off,
-                    None,
                     KIND_OFF,
-                ),
-                (
-                    "refused",
-                    |_| {},
-                    Some("The director login is an instructor."),
-                    "The director login is an instructor.",
                 ),
                 (
                     "never",
                     |rig| not_posting(rig, true),
-                    None,
                     "the App is not installed on the repo",
                 ),
-                ("later", |rig| not_posting(rig, false), None, TIMED_OUT),
+                ("later", |rig| not_posting(rig, false), TIMED_OUT),
             ];
-            for (name, gate, refusal, reason) in gates {
+            for (name, gate, reason) in gates {
                 let mut rig = Rig::new();
                 let (run, _) = sendable(&mut rig);
                 gate(&mut rig);
@@ -13617,7 +13590,7 @@ mod director {
                 };
                 let before = held(&rig);
 
-                let refused = at_desk(&rig, refusal, |desk, events| {
+                let refused = at_desk(&rig, |desk, events| {
                     desk.send(&run, events, me(), "studio").unwrap()
                 });
 
@@ -14962,6 +14935,529 @@ mod director {
             }
         }
 
+        mod project_connection {
+            use super::*;
+
+            const APP_BOT: &str = "original-solutions-foundry[bot]";
+            const FIELDS: [&str; 4] = ["", "tom", LOGIN, DIRECTOR];
+
+            fn as_the_project(rig: &mut Rig) -> (RunId, Hand) {
+                rig.project.bot = Some(APP_BOT.into());
+                let (run, hand) = sendable(rig);
+                hand.posts_as(LOGIN);
+                (run, hand)
+            }
+
+            fn left_sending(rig: &mut Rig, run: &RunId, author: &str, attempt: u32) {
+                let drafted = record(rig, run).unwrap();
+                let applied = rig
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me(),
+                            version: 2,
+                            body: FactoryBody::Director(DirectorRecord {
+                                state: DirectorState::Sending,
+                                ..drafted
+                            }),
+                        },
+                        me(),
+                    )
+                    .unwrap();
+                assert_eq!(applied, crate::store::Applied::Stored);
+                rig.hub.comment_as(
+                    5,
+                    author,
+                    &format!("{ANSWER}\n\n{}", director::marker(5, attempt)),
+                );
+            }
+
+            #[test]
+            fn a_lost_post_is_found_from_each_login_the_director_may_have_posted_as() {
+                for author in [LOGIN, "SOFTFAC-bot", APP_BOT, DIRECTOR, "Ada"] {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    left_sending(&mut rig, &run, author, 1);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    let sent = record(&rig, &run).unwrap();
+                    assert_eq!(
+                        (sent.state, sent.reason, sent.comment),
+                        (readied(), None, Some(sent_url())),
+                        "{author}"
+                    );
+                    assert_eq!((hand.posts(), hand.moves()), (0, 1), "{author}");
+                    assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+                }
+            }
+
+            #[test]
+            fn a_strangers_marker_or_another_attempts_is_not_the_lost_post() {
+                for (author, attempt) in [("mallory", 1), ("tom", 1), (LOGIN, 2)] {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    left_sending(&mut rig, &run, author, attempt);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    let back = record(&rig, &run).unwrap();
+                    assert_eq!(
+                        (back.state, back.reason, back.comment),
+                        (DirectorState::Drafted, Some(NOT_REACHED.into()), None),
+                        "{author}"
+                    );
+                    assert_eq!((hand.posts(), hand.moves()), (0, 0), "{author}");
+                }
+            }
+
+            #[test]
+            fn a_post_made_as_the_old_director_login_is_not_the_lost_post_once_the_field_is_blank()
+            {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                left_sending(&mut rig, &run, DIRECTOR, 1);
+
+                directed(&mut rig, "");
+
+                assert_eq!(state_of(&rig, &run).unwrap().0, "drafted");
+                assert_eq!(hand.posts(), 0);
+            }
+
+            #[test]
+            fn the_read_before_the_label_move_passes_over_the_same_logins_comments() {
+                for author in [LOGIN, APP_BOT, DIRECTOR] {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    hand.faults().moves.push_back(Fault::Fail);
+                    assert_eq!(send(&rig, &run), Ok(()));
+                    rig.hub.comment_as(5, author, &director::marker(5, 1));
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(state_of(&rig, &run), Some(("readied", None)), "{author}");
+                    assert_eq!((hand.posts(), hand.moves()), (1, 2), "{author}");
+                    assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+                }
+            }
+
+            #[test]
+            fn the_read_before_the_label_move_still_stops_on_any_other_comment() {
+                let theirs = director::marker(5, 1);
+                for (author, body) in [
+                    ("mallory", theirs.as_str()),
+                    ("tom", theirs.as_str()),
+                    (LOGIN, "Wait, I have changed my mind."),
+                ] {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    hand.faults().moves.push_back(Fault::Fail);
+                    assert_eq!(send(&rig, &run), Ok(()));
+                    rig.hub.comment_as(5, author, body);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(
+                        state_of(&rig, &run),
+                        Some(("dead", Some(COMMENTED.into()))),
+                        "{author}"
+                    );
+                    assert_eq!(hand.moves(), 1, "{author}");
+                }
+            }
+
+            fn at_a_machine_without_the_app(rig: &mut Rig, hand: &Hand) {
+                rig.project.bot = None;
+                hand.posts_as(LOGIN);
+            }
+
+            fn stored(rig: &Rig, record: DirectorRecord) {
+                let mut store = rig.store.lock().unwrap();
+                let version = store.own_next_factory_version().unwrap();
+                let applied = store
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me(),
+                            version,
+                            body: FactoryBody::Director(record),
+                        },
+                        me(),
+                    )
+                    .unwrap();
+                assert_eq!(applied, crate::store::Applied::Stored);
+            }
+
+            #[test]
+            fn the_record_names_the_login_each_write_goes_out_under() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.posts_as(APP_BOT);
+                hand.faults().posts.push_back(Fault::Lose);
+                hand.faults().reads = 1;
+                assert!(send(&rig, &run).is_err());
+                let sending = record(&rig, &run).unwrap();
+                assert_eq!(sending.state, DirectorState::Sending);
+                assert_eq!(sending.posted_by.as_deref(), Some(APP_BOT));
+
+                hand.posts_as(LOGIN);
+                directed(&mut rig, DIRECTOR);
+
+                let moved = record(&rig, &run).unwrap();
+                assert_eq!(moved.state, readied());
+                assert_eq!(moved.posted_by.as_deref(), Some(LOGIN));
+            }
+
+            #[test]
+            fn a_post_that_never_landed_leaves_no_login_on_the_draft() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.posts_as(APP_BOT);
+                hand.faults().posts.push_back(Fault::Fail);
+                assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+                let back = record(&rig, &run).unwrap();
+                assert_eq!(back.state, DirectorState::Drafted);
+                assert_eq!(
+                    (back.posted_by, back.apps),
+                    (None, vec![APP_BOT.to_string()])
+                );
+            }
+
+            #[test]
+            fn the_record_keeps_the_project_s_app_from_its_first_write() {
+                for label in ["factory:needs-info", "factory:stuck"] {
+                    let mut rig = Rig::new();
+                    rig.project.bot = Some(APP_BOT.into());
+                    drafting(&mut rig);
+                    rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                    rig.hub.issue(5, &[label]);
+                    let run = if label == "factory:stuck" {
+                        super::super::retry::stuck_on_a_server_error(&rig, 5)
+                    } else {
+                        stopped(&rig, 5, 1, Stop::default())
+                    };
+
+                    directed(&mut rig, DIRECTOR);
+
+                    let first = record(&rig, &run).expect("a record");
+                    assert_eq!((first.posted_by, first.apps), (None, vec![APP_BOT.into()]));
+                }
+            }
+
+            #[test]
+            fn a_later_stop_s_record_keeps_the_apps_the_answered_one_named() {
+                const ANOTHER: &str = "another-app[bot]";
+                for label in ["factory:needs-info", "factory:stuck"] {
+                    for (now, kept) in [
+                        (None, vec![APP_BOT]),
+                        (Some(APP_BOT), vec![APP_BOT]),
+                        (Some(ANOTHER), vec![ANOTHER, APP_BOT]),
+                    ] {
+                        let mut rig = Rig::new();
+                        rig.project.bot = Some(APP_BOT.into());
+                        drafting(&mut rig);
+                        rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                        rig.hub.issue(5, &[label]);
+                        let stop = |rig: &Rig, attempt| {
+                            if label == "factory:stuck" {
+                                super::super::retry::stuck_on_a_server_error_at(rig, 5, attempt)
+                            } else {
+                                stopped(rig, 5, attempt, Stop::default())
+                            }
+                        };
+                        let answered = stop(&rig, 1);
+                        directed(&mut rig, DIRECTOR);
+                        assert_eq!(record(&rig, &answered).unwrap().apps, [APP_BOT]);
+                        rig.project.bot = now.map(str::to_owned);
+                        for (attempt, stopped) in [(2, 1), (3, 2)] {
+                            let next = RunId::new(REPO, 5, attempt).unwrap();
+                            let accepted = RunId::new(REPO, 5, stopped).unwrap();
+                            rig.ledger
+                                .write(
+                                    &next,
+                                    &Event::StepChanged {
+                                        step: format!("director-accepted {accepted}"),
+                                    },
+                                    &Cause::new(CauseStep::Start, "director-accepted"),
+                                )
+                                .unwrap();
+                            assert_eq!(stop(&rig, attempt), next);
+
+                            directed(&mut rig, DIRECTOR);
+
+                            assert_eq!(
+                                record(&rig, &next).expect("a record").apps,
+                                kept,
+                                "{label} {now:?} {attempt}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn a_post_that_never_landed_leaves_the_project_s_app_on_the_record() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                assert_eq!(record(&rig, &run).unwrap().apps, Vec::<String>::new());
+                hand.faults().posts.push_back(Fault::Fail);
+
+                assert!(send(&rig, &run).is_err());
+
+                assert_eq!(record(&rig, &run).unwrap().apps, [APP_BOT]);
+                assert_eq!(hand.moves(), 0);
+            }
+
+            #[test]
+            fn a_write_adds_the_project_s_app_to_the_record_beside_the_earlier_one() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.faults().moves.push_back(Fault::Fail);
+                assert_eq!(send(&rig, &run), Ok(()));
+                rig.project.bot = Some("another-app[bot]".into());
+
+                directed(&mut rig, DIRECTOR);
+
+                let moved = record(&rig, &run).unwrap();
+                assert_eq!(moved.posted_by.as_deref(), Some(LOGIN));
+                assert_eq!(moved.apps, [APP_BOT, "another-app[bot]"]);
+            }
+
+            #[test]
+            fn a_machine_without_the_app_finds_the_lost_post_the_app_made() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.posts_as(APP_BOT);
+                hand.faults().posts.push_back(Fault::Lose);
+                hand.faults().reads = 1;
+                assert!(send(&rig, &run).is_err());
+                at_a_machine_without_the_app(&mut rig, &hand);
+
+                directed(&mut rig, DIRECTOR);
+
+                let sent = record(&rig, &run).unwrap();
+                assert_eq!(
+                    (sent.state, sent.reason, sent.comment),
+                    (readied(), None, Some(sent_url()))
+                );
+                assert_eq!((hand.posts(), hand.moves()), (1, 1));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn a_machine_without_the_app_moves_the_label_the_app_s_post_still_owes() {
+                for state in [DirectorState::Posted, readied()] {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    hand.posts_as(APP_BOT);
+                    hand.faults().moves.push_back(Fault::Fail);
+                    assert_eq!(send(&rig, &run), Ok(()));
+                    let left = record(&rig, &run).unwrap();
+                    stored(
+                        &rig,
+                        DirectorRecord {
+                            state: state.clone(),
+                            ..left
+                        },
+                    );
+                    at_a_machine_without_the_app(&mut rig, &hand);
+
+                    for _ in 0..2 {
+                        directed(&mut rig, DIRECTOR);
+                        assert_eq!(state_of(&rig, &run), Some(("readied", None)), "{state:?}");
+                    }
+
+                    assert_eq!((hand.posts(), hand.moves()), (1, 2), "{state:?}");
+                    assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+                }
+            }
+
+            #[test]
+            fn a_third_machine_still_knows_the_post_by_its_comment_once_the_mover_is_another() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.posts_as(APP_BOT);
+                hand.faults().moves.extend([Fault::Fail, Fault::Fail]);
+                assert_eq!(send(&rig, &run), Ok(()));
+                at_a_machine_without_the_app(&mut rig, &hand);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(
+                    record(&rig, &run).unwrap().posted_by.as_deref(),
+                    Some(LOGIN)
+                );
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 3));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn an_app_s_marker_waits_while_the_project_s_app_is_unknown() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                left_sending(&mut rig, &run, APP_BOT, 1);
+                at_a_machine_without_the_app(&mut rig, &hand);
+
+                directed(&mut rig, DIRECTOR);
+
+                let waits = record(&rig, &run).unwrap();
+                assert_eq!(
+                    (waits.state, waits.reason),
+                    (DirectorState::Sending, Some(APP_UNKNOWN.into()))
+                );
+                assert_eq!((hand.posts(), hand.moves()), (0, 0));
+
+                rig.project.bot = Some(APP_BOT.into());
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (0, 1));
+            }
+
+            fn posted_as_the_app_which_reworded_the_issue(rig: &mut Rig) -> (RunId, Hand) {
+                rig.project.bot = Some(APP_BOT.into());
+                let gh = Arc::new(AppReworded {
+                    hub: rig.hub.clone(),
+                });
+                let (run, hand) = sendable_with(rig, gh);
+                hand.posts_as(APP_BOT);
+                (run, hand)
+            }
+
+            #[test]
+            fn a_label_move_that_fails_as_a_login_leaves_the_app_that_posted_on_the_record() {
+                let mut rig = Rig::new();
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
+                hand.faults().moves.extend([Fault::Fail, Fault::Fail]);
+                assert_eq!(send(&rig, &run), Ok(()));
+                at_a_machine_without_the_app(&mut rig, &hand);
+                directed(&mut rig, DIRECTOR);
+                let owed = record(&rig, &run).unwrap();
+                assert_eq!(
+                    (owed.posted_by.as_deref(), owed.apps),
+                    (Some(LOGIN), vec![APP_BOT.to_string()])
+                );
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 3));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn the_recorded_app_s_own_edit_is_passed_over_once_the_project_has_another_app() {
+                let mut rig = Rig::new();
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
+                hand.faults().moves.push_back(Fault::Fail);
+                assert_eq!(send(&rig, &run), Ok(()));
+                rig.project.bot = Some("another-app[bot]".into());
+                hand.posts_as(LOGIN);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 2));
+            }
+
+            struct AppReworded {
+                hub: Arc<Hub>,
+            }
+
+            impl Gh for AppReworded {
+                fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                    if !args.iter().any(|arg| arg.contains("userContentEdits")) {
+                        return self.hub.gh(args);
+                    }
+                    let slug = APP_BOT.trim_end_matches("[bot]");
+                    let edits = [("2026-10-05T10:00:00Z", slug)];
+                    let person = format!(r#""__typename":"User","login":"{slug}""#);
+                    let app = format!(r#""__typename":"Bot","login":"{slug}""#);
+                    let answer = approval_answer(LABELED_AT, "tom", &edits);
+                    assert!(answer.contains(&person));
+                    Ok(answer.replace(&person, &app))
+                }
+
+                fn label_writes(&self, repo: &str) -> u64 {
+                    self.hub.label_writes(repo)
+                }
+            }
+
+            #[test]
+            fn a_machine_without_the_app_still_passes_over_the_recorded_app_s_own_edit() {
+                let mut rig = Rig::new();
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
+                hand.faults().posts.push_back(Fault::Lose);
+                hand.faults().reads = 1;
+                assert!(send(&rig, &run).is_err());
+                at_a_machine_without_the_app(&mut rig, &hand);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 1));
+            }
+
+            #[test]
+            fn an_app_s_marker_is_not_the_post_the_record_says_another_login_made() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                left_sending(&mut rig, &run, APP_BOT, 1);
+                let sending = record(&rig, &run).unwrap();
+                stored(
+                    &rig,
+                    DirectorRecord {
+                        posted_by: Some(LOGIN.into()),
+                        ..sending
+                    },
+                );
+                at_a_machine_without_the_app(&mut rig, &hand);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some(("drafted", Some(NOT_REACHED.into())))
+                );
+            }
+
+            #[test]
+            fn another_app_s_marker_is_not_the_lost_post_once_the_project_s_app_is_known() {
+                let mut rig = Rig::new();
+                let (run, _) = as_the_project(&mut rig);
+                left_sending(&mut rig, &run, "another-app[bot]", 1);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(
+                    state_of(&rig, &run),
+                    Some(("drafted", Some(NOT_REACHED.into())))
+                );
+            }
+
+            #[test]
+            fn a_pass_moves_the_label_whatever_the_director_field_names() {
+                for director in FIELDS {
+                    let mut rig = Rig::new();
+                    let (run, hand) = as_the_project(&mut rig);
+                    hand.faults().moves.push_back(Fault::Fail);
+                    assert_eq!(send(&rig, &run), Ok(()));
+
+                    directed(&mut rig, director);
+
+                    assert_eq!(
+                        state_of(&rig, &run),
+                        Some(("readied", None)),
+                        "{director:?}"
+                    );
+                    assert_eq!((hand.posts(), hand.moves()), (1, 2), "{director:?}");
+                }
+            }
+        }
+
         mod counter {
             use super::*;
             use crate::factory::github::Hider;
@@ -14970,6 +15466,7 @@ mod director {
             use crate::factory::{Leased, Leases};
 
             const NO_LEASE: &str = "this machine lost the lease of rawphp/softfac, so the draft was left as it stood; try again";
+            const APP_BOT: &str = "original-solutions-foundry[bot]";
 
             struct Reaching {
                 hub: Arc<Hub>,
@@ -14995,8 +15492,9 @@ mod director {
                     )
                 }
 
-                fn bot(&self, _: &str) -> Option<String> {
-                    None
+                fn bot(&self, owner: &str) -> Option<String> {
+                    REPO.starts_with(&format!("{owner}/"))
+                        .then(|| APP_BOT.to_string())
                 }
             }
 
@@ -15017,6 +15515,10 @@ mod director {
             }
 
             fn counted(rig: &mut Rig) -> (RunId, Hand) {
+                counted_for(rig, DIRECTOR)
+            }
+
+            fn counted_for(rig: &mut Rig, director: &str) -> (RunId, Hand) {
                 let (run, hand) = sendable(rig);
                 let mut settings = rig.shared.clone();
                 settings.projects.push(foundry_proto::settings::Project {
@@ -15028,7 +15530,7 @@ mod director {
                     .project_factory
                     .get_mut(&project_id())
                     .expect("the rig's project")
-                    .director = DIRECTOR.into();
+                    .director = director.into();
                 let mut store = rig.store.lock().unwrap();
                 settings.seq = store.settings().unwrap().seq + 1;
                 assert!(store.apply_settings(settings).unwrap());
@@ -15208,6 +15710,47 @@ mod director {
                 assert_eq!(hand.posts(), 0);
             }
 
+            mod project_connection {
+                use super::*;
+
+                #[test]
+                fn a_send_posts_as_the_projects_login_whatever_the_director_field_names() {
+                    for director in ["", "tom", LOGIN, DIRECTOR] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = counted_for(&mut rig, director);
+                        hand.posts_as(LOGIN);
+
+                        let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                        assert_eq!(sent, Ok(()), "{director:?}");
+                        let held = record(&rig, &run).unwrap();
+                        assert_eq!((held.state, held.reason), (readied(), None), "{director:?}");
+                        assert_eq!(held.comment, Some(sent_url()), "{director:?}");
+                        assert_eq!((hand.posts(), hand.moves()), (1, 1), "{director:?}");
+                        assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+                    }
+                }
+
+                #[test]
+                fn a_post_made_as_the_stored_director_login_or_the_app_does_not_stop_the_counters_label_move()
+                 {
+                    for author in [DIRECTOR, APP_BOT] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = counted(&mut rig);
+                        hand.posts_as(LOGIN);
+                        hand.faults().after_post = Some(Box::new(move |hub| {
+                            hub.comment_as(5, author, &crate::factory::director::marker(5, 1));
+                        }));
+
+                        let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                        assert_eq!(sent, Ok(()), "{author}");
+                        assert_eq!(state_of(&rig, &run), Some(("readied", None)), "{author}");
+                        assert_eq!(hand.moves(), 1, "{author}");
+                    }
+                }
+            }
+
             mod director_edited {
                 use super::*;
 
@@ -15215,7 +15758,7 @@ mod director {
                     "Use the staging bucket, not <!-- foundry:questions 5 --> prod.";
 
                 fn send_edited(rig: &Rig, run: &RunId, text: &str) -> Result<(), String> {
-                    at_desk(rig, None, |desk, events| {
+                    at_desk(rig, |desk, events| {
                         desk.send_edited(run, events, me(), "studio", text)
                             .expect("the lease is held")
                     })
@@ -21239,7 +21782,7 @@ mod factory_identity {
             identity.logins,
             vec!["second".to_string(), LOGIN.to_string()]
         );
-        assert_eq!(identity.bot.as_deref(), Some("acme-foundry[bot]"));
+        assert_eq!(identity.bots, ["acme-foundry[bot]"]);
     }
 }
 
@@ -27049,6 +27592,32 @@ mod a_starting_ask {
                 "state_changed"
             ]
         );
+    }
+
+    #[test]
+    fn a_resumed_run_is_still_one_the_director_answered() {
+        let mut rig = Rig::new();
+        let answered = RunId::new(REPO, 7, 9).unwrap();
+        let step = format!("director-accepted {answered}");
+        let run = stuck_after_a_pull_request_with(
+            &rig,
+            7,
+            vec![Event::StepChanged { step: step.clone() }],
+        );
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let copied: Vec<bool> = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .iter()
+            .filter(|event| event.data["step"] == step.as_str())
+            .map(crate::factory::runs::resumed::copied)
+            .collect();
+        assert_eq!(copied, [true]);
     }
 
     #[test]

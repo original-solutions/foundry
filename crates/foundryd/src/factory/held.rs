@@ -114,7 +114,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
-    keys: KeysMode,
+    keys: Arc<crate::session_keys::SessionKeys>,
     reader: Arc<crate::gateway::Reader>,
     claude: Vec<String>,
     data: PathBuf,
@@ -152,7 +152,7 @@ pub(crate) async fn run_with(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
-    keys: KeysMode,
+    keys: Arc<crate::session_keys::SessionKeys>,
     reader: Arc<crate::gateway::Reader>,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
@@ -222,19 +222,22 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, watch, link, probed, last, claude_code, command, path) = (
+        let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
+            keys.clone(),
             watch.clone(),
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
+        );
+        let (last, claude_code, command, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
             claude.clone(),
             search.clone(),
         );
-        let epoch = reader.pool_reading().map(|reading| reading.keys_epoch);
+        let epoch = reader.pool_epoch();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
@@ -255,7 +258,8 @@ pub(crate) async fn run_with(
                 &watch,
                 review_ok(&review),
                 install.as_deref(),
-                keys,
+                keys.mode(),
+                |gateway| keys.refused(gateway),
                 epoch,
                 last,
                 Some(claude_code),
@@ -355,18 +359,21 @@ fn check(
     review: bool,
     install: Option<&str>,
     keys: KeysMode,
-    epoch: Option<u64>,
+    refused: impl Fn(&str) -> Option<String>,
+    epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
-    let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
-        .map_or(GatewayUrlSource::None, |(_, source)| source);
-    let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
+    let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
+    let session_keys = gateway.as_ref().map(|(url, _)| SessionKeys {
         mode: keys,
-        epoch,
-        refused: None,
+        epoch: epoch
+            .filter(|(from, _)| from == url)
+            .map(|(_, epoch)| epoch),
+        refused: refused(url),
     });
+    let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let (listing, skill, writes_lessons) = {
@@ -429,6 +436,9 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        notify_webhook: names
+            .as_ref()
+            .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
         session_keys,
         claude,
     };
@@ -734,6 +744,31 @@ mod tests {
         path
     }
 
+    fn keys_in(mode: KeysMode) -> Arc<crate::session_keys::SessionKeys> {
+        struct Unasked;
+
+        impl crate::session_keys::Transport for Unasked {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                panic!("the held loop asked the gateway for a session key")
+            }
+        }
+
+        let keys = crate::join::Keys::open(Arc::new(crate::secrets::MemorySecrets::default()));
+        Arc::new(
+            crate::session_keys::SessionKeys::new(
+                Arc::new(FakeClock::new()),
+                Arc::new(Unasked),
+                keys.unwrap(),
+            )
+            .with_mode(mode, Path::new("unused")),
+        )
+    }
+
     fn rig_with(
         dir: tempfile::TempDir,
         review: Option<ReviewCheck>,
@@ -756,7 +791,7 @@ mod tests {
             me,
             counting,
             None,
-            KeysMode::Static,
+            keys_in(KeysMode::Static),
             unread(),
             Some(skill.clone()),
             review,
@@ -839,6 +874,7 @@ mod tests {
                 }),
                 hub: None,
                 skipped: Vec::new(),
+                notify_webhook: Some(false),
             })
         );
     }
@@ -1129,6 +1165,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1144,6 +1181,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             Some(first.clone()),
             None,
@@ -1197,6 +1235,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1248,6 +1287,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1271,6 +1311,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1291,6 +1332,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
+                |_| None,
                 None,
                 Some(first.clone()),
                 None
@@ -1318,6 +1360,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
+                |_| None,
                 None,
                 None,
                 None
@@ -1339,6 +1382,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1357,6 +1401,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             Some(first),
             None,
@@ -1449,7 +1494,7 @@ mod tests {
                 lists: lists.clone(),
             }),
             None,
-            KeysMode::Static,
+            keys_in(KeysMode::Static),
             unread(),
             None,
             None,
@@ -1539,6 +1584,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
+            |_| None,
             None,
             None,
             None,
@@ -1588,6 +1634,7 @@ mod tests {
                 false,
                 install,
                 KeysMode::Static,
+                |_| None,
                 None,
                 None,
                 None,
@@ -1637,6 +1684,7 @@ mod tests {
                     false,
                     install,
                     KeysMode::Static,
+                    |_| None,
                     None,
                     None,
                     None,
@@ -1663,6 +1711,24 @@ mod tests {
             install: Option<&str>,
             keys: KeysMode,
         ) -> Option<SessionKeys> {
+            refused_of(secrets, install, keys, None)
+        }
+
+        fn refused_of(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+            refused: Option<&str>,
+        ) -> Option<SessionKeys> {
+            refused_by(secrets, install, keys, |_| refused.map(str::to_owned))
+        }
+
+        fn refused_by(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+            refused: impl Fn(&str) -> Option<String>,
+        ) -> Option<SessionKeys> {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
             check(
@@ -1673,6 +1739,7 @@ mod tests {
                 false,
                 install,
                 keys,
+                refused,
                 None,
                 None,
                 None,
@@ -1719,6 +1786,118 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_refusal_that_stands_is_reported_by_its_code_and_only_with_a_gateway() {
+            let secrets = MemorySecrets::default();
+            for mode in MODES {
+                assert_eq!(
+                    refused_of(&secrets, Some(INSTALL), mode, Some("not-enrolled")),
+                    Some(SessionKeys {
+                        mode,
+                        epoch: None,
+                        refused: Some("not-enrolled".to_owned()),
+                    })
+                );
+                assert_eq!(refused_of(&secrets, None, mode, Some("not-enrolled")), None);
+            }
+        }
+
+        #[test]
+        fn the_refusal_reported_is_the_one_of_the_url_in_use() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            let refused = |install| {
+                refused_by(&secrets, install, KeysMode::Issued, |url| {
+                    Some(format!("refused by {url}"))
+                })
+                .unwrap()
+                .refused
+            };
+            assert_eq!(refused(None), Some(format!("refused by {STORED}")));
+            assert_eq!(
+                refused(Some(INSTALL)),
+                Some(format!("refused by {INSTALL}"))
+            );
+        }
+
+        struct Answers(Mutex<bool>);
+
+        impl crate::session_keys::Transport for Answers {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                let issues = *self.0.lock().unwrap();
+                let (status, body) = if issues {
+                    let key = format!("fsk_{}", "a".repeat(43));
+                    let body = serde_json::json!({
+                        "key": key,
+                        "expires_at": "2026-12-22T12:00:00Z",
+                        "ttl_seconds": 3000,
+                        "epoch": 1,
+                    });
+                    (200, body)
+                } else {
+                    (403, serde_json::json!({ "error": "not-enrolled" }))
+                };
+                Ok(crate::session_keys::Answer {
+                    status,
+                    retry_after: None,
+                    body: body.to_string().into_bytes(),
+                })
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_loop_reports_a_refusal_and_drops_it_once_a_key_is_issued() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let me = MachineId::random();
+            let clock = Arc::new(FakeClock::new());
+            let answers = Arc::new(Answers(Mutex::new(false)));
+            let keys = Arc::new(
+                crate::session_keys::SessionKeys::new(
+                    clock.clone(),
+                    answers.clone(),
+                    crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+                )
+                .with_mode(KeysMode::Issued, dir.path()),
+            );
+            let task = tokio::spawn(run_with(
+                store.clone(),
+                me,
+                Arc::new(MemorySecrets::default()),
+                Some(INSTALL.to_owned()),
+                keys.clone(),
+                unread(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                clock.clone(),
+            ));
+            let refused = || {
+                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = store.held(me).unwrap()?;
+                Some(held.session_keys.unwrap().refused)
+            };
+            wait_for(|| refused() == Some(None)).await;
+            for (issues, expected) in [(false, Some("not-enrolled".to_owned())), (true, None)] {
+                *answers.0.lock().unwrap() = issues;
+                clock.advance(crate::session_keys::BACK_OFF);
+                assert_eq!(keys.start(INSTALL, "s-1", None).is_ok(), issues);
+                clock.advance(CHECK_EVERY);
+                tokio::time::advance(POLL * 2).await;
+                wait_for(|| refused().as_ref() == Some(&expected)).await;
+                assert_eq!(refused(), Some(expected));
+            }
+            task.abort();
+        }
+
         #[tokio::test(start_paused = true)]
         async fn the_loop_writes_the_mode_into_the_record() {
             let dir = tempfile::tempdir().unwrap();
@@ -1731,7 +1910,7 @@ mod tests {
                 me,
                 Arc::new(MemorySecrets::default()),
                 Some(INSTALL.to_owned()),
-                KeysMode::Issued,
+                keys_in(KeysMode::Issued),
                 unread(),
                 None,
                 None,
@@ -2330,7 +2509,7 @@ mod tests {
         use super::*;
         use crate::gateway::Reader;
         use crate::join::Keys;
-        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
+        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, MemorySecrets};
 
         const URL: &str = "http://gateway.test";
 
@@ -2398,7 +2577,8 @@ mod tests {
                 false,
                 install,
                 mode,
-                epoch,
+                |_| None,
+                epoch.map(|epoch| (URL.to_owned(), epoch)),
                 None,
                 None,
             )
@@ -2481,14 +2661,11 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn the_record_follows_a_higher_epoch_on_a_machine_that_issues_no_key() {
-            let epoch = Arc::new(AtomicUsize::new(3));
-            let served = epoch.clone();
+        async fn pool_at(epoch: Arc<AtomicUsize>) -> String {
             let app = Router::new().route(
                 "/v0/foundry/pool",
                 get(move || {
-                    let epoch = served.load(Ordering::SeqCst);
+                    let epoch = epoch.load(Ordering::SeqCst);
                     async move {
                         axum::Json(json!({
                             "version": 1,
@@ -2502,61 +2679,117 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
 
-            let secrets = Arc::new(MemorySecrets::default());
-            let clock = Arc::new(FakeClock::new());
-            let keys = Keys::open(secrets.clone()).unwrap();
-            let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
-                clock.clone(),
-                Arc::new(crate::session_keys::Http),
-                keys.clone(),
-            ));
-            let reader = Arc::new(Reader::new(Some(url.clone()), secrets.clone()).with_keys(
-                KeysMode::Issued,
-                keys,
-                session_keys,
-            ));
-            let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(Mutex::new(
-                Store::open(dir.path().join("foundry.db")).unwrap(),
-            ));
-            let me = MachineId::random();
-            tokio::time::pause();
-            let task = tokio::spawn(run_with(
-                store.clone(),
-                me,
-                secrets,
-                Some(url),
-                KeysMode::Issued,
-                reader.clone(),
-                None,
-                None,
-                Vec::new(),
-                None,
-                clock.clone(),
-            ));
-            let reported = || {
-                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-                let held = store.held(me).unwrap()?;
+        struct Watching {
+            _dir: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            reader: Arc<Reader>,
+            clock: Arc<FakeClock>,
+            task: Option<tokio::task::JoinHandle<()>>,
+        }
+
+        impl Watching {
+            fn of(install: Option<String>, secrets: &Arc<MemorySecrets>) -> Self {
+                let clock = Arc::new(FakeClock::new());
+                let keys = Keys::open(secrets.clone()).unwrap();
+                let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+                    clock.clone(),
+                    Arc::new(crate::session_keys::Http),
+                    keys.clone(),
+                ));
+                let reader = Arc::new(Reader::new(install, secrets.clone()).with_keys(
+                    KeysMode::Issued,
+                    keys,
+                    session_keys,
+                ));
+                let dir = tempfile::tempdir().unwrap();
+                let store = Store::open(dir.path().join("foundry.db")).unwrap();
+                Self {
+                    _dir: dir,
+                    store: Arc::new(Mutex::new(store)),
+                    me: MachineId::random(),
+                    reader,
+                    clock,
+                    task: None,
+                }
+            }
+
+            async fn begin(&mut self, install: Option<String>, secrets: &Arc<MemorySecrets>) {
+                tokio::time::pause();
+                self.task = Some(tokio::spawn(run_with(
+                    self.store.clone(),
+                    self.me,
+                    secrets.clone(),
+                    install,
+                    keys_in(KeysMode::Issued),
+                    self.reader.clone(),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    self.clock.clone(),
+                )));
+                wait_for(|| self.reported().is_some()).await;
+            }
+
+            fn reported(&self) -> Option<Option<u64>> {
+                let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = store.held(self.me).unwrap()?;
                 Some(held.session_keys.unwrap().epoch)
-            };
-            wait_for(|| reported().is_some()).await;
-            assert_eq!(reported(), Some(None));
-            for expected in [3, 4] {
-                epoch.store(expected, Ordering::SeqCst);
-                reader.read_once().await;
-                let expected = Some(Some(expected as u64));
+            }
+
+            async fn reports(&self, expected: Option<u64>) {
                 for _ in 0..100 {
-                    clock.advance(CHECK_EVERY);
+                    self.clock.advance(CHECK_EVERY);
                     tokio::time::advance(CHECK_EVERY).await;
-                    if reported() == expected {
+                    if self.reported() == Some(expected) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                assert_eq!(reported(), expected);
+                assert_eq!(self.reported(), Some(expected));
             }
-            task.abort();
+        }
+
+        impl Drop for Watching {
+            fn drop(&mut self) {
+                if let Some(task) = &self.task {
+                    task.abort();
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_record_follows_a_higher_epoch_on_a_machine_that_issues_no_key() {
+            let epoch = Arc::new(AtomicUsize::new(3));
+            let url = pool_at(epoch.clone()).await;
+            let secrets = Arc::new(MemorySecrets::default());
+            let mut watching = Watching::of(Some(url.clone()), &secrets);
+            watching.begin(Some(url), &secrets).await;
+            assert_eq!(watching.reported(), Some(None));
+            for expected in [3, 4] {
+                epoch.store(expected, Ordering::SeqCst);
+                watching.reader.read_once().await;
+                watching.reports(Some(expected as u64)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_changed_gateway_url_reports_no_epoch_of_the_gateway_before_it() {
+            let before = pool_at(Arc::new(AtomicUsize::new(7))).await;
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(GATEWAY_URL, &before).unwrap();
+            let mut watching = Watching::of(None, &secrets);
+            watching.reader.read_once().await;
+            watching.begin(None, &secrets).await;
+            assert_eq!(watching.reported(), Some(Some(7)));
+            secrets.set(GATEWAY_URL, URL).unwrap();
+            watching.reports(None).await;
+            secrets.set(GATEWAY_URL, &before).unwrap();
+            watching.reports(Some(7)).await;
         }
     }
 
@@ -2575,6 +2808,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
+                |_| None,
                 None,
                 None,
                 None,
@@ -2649,6 +2883,7 @@ mod tests {
                     false,
                     None,
                     KeysMode::Static,
+                    |_| None,
                     None,
                     None,
                     None,
@@ -3232,6 +3467,71 @@ mod tests {
                 review_link(Some("/home/svc".into())),
                 Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
             );
+        }
+    }
+
+    mod notify_webhook {
+        use super::*;
+        use crate::secrets::MemorySecrets;
+
+        const URL: &str = "https://hooks.example.test/unique-hook-mark";
+
+        fn reported(store: &Mutex<Store>, me: MachineId, secrets: &dyn Secrets) -> MachineHeld {
+            check(
+                store,
+                me,
+                secrets,
+                &Mutex::default(),
+                false,
+                None,
+                KeysMode::Static,
+                |_| None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn the_record_says_not_set_then_set_and_never_holds_the_url() {
+            let (_dir, store, _, me) = rig_without_a_task();
+            let secrets = MemorySecrets::default();
+            secrets.set("gateway", "gw-key").unwrap();
+            assert_eq!(reported(&store, me, &secrets).notify_webhook, Some(false));
+            secrets.set("notify-webhook", URL).unwrap();
+            let held = reported(&store, me, &secrets);
+            assert_eq!(held.notify_webhook, Some(true));
+            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
+            let json = serde_json::to_string(&held).unwrap();
+            assert!(!json.contains("unique-hook-mark"), "{json}");
+        }
+
+        #[test]
+        fn names_that_cannot_be_read_leave_it_none() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = EverySecondListFails {
+                inner: FileSecrets::new(dir.path().join("secrets.json")),
+                lists: AtomicUsize::new(0),
+            };
+            secrets.set("notify-webhook", URL).unwrap();
+            assert_eq!(reported(&store, me, &secrets).notify_webhook, None);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_secret_set_while_the_daemon_runs_is_reported_at_the_next_check() {
+            let rig = rig();
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().notify_webhook, Some(false));
+            set_from(
+                &*rig.secrets,
+                "notify-webhook",
+                format!("{URL}\n").as_bytes(),
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            version_after(&rig, first).await;
+            assert_eq!(held(&rig).unwrap().notify_webhook, Some(true));
         }
     }
 }

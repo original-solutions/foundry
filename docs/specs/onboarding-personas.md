@@ -63,7 +63,7 @@ Each choice a new person makes leads to a different path. A journey (below) pick
 | Sign-in | subscription, Console or API key | AI accounts |
 | Builds | local; local with Overflow to Vims in Tom's runbook only (OP-Q4) | New task's machine choice, project Vims block |
 | Review | off, `council` ([council.md](council.md), once its CN11 exit criteria are met) | gate → ready for merge |
-| Director | off, on | Settings → Director, the Director login |
+| Director | off, on | Settings → Director |
 | Surface | web, CLI | install, join and `secret set` are CLI only today |
 
 The tracker is GitHub only. Linear is not built (`docs/specs/P2-factory.md:33`) and is out of this spec.
@@ -97,7 +97,7 @@ J6 and J7 cover manual sessions only until the Codex spec allows factory work (O
 | C4 | Manual session | a session finishes a prompt and shows Done from its hooks |
 | C5 | Factory | `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate |
 | C6 | Schedule | a schedule fires on time and carries its effort (#1877) |
-| C7 | Director | when on: a question gets an answer under the Director login, a dedicated second GitHub login whose token is on every machine that can coordinate (OP-Q3); a missing token shows the `director_token_missing` card ([one-director.md](one-director.md), M6; built in #1916) |
+| C7 | Director | when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). Only a ruling on a disputed review finding needs the Director login and its token; while that token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](one-director.md), M6; built in #1916) |
 | C8 | Pause | on one machine, a pause makes work wait with "every machine that can take it is paused", not fail (#1875) |
 | C9 | No dead end | every refusal, hold or alert names the next step |
 
@@ -186,7 +186,7 @@ J8 passes.
 
 - **OP-Q1. review-gate outside Trilogy.** Answered by [council.md](council.md): review-gate stays private, and the journeys use `review: council` once every machine is at `COUNCIL_REVIEW_SINCE` and its shadow run has met CN11's exit criteria.
 - **OP-Q2. Factory work on a ChatGPT plan.** If OpenAI's terms rule out unattended runs on a subscription, PD gets manual sessions and needs an OpenAI API key for the factory. Recommendation: follow the terms and say so on the sign-in screen.
-- **OP-Q3. The Director needs a second GitHub login.** A dedicated account with write access, its token on every machine that can coordinate (`director.md`). This is the heaviest step in J3, J4 and J7. Is there a lighter first-run shape?
+- **OP-Q3. The Director needs a second GitHub login.** Answered (#2099): it does not. Answers and retries post through the project's own GitHub connection ([director.md](director.md), D10), so J3, J4 and J7 need no second account for them. Only rulings on review-gate findings still post under a Director login, and they go away with review-gate.
 - **OP-Q4. Vims and CLIProxyAPI outside Trilogy.** Vims is Care Vicinity's platform, reached as Tom's login, and a Vims run's model calls use Vims's own proxy, not the machine's gateway ([P2c-vims-host.md](P2c-vims-host.md), V3; [pool-pressure.md](pool-pressure.md), PP7). CLIProxyAPI pools subscriptions, which Anthropic's Usage Policy prohibits for a service. Decided: both stay in Tom's runbook and out of the public journeys, as review-gate does.
 
 ## Out

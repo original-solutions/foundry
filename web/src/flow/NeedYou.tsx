@@ -51,8 +51,11 @@ const NEED: Record<AttentionKind, Row> = {
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
   claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
   gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
+  gateway_refuses_keys: { tone: "err", word: "machine", goes: "machine" },
+  static_key_in_use: { tone: "err", word: "machine", goes: "machine" },
   placement_waiting: { tone: "warn", word: "fleet", goes: "machines" },
   setting_overwritten: { tone: "warn", word: "fleet", goes: "fleet" },
+  removed_machine_not_revoked: { tone: "err", word: "machine", goes: "machine" },
 };
 
 const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };
