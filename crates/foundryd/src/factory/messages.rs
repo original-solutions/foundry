@@ -4261,7 +4261,7 @@ mod tests {
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. A criterion that says a command, the gate, a test run or CI passes is decided by the factory and CI on this commit, so not having run it is never a `result: fail`. Its block uses `result: pass` with `test:` naming the test file the criterion names, or `test: verified <path>` when it names none. `result: fail` is for a criterion the files at this commit show is not met."
                 )
             );
         }
@@ -4344,6 +4344,52 @@ mod tests {
             assert_eq!(
                 resume_failed("gone", "The conversation is gone"),
                 "Resume failed (gone): The conversation is gone. Set `factory:ready` to start a fresh run."
+            );
+        }
+    }
+
+    mod a_criterion_that_says_a_command_passes {
+        use super::*;
+
+        fn body() -> String {
+            gate_session_first(
+                ".factory/issue.md",
+                &["`npm run typecheck` passes.".to_owned()],
+            )
+            .body
+            .expect("the first message has a body")
+        }
+
+        #[test]
+        fn the_first_message_says_not_having_run_it_is_never_a_fail() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "A criterion that says a command, the gate, a test run or CI passes is decided by the factory and CI on this commit, so not having run it is never a `result: fail`."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn its_block_passes_with_the_test_file_it_names_or_a_verified_path() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "Its block uses `result: pass` with `test:` naming the test file the criterion names, or `test: verified <path>` when it names none."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn a_fail_is_for_a_criterion_the_files_show_is_not_met() {
+            let body = body();
+            assert!(
+                body.ends_with(
+                    "A failure uses `result: fail` and a `reason:` line. A criterion that says a command, the gate, a test run or CI passes is decided by the factory and CI on this commit, so not having run it is never a `result: fail`. Its block uses `result: pass` with `test:` naming the test file the criterion names, or `test: verified <path>` when it names none. `result: fail` is for a criterion the files at this commit show is not met."
+                ),
+                "{body}"
             );
         }
     }
