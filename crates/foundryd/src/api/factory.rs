@@ -8914,9 +8914,11 @@ mod view_tests {
             refused(holder, "text").await;
         }
 
+        type MakeError = fn() -> TrackerError;
+
         struct Refusing {
             hub: Arc<FakeGitHub>,
-            error: fn() -> TrackerError,
+            error: MakeError,
         }
 
         impl Refusing {
@@ -8960,7 +8962,7 @@ mod view_tests {
             let holder = &fleet[0];
             ready(holder);
             runs_allowed(holder, 2);
-            let errors: [(fn() -> TrackerError, u16, &str); 3] = [
+            let errors: [(MakeError, u16, &str); 3] = [
                 (
                     || TrackerError::Auth {
                         command: "gh api graphql".into(),
