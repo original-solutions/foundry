@@ -1690,12 +1690,43 @@ mod tests {
                 assert_eq!(item.machine, rig.me);
                 assert_eq!(item.title.as_deref(), Some(TITLE));
                 let removed = rig.removed.to_string();
-                assert!(item.what.starts_with(TITLE), "{}", item.what);
-                assert!(item.what.contains(&removed), "{}", item.what);
+                let detail = format!(
+                    "machine {removed} was removed but is still enrolled; revoke it on the gateway"
+                );
+                assert_eq!(item.detail.as_deref(), Some(detail.as_str()));
+                assert_eq!(item.what, format!("{TITLE}: {detail}"));
                 assert!(item.todo.contains(&removed), "{}", item.todo);
                 assert!(item.todo.contains("Revoke"), "{}", item.todo);
                 assert!(item.todo.contains("gateway"), "{}", item.todo);
             }
+        }
+
+        #[test]
+        fn each_removed_machine_the_pool_lists_raises_its_own_item_past_an_entry_that_is_no_id() {
+            let rig = Rig::new();
+            let other = MachineId::random();
+            let mut fleet = rig.fleet(true);
+            fleet.settings.stamps.insert(
+                StampKey::Setting(SettingKey::Machine(other)),
+                Stamp { seq: 1, by: rig.me },
+            );
+            *rig.reader.pool_reading.lock().unwrap() = Some(PoolReading {
+                keys_epoch: 7,
+                enrolled_machines: vec![
+                    rig.removed.to_string(),
+                    "not-a-uuid".to_owned(),
+                    other.to_string(),
+                ],
+            });
+            let raised: BTreeSet<String> = rig
+                .reader
+                .items(&fleet)
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            let expected =
+                [rig.removed, other].map(|id| format!("removed_machine_not_revoked:{id}"));
+            assert_eq!(raised, BTreeSet::from(expected));
         }
 
         #[test]
