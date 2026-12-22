@@ -165,6 +165,7 @@ pub(crate) use carry::{answered, not_carried};
 mod changes;
 mod council_review;
 pub mod council_settings;
+pub mod digest;
 mod director;
 pub mod director_settings;
 mod error;
@@ -317,6 +318,7 @@ pub(crate) struct AppParts {
     pub attention: Router,
     pub projects: Router,
     pub schedules: Router,
+    pub digest: Router,
     pub skills: Router,
     pub lessons: Router,
     pub machine_names: Router,
@@ -340,6 +342,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.attention)
         .merge(parts.projects)
         .merge(parts.schedules)
+        .merge(parts.digest)
         .merge(parts.skills)
         .merge(parts.lessons)
         .merge(parts.machine_names)

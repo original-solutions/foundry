@@ -35,8 +35,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::ids::{ProjectId, ScheduleId};
-use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
+use foundry_proto::away::TrailEvent;
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, SharedSettings, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,8 @@ use super::actions::check_effort;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
-use crate::store::Store;
+use crate::secrets::redact;
+use crate::store::{Store, StoredScheduleEvent};
 use crate::wall::{SystemWall, WallClock as _};
 use crate::workspaces::{branch_refused, safe_branch};
 
@@ -57,16 +59,132 @@ pub const NAME_AT_MOST: usize = 40;
 struct Schedules {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
+    me: MachineId,
 }
 
 /// The schedule routes. The caller guards them as it guards the rest of the API.
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>, me: MachineId) -> Router {
     Router::new()
         .route("/api/schedules", get(list).post(create))
         .route("/api/schedules/{id}/pause", post(pause))
         .route("/api/schedules/{id}/change", post(change))
         .route("/api/schedules/{id}/remove", post(remove))
-        .with_state(Arc::new(Schedules { coordinator, store }))
+        .route("/api/schedules/{id}/runs", get(runs))
+        .with_state(Arc::new(Schedules {
+            coordinator,
+            store,
+            me,
+        }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ScheduleRuns {
+    pub slots: Vec<ScheduleSlot>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ScheduleSlot {
+    pub slot: EpochMs,
+    pub events: Vec<SlotEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub transcript: Option<TranscriptKept>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SlotEvent {
+    pub writer: MachineId,
+    pub writer_name: String,
+    pub at: EpochMs,
+    pub event: TrailEvent,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptKept {
+    Kept,
+    Gone,
+    Elsewhere,
+}
+
+async fn runs(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+) -> Result<Json<ScheduleRuns>, ApiError> {
+    let id = id.parse().map(ScheduleId).map_err(|_| {
+        ApiError::Rejected(
+            StatusCode::BAD_REQUEST,
+            format!("no schedule {id:?} here"),
+        )
+    })?;
+    let me = schedules.me;
+    let slots = on_store(&schedules.store, move |store| {
+        let settings = store.settings()?;
+        let held = store.schedule_events(id)?;
+        let slots = held.chunk_by(|a, b| a.body.slot == b.body.slot);
+        Ok(slots.map(|trail| run_of(&settings, me, trail)).collect())
+    })
+    .await?;
+    Ok(Json(ScheduleRuns { slots }))
+}
+
+fn run_of(settings: &SharedSettings, me: MachineId, trail: &[StoredScheduleEvent]) -> ScheduleSlot {
+    let mut events: Vec<&StoredScheduleEvent> = trail.iter().collect();
+    events.sort_by_key(|e| (by_coordinator(&e.body.event), e.owner, e.version));
+    ScheduleSlot {
+        slot: trail[0].body.slot,
+        transcript: transcript(me, trail),
+        events: events
+            .into_iter()
+            .map(|e| SlotEvent {
+                writer: e.owner,
+                writer_name: settings.machine_name(e.owner),
+                at: e.body.at,
+                event: shown(&e.body.event),
+            })
+            .collect(),
+    }
+}
+
+fn by_coordinator(event: &TrailEvent) -> std::cmp::Reverse<bool> {
+    std::cmp::Reverse(matches!(
+        event,
+        TrailEvent::Fired { .. } | TrailEvent::Placed { .. } | TrailEvent::PlaceFailed { .. }
+    ))
+}
+
+fn shown(event: &TrailEvent) -> TrailEvent {
+    match event {
+        TrailEvent::PlaceFailed { reason } => TrailEvent::PlaceFailed {
+            reason: redact(reason),
+        },
+        TrailEvent::State { to, waiting_for } => TrailEvent::State {
+            to: *to,
+            waiting_for: waiting_for.as_deref().map(redact),
+        },
+        other => other.clone(),
+    }
+}
+
+fn transcript(me: MachineId, trail: &[StoredScheduleEvent]) -> Option<TranscriptKept> {
+    let named = trail.iter().filter_map(|e| match &e.body.event {
+        TrailEvent::FirstPrompt {
+            transcript: Some(path),
+        } => Some((e.version, e.owner, path)),
+        _ => None,
+    });
+    let (_, writer, path) = named.max()?;
+    Some(if writer != me {
+        TranscriptKept::Elsewhere
+    } else if std::path::Path::new(path).is_file() {
+        TranscriptKept::Kept
+    } else {
+        TranscriptKept::Gone
+    })
 }
 
 #[derive(Serialize)]
@@ -388,6 +506,7 @@ mod tests {
 
     struct Served {
         _data: tempfile::TempDir,
+        me: MachineId,
         store: Arc<Mutex<Store>>,
         peers: Peers,
         coordinator: Arc<Coordinator>,
@@ -410,12 +529,13 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(coordinator.clone(), store.clone());
+            let app = router(coordinator.clone(), store.clone(), me);
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
             Self {
                 _data: data,
+                me,
                 store,
                 peers,
                 coordinator,
@@ -1108,12 +1228,13 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let store = Arc::new(Mutex::new(store));
-            let app = router(acting.coordinator.clone(), Arc::clone(&store));
+            let app = router(acting.coordinator.clone(), Arc::clone(&store), acting.me);
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
             let local = Served {
                 _data: data,
+                me: acting.me,
                 store,
                 peers: acting.peers.clone(),
                 coordinator: acting.coordinator.clone(),
@@ -1246,6 +1367,199 @@ mod tests {
             let stored = served.settings().schedules[&id].clone();
             assert_eq!(stored.effort.as_deref(), Some("hihg"));
             assert_eq!(stored.prompt, "bump the lockfile");
+        }
+    }
+
+    mod runs {
+        use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        use foundry_proto::ids::{SessionId, WorkspaceId};
+        use foundry_proto::settings::OnLimit;
+
+        use super::*;
+
+        fn put(
+            served: &Served,
+            owner: MachineId,
+            version: u64,
+            (schedule, slot, at): (ScheduleId, u64, u64),
+            event: TrailEvent,
+        ) {
+            let record = FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule,
+                    slot: EpochMs(slot),
+                    at: EpochMs(at),
+                    event,
+                }),
+            };
+            let mut store = served.store.lock().unwrap();
+            store.apply_factory(&record, owner).unwrap();
+        }
+
+        fn fired() -> TrailEvent {
+            TrailEvent::Fired {
+                name: "nightly".into(),
+            }
+        }
+
+        fn machine(last: u8) -> MachineId {
+            let id = format!("00000000-0000-4000-8000-00000000000{last}");
+            serde_json::from_value(json!(id)).unwrap()
+        }
+
+        async fn slots(served: &Served, id: ScheduleId) -> Value {
+            let (status, body) = served.get(&format!("/api/schedules/{id}/runs")).await;
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str(&body).unwrap()
+        }
+
+        fn events(slot: &Value) -> Vec<&str> {
+            let held = slot["events"].as_array().unwrap().iter();
+            held.map(|e| e["event"]["event"].as_str().unwrap())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_schedule_with_no_records_answers_no_slots() {
+            let served = Served::new(|_, _| {}).await;
+            let answered = slots(&served, ScheduleId::random()).await;
+            assert_eq!(answered, json!({ "slots": [] }));
+        }
+
+        #[tokio::test]
+        async fn an_id_that_is_not_an_id_is_400() {
+            let served = Served::new(|_, _| {}).await;
+            let (status, body) = served.get("/api/schedules/nonsense/runs").await;
+            assert_eq!(status, 400, "{body}");
+            assert!(body.contains("no schedule \"nonsense\" here"), "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_removed_schedules_slots_are_newest_first_with_the_coordinators_events_first() {
+            let studio = machine(1);
+            let served = Served::new(|_, s| {
+                s.machines.push(Machine {
+                    id: studio,
+                    name: "studio".into(),
+                    address: "100.64.0.1:7433".into(),
+                    key: Hex::default(),
+                });
+            })
+            .await;
+            let unnamed = machine(2);
+            let id = ScheduleId::random();
+            let started = TrailEvent::Started {
+                session: SessionId::random(),
+                limit_minutes: 60,
+                on_limit: OnLimit::Stop,
+            };
+            let working = TrailEvent::State {
+                to: TrailState::Working,
+                waiting_for: None,
+            };
+            put(&served, studio, 7, (id, 100, 5), working);
+            put(&served, studio, 3, (id, 100, 900), started);
+            put(&served, unnamed, 1, (id, 100, 9), TrailEvent::Archived);
+            let placed = TrailEvent::Placed {
+                machine: studio,
+                workspace: WorkspaceId::random(),
+            };
+            put(&served, unnamed, 5, (id, 100, 2), placed);
+            put(&served, unnamed, 4, (id, 100, 3), fired());
+            put(&served, unnamed, 8, (id, 300, 1), fired());
+            let failed = TrailEvent::PlaceFailed {
+                reason: "no machine had room".into(),
+            };
+            put(&served, unnamed, 9, (id, 300, 1), failed);
+            put(&served, unnamed, 6, (id, 200, 999), fired());
+            put(
+                &served,
+                unnamed,
+                10,
+                (ScheduleId::random(), 400, 1),
+                fired(),
+            );
+
+            let answered = slots(&served, id).await;
+            let held = answered["slots"].as_array().unwrap();
+            let order: Vec<u64> = held.iter().map(|s| s["slot"].as_u64().unwrap()).collect();
+            assert_eq!(order, [300, 200, 100]);
+            assert_eq!(events(&held[0]), ["fired", "place_failed"]);
+            assert_eq!(
+                events(&held[2]),
+                ["fired", "placed", "started", "state", "archived"]
+            );
+            let last = &held[2]["events"];
+            assert_eq!(last[0]["at"], 3);
+            assert_eq!(last[0]["writer"], json!(unnamed));
+            assert_eq!(last[0]["writer_name"], unnamed.to_string());
+            assert_eq!(last[2]["writer"], json!(studio));
+            assert_eq!(last[2]["writer_name"], "studio");
+            assert!(held[2].get("transcript").is_none(), "{answered}");
+        }
+
+        #[tokio::test]
+        async fn a_transcript_is_kept_gone_or_elsewhere_and_its_contents_are_never_sent() {
+            let served = Served::new(|_, _| {}).await;
+            let (me, other) = (served.me, MachineId::random());
+            let folder = tempfile::tempdir().unwrap();
+            let kept = folder.path().join("kept.jsonl");
+            std::fs::write(&kept, "what the session said").unwrap();
+            let kept = kept.to_str().unwrap().to_owned();
+            let gone = folder.path().join("gone.jsonl");
+            let gone = gone.to_str().unwrap().to_owned();
+            let id = ScheduleId::random();
+            let mut version = 0;
+            for (slot, owner, path) in [
+                (5, me, Some(kept.clone())),
+                (4, me, Some(gone.clone())),
+                (3, other, Some(kept.clone())),
+                (2, other, Some(gone)),
+                (1, me, None),
+                (0, me, Some(folder.path().to_str().unwrap().to_owned())),
+            ] {
+                version += 1;
+                let event = TrailEvent::FirstPrompt { transcript: path };
+                put(&served, owner, version, (id, slot, 1), event);
+            }
+            let (_, body) = served.get(&format!("/api/schedules/{id}/runs")).await;
+            assert!(!body.contains("what the session said"), "{body}");
+            let answered: Value = serde_json::from_str(&body).unwrap();
+            let held = answered["slots"].as_array().unwrap();
+            let said: Vec<Option<&str>> = held.iter().map(|s| s["transcript"].as_str()).collect();
+            assert_eq!(
+                said,
+                [
+                    Some("kept"),
+                    Some("gone"),
+                    Some("elsewhere"),
+                    Some("elsewhere"),
+                    None,
+                    Some("gone"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_password_in_a_url_is_never_in_a_trail() {
+            let served = Served::new(|_, _| {}).await;
+            let id = ScheduleId::random();
+            let told = "fetch https://bot:hunter2@example.com/r failed";
+            let failed = TrailEvent::PlaceFailed {
+                reason: told.into(),
+            };
+            put(&served, served.me, 1, (id, 1, 1), failed);
+            let asks = TrailEvent::State {
+                to: TrailState::WaitingForYou,
+                waiting_for: Some(told.into()),
+            };
+            put(&served, served.me, 2, (id, 1, 1), asks);
+            let shown = slots(&served, id).await.to_string();
+            assert!(shown.contains("example.com"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
         }
     }
 }
