@@ -8688,3 +8688,51 @@ mod council_seat {
         );
     }
 }
+
+mod skill_placement {
+    use foundry_proto::factory::{HubSkill, MachineHeld};
+
+    use super::*;
+
+    fn holding(skills: &[&str]) -> MachineHeld {
+        MachineHeld {
+            hub: Some(
+                skills
+                    .iter()
+                    .map(|name| HubSkill {
+                        name: (*name).to_owned(),
+                        description: String::new(),
+                        alias: None,
+                    })
+                    .collect(),
+            ),
+            ..MachineHeld::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_choose_create_with_a_skill_prompt_waits_rather_than_go_to_a_machine_without_the_skill()
+     {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        daemon.list_me("studio");
+        let peer = daemon.add_machine();
+        daemon.limit(daemon.me, 4, 1.0);
+        daemon.sample(daemon.me, 0, 0.1);
+        daemon.sample(peer, 0, 0.0);
+        write_held_of(&daemon, peer, &holding(&["bold-ux-loop"]));
+        let mut asked = choose(project, "looped");
+        asked["prompt"] = serde_json::json!("/bold-ux-loop --rounds 25");
+
+        let reply = daemon
+            .call("POST", "/api/workspaces", Some(asked))
+            .await;
+
+        assert_eq!(reply.status, 202, "{}", reply.body);
+        assert_eq!(
+            reply.json()["reasons"],
+            serde_json::json!(["studio: no bold-ux-loop skill", "peer: offline"])
+        );
+        assert!(daemon.workspace_named("looped").is_none());
+    }
+}

@@ -2636,4 +2636,59 @@ mod skill_placement {
             assert_eq!(sent.machine, to, "{prompt:?}");
         }
     }
+
+    #[tokio::test]
+    async fn a_skill_only_a_retired_machine_held_is_not_a_skill_and_the_task_is_placed() {
+        let data = tempfile::tempdir().unwrap();
+        let [mac, w3, retired] = [MachineId::random(), MachineId::random(), MachineId::random()];
+        let api = fleet(data.path(), mac, w3);
+        let left = FactoryRecord {
+            owner: retired,
+            version: 1,
+            body: FactoryBody::Held(held(&["gone-skill"])),
+        };
+        assert_eq!(
+            lock(&api.store).apply_factory(&left, retired).unwrap(),
+            crate::store::Applied::Stored
+        );
+        let queue = Queue::new(mac);
+        let sent = queue
+            .create(&api, Some("/gone-skill --now"), |machine| {
+                Box::pin(async move { Ok::<_, CallError>(machine) })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.machine, w3);
+    }
+
+    #[tokio::test]
+    async fn a_create_whose_skill_machine_cannot_be_reached_never_falls_back_to_one_without_it() {
+        let data = tempfile::tempdir().unwrap();
+        let [mac, w3] = [MachineId::random(), MachineId::random()];
+        let api = fleet(data.path(), mac, w3);
+        let queue = Queue::new(mac);
+        let called = Mutex::new(Vec::new());
+        let Err(reasons) = queue
+            .create(&api, Some("/bold-ux-loop --rounds 25"), |machine| {
+                lock(&called).push(machine);
+                Box::pin(async move {
+                    if machine == mac {
+                        Err(CallError::Down("link down".into()))
+                    } else {
+                        Ok(machine)
+                    }
+                })
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("given to a machine without the skill");
+        };
+        assert_eq!(*lock(&called), [mac]);
+        assert_eq!(
+            reasons,
+            ["foundry-w3: no bold-ux-loop skill", "mac: its link is down"]
+        );
+    }
 }

@@ -800,6 +800,21 @@ describe("Composer skills follow the machine", () => {
     expect(screen.queryByText(lacks)).toBeNull();
   });
 
+  it("leaves out the hub of a machine no longer in the fleet", async () => {
+    fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }) });
+    function WithRetired() {
+      const launch = useCreateWorkspace();
+      return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={settings()} />, {
+        state: { ...emptyState, synced: true, held: { ...held, m9: heldWith([hub("gone-skill")]) } },
+        here: "m1",
+      });
+    }
+    await renderApp(<WithRetired />);
+    await pick("choose");
+    type("/");
+    await waitFor(() => expect(offered()).toEqual(["/bold-ux-loop", "/deps-audit", "/weekly-deps"]));
+  });
+
   it("never holds back a command no hub holds", async () => {
     fakeDaemon({ "/api/machines": () => json(200, { me: "m1", machines: fleet }) });
     await renderApp(<OnFleet />);

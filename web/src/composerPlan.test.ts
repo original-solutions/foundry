@@ -362,6 +362,23 @@ describe("composerPlan with a skill command", () => {
     expect(plan.noSkill).toBeUndefined();
   });
 
+  it("checks each split task's prompt, and keeps Start off when any names a skill the machine lacks", () => {
+    const list = "- fix the login page\n- /bold-ux-loop --rounds 5\n- /bold-ux-loop --rounds 9";
+    const off = composerPlan(input({ task: list, split: true, machine: "w3", skills: { all, there: lacking } }));
+    expect(off.plan?.map((p) => p.prompt)).toEqual(["fix the login page", "/bold-ux-loop --rounds 5", "/bold-ux-loop --rounds 9"]);
+    expect(off.ready).toBe(false);
+    expect(off.noSkill).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+    expect(off.startOff).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+
+    const on = composerPlan(input({ task: list, split: true, machine: "mac", skills: { all, there: holding } }));
+    expect(on.ready).toBe(true);
+    expect(on.noSkill).toBeUndefined();
+
+    const chosen = composerPlan(input({ task: list, split: true, machine: "choose", skills: { all, there: undefined } }));
+    expect(chosen.ready).toBe(true);
+    expect(chosen.noSkill).toBeUndefined();
+  });
+
   it("never checks a command no hub holds, on any machine", () => {
     for (const [machine, there] of [["w3", lacking], [undefined, lacking], ["vims", lacking], ["choose", undefined]] as const) {
       for (const task of ["/code-review", "/loop 5m", "/Users/x", "Fix the login page."]) {
