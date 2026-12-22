@@ -144,6 +144,17 @@ describe("DirectorPage thread", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("the store is locked");
     expect(screen.getByText("text of 2")).toBeDefined();
   });
+
+  it.each([{}, { entries: null }, { entries: { 0: event(9) } }])("says the thread could not be read when the answer holds no list of entries, as in %j, and keeps the ones it has", async (odd) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer } = await openPage(threadOf(event(1)));
+    await screen.findByText("text of 1");
+    answer("GET /api/director/thread", () => json(200, odd));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the Director's thread: the answer was not a thread.");
+    expect(screen.getByText("text of 1")).toBeDefined();
+    expect(screen.queryByText(/Nothing here yet/)).toBeNull();
+  });
 });
 
 describe("DirectorPage work", () => {
@@ -221,6 +232,38 @@ describe("DirectorPage work", () => {
     await showWork();
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("went down before it answered"));
     expect(screen.queryByText(/which is offline/)).toBeNull();
+  });
+
+  it("says the machine needs an update when it does not carry the call", async () => {
+    const { answer } = await openPage({ ...threadOf(event(1, { work: OTHER }), event(2, { work: "machine-9" })), ...workIs(400, { error: "the other machine does not take this request", reason: "not_carried" }) });
+    const [known, unlisted] = await screen.findAllByRole("listitem");
+    fireEvent.click(within(known).getByRole("button", { name: "Show work" }));
+    expect(await screen.findByText("This work is on laptop, which runs an older Foundry. Update it to see this work.")).toBeDefined();
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Show work" }));
+    expect(await screen.findByText("This work is on a machine that runs an older Foundry. Update it to see this work.")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    answer("POST /api/machines/:id/director/work", () => json(400, { error: "the body is wrong", reason: "bad_stamp" }));
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Hide work" }));
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Show work" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not show this work: the body is wrong.");
+  });
+
+  it.each([{}, { state: "kept" }, { state: "kept", steps: "none" }, { state: "later", steps: [] }])("says the work could not be shown when the answer is not work, as in %j", async (odd) => {
+    await openPage({ ...threadOf(event(1, { work: OTHER })), "POST /api/machines/:id/director/work": () => json(200, odd) });
+    await showWork();
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not show this work: the answer was not a session's work.");
+    expect(screen.queryByText(REASONING)).toBeNull();
+  });
+
+  it("keeps the work it has read when a later answer is not work", async () => {
+    const { answer, client } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
+    await showWork();
+    await screen.findByText("I will read the spec.");
+    answer("POST /api/machines/:id/director/work", () => json(200, {}));
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await showWork();
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ["director-work"], exact: false })?.state.status).toBe("error"));
+    expect(screen.getByText("I will read the spec.")).toBeDefined();
   });
 
   it("shows one entry's work at a time, and hides it again", async () => {

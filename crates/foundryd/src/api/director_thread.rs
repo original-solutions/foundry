@@ -30,7 +30,12 @@ struct Held {
     secrets: Arc<dyn Secrets>,
 }
 
-pub fn router(store: Arc<Mutex<Store>>, me: MachineId, secrets: Arc<dyn Secrets>) -> Router {
+pub fn router(
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    secrets: Arc<dyn Secrets>,
+    _claude: Option<std::path::PathBuf>,
+) -> Router {
     Router::new()
         .route("/api/director/thread", get(thread))
         .route("/api/machines/{id}/director/work", post(work))
@@ -432,8 +437,11 @@ mod tests {
             DirectorQuote, DirectorReply, DirectorSaved, DirectorSummary, DirectorWork,
             ProposedLearning,
         };
-        use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
-        use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+        use foundry_proto::factory::{
+            AccountRecord, AccountStatus, FactoryBody, FactoryRecord, IdentityKey, Plan, Provider,
+            RunId,
+        };
+        use foundry_proto::ids::{AccountId, MachineId, ProjectId, WorkspaceId};
         use foundry_proto::record::{AnyRecord, Record, Workspace};
         use foundry_proto::settings::{Project, Stamp};
         use serde_json::{Value, json};
@@ -441,7 +449,8 @@ mod tests {
         use uuid::Uuid;
 
         use super::super::router;
-        use crate::secrets::{MemorySecrets, Secrets};
+        use crate::api::test_secrets::Switch;
+        use crate::secrets::Secrets as _;
         use crate::store::Store;
 
         const AT: &str = "2026-12-22T09:00:00.000Z";
@@ -450,6 +459,7 @@ mod tests {
         struct Served {
             dir: tempfile::TempDir,
             store: Arc<Mutex<Store>>,
+            secrets: Arc<Switch>,
             me: MachineId,
             addr: std::net::SocketAddr,
             server: tokio::task::JoinHandle<()>,
@@ -467,9 +477,11 @@ mod tests {
                 let me = machine(1);
                 let store = Store::open(dir.path().join("foundry.db")).unwrap();
                 let store = Arc::new(Mutex::new(store));
-                let secrets = MemorySecrets::default();
+                let secrets = Arc::new(Switch::default());
                 secrets.set("github:octocat", TOKEN).unwrap();
-                let app = router(store.clone(), me, Arc::new(secrets));
+                let claude = dir.path().join(".claude");
+                std::fs::create_dir_all(claude.join("projects/w")).unwrap();
+                let app = router(store.clone(), me, secrets.clone(), Some(claude));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
@@ -478,6 +490,7 @@ mod tests {
                 Self {
                     dir,
                     store,
+                    secrets,
                     me,
                     addr,
                     server,
@@ -517,8 +530,16 @@ mod tests {
                     .unwrap();
             }
 
+            fn sessions(&self) -> PathBuf {
+                self.dir.path().join(".claude/projects/w")
+            }
+
             fn transcript(&self, lines: &[Value]) -> PathBuf {
-                let path = self.dir.path().join("session.jsonl");
+                self.transcript_at(self.sessions().join("session.jsonl"), lines)
+            }
+
+            fn transcript_at(&self, path: PathBuf, lines: &[Value]) -> PathBuf {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 let mut text = String::new();
                 for line in lines {
                     text.push_str(&line.to_string());
@@ -951,7 +972,7 @@ mod tests {
                 seq: 1,
                 by: served.me,
             };
-            let path = served.dir.path().join("torn.jsonl");
+            let path = served.sessions().join("torn.jsonl");
             let mut bytes = b"{\"type\":\"assist\n\xff\xfe\n".to_vec();
             bytes.extend_from_slice(wrote("Kept").to_string().as_bytes());
             std::fs::write(&path, bytes).unwrap();
@@ -963,11 +984,15 @@ mod tests {
         async fn a_missing_file_is_no_longer_kept() {
             let served = Served::new().await;
             let me = served.me;
-            let gone = served.dir.path().join("gone.jsonl");
-            let (first, second) = (Stamp { seq: 1, by: me }, Stamp { seq: 2, by: me });
-            served.own(worked(first, me, &gone, None));
-            served.own(worked(second, me, served.dir.path(), None));
-            for place in [first, second] {
+            let folder = served.sessions().join("folder.jsonl");
+            std::fs::create_dir(&folder).unwrap();
+            for (seq, path) in [
+                (1, served.sessions().join("gone.jsonl")),
+                (2, served.dir.path().join(".claude/projects/x/gone.jsonl")),
+                (3, folder),
+            ] {
+                let place = Stamp { seq, by: me };
+                served.own(worked(place, me, &path, None));
                 assert_eq!(served.work(place).await, (200, json!({ "state": "gone" })));
             }
         }
@@ -1066,6 +1091,211 @@ mod tests {
             let steps = served.steps(place).await;
             assert!(!steps.to_string().contains(TOKEN), "{steps}");
             assert_eq!(steps, json!([said("The token is ***."), call("Grep ***")]));
+        }
+
+        #[tokio::test]
+        async fn a_prompt_of_text_blocks_is_found_by_its_message_and_ends_the_turn_before_it() {
+            let served = Served::new().await;
+            let place = Stamp {
+                seq: 1,
+                by: served.me,
+            };
+            let blocks = |texts: [&str; 2]| {
+                json!({
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": texts.map(|text| json!({ "type": "text", "text": text })),
+                    },
+                })
+            };
+            let path = served.transcript(&[
+                blocks(["Before", "the turn"]),
+                wrote("Before the turn"),
+                blocks(["Look at this", &message_id(1).0.to_string()]),
+                wrote("The turn's answer"),
+                blocks(["typed", "by hand"]),
+                wrote("After the turn"),
+            ]);
+            served.own(worked(place, served.me, &path, Some(message_id(1))));
+            assert_eq!(
+                served.steps(place).await,
+                json!([said("The turn's answer")])
+            );
+        }
+
+        mod held_here {
+            use super::*;
+
+            const NOT_HELD: &str =
+                "this machine holds no work for that entry of the Director thread";
+
+            async fn is_not_held(served: &Served, seq: u64, path: &Path) {
+                let place = Stamp {
+                    seq,
+                    by: machine(2),
+                };
+                served.from(machine(2), seq, worked(place, served.me, path, None));
+                assert_eq!(
+                    served.work(place).await,
+                    (404, json!({ "error": NOT_HELD })),
+                    "{}",
+                    path.display()
+                );
+            }
+
+            fn account(served: &Served, owner: MachineId, id: u128, removed: bool) -> PathBuf {
+                let directory = served.dir.path().join(format!("accounts/{id}"));
+                let body = FactoryBody::Account(AccountRecord {
+                    id: AccountId(Uuid::from_u128(id)),
+                    owner,
+                    provider: Provider::Claude,
+                    identity: IdentityKey::new("org", "a@example.com"),
+                    email: "a@example.com".into(),
+                    plan: Plan::default(),
+                    directory: directory.to_str().unwrap().into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed,
+                });
+                if owner == served.me {
+                    served.own(body);
+                } else {
+                    served.from(owner, 100, body);
+                }
+                served.transcript_at(
+                    directory.join("projects/w/session.jsonl"),
+                    &[wrote("From an account")],
+                )
+            }
+
+            #[tokio::test]
+            async fn a_peers_entry_reads_no_file_outside_this_machines_session_folders() {
+                let served = Served::new().await;
+                let dir = served.dir.path().to_owned();
+                let lines = [wrote("Not to be served")];
+                for (seq, path) in (1..).zip([
+                    dir.join("session.jsonl"),
+                    dir.join(".claude/session.jsonl"),
+                    dir.join(".claude/projects-old/session.jsonl"),
+                    served.sessions().join("notes.txt"),
+                ]) {
+                    is_not_held(&served, seq, &served.transcript_at(path, &lines)).await;
+                }
+                for (seq, path) in (10..).zip([
+                    served.sessions().join("../../../session.jsonl"),
+                    served.sessions().join("../w/session.jsonl"),
+                    dir.join("missing.jsonl"),
+                    PathBuf::from(".claude/projects/w/session.jsonl"),
+                    PathBuf::new(),
+                ]) {
+                    is_not_held(&served, seq, &path).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn a_link_that_leads_outside_the_session_folders_is_not_followed() {
+                let served = Served::new().await;
+                let secret = served.transcript_at(
+                    served.dir.path().join("elsewhere/session.jsonl"),
+                    &[wrote("Not to be served")],
+                );
+                let file = served.sessions().join("link.jsonl");
+                std::os::unix::fs::symlink(&secret, &file).unwrap();
+                is_not_held(&served, 1, &file).await;
+                let folder = served.dir.path().join(".claude/projects/linked");
+                std::os::unix::fs::symlink(secret.parent().unwrap(), &folder).unwrap();
+                is_not_held(&served, 2, &folder.join("session.jsonl")).await;
+            }
+
+            #[tokio::test]
+            async fn a_session_folder_that_is_itself_a_link_is_served() {
+                let served = Served::new().await;
+                let projects = served.dir.path().join(".claude/projects");
+                let moved = served.dir.path().join("moved");
+                std::fs::rename(&projects, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &projects).unwrap();
+                let path = served.transcript(&[wrote("Still served")]);
+                let place = Stamp {
+                    seq: 1,
+                    by: served.me,
+                };
+                served.own(worked(place, served.me, &path, None));
+                assert_eq!(served.steps(place).await, json!([said("Still served")]));
+            }
+
+            #[tokio::test]
+            async fn this_machines_accounts_are_served_removed_ones_too_and_no_other_machines() {
+                let served = Served::new().await;
+                let me = served.me;
+                for (seq, removed) in [(1, false), (2, true)] {
+                    let path = account(&served, me, u128::from(seq), removed);
+                    let place = Stamp { seq, by: me };
+                    served.own(worked(place, me, &path, None));
+                    assert_eq!(served.steps(place).await, json!([said("From an account")]));
+                }
+                let theirs = account(&served, machine(3), 3, false);
+                is_not_held(&served, 1, &theirs).await;
+            }
+
+            #[tokio::test]
+            async fn a_transcript_that_cannot_be_read_is_an_error_without_its_path() {
+                let served = Served::new().await;
+                let name = "n".repeat(300);
+                let place = Stamp {
+                    seq: 1,
+                    by: served.me,
+                };
+                let path = served.sessions().join(format!("{name}.jsonl"));
+                served.own(worked(place, served.me, &path, None));
+                let (status, answer) = served.work(place).await;
+                assert_eq!(status, 500, "{answer}");
+                let said = answer["error"].as_str().unwrap();
+                assert!(
+                    said.starts_with("the session's transcript could not be read: "),
+                    "{said}"
+                );
+                assert!(!said.contains(&name) && !said.contains(".claude"), "{said}");
+            }
+
+            #[tokio::test]
+            async fn no_work_is_shown_while_the_secret_store_cannot_be_read() {
+                let served = Served::new().await;
+                let place = Stamp {
+                    seq: 1,
+                    by: served.me,
+                };
+                let path = served.transcript(&[
+                    wrote(&format!("The token is {TOKEN}.")),
+                    wrote("Looking first"),
+                    called("Read", json!({ "file_path": "/w/a.md" })),
+                ]);
+                served.own(worked(place, served.me, &path, None));
+                served.secrets.readable(false);
+                let (status, answer) = served.work(place).await;
+                assert_eq!(status, 503, "{answer}");
+                assert_eq!(
+                    answer,
+                    json!({
+                        "error": "the secret store could not be read, so the work, which must \
+                                  have the known secrets hidden, is not shown",
+                    })
+                );
+                served.secrets.readable(true);
+                let before = served.secrets.reads();
+                served.secrets.hider().unwrap();
+                let once = served.secrets.reads() - before;
+                assert_eq!(
+                    served.steps(place).await,
+                    json!([
+                        said("The token is ***."),
+                        said("Looking first"),
+                        call("Read /w/a.md")
+                    ])
+                );
+                assert_eq!(served.secrets.reads() - before, 2 * once);
+            }
         }
 
         mod reply_work {
