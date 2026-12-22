@@ -678,6 +678,7 @@ pub enum Step {
         count: u64,
     },
     LaunchEndingSessions,
+    SandboxWaiting,
     LaunchTaken {
         count: String,
     },
@@ -829,6 +830,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         ("launch-sending", None) => Some(Step::LaunchSending),
         ("launch-ending-sessions", None) => Some(Step::LaunchEndingSessions),
+        ("sandbox-waiting", None) => Some(Step::SandboxWaiting),
         ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
@@ -1966,6 +1968,7 @@ impl fmt::Display for Step {
             Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
             Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
             Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
+            Step::SandboxWaiting => f.write_str("sandbox-waiting"),
             Step::LaunchTaken { count } => write!(f, "launch-taken {count}"),
             Step::LaunchResent { count } => write!(f, "launch-resent {count}"),
             Step::WorkspaceRequested { name } => write!(f, "workspace-requested {name}"),
@@ -2283,6 +2286,7 @@ mod tests {
                 Step::LaunchResuming { .. } => "LaunchResuming",
                 Step::LaunchResending { .. } => "LaunchResending",
                 Step::LaunchEndingSessions => "LaunchEndingSessions",
+                Step::SandboxWaiting => "SandboxWaiting",
                 Step::LaunchTaken { .. } => "LaunchTaken",
                 Step::LaunchResent { .. } => "LaunchResent",
                 Step::WorkspaceRequested { .. } => "WorkspaceRequested",
@@ -2337,7 +2341,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 122);
+            assert_eq!(distinct.len(), 123);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2548,6 +2552,7 @@ mod tests {
                 Step::LaunchResuming { branch },
                 Step::LaunchResending { count: 0 },
                 Step::LaunchEndingSessions,
+                Step::SandboxWaiting,
                 Step::LaunchTaken { count: "1".into() },
                 Step::LaunchResent { count: "0".into() },
                 Step::WorkspaceRequested {
@@ -2967,7 +2972,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 122);
+            assert_eq!(named.len(), 123);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5232,6 +5237,7 @@ pub(crate) mod launch_forms {
         "LaunchResuming",
         "LaunchResending",
         "LaunchEndingSessions",
+        "SandboxWaiting",
         "LaunchTaken",
         "LaunchResent",
         "WorkspaceRequested",
@@ -5275,6 +5281,7 @@ pub(crate) mod launch_forms {
         ("LaunchResending", "launch-resending 1"),
         ("LaunchResending", "launch-resending 18446744073709551615"),
         ("LaunchEndingSessions", "launch-ending-sessions"),
+        ("SandboxWaiting", "sandbox-waiting"),
         ("LaunchTaken", "launch-taken 1"),
         ("LaunchTaken", "launch-taken "),
         ("LaunchTaken", "launch-taken soon"),
@@ -5355,6 +5362,9 @@ pub(crate) mod launch_forms {
         ("LaunchEndingSessions", "launch-ending-sessions "),
         ("LaunchEndingSessions", "launch-ending-sessions 1"),
         ("LaunchEndingSessions", "launch-ending-sessionsx"),
+        ("SandboxWaiting", "sandbox-waiting "),
+        ("SandboxWaiting", "sandbox-waiting 1"),
+        ("SandboxWaiting", "sandbox-waitingx"),
         ("LaunchTaken", "launch-taken"),
         ("LaunchTaken", "launch-takenx 1"),
         ("LaunchResent", "launch-resent"),
@@ -5389,8 +5399,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 19);
+    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 20);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

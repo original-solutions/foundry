@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
@@ -153,6 +154,9 @@ fn json(answer: &Answer) -> Result<Value, WorkerError> {
 /// The id a create or a session start answered with. A create whose setup could not be started
 /// is still made, and answers its id beside an `error`.
 fn created_id(answer: &Answer) -> Result<uuid::Uuid, WorkerError> {
+    if refused_for(answer, SANDBOX_REFUSED) {
+        return Err(WorkerError::Held(reason(answer)));
+    }
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
@@ -198,8 +202,13 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
 }
 
 fn unanswered(answer: &Answer) -> bool {
-    serde_json::from_slice::<Value>(&answer.body)
-        .is_ok_and(|body| body["reason"].as_str() == Some(UNANSWERED))
+    refused_for(answer, UNANSWERED)
+}
+
+fn refused_for(answer: &Answer, why: &str) -> bool {
+    !success(answer)
+        && serde_json::from_slice::<Value>(&answer.body)
+            .is_ok_and(|body| body["reason"].as_str() == Some(why))
 }
 
 fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
@@ -975,6 +984,35 @@ mod tests {
         }
     }
 
+    mod sandbox {
+        use super::*;
+        use crate::factory::held::{SANDBOX_REASON, SANDBOX_REFUSED};
+
+        #[test]
+        fn a_start_refused_for_the_sandbox_is_held_with_the_machine_s_words() {
+            let said = serde_json::json!({ "error": SANDBOX_REASON, "reason": SANDBOX_REFUSED })
+                .to_string();
+            assert_eq!(
+                created_id(&answer(503, &said)),
+                Err(WorkerError::Held(SANDBOX_REASON.into()))
+            );
+        }
+
+        #[test]
+        fn a_refusal_with_another_reason_or_none_is_failed() {
+            for said in [
+                serde_json::json!({ "error": SANDBOX_REASON }),
+                serde_json::json!({ "error": SANDBOX_REASON, "reason": "no_account" }),
+            ] {
+                assert_eq!(
+                    created_id(&answer(503, &said.to_string())),
+                    Err(WorkerError::Failed(SANDBOX_REASON.into())),
+                    "{said}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_send_answers_the_count_or_the_refusal_with_its_reason() {
         assert_eq!(sent(Ok(answer(200, r#"{"prompts":3}"#))), Ok(3));
@@ -1347,6 +1385,7 @@ mod tests {
                         claude_json: dir.join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
+                        sandbox: None,
                     },
                 ));
                 let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
