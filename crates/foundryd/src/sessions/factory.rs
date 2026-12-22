@@ -19,8 +19,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -29,6 +29,7 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
+use crate::factory::github::app::{Http, Method, Request};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::terminals::TerminalError;
@@ -330,14 +331,87 @@ impl SendRefused {
     }
 }
 
+#[derive(Clone)]
+struct Identity {
+    name: String,
+    email: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Account {
+    id: u64,
+    login: String,
+    name: Option<String>,
+}
+
+impl From<Account> for Identity {
+    fn from(Account { id, login, name }: Account) -> Self {
+        Self {
+            email: format!("{id}+{login}@users.noreply.github.com"),
+            name: name.filter(|name| git_takes(name)).unwrap_or(login),
+        }
+    }
+}
+
+fn git_takes(name: &str) -> bool {
+    let dropped = |c: char| c.is_whitespace() || ".,:;<>\"\\'".contains(c);
+    !name.contains(char::is_control) && !name.chars().all(dropped)
+}
+
+#[derive(Default)]
+pub(super) struct Identities {
+    http: OnceLock<Arc<dyn Http>>,
+    known: Mutex<HashMap<String, Identity>>,
+}
+
+impl Identities {
+    fn read_with(&self, http: Arc<dyn Http>) {
+        let _ = self.http.set(http);
+    }
+
+    fn of(&self, login: &str, token: &str) -> Identity {
+        if let Some(known) = lock(&self.known).get(login) {
+            return known.clone();
+        }
+        match self.http.get().map(|http| read_account(&**http, token)) {
+            Some(Ok(account)) => {
+                let identity = Identity::from(account);
+                lock(&self.known).insert(login.to_owned(), identity.clone());
+                return identity;
+            }
+            Some(Err(why)) => tracing::warn!(
+                "the GitHub account of {login} was not read, so this build commits as {login}: {why}"
+            ),
+            None => {}
+        }
+        Identity {
+            name: login.to_owned(),
+            email: format!("{login}@users.noreply.github.com"),
+        }
+    }
+}
+
+fn read_account(http: &dyn Http, token: &str) -> Result<Account, String> {
+    let reply = http.send(&Request {
+        method: Method::Get,
+        path: "/user".into(),
+        bearer: token.to_owned(),
+        body: None,
+    })?;
+    if reply.status != 200 {
+        return Err(format!("GitHub answered {}", reply.status));
+    }
+    serde_json::from_str(&reply.body).map_err(|_| "GitHub's answer could not be read".into())
+}
+
 /// The environment a factory session's child gets for `login`: the token for `gh` and as the
 /// askpass's answer, the askpass script, and git's credential helpers emptied. The askpass and
 /// the token are read from what [`GitAuth`] gives a git child, so there is one source of them.
 ///
-/// The session's git keeps the machine owner's config: system and global, so the owner's
-/// identity, global ignore file and hooks work as in a P1 session. It is hardened only as
-/// the spec's check 3 says: credential helpers emptied (`GIT_CONFIG_COUNT` pins one empty
-/// `credential.helper`, which resets the list), `GIT_ALLOW_PROTOCOL=https` read from
+/// The session's git keeps the machine owner's config: system and global, so the owner's global
+/// ignore file and hooks work as in a P1 session. Its commits are the login's account's, from
+/// `identities`: `GIT_CONFIG_COUNT` pins `user.name` and `user.email` after one empty
+/// `credential.helper`, which resets the list of helpers. `GIT_ALLOW_PROTOCOL=https` is read from
 /// [`GitAuth`] so a repository's config cannot reach ssh, an inherited `GIT_CONFIG_PARAMETERS`
 /// (read after `GIT_CONFIG_COUNT`) emptied, and the other GitHub tokens that `gh` and git's
 /// helpers read blanked, the ones [`git_auth::helpers_off_env`] blanks.
@@ -349,6 +423,7 @@ fn factory_env(
     secrets: &dyn crate::secrets::Secrets,
     login: &str,
     data: &Path,
+    identities: &Identities,
 ) -> Result<Vec<(String, String)>, SessionError> {
     let auth = GitAuth::for_login(secrets, login, data)?;
     let mut git = Command::new("git");
@@ -367,13 +442,18 @@ fn factory_env(
     ) else {
         return Err(SessionError::NoAskpass);
     };
+    let Identity { name, email } = identities.of(login, &token);
     let mut env = vec![
         (git_auth::GH_TOKEN_VAR.to_owned(), token.clone()),
         ("GIT_ASKPASS".into(), askpass),
         (git_auth::TOKEN_VAR.into(), token),
-        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_COUNT".into(), "3".into()),
         ("GIT_CONFIG_KEY_0".into(), "credential.helper".into()),
         ("GIT_CONFIG_VALUE_0".into(), String::new()),
+        ("GIT_CONFIG_KEY_1".into(), "user.name".into()),
+        ("GIT_CONFIG_VALUE_1".into(), name),
+        ("GIT_CONFIG_KEY_2".into(), "user.email".into()),
+        ("GIT_CONFIG_VALUE_2".into(), email),
         ("GIT_CONFIG_PARAMETERS".into(), String::new()),
         protocols,
     ];
@@ -799,6 +879,16 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
 }
 
 impl Sessions {
+    pub(crate) fn with_github(self, http: Arc<dyn Http>) -> Self {
+        self.inner.identities.read_with(http);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn github_wiring(&self) -> Option<&str> {
+        self.inner.identities.http.get().map(|http| http.api())
+    }
+
     /// Starts Claude Code for a factory session in a new terminal in `worktree`, the worktree
     /// of `workspace`, as [`Sessions::start`] does, with the flags, settings key, environment
     /// and mark of a factory session. `first`'s line is its first prompt, typed as
@@ -836,6 +926,7 @@ impl Sessions {
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
             let hub_home = inner.hub_home();
+            let starting = inner.clone();
             let (env, hub) = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
@@ -849,7 +940,11 @@ impl Sessions {
                     )));
                 };
                 match secrets {
-                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
+                    Some(secrets) => {
+                        let identities = &starting.identities;
+                        let env = factory_env(secrets.as_ref(), &login, &data, identities)?;
+                        Ok((env, hub))
+                    }
                     None => Err(crate::git_auth::NoToken::Unset { login }.into()),
                 }
             })

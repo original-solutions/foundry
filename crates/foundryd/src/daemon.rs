@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::home::port;
@@ -350,6 +351,7 @@ pub(crate) struct Seams {
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
     pub stop: Option<Stop>,
+    pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
 }
@@ -390,7 +392,10 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
-        seams: Seams::default(),
+        seams: Seams {
+            github: Some(Arc::new(UreqHttp::github())),
+            ..Seams::default()
+        },
     })
 }
 
@@ -561,6 +566,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.github {
+        Some(http) => sessions.with_github(http),
+        None => sessions,
+    };
     #[cfg(test)]
     let sessions = match &seams.user_home {
         Some(home) => sessions.with_git_home(home.clone()),
@@ -2081,8 +2090,6 @@ mod tests {
 
         #[tokio::test]
         async fn a_built_nodes_sessions_read_commit_identities_where_its_config_says() {
-            use crate::factory::github::app::UreqHttp;
-
             let dir = tempfile::tempdir().unwrap();
             make_home(&dir.path().join("data")).unwrap();
             let node = build(NodeConfig {
