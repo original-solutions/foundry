@@ -138,9 +138,9 @@ describe("spotOn", () => {
 });
 
 describe("jump palette entries for the Director, AI accounts and machine pause", () => {
-  const director: DirectorSettings = { paused: true, needs_info: "draft", stuck_retry: "send", disputed_finding: "rule", answers_per_issue: 3 };
+  const director: DirectorSettings = { paused: true, needs_info: "draft", stuck_retry: "send", disputed_finding: "rule", answers_per_issue: 3, compact_at: 90000, days_kept: 11 };
 
-  it("lists the Director's pause, each mode and answers per issue with the values it holds, each opening its row on Settings → Director", () => {
+  it("lists the Director's pause, each mode and each limit with the values it holds, each opening its row on Settings → Director", () => {
     const all = settingsToFind({ ...base, director });
     expect(all.filter((s) => s.where === "Director").map((s) => [s.label, s.value, s.href])).toEqual([
       ["Pause Director", "On", "/settings/director#paused"],
@@ -148,6 +148,8 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
       ["Stuck on a fault that is not the run's", "Send", "/settings/director#stuck_retry"],
       ["Disputed finding", "Rule", "/settings/director#disputed_finding"],
       ["Answers per issue", "3", "/settings/director#answers_per_issue"],
+      ["Compact at", "90000", "/settings/director#compact_at"],
+      ["Days kept", "11", "/settings/director#days_kept"],
     ]);
     expect(named(all, "Pause Director")?.help).toBe("Drafts stay. Nothing is sent, and no ruling is asked.");
     expect(named(all, "Disputed finding")?.help).toContain("the Director rules on it with no person");
@@ -155,12 +157,42 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
 
   it("shows the Director's defaults when the fleet holds no Director settings", () => {
     const all = settingsToFind(base);
-    expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Off", "Off", "Off", "Off", "1"]);
+    expect(all.filter((s) => s.where === "Director").map((s) => s.value)).toEqual(["Off", "Off", "Off", "Off", "1", "150000", "7"]);
   });
 
   it("shows Disputed finding as Off for Director settings written before it existed", () => {
     const older: DirectorSettings = { paused: false, needs_info: "draft", stuck_retry: "send", answers_per_issue: 2 };
     expect(named(settingsToFind({ ...base, director: older }), "Disputed finding")?.value).toBe("Off");
+  });
+
+  it("says on Compact at and Days kept alone that they have no effect yet", () => {
+    const notice = "This is saved, but has no effect yet.";
+    const said = settingsToFind({ ...base, director }).filter((s) => s.help.includes(notice));
+    expect(said.map((s) => s.label)).toEqual(["Compact at", "Days kept"]);
+    expect(said.every((s) => s.help.endsWith(`. ${notice}`))).toBe(true);
+  });
+
+  it("lands on Compact at and Days kept, and finds each by its help and its page but not as a mode", () => {
+    const all = settingsToFind({ ...base, director });
+    for (const [label, key, help] of [
+      ["Compact at", "compact_at", "The Director's conversation is built again from its records when it reaches this many tokens. This is saved, but has no effect yet."],
+      ["Days kept", "days_kept", "Events older than this are summarised by a hand-off, then discarded. This is saved, but has no effect yet."],
+    ]) {
+      const entry = named(all, label);
+      expect(entry?.href).toBe(`/settings/director#${key}`);
+      expect(spotOn("director")(`#${key}`)).toEqual({ mark: key, kept: false });
+      expect(entry?.help).toBe(help);
+      expect(entry?.words).toContain("Director");
+      expect(entry?.words).toContain(help);
+      expect(entry?.words).not.toContain("mode");
+    }
+  });
+
+  it("shows Compact at and Days kept at their defaults for Director settings written before they existed", () => {
+    const older: DirectorSettings = { paused: false, needs_info: "draft", stuck_retry: "send", answers_per_issue: 2 };
+    const all = settingsToFind({ ...base, director: older });
+    expect(named(all, "Compact at")?.value).toBe("150000");
+    expect(named(all, "Days kept")?.value).toBe("7");
   });
 
   it("lists AI accounts' default model and effort, each opening its row on Settings → AI accounts", () => {
