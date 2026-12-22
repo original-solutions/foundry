@@ -1,0 +1,942 @@
+use super::council::{
+    BOT, Flow, NEXT, begin, begin_speaking, checks, done_with, finds, passed, poster, tracker,
+    verdict,
+};
+use super::gate_sessions::gate_session_in_ci::built_at;
+use super::review_sessions::review_session::result;
+use super::*;
+use crate::factory::config::Review;
+use crate::factory::council::shadow_marker;
+use crate::factory::github::NoPoster;
+use crate::factory::github::fake::{FakePull, Op};
+use crate::factory::github::read::{CheckState, Mergeable};
+use crate::factory::placing::Alone;
+use crate::factory::runs::{RunReads, shadow};
+use crate::factory::worker::{
+    CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
+};
+use foundry_proto::messages::COUNCIL_REVIEW_SINCE;
+
+const HEADING: &str = "Shadow council: decides nothing";
+const COULD_NOT: &str = "This shadow review could not run: ";
+const MOVED_TIP: &str = "0000000000000000000000000000000000000009";
+
+fn shadow_ws(k: u32) -> WorkspaceId {
+    WorkspaceId(uuid::Uuid::from_u128(0x5e00 + u128::from(k)))
+}
+
+struct Live {
+    run: RunId,
+    k: u32,
+    head: String,
+}
+
+struct Side {
+    flow: Flow,
+    live: Vec<Live>,
+}
+
+impl Side {
+    fn asked() -> Side {
+        Side::asked_of(begin(Review::Shadow))
+    }
+
+    fn asked_of(flow: Flow) -> Side {
+        let mut side = Side {
+            flow,
+            live: Vec::new(),
+        };
+        side.asks();
+        side
+    }
+
+    fn running() -> Side {
+        let mut side = Side::asked();
+        side.starts();
+        side
+    }
+
+    fn asks(&mut self) {
+        let before = self.flow.count("review-session-requested ");
+        self.flow.gate_passes();
+        self.flow.until("review-session-requested ", before);
+    }
+
+    fn k(&self) -> u32 {
+        self.flow.last_k()
+    }
+
+    fn shows(&mut self) {
+        let gate = (self.flow.k > 0).then_some((self.flow.k, SessionState::Finished));
+        let mut view = built_at(
+            &self.flow.run,
+            SessionState::Idle,
+            gate,
+            None,
+            self.flow.turn,
+        );
+        for live in &self.live {
+            let name = gate::shadow_name(&live.run, live.k);
+            let mut record = workspace_record(machine(), shadow_ws(live.k), &name);
+            record.body.base = live.head.clone();
+            record.body.branch = String::new();
+            view = view.workspace(record);
+        }
+        self.flow.rig.view = view.build();
+    }
+
+    fn drives(&mut self) {
+        self.shows();
+        self.drives_as_seen();
+    }
+
+    fn drives_as_seen(&self) {
+        shadow::drive(&self.flow.rig.ctx(), &self.flow.settings, &Alone, machine()).unwrap();
+    }
+
+    fn starts(&mut self) {
+        let before = self.flow.starts().len();
+        let k = self.k();
+        self.flow.rig.worker.on_create(Ok(shadow_ws(k)));
+        self.drives();
+        assert_eq!(self.flow.starts().len(), before + 1, "{:?}", self.calls());
+        self.live.push(Live {
+            run: self.flow.run.clone(),
+            k,
+            head: self.flow.head.clone(),
+        });
+        self.shows();
+    }
+
+    fn reads(&mut self, read: CouncilReviewRead) {
+        self.flow.rig.worker.on_council_state(Ok(read));
+        self.drives();
+    }
+
+    fn restarts(&mut self) {
+        self.flow.rig.reads = Arc::new(Mutex::new(RunReads::default()));
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        calls(&self.flow.rig)
+    }
+
+    fn created(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Create { request, .. } if request.name.contains("-s") => Some(request.name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn comments(&self) -> Vec<String> {
+        self.flow
+            .comments()
+            .into_iter()
+            .filter(|body| body.starts_with(HEADING))
+            .collect()
+    }
+
+    fn only_comment(&self) -> String {
+        let comments = self.comments();
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        comments[0].clone()
+    }
+
+    fn archives(&self) -> Vec<WorkspaceId> {
+        archived(&self.flow.rig)
+            .into_iter()
+            .filter(|id| self.live.iter().any(|live| shadow_ws(live.k) == *id))
+            .collect()
+    }
+
+    fn shadow_steps(&self) -> Vec<String> {
+        self.flow
+            .steps()
+            .into_iter()
+            .filter(|step| step.starts_with("council-"))
+            .collect()
+    }
+
+    fn incomplete(&self, reason: &str) {
+        let marker = shadow_marker(&self.flow.run, 2, HEAD);
+        assert_eq!(
+            self.only_comment(),
+            format!("{HEADING}\n{COULD_NOT}{reason}.\n\n{marker}")
+        );
+        let steps = self.shadow_steps();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(
+            steps[0].starts_with(&format!("council-shadow 2 {HEAD} incomplete ")),
+            "{steps:?}"
+        );
+    }
+
+    fn finishes_run(&self, merged: bool) {
+        let mut pull = FakePull::new(12, BRANCH, &self.flow.head);
+        pull.pull.open = false;
+        pull.pull.merged = merged;
+        self.flow.rig.fake.put_pull(REPO, pull);
+        self.flow.rig.write(
+            &self.flow.run,
+            Event::Finished {
+                outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                total_ms: 0,
+                gate_attempts: 0,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+    }
+
+    fn writes(&self) -> Vec<Op> {
+        self.flow
+            .rig
+            .fake
+            .writes()
+            .into_iter()
+            .map(|(op, _)| op)
+            .collect()
+    }
+
+    fn review_gate_sends_back(&mut self) {
+        self.flow.until("review-session-started ", 0);
+        self.flow.gate_is(SessionState::Finished);
+        let head = self.flow.head.clone();
+        let text = result(10, "open", 1, (1, 0)).replace(HEAD, &head);
+        let body = format!(
+            "{}\nscore **3/5** · open\n\n{}",
+            crate::factory::review::POSTED_MARKER,
+            crate::factory::review::posted_state_block(
+                &crate::factory::review::posted_round_state("open", 3, &head)
+            )
+        );
+        let at = self.flow.after_now();
+        self.flow.says(BOT, "Bot", at, &body);
+        self.flow.rig.worker.on_review_state(Ok(ReviewState::Done));
+        self.flow.rig.worker.on_factory_file(Ok(FileRead {
+            text: Some(text),
+            head,
+            ..FileRead::default()
+        }));
+        let step = self.flow.go();
+        assert!(
+            matches!(step, GateStep::SentBack { .. }),
+            "{step:?} {:#?}",
+            self.flow.steps()
+        );
+    }
+}
+
+fn unreachable<T>() -> Result<T, WorkerError> {
+    Err(WorkerError::Unreachable("no route".into()))
+}
+
+fn refused<T>() -> Result<T, WorkerError> {
+    Err(WorkerError::Failed("the disk is full".into()))
+}
+
+mod asked {
+    use super::*;
+
+    #[test]
+    fn a_review_gate_request_starts_one_council_on_its_head_in_its_own_workspace() {
+        let mut side = Side::asked();
+        let steps = side.flow.steps();
+        side.starts();
+        assert_eq!(side.k(), 2);
+        let request = side
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                Call::Create { target, request } if request.name == "fac/8-1-s2" => {
+                    Some((target, request))
+                }
+                _ => None,
+            })
+            .expect("no shadow workspace was made");
+        assert_eq!(request.0, Target::Machine(machine()));
+        assert_eq!(request.1.checkout, Checkout::Commit { sha: HEAD.into() });
+        assert_eq!(request.1.setup, Setup::None);
+        assert_eq!(request.1.tag.run, side.flow.run.to_string());
+        assert_eq!(request.1.login.as_deref(), Some(LOGIN));
+        let start: CouncilReviewStart = side.flow.starts().remove(0);
+        assert_eq!(start.run, "8-1-s2");
+        assert_eq!(start.pull_request, 12);
+        assert_eq!(start.head, HEAD);
+        assert_eq!(start.base, BASE_TIP);
+        assert_eq!(start.next_free, 1);
+        assert!(start.findings.is_empty());
+        assert_eq!(start.title, "Make it faster");
+        assert_eq!(start.pull_request_body, "Closes #8");
+        assert!(start.issue_body.contains("It works."));
+        assert_eq!(start.seats.len(), 3);
+        assert_eq!(side.flow.steps(), steps);
+    }
+
+    #[test]
+    fn a_request_whose_shadow_is_in_flight_starts_no_second_one() {
+        let mut side = Side::running();
+        side.drives();
+        side.restarts();
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert_eq!(side.flow.starts().len(), 1);
+    }
+
+    #[test]
+    fn a_shadow_the_fleet_view_does_not_show_yet_is_not_started_twice() {
+        let mut side = Side::asked();
+        side.starts();
+        side.live.clear();
+        side.drives();
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert_eq!(side.flow.starts().len(), 1);
+    }
+
+    #[test]
+    fn a_shadow_the_ledger_holds_is_not_started_again_after_a_restart() {
+        let mut side = Side::running();
+        side.reads(passed());
+        side.live.clear();
+        side.restarts();
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+    }
+
+    fn asked_again(side: &Side) {
+        let steps = side.flow.steps();
+        let request = steps
+            .iter()
+            .find(|step| step.starts_with("review-session-requested "))
+            .unwrap();
+        let again = request.replacen(" 2 ", " 3 ", 1);
+        assert_ne!(&again, request);
+        side.flow
+            .rig
+            .ctx()
+            .write_step(
+                &side.flow.run,
+                &Step::parse(&again),
+                &Cause::new(CauseStep::Gate, "asked-again"),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_request_asked_again_on_a_head_whose_shadow_runs_starts_no_second_one() {
+        let mut side = Side::running();
+        asked_again(&side);
+        side.drives();
+        side.restarts();
+        side.drives();
+        assert_eq!(side.created(), ["fac/8-1-s2"]);
+    }
+
+    #[test]
+    fn a_request_asked_again_on_a_head_whose_shadow_is_done_starts_no_second_one() {
+        for read in [passed(), CouncilReviewRead::Lost] {
+            let mut side = Side::running();
+            side.reads(read);
+            side.live.clear();
+            asked_again(&side);
+            side.restarts();
+            side.drives();
+            assert_eq!(side.created(), ["fac/8-1-s2"]);
+        }
+    }
+
+    #[test]
+    fn no_other_review_setting_starts_a_shadow() {
+        for review in [Review::Off, Review::ReviewGate, Review::Council] {
+            let mut side = Side::asked();
+            side.flow.rig.config.review = review;
+            side.drives();
+            assert!(side.created().is_empty(), "{review:?}");
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_runs_is_driven_to_its_end_after_the_setting_is_turned_off() {
+        let mut side = Side::running();
+        side.flow.rig.config.review = Review::ReviewGate;
+        side.reads(passed());
+        assert_eq!(side.comments().len(), 1);
+        assert_eq!(side.archives().len(), 1);
+    }
+
+    #[test]
+    fn a_finished_run_starts_none() {
+        let mut side = Side::asked();
+        side.finishes_run(true);
+        side.drives();
+        assert!(side.created().is_empty());
+        assert!(side.comments().is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_closed_before_the_shadow_is_placed_starts_none_and_posts_nothing() {
+        let mut side = Side::asked();
+        let mut pull = FakePull::new(12, BRANCH, HEAD);
+        pull.pull.open = false;
+        side.flow.rig.fake.put_pull(REPO, pull);
+        side.drives();
+        assert!(side.created().is_empty());
+        assert!(side.comments().is_empty());
+        assert!(side.shadow_steps().is_empty());
+    }
+}
+
+mod placed {
+    use super::*;
+
+    #[test]
+    fn a_refused_place_leaves_the_shadow_unstarted_and_a_later_pass_asks_again() {
+        let mut side = Side::asked();
+        let steps = side.flow.steps();
+        side.flow.settings.paused.insert(machine());
+        for _ in 0..12 {
+            side.drives();
+            side.flow.rig.clock.advance(Duration::from_secs(60 * 60));
+        }
+        assert!(side.created().is_empty());
+        assert!(side.comments().is_empty());
+        assert_eq!(side.flow.steps(), steps);
+        side.flow.settings.paused.clear();
+        side.starts();
+        assert_eq!(side.created(), ["fac/8-1-s2"]);
+    }
+
+    #[test]
+    fn a_machine_below_the_council_protocol_takes_no_shadow() {
+        let mut side = Side::asked_of(begin_speaking(Review::Shadow, COUNCIL_REVIEW_SINCE - 1));
+        side.flow.rig.view = StoreView::builder()
+            .online(builder())
+            .sample(sample(machine(), 0))
+            .online(machine())
+            .speaks(machine(), COUNCIL_REVIEW_SINCE - 1)
+            .build();
+        side.drives_as_seen();
+        assert!(side.created().is_empty());
+        assert!(side.shadow_steps().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_no_machine_answered_for_is_asked_for_again() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert!(side.flow.starts().is_empty());
+        assert!(side.comments().is_empty());
+        assert!(side.shadow_steps().is_empty());
+        side.starts();
+        assert_eq!(side.created(), ["fac/8-1-s2", "fac/8-1-s2"]);
+    }
+
+    #[test]
+    fn a_workspace_made_without_an_answer_gets_its_start_once_it_shows() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        side.live.push(Live {
+            run: side.flow.run.clone(),
+            k: 2,
+            head: HEAD.into(),
+        });
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert_eq!(side.flow.starts().len(), 1);
+        assert!(side.comments().is_empty());
+        side.reads(passed());
+        assert_eq!(side.archives().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_workspace_is_an_incomplete_shadow_that_is_not_asked_for_again() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_create(refused());
+        side.drives();
+        assert!(side.flow.starts().is_empty());
+        side.incomplete("the council's workspace could not be made: the disk is full");
+        side.restarts();
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert_eq!(side.comments().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_start_is_an_incomplete_shadow() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_start_council(refused());
+        side.starts();
+        side.drives();
+        side.incomplete("the council could not be started: the disk is full");
+        assert_eq!(side.archives(), [shadow_ws(2)]);
+        assert_eq!(side.flow.starts().len(), 1);
+    }
+
+    #[test]
+    fn a_start_no_machine_answered_for_is_sent_again_as_it_was() {
+        let mut side = Side::asked();
+        side.flow.rig.worker.on_start_council(unreachable());
+        side.starts();
+        side.flow.rig.fake.set_tip(REPO, "main", MOVED_TIP);
+        side.drives();
+        let starts = side.flow.starts();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[0], starts[1]);
+        side.drives();
+        assert_eq!(side.flow.starts().len(), 2);
+        assert!(side.comments().is_empty());
+    }
+
+    #[test]
+    fn with_no_poster_nothing_is_started() {
+        let mut side = Side::asked();
+        side.flow.rig.tracker = tracker(
+            &side.flow.rig.fake,
+            Arc::new(|| Err(NoPoster::Never("no review app".into()))),
+        );
+        side.drives();
+        assert!(side.created().is_empty());
+        side.flow.rig.tracker = tracker(&side.flow.rig.fake, poster());
+        side.starts();
+    }
+}
+
+mod driven {
+    use super::*;
+
+    #[test]
+    fn a_shadow_that_runs_or_waits_records_nothing_however_long_it_takes() {
+        let mut side = Side::running();
+        let steps = side.flow.steps();
+        for _ in 0..6 {
+            side.reads(CouncilReviewRead::Running);
+            side.reads(CouncilReviewRead::Waits {
+                reason: "the machine is full".into(),
+            });
+            side.flow.rig.worker.on_council_state(unreachable());
+            side.drives();
+            side.flow.rig.clock.advance(Duration::from_secs(60 * 60));
+        }
+        assert_eq!(side.flow.steps(), steps);
+        assert!(side.comments().is_empty());
+        assert!(side.archives().is_empty());
+    }
+
+    #[test]
+    fn a_shadow_that_waits_is_sent_its_start_again_no_oftener_than_a_review_is() {
+        for restarts in [false, true] {
+            let mut side = Side::running();
+            let waits = || CouncilReviewRead::Waits {
+                reason: "the machine is full".into(),
+            };
+            if restarts {
+                side.restarts();
+                side.reads(waits());
+                assert_eq!(side.flow.starts().len(), 2);
+            }
+            let before = side.flow.starts().len();
+            side.reads(waits());
+            assert_eq!(side.flow.starts().len(), before);
+            side.flow
+                .rig
+                .clock
+                .advance(crate::factory::runs::gating::COUNCIL_START_EVERY);
+            side.reads(waits());
+            let starts = side.flow.starts();
+            assert_eq!(starts.len(), before + 1);
+            assert_eq!(starts.first(), starts.last());
+        }
+    }
+
+    #[test]
+    fn a_finished_shadow_posts_records_and_archives_and_writes_nothing_else() {
+        let mut side = Side::running();
+        let writes = side.writes().len();
+        let labels = side.flow.rig.fake.labels(REPO, 8);
+        let state =
+            crate::factory::runs::progress::read_progress(&side.flow.rig.events(&side.flow.run))
+                .state;
+        side.reads(finds(&["c1"]));
+        assert_eq!(side.writes()[writes..], [Op::CouncilPost]);
+        assert_eq!(side.flow.rig.fake.labels(REPO, 8), labels);
+        assert_eq!(
+            crate::factory::runs::progress::read_progress(&side.flow.rig.events(&side.flow.run))
+                .state,
+            state
+        );
+        assert!(sends(&side.flow.rig).is_empty());
+        let comment = side.only_comment();
+        assert!(comment.contains("the c1 fault"), "{comment}");
+        assert!(comment.contains("Would merge with review: council"));
+        assert!(comment.ends_with(&shadow_marker(&side.flow.run, 2, HEAD)));
+        let steps = side.shadow_steps();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert!(steps[0].starts_with("council-finding "), "{steps:?}");
+        assert!(steps[1].starts_with("council-saved "), "{steps:?}");
+        assert!(
+            steps[2].starts_with(&format!("council-shadow 2 {HEAD} complete ")),
+            "{steps:?}"
+        );
+        assert_eq!(side.archives(), [shadow_ws(2)]);
+        assert_eq!(side.flow.go(), GateStep::Running);
+    }
+
+    #[test]
+    fn a_shadow_that_could_not_run_says_why_and_records_no_id() {
+        for (read, reason) in [
+            (
+                CouncilReviewRead::Lost,
+                "the council review ended with no result for this commit",
+            ),
+            (
+                CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::TimedOut,
+                    reason: "a seat ran out of time".into(),
+                    turn: Some(1),
+                },
+                "a seat ran out of time",
+            ),
+        ] {
+            let mut side = Side::running();
+            side.reads(read);
+            side.incomplete(reason);
+            assert_eq!(side.archives(), [shadow_ws(2)]);
+        }
+    }
+
+    #[test]
+    fn a_seat_that_gave_no_verdict_makes_the_shadow_incomplete() {
+        let mut side = Side::running();
+        let CouncilReviewRead::Done(mut done) = passed() else {
+            panic!("not done");
+        };
+        done.seats[1].verdicts.clear();
+        side.reads(CouncilReviewRead::Done(done));
+        side.incomplete("a council seat gave no verdict");
+    }
+
+    #[test]
+    fn a_post_that_fails_is_tried_again_on_a_later_pass() {
+        let mut side = Side::running();
+        side.flow.rig.fake.fail(Op::CouncilPost, 1);
+        side.reads(passed());
+        assert!(side.comments().is_empty());
+        assert!(side.shadow_steps().is_empty());
+        assert!(side.archives().is_empty());
+        side.reads(passed());
+        assert_eq!(side.comments().len(), 1);
+        assert_eq!(side.archives().len(), 1);
+    }
+
+    #[test]
+    fn a_post_whose_answer_was_lost_is_not_posted_twice() {
+        let mut side = Side::running();
+        side.flow.rig.fake.lose(Op::CouncilPost, 1);
+        side.reads(passed());
+        side.restarts();
+        side.reads(passed());
+        assert_eq!(side.comments().len(), 1);
+        assert_eq!(side.shadow_steps().len(), 2);
+        assert_eq!(side.archives().len(), 1);
+    }
+
+    #[test]
+    fn a_restart_between_the_post_and_the_archive_leaves_one_comment_and_one_archive() {
+        for finished in [false, true] {
+            let mut side = Side::running();
+            if finished {
+                side.finishes_run(true);
+            }
+            side.flow.rig.worker.on_archive(unreachable());
+            side.reads(passed());
+            let steps = side.flow.steps();
+            assert_eq!(side.archives().len(), 1);
+            side.restarts();
+            side.reads(passed());
+            assert_eq!(side.comments().len(), 1, "{finished}");
+            assert_eq!(side.archives().len(), 2, "{finished}");
+            assert_eq!(side.flow.steps(), steps, "{finished}");
+            assert_eq!(side.flow.starts().len(), 1);
+            side.live.clear();
+            side.drives();
+            assert_eq!(side.created().len(), 1);
+        }
+    }
+}
+
+mod told {
+    use super::*;
+
+    fn told(change: impl FnOnce(&mut Side)) -> String {
+        let mut side = Side::running();
+        change(&mut side);
+        side.reads(passed());
+        side.only_comment()
+    }
+
+    #[test]
+    fn the_checks_and_the_machine_are_told_as_they_stood() {
+        let text = told(|_| ());
+        assert!(
+            text.contains(
+                "- 3. Gated in CI: yes. Required checks: lint passed, test passed. Built on Vims: no."
+            ),
+            "{text}"
+        );
+        let text = told(|side| checks(&side.flow.rig.fake, HEAD, CheckState::Failed));
+        assert!(text.contains("lint failed, test failed"), "{text}");
+        let text = told(|side| checks(&side.flow.rig.fake, HEAD, CheckState::Pending));
+        assert!(text.contains("lint pending, test pending"), "{text}");
+        let text = told(|side| checks(&side.flow.rig.fake, HEAD, CheckState::Missing));
+        assert!(text.contains("lint not reported"), "{text}");
+    }
+
+    #[test]
+    fn the_base_and_mergeability_are_told_as_they_stood() {
+        let base = "- 8. The default branch is still the reviewed base: ";
+        let text = told(|_| ());
+        assert!(text.contains(&format!("{base}yes.")), "{text}");
+        assert!(text.contains("- 9. Mergeable: yes."), "{text}");
+        let text = told(|side| side.flow.rig.fake.set_tip(REPO, "main", MOVED_TIP));
+        assert!(text.contains(&format!("{base}no.")), "{text}");
+        for (state, words) in [
+            (Mergeable::Conflicting, "no, it conflicts"),
+            (Mergeable::Unknown, "GitHub has not said"),
+        ] {
+            let text = told(|side| {
+                let mut pull = FakePull::new(12, BRANCH, HEAD);
+                pull.pull.mergeable = state;
+                side.flow.rig.fake.put_pull(REPO, pull);
+            });
+            assert!(
+                text.contains(&format!("- 9. Mergeable: {words}.")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_outlives_a_restart_says_its_reviewed_base_was_not_read() {
+        let text = told(Side::restarts);
+        assert!(
+            text.contains("still the reviewed base: could not be read."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_pauses_and_the_switch_are_told_as_they_stood() {
+        let text = told(|side| {
+            side.flow.rig.settings.fleet.paused = false;
+            side.flow.settings.project_factory.clear();
+        });
+        assert!(
+            text.contains(
+                "- 11. The factory pause: off. The project's Factory switch: off. The pause on this machine: off."
+            ),
+            "{text}"
+        );
+        let text = told(|side| {
+            side.flow.rig.settings.fleet.paused = true;
+            side.flow.settings.paused.insert(machine());
+        });
+        assert!(text.contains("The factory pause: on."), "{text}");
+        assert!(text.contains("The pause on this machine: on."), "{text}");
+    }
+
+    #[test]
+    fn what_the_shadow_does_not_read_is_said() {
+        let text = told(|_| ());
+        assert!(
+            text.contains(
+                "- 10. Review threads: not read by the shadow. Reviews: not read by the shadow."
+            ),
+            "{text}"
+        );
+    }
+}
+
+mod kept_apart {
+    use super::*;
+
+    #[test]
+    fn a_shadow_review_and_a_council_review_on_one_pull_request_each_number_from_c1() {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.limits.gate_retries = 9;
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.rig.config.review = Review::Shadow;
+        let mut side = Side::asked_of(flow);
+        side.starts();
+        let start = side.flow.starts().pop().unwrap();
+        assert_eq!(start.head, NEXT);
+        assert_eq!(start.next_free, 1);
+        assert!(start.findings.is_empty());
+        let CouncilReviewRead::Done(mut done) = finds(&["c1"]) else {
+            panic!("not done");
+        };
+        done.seats[0].verdicts[0].findings[0].text = "a shadow fault".into();
+        let sent = sends(&side.flow.rig).len();
+        side.reads(CouncilReviewRead::Done(done));
+        assert!(side.only_comment().contains("a shadow fault"));
+        assert_eq!(sends(&side.flow.rig).len(), sent);
+        side.live.clear();
+        side.review_gate_sends_back();
+        let mut flow = side.flow;
+        flow.pushes(MOVED);
+        flow.rig.config.review = Review::Council;
+        flow.started();
+        let review = flow.starts().pop().unwrap();
+        assert_eq!(review.next_free, 2);
+        let held: Vec<(&str, &str)> = review
+            .findings
+            .iter()
+            .map(|held| (held.id.as_str(), held.text.as_str()))
+            .collect();
+        assert_eq!(held, [("c1", "the c1 fault")]);
+        let CouncilReviewRead::Done(held) = super::super::council::holds(&["c1"]) else {
+            panic!("not done");
+        };
+        let CouncilReviewRead::Done(mut said) = finds(&["c2"]) else {
+            panic!("not done");
+        };
+        said.seats[0].verdicts[0].still_open = held.seats[0].verdicts[0].still_open.clone();
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Done(said)));
+        let step = flow.go();
+        assert!(
+            matches!(step, GateStep::SentBack { .. }),
+            "{step:?} {:#?}",
+            flow.steps()
+        );
+        for call in sends(&flow.rig) {
+            assert!(!format!("{call:?}").contains("a shadow fault"));
+        }
+        let shown: Vec<String> = flow
+            .comments()
+            .into_iter()
+            .filter(|body| body.contains("a shadow fault"))
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].starts_with(HEADING));
+    }
+
+    #[test]
+    fn the_next_shadow_is_given_what_the_last_one_left_open() {
+        let mut side = Side::running();
+        side.review_gate_sends_back();
+        side.reads(finds(&["c1", "c2"]));
+        side.live.clear();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let start = side.flow.starts().pop().unwrap();
+        assert_eq!(start.next_free, 3);
+        let held: Vec<(&str, CouncilFindingState)> = start
+            .findings
+            .iter()
+            .map(|held| (held.id.as_str(), held.state.clone()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("c1", CouncilFindingState::Open),
+                ("c2", CouncilFindingState::Open)
+            ]
+        );
+    }
+
+    #[test]
+    fn two_shadows_of_one_run_at_once_take_no_id_twice() {
+        let mut side = Side::running();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.asks();
+        side.starts();
+        let starts = side.flow.starts();
+        assert_eq!(starts.len(), 2);
+        assert!(
+            starts[1].next_free > starts[0].next_free + 119,
+            "{}",
+            starts[1].next_free
+        );
+        let first = side.live.remove(0);
+        side.reads(passed());
+        side.live = vec![first];
+        side.reads(finds(&["c1"]));
+        assert_eq!(side.comments().len(), 2);
+        assert_eq!(side.flow.count("council-shadow "), 2);
+    }
+}
+
+mod beside_the_run {
+    use super::*;
+
+    #[test]
+    fn a_shadow_review_finishes_after_review_gate_sends_the_head_back_and_changes_no_label_or_step()
+    {
+        let mut side = Side::running();
+        side.review_gate_sends_back();
+        side.flow.pushes(NEXT);
+        side.shows();
+        let labels = side.flow.rig.fake.labels(REPO, 8);
+        let steps = side.flow.steps();
+        let writes = side.writes().len();
+        let sent = sends(&side.flow.rig).len();
+        let state =
+            crate::factory::runs::progress::read_progress(&side.flow.rig.events(&side.flow.run))
+                .state;
+        let rounds = side.flow.rounds();
+        side.reads(done_with(
+            [
+                verdict(true, Vec::new(), &[]),
+                verdict(true, Vec::new(), &[]),
+                verdict(true, Vec::new(), &[]),
+            ],
+            true,
+        ));
+        let comment = side.only_comment();
+        assert!(comment.ends_with(&shadow_marker(&side.flow.run, 2, HEAD)));
+        assert_eq!(side.archives(), [shadow_ws(2)]);
+        assert_eq!(side.writes()[writes..], [Op::CouncilPost]);
+        assert_eq!(side.flow.rig.fake.labels(REPO, 8), labels);
+        assert_eq!(sends(&side.flow.rig).len(), sent);
+        assert_eq!(
+            crate::factory::runs::progress::read_progress(&side.flow.rig.events(&side.flow.run))
+                .state,
+            state
+        );
+        assert_eq!(side.flow.rounds(), rounds);
+        let after = side.flow.steps();
+        assert_eq!(after[..steps.len()], steps[..]);
+        assert!(
+            after[steps.len()..]
+                .iter()
+                .all(|step| step.starts_with("council-")),
+            "{after:?}"
+        );
+        side.live.clear();
+        side.shows();
+        side.asks();
+        assert_eq!(side.flow.count("review-session-requested "), 2);
+    }
+
+    #[test]
+    fn a_shadow_review_finishes_after_the_pull_request_merges_and_the_run_is_finished() {
+        let mut side = Side::running();
+        side.finishes_run(true);
+        let steps = side.flow.steps();
+        side.reads(finds(&["c1"]));
+        assert!(side.only_comment().contains("the c1 fault"));
+        assert_eq!(side.archives(), [shadow_ws(2)]);
+        assert_eq!(side.flow.steps(), steps);
+    }
+}

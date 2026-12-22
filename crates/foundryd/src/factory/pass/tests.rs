@@ -156,6 +156,15 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::RulingStop, WorkerError> {
         self.inner.stop_arbiter(w)
     }
+    fn council_state(
+        &self,
+        w: WorkspaceId,
+        run: &str,
+        head: &str,
+    ) -> Result<crate::factory::worker::CouncilReviewRead, WorkerError> {
+        self.note("council_state");
+        self.inner.council_state(w, run, head)
+    }
     fn start_director(
         &self,
         w: WorkspaceId,
@@ -26297,5 +26306,43 @@ mod feedback_relaunch_after_gate_send_back {
             lines.iter().any(|line| line.starts_with("gate-requested ")),
             "{lines:?}"
         );
+    }
+}
+
+mod a_shadow_council_review_beside_the_runs {
+    use super::*;
+    use crate::factory::gate;
+    use crate::factory::worker::CouncilReviewRead;
+
+    #[test]
+    fn a_pass_reads_every_live_shadow_whatever_the_review_setting_says() {
+        let mut rig = Rig::new();
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut view = StoreView::builder().online(me());
+        for k in [2, 4] {
+            let id = WorkspaceId(uuid::Uuid::from_u128(0xc0 + u128::from(k)));
+            let mut record = workspace_record(me(), id, &gate::shadow_name(&run, k));
+            record.body.project = rig.project.id;
+            record.body.base = SHA.into();
+            record.body.branch = String::new();
+            view = view.workspace(record);
+            rig.worker
+                .inner
+                .on_council_state(Ok(CouncilReviewRead::Running));
+        }
+        rig.view = view.build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        let asked: Vec<String> = rig
+            .worker
+            .inner
+            .calls()
+            .iter()
+            .map(|call| format!("{call:?}"))
+            .filter(|call| call.starts_with("CouncilState"))
+            .collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0].contains("5-1-s2") && asked[0].contains(SHA));
+        assert!(asked[1].contains("5-1-s4") && asked[1].contains(SHA));
     }
 }
