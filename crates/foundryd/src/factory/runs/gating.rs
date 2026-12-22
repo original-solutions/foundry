@@ -339,7 +339,7 @@ use std::time::Duration;
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::binding;
@@ -365,7 +365,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::{CouncilEnd, QueuedKind, SessionStuck, Step};
+use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -653,6 +653,16 @@ fn session_wrote(read: &FileRead, req: &Req) -> bool {
     receipt::gate_session_wrote(committed, &status)
 }
 
+fn stop_council_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+    let (Some(created), true) = (req.created.as_deref(), req.council.is_some()) else {
+        return Ok(());
+    };
+    if let Err(error) = ctx.worker()?.stop_council(workspace_id(created)?) {
+        tracing::debug!(k = req.k, %error, "the council review could not be stopped");
+    }
+    Ok(())
+}
+
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
     match end_surfacing_refusal_in(ctx, req) {
         Err(RunError::Worker(_)) => Ok(()),
@@ -892,8 +902,26 @@ struct Req {
 #[derive(Clone, Debug)]
 struct CouncilReq {
     review: u32,
+    base: String,
     end: Option<CouncilEnd>,
+    saved: Option<Vec<String>>,
     posted: Option<u64>,
+}
+
+impl CouncilReq {
+    fn passed(&self) -> bool {
+        self.posted.is_some() && self.clean()
+    }
+
+    fn clean(&self) -> bool {
+        self.saved.as_ref().is_some_and(Vec::is_empty)
+            && self.end.as_ref().is_some_and(|end| {
+                end.seats.iter().all(|seat| seat.ready)
+                    && CouncilLens::ALL
+                        .iter()
+                        .all(|lens| end.seats.iter().any(|seat| seat.lens == *lens))
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1337,6 +1365,32 @@ impl Log {
             })
     }
 
+    fn council_passed(&self, attempt: u32, sha: &str) -> bool {
+        self.reviews.reqs.iter().any(|req| {
+            req.attempt == attempt
+                && !req.cnr
+                && !req.dropped
+                && req.sha.eq_ignore_ascii_case(sha)
+                && req.council.as_ref().is_some_and(CouncilReq::passed)
+        })
+    }
+
+    fn council_with_findings(&self, attempt: u32, sha: &str) -> Option<&Req> {
+        self.reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && req.council.is_some() && !req.cnr && !req.dropped)
+            .filter(|req| {
+                req.sha.eq_ignore_ascii_case(sha)
+                    && req
+                        .council
+                        .as_ref()
+                        .and_then(|council| council.saved.as_ref())
+                        .is_some_and(|open| !open.is_empty())
+            })
+    }
+
     fn in_flight(&self) -> impl Iterator<Item = (ReqKind, &Req)> {
         let gate = self.gates.reqs.last().map(|req| (ReqKind::Gate, req));
         let review = self.reviews.reqs.last().map(|req| (ReqKind::Review, req));
@@ -1687,7 +1741,9 @@ impl Log {
                     session: true,
                     council: Some(CouncilReq {
                         review,
+                        base: String::new(),
                         end: None,
+                        saved: None,
                         posted: None,
                     }),
                     ..Req::default()
@@ -1702,13 +1758,45 @@ impl Log {
                 }
             }
             Step::CouncilPosted { k, comment } => {
-                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
+                let passed = self.req(Some(k)).and_then(|req| {
+                    let council = req.council.as_mut()?;
                     council.posted = Some(comment);
+                    council.passed().then(|| (req.attempt, req.sha.clone()))
+                });
+                if passed.is_some() {
+                    self.posted = passed;
                 }
             }
-            Step::ReviewSessionStarted { k } | Step::CouncilStarted { k } => {
+            Step::ReviewSessionStarted { k } => {
                 if let Some(req) = self.req(Some(k)) {
                     req.review_started = true;
+                }
+            }
+            Step::CouncilStarted { k, base } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.review_started = true;
+                    if let Some(council) = &mut req.council {
+                        council.base = base;
+                    }
+                }
+            }
+            Step::CouncilSaved {
+                kind: CouncilKind::Review,
+                review,
+                head,
+                open,
+                ..
+            } => {
+                if let Some(council) = self
+                    .reviews
+                    .reqs
+                    .iter_mut()
+                    .rev()
+                    .filter(|req| req.sha.eq_ignore_ascii_case(&head))
+                    .filter_map(|req| req.council.as_mut())
+                    .find(|council| council.review == review && council.end.is_some())
+                {
+                    council.saved = Some(open);
                 }
             }
             Step::ReviewCouldNotRun {
@@ -3965,7 +4053,7 @@ impl Gate<'_, '_> {
                 .get(&pass.attempt)
                 .is_some_and(|&from| log.passed_root(from).is_some())
             && log.session_req(pass.attempt).is_some()
-            && log.passed_review(pass.attempt, &pass.sha).is_some()
+            && self.review_passed(log, pass.attempt, &pass.sha)
             && !log.reread.contains(&pass.attempt)
             && !log.ready_marked.contains(&pass.attempt)
     }

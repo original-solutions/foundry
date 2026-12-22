@@ -1,31 +1,43 @@
 use super::{
     ARCHIVE_TRIES, Archive, GATE_CUT_OFF, Gate, GateStep, Kind, LEFT_GONE, LEFT_UNREACHABLE, Log,
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
-    session_shown,
+    session_shown, stop_council_in,
 };
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
-use foundry_proto::ids::WorkspaceId;
+use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::REVIEW_SESSION_SINCE;
+use foundry_proto::settings::CouncilLens;
 
+use crate::factory::config;
+use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::NoPoster;
-use crate::factory::ledger::steps::SessionStuck;
 use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
+use crate::factory::placing;
 use crate::factory::review::{self, Outcome, Saved, Stuck};
 use crate::factory::runs::progress::{PassRecord, parse_machine};
 use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CouncilDone, CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
+    CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
-use crate::sessions::factory::BODY_PATH;
+use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::ReviewSetup;
 use crate::workspaces::review_result::ReviewExit;
+
+const COUNCIL_NO_CHANGE: &str =
+    "the council was asked to review a head it already reviewed with findings still open";
+const COUNCIL_ROUNDS_SPENT: &str =
+    "the council still had open findings when the review rounds ran out";
+const COUNCIL_NO_PROGRESS: &str =
+    "a council review left exactly the same findings open as the review before it";
 
 fn words(stuck: Stuck) -> &'static str {
     match stuck {
@@ -141,7 +153,7 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let (_, log) = self.fresh()?;
-        if log.passed_review(pass.attempt, &pass.sha).is_some() {
+        if self.review_passed(&log, pass.attempt, &pass.sha) {
             return self.finish_pass(pass, true);
         }
         self.advance_review(pass.attempt, &pass.sha, turn, &log)
@@ -154,7 +166,7 @@ impl Gate<'_, '_> {
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
-        if log.passed_review(attempt, sha).is_some() {
+        if self.review_passed(&log, attempt, sha) {
             return Ok(GateStep::ChecksPending);
         }
         self.advance_review(attempt, sha, turn, &log)
@@ -224,7 +236,73 @@ impl Gate<'_, '_> {
                 Err(error) => Err(error),
             };
         }
+        if log.reviews.reqs.iter().any(|req| {
+            req.attempt == attempt
+                && !req.cnr
+                && !req.dropped
+                && req.held()
+                && req.council.is_some() != self.council()
+        }) {
+            let step = self.drop_reviews_for(attempt, log)?;
+            return Ok(step.unwrap_or(GateStep::Running));
+        }
+        if self.council() {
+            return self.council_in_session(attempt, sha, turn, gate_req, log);
+        }
         self.review_in_session(attempt, sha, turn, gate_req, log)
+    }
+
+    fn end_dropped_rounds(&self, attempt: u32, log: &Log) -> Result<bool, RunError> {
+        for dropped in log
+            .reviews
+            .reqs
+            .iter()
+            .filter(|req| req.attempt == attempt && req.dropped && req.held())
+        {
+            if dropped.session {
+                stop_council_in(self.ctx, dropped)?;
+                end_session_in(self.ctx, dropped)?;
+            }
+            if self.archive_gate(ReqKind::Review, dropped, Mode::Place)? == Archive::Waiting {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn review_workspace(
+        &self,
+        attempt: u32,
+        gate_req: &Req,
+    ) -> Result<Result<(u32, String), GateStep>, RunError> {
+        let (_, now) = self.fresh()?;
+        let k = now.max_k + 1;
+        let held = now.session_req(attempt).map_or(gate_req.held(), Req::held);
+        let created = match gate_req.created.clone() {
+            _ if !held => None,
+            None if now.ruled_from.contains_key(&attempt) => match self.create_ruled(gate_req)? {
+                Ok(workspace) => Some(workspace),
+                Err(reason) => {
+                    return self
+                        .could_not_run_as(ReqKind::Review, &now, attempt, k, &reason, None)
+                        .map(Err);
+                }
+            },
+            created => created,
+        };
+        match created {
+            Some(workspace) => Ok(Ok((k, workspace))),
+            None => self
+                .could_not_run_as(
+                    ReqKind::Review,
+                    &now,
+                    attempt,
+                    k,
+                    "the gate session has no workspace to review in",
+                    None,
+                )
+                .map(Err),
+        }
     }
 
     fn create_ruled(&self, req: &Req) -> Result<Result<String, String>, RunError> {
@@ -255,6 +333,7 @@ impl Gate<'_, '_> {
             if !self.ctx.view.online(Target::Machine(machine)) {
                 continue;
             }
+            stop_council_in(self.ctx, req)?;
             match end_call(self.ctx, workspace_id(created)?) {
                 Ok(()) => {}
                 Err(error @ RunError::LeaseLost(_)) => return Err(error),
@@ -293,61 +372,29 @@ impl Gate<'_, '_> {
         log: &Log,
     ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
-        for dropped in log
-            .reviews
-            .reqs
-            .iter()
-            .filter(|req| req.attempt == attempt && req.dropped && req.held())
-        {
-            if dropped.session {
-                end_session_in(self.ctx, dropped)?;
-            }
-            if self.archive_gate(ReqKind::Review, dropped, Mode::Place)? == Archive::Waiting {
-                return Ok(GateStep::NotReady);
-            }
+        if !self.end_dropped_rounds(attempt, log)? {
+            return Ok(GateStep::NotReady);
         }
         let Some(req) = log
             .reviews
             .reqs
             .iter()
             .rev()
-            .find(|req| req.attempt == attempt && req.session && !req.cnr && !req.dropped)
+            .find(|req| {
+                req.attempt == attempt
+                    && req.session
+                    && req.council.is_none()
+                    && !req.cnr
+                    && !req.dropped
+            })
             .cloned()
         else {
             if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
                 return Ok(step);
             }
-            let (_, now) = self.fresh()?;
-            let k = now.max_k + 1;
-            let held = now.session_req(attempt).map_or(gate_req.held(), Req::held);
-            let created = match gate_req.created.clone() {
-                _ if !held => None,
-                None if now.ruled_from.contains_key(&attempt) => {
-                    match self.create_ruled(gate_req)? {
-                        Ok(workspace) => Some(workspace),
-                        Err(reason) => {
-                            return self.could_not_run_as(
-                                ReqKind::Review,
-                                &now,
-                                attempt,
-                                k,
-                                &reason,
-                                None,
-                            );
-                        }
-                    }
-                }
-                created => created,
-            };
-            let Some(workspace) = created else {
-                return self.could_not_run_as(
-                    ReqKind::Review,
-                    &now,
-                    attempt,
-                    k,
-                    "the gate session has no workspace to review in",
-                    None,
-                );
+            let (k, workspace) = match self.review_workspace(attempt, gate_req)? {
+                Ok(at) => at,
+                Err(step) => return Ok(step),
             };
             self.write(
                 &Step::ReviewSessionRequested {
@@ -426,6 +473,585 @@ impl Gate<'_, '_> {
                 &format!("the review session's state could not be read: {error}"),
             ),
         }
+    }
+
+    pub(super) fn council(&self) -> bool {
+        self.ctx.config.review_gate && self.ctx.config.review == config::Review::Council
+    }
+
+    pub(super) fn review_passed(&self, log: &Log, attempt: u32, sha: &str) -> bool {
+        if self.council() {
+            log.council_passed(attempt, sha)
+        } else {
+            log.passed_review(attempt, sha).is_some()
+        }
+    }
+
+    fn council_in_session(
+        &self,
+        attempt: u32,
+        sha: &str,
+        turn: Option<u64>,
+        gate_req: &Req,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        if !self.end_dropped_rounds(attempt, log)? {
+            return Ok(GateStep::NotReady);
+        }
+        let Some(req) = log
+            .reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && req.council.is_some() && !req.cnr && !req.dropped)
+            .cloned()
+        else {
+            return self.request_council(attempt, sha, gate_req, log);
+        };
+        if req
+            .council
+            .as_ref()
+            .is_some_and(|council| council.saved.is_some())
+        {
+            return self.settle_council(req, turn);
+        }
+        let Some(created) = req.created.as_deref() else {
+            return Err(RunError::Invalid(
+                "the council review has no workspace".into(),
+            ));
+        };
+        let workspace = workspace_id(created)?;
+        if !req.review_started {
+            return self.start_council(&req, workspace, log);
+        }
+        self.read_council(&req, workspace, turn, log)
+    }
+
+    fn council_paused(&self, machine: &str) -> Option<GateStep> {
+        let machine = parse_machine(machine)?;
+        let paused: std::collections::BTreeSet<MachineId> = self
+            .shared
+            .paused
+            .iter()
+            .copied()
+            .chain(
+                self.shared
+                    .limits
+                    .iter()
+                    .filter(|(_, limits)| limits.max_sessions == 0)
+                    .map(|(machine, _)| *machine),
+            )
+            .collect();
+        let could = placing::could_take(
+            self.ctx.view,
+            &paused,
+            &self.ctx.project.fleet_login,
+            placing::Need::Council,
+        );
+        (paused.contains(&machine) && !could.contains(&machine)).then(|| GateStep::Waiting {
+            reason: format!(
+                "{}{}: paused",
+                placing::MACHINES_PAUSED,
+                self.ctx.target_name(Target::Machine(machine))
+            ),
+        })
+    }
+
+    fn council_on_record(&self) -> Result<council::Record, RunError> {
+        Ok(council::Record::read(
+            self.ctx.ledger,
+            self.ctx.repo(),
+            self.issue,
+            self.pr,
+            CouncilKind::Review,
+        )?)
+    }
+
+    fn council_record(&self) -> Result<council::Record, RunError> {
+        let ctx = self.ctx;
+        let mut record = self.council_on_record()?;
+        let comments = ctx.tracker()?.typed_comments(ctx.repo(), self.pr)?;
+        let identity = ctx.project.identity();
+        let mut never = identity.logins;
+        never.extend(identity.bot);
+        never.push(ctx.settings.project.director.clone());
+        never.retain(|login| !login.is_empty());
+        let settles = council::settles(&comments, &ctx.config.instructors, &never, &record);
+        record.settle(settles);
+        Ok(record)
+    }
+
+    fn request_council(
+        &self,
+        attempt: u32,
+        sha: &str,
+        gate_req: &Req,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
+            return Ok(step);
+        }
+        if self.gate_machine_gone(gate_req).is_none()
+            && let Some(step) = self.council_paused(&gate_req.machine)
+        {
+            return Ok(step);
+        }
+        let reviews = council::reviews(self.ctx.ledger, self.ctx.repo(), self.issue, self.pr)?;
+        let own = |review: u32| {
+            log.reviews
+                .reqs
+                .iter()
+                .filter(|req| req.attempt == attempt)
+                .filter_map(|req| req.council.as_ref())
+                .any(|council| council.review == review && council.saved.is_some())
+        };
+        let before: Vec<&council::Reviewed> = reviews
+            .iter()
+            .filter(|round| round.head.eq_ignore_ascii_case(sha) && !own(round.review))
+            .collect();
+        if !before.is_empty() {
+            let record = self.council_record()?;
+            let still = record.open().iter().any(|id| {
+                record
+                    .get(id)
+                    .is_some_and(|held| held.head.eq_ignore_ascii_case(sha))
+                    || before.iter().any(|round| round.open.contains(id))
+            });
+            if still {
+                return self.stuck(
+                    Stuck::NoChange.into(),
+                    Stop {
+                        reason: COUNCIL_NO_CHANGE.to_owned(),
+                        ..Stop::default()
+                    },
+                );
+            }
+        }
+        let review = u32::try_from(reviews.len()).unwrap_or(u32::MAX - 1) + 1;
+        let (k, workspace) = match self.review_workspace(attempt, gate_req)? {
+            Ok(at) => at,
+            Err(step) => return Ok(step),
+        };
+        self.write(
+            &Step::CouncilRequested {
+                attempt,
+                k,
+                head: sha.to_owned(),
+                target: gate_req.machine.clone(),
+                workspace,
+                review,
+            },
+            "council-requested",
+            Some(attempt),
+        )?;
+        Ok(GateStep::Running)
+    }
+
+    fn start_council(
+        &self,
+        req: &Req,
+        workspace: WorkspaceId,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let ctx = self.ctx;
+        let could_not =
+            |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.gate_machine_gone(req) {
+            return could_not(&reason);
+        }
+        if let Some(step) = self.council_paused(&req.machine) {
+            return Ok(step);
+        }
+        if self.round_left_in(req, log) {
+            return Ok(GateStep::Running);
+        }
+        let start = match self.council_start(req) {
+            Ok(Ok(start)) => start,
+            Ok(Err(why)) => return could_not(&why),
+            Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
+            Err(error) => return Err(error),
+        };
+        let base = start.base.clone();
+        match ctx.worker()?.start_council(workspace, start) {
+            Ok(()) => {
+                self.write(
+                    &Step::CouncilStarted { k: req.k, base },
+                    "council-started",
+                    Some(req.attempt),
+                )?;
+                Ok(GateStep::Running)
+            }
+            Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
+            Err(_) => could_not("the council could not be started"),
+        }
+    }
+
+    fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
+        let ctx = self.ctx;
+        let tracker = ctx.tracker()?;
+        let repo = ctx.repo();
+        match tracker.council_poster() {
+            Ok(_) => {}
+            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
+                return Ok(Err(format!("no login can post the review: {why}")));
+            }
+        }
+        let record = self.council_record()?;
+        let (title, pull_request_body) = tracker.pull_request_text(repo, self.pr)?;
+        let issue = tracker.issue(repo, self.issue)?;
+        let (seen, _) = self.fresh()?;
+        let base = tracker.branch_tip(repo, self.base(&seen))?.to_lowercase();
+        let next_free = record.next_free();
+        let findings = (1..next_free)
+            .filter_map(|n| record.get(&format!("c{n}")))
+            .filter_map(|held| {
+                let state = match held.state {
+                    council::State::Open => CouncilFindingState::Open,
+                    council::State::Settled => CouncilFindingState::Settled,
+                    council::State::Pending | council::State::Closed => return None,
+                };
+                Some(CouncilFindingHeld {
+                    id: held.id.clone(),
+                    site: council::council_site(&held.site),
+                    text: held.text.clone(),
+                    state,
+                })
+            })
+            .collect();
+        let seats = CouncilLens::ALL
+            .into_iter()
+            .map(|lens| {
+                let seat = CouncilStart::for_seat(ctx.project.id, lens, self.shared);
+                CouncilSeatStart {
+                    lens,
+                    model: seat.model,
+                    effort: seat.effort,
+                }
+            })
+            .collect();
+        Ok(Ok(CouncilReviewStart {
+            project: ctx.project.id,
+            repo: repo.to_owned(),
+            pull_request: self.pr,
+            run: gate::review_name(self.run, req.k),
+            review: req
+                .council
+                .as_ref()
+                .map_or(1, |council| u64::from(council.review)),
+            base,
+            head: req.sha.clone(),
+            issue_body: issue.body,
+            title,
+            pull_request_body,
+            findings,
+            next_free,
+            seats,
+        }))
+    }
+
+    fn read_council(
+        &self,
+        req: &Req,
+        workspace: WorkspaceId,
+        turn: Option<u64>,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let could_not =
+            |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        let name = gate::review_name(self.run, req.k);
+        match self.ctx.worker()?.council_state(workspace, &name, &req.sha) {
+            Ok(CouncilReviewRead::Running) | Err(WorkerError::Unreachable(_)) => {
+                self.session_machine_gone(req, log)
+            }
+            Ok(CouncilReviewRead::Waits { reason }) => Ok(GateStep::Waiting { reason }),
+            Ok(CouncilReviewRead::Lost) => {
+                could_not("the council review ended with no result for this commit")
+            }
+            Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&reason),
+            Ok(CouncilReviewRead::Done(done)) => self.record_council(req, done, turn, log),
+            Ok(CouncilReviewRead::Unknown) => self.read_waits(
+                req,
+                "the council review's state is one this build does not know",
+            ),
+            Err(error) => self.read_waits(
+                req,
+                &format!("the council review's state could not be read: {error}"),
+            ),
+        }
+    }
+
+    fn record_council(
+        &self,
+        req: &Req,
+        done: CouncilDone,
+        turn: Option<u64>,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let could_not =
+            |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        let Some(council) = req
+            .council
+            .as_ref()
+            .filter(|council| !council.base.is_empty())
+        else {
+            return could_not("the council's base commit is not on record");
+        };
+        let mut seats = Vec::new();
+        let mut verdicts = Vec::new();
+        for seat in done.seats {
+            let Some(last) = seat.verdicts.into_iter().last() else {
+                return could_not("a council seat gave no verdict");
+            };
+            seats.push(CouncilSeatEnd {
+                lens: seat.lens,
+                model: seat.model,
+                effort: seat.effort,
+                ready: last.ready,
+                win: last.win,
+                risk: last.risk,
+            });
+            verdicts.push(council::Verdict {
+                ready: last.ready,
+                win: last.win.unwrap_or(council::Win::Low),
+                risk: last.risk.unwrap_or(council::Risk::High),
+                findings: last
+                    .findings
+                    .into_iter()
+                    .map(|found| council::Finding {
+                        id: council::FindingId::Known(found.id),
+                        site: council::site_of(found.site.as_ref()),
+                        text: self.ctx.hide(&found.text),
+                    })
+                    .collect(),
+                still_open: last.still_open,
+            });
+        }
+        let record = match self.council_record() {
+            Ok(record) => record,
+            Err(RunError::Tracker(error)) => {
+                return self.read_waits(
+                    req,
+                    &format!("the pull request's comments could not be read: {error}"),
+                );
+            }
+            Err(error) => return Err(error),
+        };
+        let ended = Step::council_ended(
+            req.k,
+            CouncilEnd {
+                seats,
+                clean: done.clean_pass,
+                diff_facts: done.diff_facts,
+                diff_facts_failed: done.diff_facts_failed,
+            },
+        );
+        if Step::parse(&ended.to_string()) != ended {
+            return could_not("the council's answer cannot be recorded");
+        }
+        if req.ended.is_none() {
+            self.write(&ended, "council-ended", Some(req.attempt))?;
+        }
+        let completed = council::Completed {
+            review: council.review,
+            head: req.sha.clone(),
+            base: council.base.clone(),
+            passed_in_turn_one: done.clean_pass,
+            seats: verdicts,
+        };
+        for step in council::complete(&record, &completed) {
+            let label = match step {
+                Step::CouncilFinding { .. } => "council-finding",
+                _ => "council-saved",
+            };
+            self.write(&step, label, Some(req.attempt))?;
+        }
+        let (_, log) = self.fresh()?;
+        let Some(saved) = log
+            .reviews
+            .reqs
+            .iter()
+            .find(|found| {
+                found.k == req.k
+                    && found
+                        .council
+                        .as_ref()
+                        .is_some_and(|council| council.saved.is_some())
+            })
+            .cloned()
+        else {
+            return Err(RunError::Invalid(
+                "the council review is not on record".into(),
+            ));
+        };
+        self.settle_council(saved, turn)
+    }
+
+    pub(super) fn settle_council(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
+        let Some((council, end, open)) = req
+            .council
+            .as_ref()
+            .and_then(|council| Some((council, council.end.as_ref()?, council.saved.as_ref()?)))
+        else {
+            return Err(RunError::Invalid("the council review has no result".into()));
+        };
+        if self.archive_gate(ReqKind::Review, &req, Mode::Place)? == Archive::Waiting {
+            return Ok(GateStep::NotReady);
+        }
+        if council.posted.is_none()
+            && let Some(step) = self.post_council(&req, council, end, open)?
+        {
+            return Ok(step);
+        }
+        let (seen, log) = self.fresh()?;
+        if log.council_passed(req.attempt, &req.sha) {
+            let pass = seen.pass.clone().filter(|pass| {
+                pass.attempt == req.attempt
+                    && pass.sha.eq_ignore_ascii_case(&req.sha)
+                    && !log.moved.contains(&pass.attempt)
+            });
+            return match pass {
+                Some(pass) => self.reviewed_pass(&pass, turn),
+                None => Ok(GateStep::ChecksPending),
+            };
+        }
+        if open.is_empty() {
+            return self.could_not_run_as(
+                ReqKind::Review,
+                &log,
+                req.attempt,
+                req.k,
+                "the council did not pass and left no open finding",
+                None,
+            );
+        }
+        let spend = log.tally(req.attempt).spend(
+            gate_spend::Event::ReviewOpen(gate_spend::Open {
+                blockers: 0,
+                actions: open.len() as u64,
+                ids: open.clone(),
+            }),
+            &self.ctx.config.limits,
+        );
+        let stuck = spend.stuck.map(spent_as).or_else(|| {
+            let events = self.ctx.ledger.read(self.run).ok()?;
+            council::no_progress(&council::marks(&events)).then_some(Stuck::NoProgress)
+        });
+        if let Some(stuck) = stuck {
+            return self.council_stuck(stuck, open);
+        }
+        self.mark_failing(&log, req.attempt, Kind::Review)?;
+        if let Some(step) = self.drop_session(req.attempt, &self.fresh()?.1)? {
+            return Ok(step);
+        }
+        self.send_back(req.attempt, Kind::Review, turn)
+    }
+
+    fn council_stuck(&self, stuck: Stuck, open: &[String]) -> Result<GateStep, RunError> {
+        let said = if stuck == Stuck::RoundsSpent {
+            COUNCIL_ROUNDS_SPENT
+        } else {
+            COUNCIL_NO_PROGRESS
+        };
+        let record = self.council_on_record()?;
+        let findings: Vec<String> = open
+            .iter()
+            .filter_map(|id| record.get(id))
+            .map(council::finding_line)
+            .collect();
+        self.stuck(
+            stuck.into(),
+            Stop {
+                reason: format!("{said}, open findings {}", open.join(", ")),
+                session_text: Some(prepare_output_tail(&findings.join("\n")))
+                    .filter(|text| !text.is_empty()),
+                ..Stop::default()
+            },
+        )
+    }
+
+    fn post_council(
+        &self,
+        req: &Req,
+        council: &super::CouncilReq,
+        end: &CouncilEnd,
+        open: &[String],
+    ) -> Result<Option<GateStep>, RunError> {
+        let ctx = self.ctx;
+        let repo = ctx.repo();
+        let poster = match ctx.tracker()?.council_poster() {
+            Ok(poster) => poster,
+            Err(NoPoster::Later(error)) => {
+                return self
+                    .read_waits(
+                        req,
+                        &format!("the review's poster could not be named: {error}"),
+                    )
+                    .map(Some);
+            }
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
+                let (_, log) = self.fresh()?;
+                return self
+                    .could_not_run_as(
+                        ReqKind::Review,
+                        &log,
+                        req.attempt,
+                        req.k,
+                        &format!("no login can post the review: {why}"),
+                        None,
+                    )
+                    .map(Some);
+            }
+        };
+        let marker = council::marker(self.run, council.review, &req.sha);
+        let posted = match poster.marked(repo, self.pr, &marker) {
+            Ok(Some(comment)) => comment,
+            Ok(None) => {
+                let record = self.council_on_record()?;
+                let held: Vec<&council::Held> =
+                    open.iter().filter_map(|id| record.get(id)).collect();
+                let text = council::record_text(
+                    &council::Posted {
+                        repo,
+                        review: council.review,
+                        head: &req.sha,
+                        base: &council.base,
+                        seats: &end.seats,
+                        open: &held,
+                        passed: council.clean(),
+                    },
+                    &|text| ctx.hide(text),
+                );
+                match poster.post(repo, self.pr, &text, &marker) {
+                    Ok(comment) => comment,
+                    Err(error) => {
+                        return self
+                            .read_waits(
+                                req,
+                                &format!("the council's record could not be posted: {error}"),
+                            )
+                            .map(Some);
+                    }
+                }
+            }
+            Err(error) => {
+                return self
+                    .read_waits(
+                        req,
+                        &format!("the pull request's comments could not be read: {error}"),
+                    )
+                    .map(Some);
+            }
+        };
+        self.write(
+            &Step::CouncilPosted {
+                k: req.k,
+                comment: posted,
+            },
+            "council-posted",
+            Some(req.attempt),
+        )?;
+        Ok(None)
     }
 
     fn read_waits(&self, req: &Req, why: &str) -> Result<GateStep, RunError> {
@@ -606,6 +1232,7 @@ impl Gate<'_, '_> {
 
     fn save_posted_before_drop(&self, req: &Req, log: &Log) -> Result<(), RunError> {
         if !req.session
+            || req.council.is_some()
             || !req.review_started
             || req.ended.is_some()
             || log.saved.iter().any(|round| round.k == req.k)
@@ -665,6 +1292,7 @@ impl Gate<'_, '_> {
                 )?;
             }
             if req.session {
+                stop_council_in(self.ctx, req)?;
                 end_session_in(self.ctx, req)?;
             }
             if self.archive_gate(ReqKind::Review, req, Mode::Place)? == Archive::Waiting {
@@ -1054,14 +1682,36 @@ impl Gate<'_, '_> {
         room: usize,
     ) -> Result<Message, RunError> {
         let not_on_record = || RunError::Invalid("the review's findings are not on record".into());
-        let (_, tail) = log
+        let req = log
             .reviews
             .reqs
             .iter()
             .rev()
             .find(|req| req.attempt == attempt && req.ended.is_some())
-            .and_then(|req| req.ended.clone())
             .ok_or_else(not_on_record)?;
+        if let Some(council) = &req.council {
+            let (Some(open), Some(comment)) = (&council.saved, council.posted) else {
+                return Err(not_on_record());
+            };
+            let record = self.council_on_record()?;
+            let findings: Vec<String> = open
+                .iter()
+                .filter_map(|id| record.get(id))
+                .map(council::finding_line)
+                .collect();
+            return Ok(messages::council_found_within(
+                u64::from(council.review),
+                &req.sha,
+                &format!(
+                    "{}#issuecomment-{comment}",
+                    crate::factory::pull_url(self.ctx.repo(), self.pr)
+                ),
+                &findings,
+                BODY_PATH,
+                room,
+            ));
+        }
+        let (_, tail) = req.ended.clone().ok_or_else(not_on_record)?;
         let text = self.review_text(&tail)?;
         let file = review::parse(text.as_bytes()).ok_or_else(not_on_record)?;
         let saved = file.last.ok_or_else(not_on_record)?;

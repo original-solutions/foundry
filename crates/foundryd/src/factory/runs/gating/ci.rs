@@ -156,20 +156,25 @@ impl Gate<'_, '_> {
             {
                 return self.settle_review(req, turn);
             }
+            if self.council()
+                && let Some(req) = log.council_with_findings(attempt, &wait.sha)
+            {
+                return self.settle_council(req.clone(), turn);
+            }
         }
         let state = self.ctx.view.session_state(self.session);
         let required = &self.ctx.config.required_checks;
-        let (checks, read) =
-            match self.read_ci(seen, log, &budget, wait, required, &pull, state, turn)? {
-                Err(GateStep::ChecksPending)
-                    if self.ctx.config.review_gate
-                        && log.passed_review(attempt, &wait.sha).is_none() =>
-                {
-                    return self.review_while_ci_pending(attempt, &wait.sha, turn);
-                }
-                Err(step) => return Ok(step),
-                Ok(passed) => passed,
-            };
+        let (checks, read) = match self
+            .read_ci(seen, log, &budget, wait, required, &pull, state, turn)?
+        {
+            Err(GateStep::ChecksPending)
+                if self.ctx.config.review_gate && !self.review_passed(log, attempt, &wait.sha) =>
+            {
+                return self.review_while_ci_pending(attempt, &wait.sha, turn);
+            }
+            Err(step) => return Ok(step),
+            Ok(passed) => passed,
+        };
         if !pull.is_draft && !seen.ready_outside {
             self.record(
                 Event::PrReadyOutside {

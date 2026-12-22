@@ -167,6 +167,7 @@ impl Gate<'_, '_> {
         }
         for id in ids.clone() {
             let called = if session {
+                super::stop_council_in(ctx, req)?;
                 end_call(ctx, id)
             } else {
                 archive_call(ctx, id)
