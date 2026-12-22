@@ -293,7 +293,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::COUNCIL_REVIEW_SINCE,
         )
     }
 
@@ -384,6 +384,16 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         gone: Option<Duration>,
         turn: u64,
     ) {
+        rig.view = built_at(run, build, gate, gone, turn).build();
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn built_at(
+        run: &RunId,
+        build: SessionState,
+        gate: Option<(u32, SessionState)>,
+        gone: Option<Duration>,
+        turn: u64,
+    ) -> FleetViewBuilder {
         let mut view = session_machine(StoreView::builder(), gone.is_none())
             .session(session_record(builder(), session(), workspace(), build))
             .turn(SessionTurn {
@@ -412,7 +422,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         if let Some(span) = gone {
             view = view.unreachable(machine(), span);
         }
-        rig.view = view.build();
+        view
     }
 
     pub(in crate::factory::runs::gating::tests) fn receipt(text: &str) -> FileRead {

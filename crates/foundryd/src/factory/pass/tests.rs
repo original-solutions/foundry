@@ -156,6 +156,15 @@ impl Worker for Watched {
     ) -> Result<crate::factory::worker::RulingStop, WorkerError> {
         self.inner.stop_arbiter(w)
     }
+    fn council_state(
+        &self,
+        w: WorkspaceId,
+        run: &str,
+        head: &str,
+    ) -> Result<crate::factory::worker::CouncilReviewRead, WorkerError> {
+        self.note("council_state");
+        self.inner.council_state(w, run, head)
+    }
     fn start_director(
         &self,
         w: WorkspaceId,
@@ -328,6 +337,9 @@ impl FleetView for HostOnline<'_> {
     }
     fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
         self.0.workspaces_named(p, n)
+    }
+    fn live_workspaces(&self, p: ProjectId) -> Vec<&Record<Workspace>> {
+        self.0.live_workspaces(p)
     }
     fn archived(&self, w: WorkspaceId) -> bool {
         self.0.archived(w)
@@ -6600,7 +6612,9 @@ mod a_run_whose_end_is_wound_up {
 }
 
 mod guarding_a_resumed_run {
-    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
+    use foundry_proto::factory::{
+        HeldResume, HeldResumeState, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState,
+    };
     use foundry_proto::ids::SessionId;
 
     use super::*;
@@ -6704,6 +6718,62 @@ mod guarding_a_resumed_run {
         assert_eq!(card_reason(&mut rig, &run), own);
         failed_ask(&rig, &run, ResumeState::Deleted);
         assert_eq!(card_reason(&mut rig, &run), own);
+    }
+
+    fn card_resume(rig: &mut Rig, run: &RunId) -> Option<HeldResume> {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        rig.status()
+            .held_up
+            .into_iter()
+            .find(|held| held.run == *run)
+            .unwrap_or_else(|| panic!("{run} is not held up"))
+            .resume
+    }
+
+    #[test]
+    fn the_card_of_a_stuck_run_carries_its_ask_state_and_version() {
+        for (state, shown) in [
+            (ResumeState::Starting, HeldResumeState::Starting),
+            (
+                ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    reason: None,
+                },
+                HeldResumeState::Failed,
+            ),
+        ] {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run =
+                super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+            ask_for(&rig, &run, state);
+            let version = rig
+                .ledger
+                .resume_asks()
+                .read(&run)
+                .unwrap()
+                .expect("the ask is stored")
+                .version;
+            assert_eq!(
+                card_resume(&mut rig, &run),
+                Some(HeldResume {
+                    state: shown,
+                    version
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn the_card_of_a_stuck_run_with_no_live_ask_carries_no_resume() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run =
+            super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+        assert_eq!(card_resume(&mut rig, &run), None);
+        ask_for(&rig, &run, ResumeState::Deleted);
+        assert_eq!(card_resume(&mut rig, &run), None);
     }
 
     #[test]
@@ -8665,7 +8735,7 @@ mod a_pass_that_panics {
         }
     }
 
-    fn panicking(rig: &mut Rig) {
+    pub(super) fn panicking(rig: &mut Rig) {
         rig.tracker = Hiding::new(Arc::new(Panics), Arc::new(|text: &str| text.to_string()));
     }
 
@@ -15658,6 +15728,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15684,6 +15755,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "questions_posted"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15713,6 +15785,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: None,
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -16496,6 +16569,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 300".into()),
+                resume: None,
             }]
         );
     }
@@ -20610,6 +20684,7 @@ mod which_step_acts {
                 None,
                 0,
                 0,
+                BTreeSet::new(),
             )
             .gates
         };
@@ -21453,6 +21528,37 @@ mod gate_queue {
         .place(view, &settings(1), LOGIN, need, run, "fac/gate")
     }
 
+    fn place_shadow(
+        book: &Book,
+        ticket: Ticket,
+        view: &StoreView,
+        run: &RunId,
+    ) -> Result<MachineId, Refused> {
+        place_shadow_of(book, ticket, view, run, 2)
+    }
+
+    fn place_shadow_of(
+        book: &Book,
+        ticket: Ticket,
+        view: &StoreView,
+        run: &RunId,
+        k: u32,
+    ) -> Result<MachineId, Refused> {
+        Queueing {
+            book,
+            ticket,
+            pass: 1,
+        }
+        .place(
+            view,
+            &settings(1),
+            LOGIN,
+            Need::Council,
+            run,
+            &crate::factory::gate::shadow_name(run, k),
+        )
+    }
+
     fn claim(book: &Book, ticket: Ticket, view: &StoreView) -> Result<Target, Refused> {
         let booking = Booking {
             book,
@@ -21685,6 +21791,171 @@ mod gate_queue {
 
     fn on_builder(book: &Book, view: &StoreView) -> Option<u32> {
         book.lock().counted(view).get(&builder_machine()).copied()
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_leaves_its_run_s_gate_in_line() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        wait(&book, a, &gate(5), Need::Gate, false, 100);
+        place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap();
+        let line = wait(&book, a, &gate(6), Need::Gate, false, 200);
+        assert_eq!((line.place, line.of), (2, 2));
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_leaves_its_run_s_gate_session_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    #[test]
+    fn a_gate_session_that_is_placed_leaves_its_run_s_shadow_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    fn recorded_with_shadows(run: &RunId, ks: &[u32]) -> Held {
+        Held {
+            shadows: ks
+                .iter()
+                .map(|k| crate::factory::gate::shadow_name(run, *k))
+                .collect(),
+            ..recorded(run)
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_is_held_after_its_pass_until_it_ends() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        book.finish(a, recorded_with_shadows(&gate(5), &[2]));
+        assert_eq!(on_builder(&book, &view), Some(1));
+        book.finish(a, recorded_with_shadows(&gate(5), &[3]));
+        assert_eq!(on_builder(&book, &view), None);
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_is_held_however_its_project_s_next_pass_ends() {
+        let ends: [fn(&mut Rig); 5] = [
+            |_| {},
+            |rig| rig.lease = LeaseState::NoToken,
+            |rig| rig.hub.fail("factory:ready", 1),
+            |rig| {
+                rig.hub.ready(5);
+                rig.guard_for(1);
+            },
+            super::a_pass_that_panics::panicking,
+        ];
+        for (n, end) in ends.into_iter().enumerate() {
+            let mut rig = Rig::new();
+            let ticket = begun(&rig.book, project_id());
+            let view = one_machine(0);
+            place_shadow(&rig.book, ticket, &view, &gate(5)).unwrap();
+            rig.memo
+                .reads
+                .lock()
+                .unwrap()
+                .shadows
+                .making(project_id(), &gate(5), 2);
+            end(&mut rig);
+            let report = rig.pass();
+            let failed = report.failed.as_ref().map(|failed| failed.to_string());
+            assert_eq!(failed.is_some(), n == 2 || n == 4, "case {n}: {failed:?}");
+            assert_eq!(
+                failed.is_some_and(|failed| failed.contains("panicked")),
+                n == 4
+            );
+            assert_eq!(report.lease_lost, n == 3, "case {n}");
+            assert_eq!(on_builder(&rig.book, &view), Some(1), "case {n}");
+        }
+    }
+
+    #[test]
+    fn a_shadow_placed_again_does_not_count_against_itself() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = [builder_machine(), reviewer_machine()]
+            .into_iter()
+            .fold(StoreView::builder().online(me()), |view, machine| {
+                view.online(machine)
+                    .sample(sample(machine, 0))
+                    .held(machine, holding(true))
+                    .speaks(machine, foundry_proto::messages::PROTOCOL)
+            })
+            .build();
+        let first = place_shadow_of(&book, a, &view, &gate(5), 3).unwrap();
+        for _ in 0..3 {
+            let again = place_shadow_of(&book, a, &view, &gate(5), 3).unwrap();
+            assert_eq!(again, first);
+        }
+        let beside = place_shadow_of(&book, a, &view, &gate(5), 4).unwrap();
+        assert_ne!(beside, first);
+        assert_eq!(book.lock().counted(&view), [(first, 1), (beside, 1)].into());
+    }
+
+    #[test]
+    fn a_shadow_that_appears_is_counted_until_a_newer_sample_of_its_machine() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x91));
+        let session = SessionId(uuid::Uuid::from_u128(0x92));
+        let name = crate::factory::gate::shadow_name(&gate(5), 2);
+        let showing = |sample_at: u64| {
+            StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 1).at(sample_at))
+                .held(builder_machine(), holding(true))
+                .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+                .workspace(workspace_record(builder_machine(), workspace, &name))
+                .session(
+                    session_record(builder_machine(), session, workspace, SessionState::Working)
+                        .at(3),
+                )
+                .build()
+        };
+        place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap();
+        book.finish(a, recorded_with_shadows(&gate(5), &[2]));
+        assert_eq!(on_builder(&book, &showing(2)), Some(1));
+        assert_eq!(on_builder(&book, &showing(4)), None);
+    }
+
+    #[test]
+    fn two_shadows_of_one_run_are_both_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        for k in [2, 3, 3] {
+            place_shadow_of(&book, a, &view, &gate(5), k).unwrap();
+        }
+        assert_eq!(on_builder(&book, &view), Some(2));
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(3));
+    }
+
+    #[test]
+    fn a_shadow_takes_no_machine_kept_for_its_own_run_s_waiting_gate() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        let refused = place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec!["builder: kept for a waiting gate".to_owned()]
+        );
     }
 
     #[test]
@@ -26547,6 +26818,44 @@ mod feedback_relaunch_after_gate_send_back {
             lines.iter().any(|line| line.starts_with("gate-requested ")),
             "{lines:?}"
         );
+    }
+}
+
+mod a_shadow_council_review_beside_the_runs {
+    use super::*;
+    use crate::factory::gate;
+    use crate::factory::worker::CouncilReviewRead;
+
+    #[test]
+    fn a_pass_reads_every_live_shadow_whatever_the_review_setting_says() {
+        let mut rig = Rig::new();
+        let run = RunId::new(REPO, 5, 1).unwrap();
+        let mut view = StoreView::builder().online(me());
+        for k in [2, 4] {
+            let id = WorkspaceId(uuid::Uuid::from_u128(0xc0 + u128::from(k)));
+            let mut record = workspace_record(me(), id, &gate::shadow_name(&run, k));
+            record.body.project = rig.project.id;
+            record.body.base = SHA.into();
+            record.body.branch = String::new();
+            view = view.workspace(record);
+            rig.worker
+                .inner
+                .on_council_state(Ok(CouncilReviewRead::Running));
+        }
+        rig.view = view.build();
+        let report = rig.pass();
+        assert_eq!(report.failed, None);
+        let asked: Vec<String> = rig
+            .worker
+            .inner
+            .calls()
+            .iter()
+            .map(|call| format!("{call:?}"))
+            .filter(|call| call.starts_with("CouncilState"))
+            .collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0].contains("5-1-s2") && asked[0].contains(SHA));
+        assert!(asked[1].contains("5-1-s4") && asked[1].contains(SHA));
     }
 }
 

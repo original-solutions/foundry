@@ -1,4 +1,4 @@
-# 136. Each machine measures its own disk, from a plan made before the walk
+# 137. Each machine measures its own disk, from a plan made before the walk
 
 Status: accepted, 2026-12-22
 

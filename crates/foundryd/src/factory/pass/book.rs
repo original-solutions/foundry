@@ -7,6 +7,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::{Known, launched, placements};
+use crate::factory::gate;
 use crate::factory::ledger::steps::QueuedKind;
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
@@ -89,6 +90,7 @@ pub(super) fn stronger(a: &Claimant, b: &Claimant) -> bool {
 pub(super) struct Held {
     pub(super) runs: u32,
     pub(super) gates: u32,
+    pub(super) shadows: BTreeSet<String>,
     pub(super) placing: Vec<Placing>,
     pub(super) queued: Vec<Waited>,
 }
@@ -265,8 +267,26 @@ impl placing::GateRoom for Queueing<'_> {
         name: &str,
     ) -> Result<MachineId, placing::Refused> {
         let mut state = self.book.lock();
-        let on = state.counted(view);
-        let kept = state.for_gates(view, &settings.paused, self.ticket.project, Some(run), need);
+        let mut on = state.counted(view);
+        let shadow = gate::is_shadow(run, name);
+        if shadow {
+            let project = self.ticket.project;
+            for hold in state.holds.get(&project).into_iter().flatten() {
+                if hold.gate.as_deref() == Some(name)
+                    && hold.counts(view)
+                    && let Some(n) = on.get_mut(&hold.machine)
+                {
+                    *n = n.saturating_sub(1);
+                }
+            }
+        }
+        let kept = state.for_gates(
+            view,
+            &settings.paused,
+            self.ticket.project,
+            (!shadow).then_some(run),
+            need,
+        );
         let picked = placing::place_check(
             view,
             settings,
@@ -277,12 +297,24 @@ impl placing::GateRoom for Queueing<'_> {
         )?;
         if state.current(self.ticket) {
             let project = self.ticket.project;
-            state
-                .queue
-                .retain(|entry| entry.project != project || &entry.run != run);
+            if !shadow {
+                state
+                    .queue
+                    .retain(|entry| entry.project != project || &entry.run != run);
+            }
             if reviews(need) {
-                let holds = state.holds.entry(self.ticket.project).or_default();
-                holds.retain(|hold| hold.gate.is_none() || hold.run.as_ref() != Some(run));
+                let holds = state.holds.entry(project).or_default();
+                holds.retain(|hold| match &hold.gate {
+                    None => true,
+                    Some(held) if hold.run.as_ref() == Some(run) => {
+                        if shadow {
+                            held != name
+                        } else {
+                            gate::is_shadow(run, held)
+                        }
+                    }
+                    Some(_) => true,
+                });
                 holds.push(Hold {
                     run: Some(run.clone()),
                     gate: Some(name.to_owned()),
@@ -461,11 +493,12 @@ impl BookState {
             let Some(run) = &hold.run else {
                 return true;
             };
-            if hold.gate.is_some() {
-                return held
-                    .placing
-                    .iter()
-                    .any(|p| &p.run == run && p.gate == hold.gate);
+            if let Some(name) = &hold.gate {
+                return held.shadows.contains(name)
+                    || held
+                        .placing
+                        .iter()
+                        .any(|p| &p.run == run && p.gate == hold.gate);
             }
             let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
                 return false;
