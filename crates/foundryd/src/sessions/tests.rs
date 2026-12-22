@@ -9404,6 +9404,68 @@ mod limit {
         assert_eq!(run.f.state(run.id), Some(SessionState::Working));
     }
 
+    mod notify_after_an_end {
+        use super::*;
+
+        fn over_notify(run: &Run) {
+            note(
+                &run.f,
+                run.schedule,
+                run.slot,
+                T0,
+                TrailEvent::OverLimit {
+                    action: OnLimit::Notify,
+                    limit_minutes: 120,
+                },
+            );
+        }
+
+        fn notified() -> Vec<TrailEvent> {
+            vec![TrailEvent::LimitDone {
+                action: OnLimit::Notify,
+            }]
+        }
+
+        #[tokio::test]
+        async fn a_session_that_ended_before_the_restart_with_over_limit_notify_gets_limit_done_once()
+         {
+            let mut run = scheduled_with(
+                "- wait_input\n- exit: 0\n",
+                Some((None, Some(OnLimit::Notify))),
+            )
+            .await;
+            working(&run).await;
+            run.f.enter(run.id).await;
+            run.f.until_state(run.id, SessionState::Finished).await;
+            over_notify(&run);
+            restart(&mut run, |_| {}).await;
+            assert!(done(&run).is_empty());
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(done(&run), notified());
+        }
+
+        #[tokio::test]
+        async fn an_adopted_session_with_over_limit_notify_that_ends_before_a_pass_gets_limit_done_once()
+         {
+            let mut run = scheduled_with(
+                "- wait_input\n- exit: 0\n",
+                Some((None, Some(OnLimit::Notify))),
+            )
+            .await;
+            working(&run).await;
+            over_notify(&run);
+            restart(&mut run, |_| {}).await;
+            assert!(done(&run).is_empty());
+            run.f.enter(run.id).await;
+            run.f.until_state(run.id, SessionState::Finished).await;
+            until_done(&run).await;
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(done(&run), notified());
+        }
+    }
+
     #[tokio::test]
     async fn an_adopted_session_is_aged_by_the_wall_clock_from_its_started_event() {
         let mut run = scheduled().await;

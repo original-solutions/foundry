@@ -76,6 +76,16 @@ fn limit_done(trail: &[ScheduleEvent]) -> bool {
     holds(trail, |event| matches!(event, TrailEvent::LimitDone { .. }))
 }
 
+fn owed(trail: &[ScheduleEvent], ended: bool) -> Option<OnLimit> {
+    if limit_done(trail) {
+        return None;
+    }
+    match over_limit(trail)? {
+        OnLimit::Notify => Some(OnLimit::Notify),
+        OnLimit::Stop => ended.then_some(OnLimit::Stop),
+    }
+}
+
 fn started(trail: &[ScheduleEvent], session: SessionId) -> Option<Started> {
     trail.iter().rev().find_map(|event| match &event.event {
         TrailEvent::Started {
@@ -194,18 +204,9 @@ impl Inner {
             match live.get(&one.body.id) {
                 Some(live) => self.limit_live(live, &one, &settings).await,
                 None => {
-                    if one.body.state.is_ended()
-                        && over_limit(&one.trail) == Some(OnLimit::Stop)
-                        && !limit_done(&one.trail)
-                    {
-                        self.note(
-                            one.schedule,
-                            one.slot,
-                            TrailEvent::LimitDone {
-                                action: OnLimit::Stop,
-                            },
-                        )
-                        .await;
+                    if let Some(action) = owed(&one.trail, one.body.state.is_ended()) {
+                        self.note(one.schedule, one.slot, TrailEvent::LimitDone { action })
+                            .await;
                     }
                 }
             }
@@ -381,15 +382,9 @@ impl Inner {
                 return;
             }
         };
-        if over_limit(&trail) == Some(OnLimit::Stop) && !limit_done(&trail) {
-            self.note(
-                schedule,
-                slot,
-                TrailEvent::LimitDone {
-                    action: OnLimit::Stop,
-                },
-            )
-            .await;
+        if let Some(action) = owed(&trail, true) {
+            self.note(schedule, slot, TrailEvent::LimitDone { action })
+                .await;
         }
     }
 
