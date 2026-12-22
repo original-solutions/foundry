@@ -23,8 +23,8 @@
 //! - `POST /api/schedules/{id}/pause` `{"paused": bool}`: `204`.
 //! - `POST /api/schedules/{id}/remove`: `204`.
 //!
-//! An id this machine's copy does not hold is `404`. Any other edit the coordinator could not
-//! make answers as an attention dismissal does, through the shared [`edit_status`]; the
+//! A change, pause or remove of an id not in this machine's copy is `404`. Any other edit the
+//! coordinator could not make answers as an attention dismissal does, through the shared [`edit_status`]; the
 //! coordinator checks the name again as it numbers the edit, so two machines racing still make
 //! one schedule.
 
@@ -42,10 +42,11 @@ use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::actions::check_effort;
+use super::digest::hidden;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
-use crate::secrets::redact;
+use crate::secrets::{Secrets, redact};
 use crate::store::Store;
 use crate::store::factory::StoredScheduleEvent;
 use crate::wall::{SystemWall, WallClock as _};
@@ -61,10 +62,16 @@ struct Schedules {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
     me: MachineId,
+    secrets: Arc<dyn Secrets>,
 }
 
 /// The schedule routes. The caller guards them as it guards the rest of the API.
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>, me: MachineId) -> Router {
+pub fn router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    secrets: Arc<dyn Secrets>,
+) -> Router {
     Router::new()
         .route("/api/schedules", get(list).post(create))
         .route("/api/schedules/{id}/pause", post(pause))
@@ -75,6 +82,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>, me: Machi
             coordinator,
             store,
             me,
+            secrets,
         }))
 }
 
@@ -115,7 +123,7 @@ pub enum TranscriptKept {
 async fn runs(
     State(schedules): State<Arc<Schedules>>,
     Path(id): Path<String>,
-) -> Result<Json<ScheduleRuns>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let id = id.parse().map(ScheduleId).map_err(|_| {
         ApiError::Rejected(StatusCode::BAD_REQUEST, format!("no schedule {id:?} here"))
     })?;
@@ -127,7 +135,7 @@ async fn runs(
         Ok(slots.map(|trail| run_of(&settings, me, trail)).collect())
     })
     .await?;
-    Ok(Json(ScheduleRuns { slots }))
+    hidden(schedules.secrets.clone(), &ScheduleRuns { slots }).await
 }
 
 fn run_of(settings: &SharedSettings, me: MachineId, trail: &[StoredScheduleEvent]) -> ScheduleSlot {
@@ -486,6 +494,7 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    use super::super::test_secrets::Switch;
     use super::*;
     use crate::coordinator::Coordinator;
     use crate::schedule;
@@ -508,6 +517,7 @@ mod tests {
         store: Arc<Mutex<Store>>,
         peers: Peers,
         coordinator: Arc<Coordinator>,
+        secrets: Arc<Switch>,
         addr: std::net::SocketAddr,
         _server: tokio::task::JoinHandle<()>,
     }
@@ -527,7 +537,8 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(coordinator.clone(), store.clone(), me);
+            let secrets = Arc::new(Switch::default());
+            let app = router(coordinator.clone(), store.clone(), me, secrets.clone());
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -537,6 +548,7 @@ mod tests {
                 store,
                 peers,
                 coordinator,
+                secrets,
                 addr,
                 _server: server,
             }
@@ -1226,7 +1238,13 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let store = Arc::new(Mutex::new(store));
-            let app = router(acting.coordinator.clone(), Arc::clone(&store), acting.me);
+            let secrets = Arc::new(Switch::default());
+            let app = router(
+                acting.coordinator.clone(),
+                Arc::clone(&store),
+                acting.me,
+                secrets.clone(),
+            );
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -1236,6 +1254,7 @@ mod tests {
                 store,
                 peers: acting.peers.clone(),
                 coordinator: acting.coordinator.clone(),
+                secrets,
                 addr,
                 _server: server,
             };
@@ -1498,6 +1517,29 @@ mod tests {
             assert_eq!(last[2]["writer"], json!(studio));
             assert_eq!(last[2]["writer_name"], "studio");
             assert!(held[2].get("transcript").is_none(), "{answered}");
+        }
+
+        #[tokio::test]
+        async fn a_known_secret_is_hidden_and_an_unreadable_secret_store_is_503() {
+            const HELD: &str = "correct-horse-battery";
+            let served = Served::new(|_, _| {}).await;
+            served.secrets.set("github:softfac-bot", HELD).unwrap();
+            let id = ScheduleId::random();
+            let failed = TrailEvent::PlaceFailed {
+                reason: format!("the clone with {HELD} was refused"),
+            };
+            put(&served, served.me, 1, (id, 5, 1), failed);
+            let answered = slots(&served, id).await;
+            assert_eq!(
+                answered["slots"][0]["events"][0]["event"]["reason"],
+                "the clone with *** was refused"
+            );
+            assert_eq!(answered["slots"][0]["slot"], 5);
+            assert!(!answered.to_string().contains(HELD), "{answered}");
+            served.secrets.readable(false);
+            let (status, body) = served.get(&format!("/api/schedules/{id}/runs")).await;
+            assert_eq!(status, 503, "{body}");
+            assert!(!body.contains("was refused"), "{body}");
         }
 
         #[tokio::test]

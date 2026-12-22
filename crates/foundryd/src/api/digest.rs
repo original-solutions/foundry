@@ -6,14 +6,15 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use foundry_proto::units::EpochMs;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::factory::believed_statuses;
+use super::factory::{Unreadable, believed_statuses, hide_strings};
 use super::{ApiError, on_store};
 use crate::attention::Attention;
-use crate::digest::shape::Digest;
 use crate::digest::since;
-use crate::store::Store;
+use crate::secrets::{Hider, Secrets};
+use crate::store::{SharedStore, Store};
 use crate::sync::Peers;
 
 #[derive(Clone)]
@@ -21,15 +22,22 @@ struct Served {
     attention: Arc<Attention>,
     store: Arc<Mutex<Store>>,
     peers: Peers,
+    secrets: Arc<dyn Secrets>,
 }
 
-pub fn router(attention: Arc<Attention>, store: Arc<Mutex<Store>>, peers: Peers) -> Router {
+pub fn router(
+    attention: Arc<Attention>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    secrets: Arc<dyn Secrets>,
+) -> Router {
     Router::new()
         .route("/api/digest", get(digest))
         .with_state(Served {
             attention,
             store,
             peers,
+            secrets,
         })
 }
 
@@ -41,7 +49,7 @@ struct Asked {
 async fn digest(
     State(served): State<Served>,
     asked: Result<Query<Asked>, QueryRejection>,
-) -> Result<Json<Digest>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let Ok(Query(Asked { since: from })) = asked else {
         return Err(ApiError::Rejected(
             StatusCode::BAD_REQUEST,
@@ -50,12 +58,51 @@ async fn digest(
     };
     let items = served.attention.items().await?;
     let online = served.peers.online();
-    let digest = on_store(&served.store, move |store| {
-        let status = believed_statuses(store, &store.settings()?, &online)?;
-        since(store, &items, &status, EpochMs(from))
+    let status = on_store(&served.store, move |store| {
+        believed_statuses(store, &store.settings()?, &online)
     })
     .await?;
-    Ok(Json(digest))
+    let store = SharedStore::from(served.store);
+    let digest = blocking(move || since(&store, &items, &status, EpochMs(from))).await??;
+    hidden(served.secrets, &digest).await
+}
+
+pub(super) async fn hidden(
+    secrets: Arc<dyn Secrets>,
+    shown: &impl Serialize,
+) -> Result<Json<Value>, ApiError> {
+    let mut value = serde_json::to_value(shown).map_err(not_finished)?;
+    blocking(move || match Hider::from_secrets(&*secrets) {
+        Ok(hider) => hide_strings(&mut value, &|text| hider.hide(text)).map(|()| Json(value)),
+        Err(error) => {
+            tracing::warn!(%error, "text hidden: the secret store could not be read");
+            Err(Unreadable)
+        }
+    })
+    .await?
+    .map_err(|Unreadable| {
+        ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the secret store could not be read, so the answer, which must have the known \
+             secrets hidden, is not shown"
+                .to_owned(),
+        )
+    })
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(not_finished)
+}
+
+fn not_finished(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Rejected(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the work did not finish: {error}"),
+    )
 }
 
 #[cfg(test)]
@@ -72,10 +119,12 @@ mod route {
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    use super::super::test_secrets::Switch;
     use super::router;
     use crate::attention::Attention;
     use crate::coordinator::Coordinator;
     use crate::factory::ledger::testing::{T0, open_store, put};
+    use crate::secrets::Secrets as _;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
 
@@ -88,10 +137,19 @@ mod route {
     }
 
     async fn asked(me: MachineId, store: &Arc<Mutex<Store>>, path: &str) -> (u16, String) {
+        asked_with(me, store, Arc::new(Switch::default()), path).await
+    }
+
+    async fn asked_with(
+        me: MachineId,
+        store: &Arc<Mutex<Store>>,
+        secrets: Arc<Switch>,
+        path: &str,
+    ) -> (u16, String) {
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
         let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
         let attention = Attention::new(me, store.clone(), peers.clone(), coordinator);
-        let app = router(Arc::new(attention), store.clone(), peers);
+        let app = router(Arc::new(attention), store.clone(), peers, secrets);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -214,5 +272,46 @@ mod route {
         assert_eq!(waiting.len(), 1, "{digest}");
         assert_eq!(waiting[0]["waiting_for"], "a permission");
         assert_eq!(read(T0).await["wedged_runs"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_known_secret_is_hidden_and_an_unreadable_secret_store_is_503() {
+        const HELD: &str = "correct-horse-battery";
+        let (_data, store) = open_store();
+        let me = MachineId::random();
+        {
+            let mut store = store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            held.projects.push(Project {
+                id: ProjectId::random(),
+                name: "alpha".into(),
+                repo: "https://github.com/o/alpha.git".into(),
+            });
+            store.apply_settings(held).unwrap();
+        }
+        let run = RunId::new("o/alpha", 7, 1).unwrap();
+        let reason = json!({ "reason": format!("the push with {HELD} was refused") });
+        put(&store, me, 1, &run, 1, T0, "stuck", reason, None);
+        let secrets = Arc::new(Switch::default());
+        secrets.set("github:softfac-bot", HELD).unwrap();
+        let path = "/api/digest?since=0";
+        let (status, body) = asked_with(me, &store, secrets.clone(), path).await;
+        assert_eq!(status, 200, "{body}");
+        let digest: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            digest["wedged_runs"][0]["reason"],
+            "the push with *** was refused"
+        );
+        assert_eq!(digest["wedged_runs"][0]["run"], run.to_string());
+        assert!(!body.contains(HELD), "{body}");
+        secrets.readable(false);
+        let (status, body) = asked_with(me, &store, secrets, path).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(
+            body.contains("the secret store could not be read"),
+            "{body}"
+        );
+        assert!(!body.contains("was refused"), "{body}");
     }
 }

@@ -3258,6 +3258,7 @@ mod built_rig {
             ("GET", "/api/attention".to_owned()),
             ("POST", "/api/projects".to_owned()),
             ("GET", "/api/schedules".to_owned()),
+            ("GET", "/api/digest?since=0".to_owned()),
             ("GET", "/api/lessons".to_owned()),
             ("POST", format!("/api/machines/{me}/rename")),
             ("POST", "/api/join".to_owned()),
@@ -3282,6 +3283,11 @@ mod built_rig {
                 reply.body
             );
         }
+
+        let digest = daemon.call("GET", "/api/digest?since=0", None).await;
+        assert_eq!(digest.status, 200, "{}", digest.body);
+        let digest: serde_json::Value = serde_json::from_str(&digest.body).unwrap();
+        assert!(digest["needs_you"].is_array(), "{digest}");
 
         let skill = daemon
             .call("POST", "/api/skills/not-a-skill/remove", None)
