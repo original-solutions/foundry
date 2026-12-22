@@ -201,8 +201,8 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
-    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, RunId, RunOnHost,
-    RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
+    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, ResumeState,
+    RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -217,6 +217,7 @@ use super::ledger::Ledger;
 use super::ledger::events::{Event, names};
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
+use super::messages;
 use super::placing::{self, Reserved, Slots};
 use super::pressure;
 use super::resume_asks;
@@ -2890,7 +2891,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .or_else(|| {
                             Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
                         });
-                    let reason = done.reason.clone().unwrap_or_default();
+                    let reason = match self
+                        .ledger
+                        .live_resume_ask(&done.run.run)
+                        .map_err(|_| Ended::Lost)?
+                        .map(|ask| ask.state)
+                    {
+                        Some(ResumeState::Failed { cause, reason }) => {
+                            messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
+                        }
+                        _ => done.reason.clone().unwrap_or_default(),
+                    };
                     self.results.held_up.push(HeldUp {
                         draft: directing::shown(
                             world.store,
