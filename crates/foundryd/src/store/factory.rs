@@ -14,6 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundry_proto::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+};
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
     HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
@@ -1564,6 +1567,13 @@ fn apply_factory_in_tx(
         | FactoryBody::Director(DirectorRecord { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
+        FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+        | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+        | FactoryBody::DirectorReply(DirectorReply { place, .. })
+        | FactoryBody::DirectorSummary(DirectorSummary { place, .. })
+        | FactoryBody::DirectorSaved(DirectorSaved { summary: place, .. }) => {
+            to_sql("place", place.seq)?;
+        }
         FactoryBody::Held(_)
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
@@ -1575,6 +1585,9 @@ fn apply_factory_in_tx(
         | FactoryBody::Account(AccountRecord { owner, .. })
             if *owner != record.owner =>
         {
+            return Ok(Applied::NotOwner);
+        }
+        body if body.place().is_some_and(|place| place.by != record.owner) => {
             return Ok(Applied::NotOwner);
         }
         _ => {}

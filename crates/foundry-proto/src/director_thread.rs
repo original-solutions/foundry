@@ -1,10 +1,168 @@
+use std::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::factory::RunId;
+use crate::ids::{MachineId, ProjectId};
+use crate::settings::Stamp;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
+pub struct DirectorMessageId(pub Uuid);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorEvent {
+    pub place: Stamp,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub issue: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub run: Option<RunId>,
+    pub event: DirectorEventKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub work: Option<DirectorWork>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectorEventKind {
+    DraftMade,
+    DraftEdited,
+    DraftSent,
+    DraftLeft,
+    DraftRefused,
+    RulingAsked,
+    RulingSaved,
+    RulingEnded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        answer: Option<RulingEnd>,
+    },
+    ConversationRebuilt {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RulingEnd {
+    BeforePost,
+    Posting,
+    Finished,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorWork {
+    pub machine: MachineId,
+    pub transcript: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub turn: Option<DirectorMessageId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorMessage {
+    pub id: DirectorMessageId,
+    pub place: Stamp,
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorReply {
+    pub message: DirectorMessageId,
+    pub place: Stamp,
+    pub at: String,
+    #[serde(flatten)]
+    pub answer: DirectorAnswer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorAnswer {
+    Answered { text: String },
+    Failed { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorSummary {
+    pub place: Stamp,
+    pub at: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<ProposedLearning>>", optional)
+    )]
+    pub learnings: Vec<ProposedLearning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<Stamp>>", optional))]
+    pub covers: Vec<Stamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ProposedLearning {
+    pub project: ProjectId,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<DirectorQuote>>", optional)
+    )]
+    pub quotes: Vec<DirectorQuote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorQuote {
+    pub event: Stamp,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorSaved {
+    pub summary: Stamp,
+    pub proposal: u32,
+}
+
+pub fn in_thread_order(a: &Stamp, b: &Stamp) -> Ordering {
+    (a.seq, a.by).cmp(&(b.seq, b.by))
+}
+
+pub fn place_key(place: &Stamp) -> String {
+    format!("{:020}/{}", place.seq, place.by)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
     use super::*;
-    use crate::factory::{FactoryBody, FactoryRecord, RunId};
+    use crate::factory::{FactoryBody, FactoryRecord};
     use crate::messages::DIRECTOR_THREAD_SINCE;
     use crate::{assert_round_trip, parse_error};
 

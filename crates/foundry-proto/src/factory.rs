@@ -5,8 +5,11 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
+};
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::settings::{NeedsInfoMode, StuckRetryMode};
+use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -447,6 +450,16 @@ pub enum FactoryBody {
     Account(AccountRecord),
     #[serde(rename = "director")]
     Director(DirectorRecord),
+    #[serde(rename = "director_event")]
+    DirectorEvent(DirectorEvent),
+    #[serde(rename = "director_message")]
+    DirectorMessage(DirectorMessage),
+    #[serde(rename = "director_reply")]
+    DirectorReply(DirectorReply),
+    #[serde(rename = "director_summary")]
+    DirectorSummary(DirectorSummary),
+    #[serde(rename = "director_saved")]
+    DirectorSaved(DirectorSaved),
 }
 
 impl FactoryBody {
@@ -461,6 +474,11 @@ impl FactoryBody {
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
             Self::Director(_) => "director",
+            Self::DirectorEvent(_) => "director_event",
+            Self::DirectorMessage(_) => "director_message",
+            Self::DirectorReply(_) => "director_reply",
+            Self::DirectorSummary(_) => "director_summary",
+            Self::DirectorSaved(_) => "director_saved",
         }
     }
 
@@ -470,9 +488,33 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::DirectorEvent(_)
+            | Self::DirectorMessage(_)
+            | Self::DirectorReply(_)
+            | Self::DirectorSummary(_)
+            | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
+        }
+    }
+
+    pub fn place(&self) -> Option<Stamp> {
+        match self {
+            Self::DirectorEvent(event) => Some(event.place),
+            Self::DirectorMessage(message) => Some(message.place),
+            Self::DirectorReply(reply) => Some(reply.place),
+            Self::DirectorSummary(summary) => Some(summary.place),
+            Self::DirectorSaved(_)
+            | Self::RunEvent(_)
+            | Self::Status(_)
+            | Self::Held(_)
+            | Self::Turn(_)
+            | Self::HostRun(_)
+            | Self::HostSession(_)
+            | Self::ManualWorkspace(_)
+            | Self::Account(_)
+            | Self::Director(_) => None,
         }
     }
 }
@@ -501,6 +543,16 @@ impl FactoryRecord {
             }
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
+            FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+            | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+            | FactoryBody::DirectorReply(DirectorReply { place, .. })
+            | FactoryBody::DirectorSummary(DirectorSummary { place, .. }) => place_key(place),
+            FactoryBody::DirectorSaved(saved) => format!(
+                "{}/{}/{}",
+                place_key(&saved.summary),
+                saved.proposal,
+                self.owner
+            ),
         };
         FactoryKey {
             kind: self.body.kind(),
