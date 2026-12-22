@@ -632,12 +632,16 @@ async fn run(job: Job) {
     let mut tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
-        .filter(|(key, _)| held.value().is_none() || (key != MODEL_KEY_VAR && key != BASE_URL_VAR))
+        .filter(|(key, _)| {
+            held.value().is_none()
+                || (key != MODEL_KEY_VAR && key != BASE_URL_VAR && key != API_KEY_VAR)
+        })
         .cloned()
         .collect();
     if let (Some(base_url), Some(key)) = (held.base_url(), held.value()) {
         tokenless.push((BASE_URL_VAR.to_owned(), base_url.to_owned()));
         tokenless.push((MODEL_KEY_VAR.to_owned(), key.to_owned()));
+        tokenless.push((API_KEY_VAR.to_owned(), String::new()));
     }
     let watcher = Watcher {
         host: host.as_ref(),
@@ -872,6 +876,7 @@ impl Pinned {
 const STDERR_KEPT: usize = 4096;
 const MODEL_KEY_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
+const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
 async fn child(
     program: &Path,
@@ -1173,10 +1178,11 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" >> {keys}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_BASE_URL-unset}}\" >> {urls}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" >> {keys}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_BASE_URL-unset}}\" >> {urls}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_API_KEY-unset}}\" >> {api_keys}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
                     keys = dir.path().join("keys.txt").display(),
                     urls = dir.path().join("urls.txt").display(),
+                    api_keys = dir.path().join("api_keys.txt").display(),
                     release = release.display(),
                     kill = kill.display(),
                     survived = dir.path().join("survived").display(),
@@ -2661,6 +2667,7 @@ mod tests {
             mode: KeysMode,
             url: Option<String>,
             env_url: Option<String>,
+            env_without_url: bool,
             keys: Arc<SessionKeys>,
             secrets: Arc<MemorySecrets>,
         }
@@ -2676,7 +2683,7 @@ mod tests {
             }
 
             pub(in super::super) fn review_env(&self) -> Vec<(String, String)> {
-                if self.mode == KeysMode::Static || self.url.is_none() {
+                if self.mode == KeysMode::Static || self.url.is_none() || self.env_without_url {
                     return Vec::new();
                 }
                 let base_url = self.env_url.clone().or_else(|| self.url.clone());
@@ -2704,6 +2711,7 @@ mod tests {
                 mode,
                 url: url.map(str::to_owned),
                 env_url: None,
+                env_without_url: false,
                 keys,
                 secrets,
             };
@@ -2728,6 +2736,14 @@ mod tests {
 
         fn keys_seen(rig: &Rig) -> Vec<String> {
             std::fs::read_to_string(rig.dir.path().join("keys.txt"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn api_keys_seen(rig: &Rig) -> Vec<String> {
+            std::fs::read_to_string(rig.dir.path().join("api_keys.txt"))
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
@@ -2864,6 +2880,29 @@ mod tests {
                     format!("review={URL}"),
                     format!("post={EARLIER}"),
                 ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rounds_review_child_gets_an_empty_api_key_when_its_env_was_built_with_no_gateway_url()
+         {
+            let rig = Rig::new(0);
+            let (mut live, issuer) = live(KeysMode::Issued, Some(URL));
+            live.env_without_url = true;
+            *rig.host.keying.lock().unwrap() = Keying::Live(live);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+
+            let minted = issuer.minted();
+            assert_eq!(minted.len(), 1);
+            assert!(keys_seen(&rig).contains(&format!("review={}", minted[0])));
+            assert!(urls_seen(&rig).contains(&format!("review={URL}")));
+            assert!(
+                api_keys_seen(&rig).contains(&"review=".to_owned()),
+                "{:?}",
+                api_keys_seen(&rig)
             );
         }
 
