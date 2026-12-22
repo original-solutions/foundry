@@ -265,7 +265,7 @@ Unlike today's lanes, a held run always shows, whether or not one of its session
 
 A `run_stuck` or `run_needs_info` card shows its reason as a `RUN` block, which copies `DirectorBlock` (`web/src/flow/NeedYou.tsx`). It takes the place of the reason line in `## Cards` item 3 and of the tone colour the Need you table gives it.
 
-- The box has the `flow-raised` fill, a 1 px `flow-border` stroke (an outline, as the frames draw it, that takes no room), radius 6, padding 8 px × 10 px and a 4 px gap.
+- The box has the `flow-raised` fill, a 1 px `flow-border` border, radius 6, padding 8 px × 10 px and a 4 px gap.
 - The head line is in the mono face, 10 px, semibold, letter spacing 0.12em: `RUN · STUCK` in `flow-err` for a stuck run, `RUN · NEEDS INFO` in `flow-warn` for a needs-info run. It has no icon.
 - The reason is under it in Inter 12/17 in `flow-text`, not in the tone colour, with its first letter capitalised.
 - The session's own words after the first paragraph show with `**bold**`, `` `code` ``, `- ` and `1. ` list lines and links rendered, never as raw markdown or HTML.

@@ -101,7 +101,7 @@ function capitalised(text: string): string {
 export function RunMessage({ kind, text, clamp = false }: { kind: Held; text: string; clamp?: boolean }) {
   const head = HEAD[kind];
   return (
-    <div data-run-message={kind} className="flex flex-col gap-1 rounded-md bg-(--flow-raised) px-2.5 py-2 outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid">
+    <div data-run-message={kind} className="-m-px flex flex-col gap-1 rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2">
       <p className={`font-flow-mono text-[10px] leading-[normal] font-semibold tracking-[0.12em] ${head.tone}`}>{head.text}</p>
       <div data-run-text className={`text-xs leading-[17px] break-words text-(--flow-text)${clamp ? " line-clamp-6" : ""}`}>
         {blocksOf(capitalised(text)).map((block, at) => {
