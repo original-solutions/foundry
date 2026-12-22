@@ -37,7 +37,7 @@ use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::Store;
 use crate::sync::Peers;
-use crate::sync::call::{Answer, CallError};
+use crate::sync::call::{Answer, CallError, UNANSWERED};
 use crate::workspaces::{WorkspaceError, Workspaces};
 
 pub const TAIL_LIMIT: usize = 64 * 1024;
@@ -197,6 +197,11 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
     })
 }
 
+fn unanswered(answer: &Answer) -> bool {
+    serde_json::from_slice::<Value>(&answer.body)
+        .is_ok_and(|body| body["reason"].as_str() == Some(UNANSWERED))
+}
+
 fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
     let answer = match answer {
         Ok(answer) => answer,
@@ -228,6 +233,9 @@ fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> 
         };
     }
     let said = reason(&answer);
+    if unanswered(&answer) {
+        return Err(ResumeRefused::Unreachable(said));
+    }
     Err(match answer.status {
         410 => ResumeRefused::Gone(said),
         404 => ResumeRefused::Unknown(said),

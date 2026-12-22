@@ -203,7 +203,9 @@ impl Sessions {
             account: old.account.clone(),
         })
         .await?;
-        self.hand_over(old, found.terminal_there).await?;
+        if let Err(error) = self.hand_over(old, found.terminal_there).await {
+            tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
+        }
         Ok(FactoryResumed::Started { session, terminal })
     }
 
@@ -219,10 +221,16 @@ impl Sessions {
             return Ok(None);
         }
         let found = (replacement.id, replacement.terminal);
-        if !replacement.state.is_ended() && self.inner.live(replacement.id).is_none() {
-            self.inner.pick_up(replacement).await?;
+        let session = replacement.id;
+        if !replacement.state.is_ended()
+            && self.inner.live(session).is_none()
+            && let Err(error) = self.inner.pick_up(replacement).await
+        {
+            tracing::warn!("sessions: {session}, resumed from {id}, is not picked up: {error}");
         }
-        self.hand_over(old, terminal_there).await?;
+        if let Err(error) = self.hand_over(old, terminal_there).await {
+            tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
+        }
         Ok(Some(found))
     }
 

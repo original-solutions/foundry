@@ -58,6 +58,8 @@ use super::{Conn, Inner, OFFLINE_AFTER, Peers, Unopened, lock, on_store};
 #[cfg(doc)]
 use super::TICK;
 
+pub const UNANSWERED: &str = "unanswered";
+
 /// The header that marks a request to this machine's API as a call another machine carried
 /// here: the API runs it only for this machine and never carries it on.
 pub const CARRIED: &str = "x-foundry-carried";
@@ -421,7 +423,7 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
         )
         .await
     } else {
-        refusal(503, "this machine serves no calls".to_owned())
+        refusal_for(503, "this machine serves no calls".to_owned(), UNANSWERED)
     };
     let me = inner.me;
     // This machine stops once the caller has the answer, before it could send the records it
@@ -506,20 +508,23 @@ async fn run(
     .await;
     match made {
         Ok(Ok(answered)) => answered,
-        Ok(Err(ureq::Error::Timeout(_))) => refusal(
+        Ok(Err(ureq::Error::Timeout(_))) => refusal_for(
             504,
             format!("this machine's API did not answer within {CALL_LIMIT:?}"),
+            UNANSWERED,
         ),
         Ok(Err(error)) => {
             tracing::warn!("sync: a carried call could not reach this machine's API: {error}");
-            refusal(
+            refusal_for(
                 502,
                 format!("this machine's API could not be reached: {error}"),
+                UNANSWERED,
             )
         }
-        Err(_) => refusal(
+        Err(_) => refusal_for(
             500,
             "the carried call stopped before it answered".to_owned(),
+            UNANSWERED,
         ),
     }
 }
