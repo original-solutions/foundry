@@ -1897,6 +1897,18 @@ impl Log {
                 self.queued_now = None;
                 self.left_queue(attempt);
                 self.ruled_from.insert(attempt, from);
+                let needs_person = self
+                    .gates
+                    .reqs
+                    .iter()
+                    .rev()
+                    .find(|req| {
+                        req.attempt == from
+                            && req.sha.eq_ignore_ascii_case(&head)
+                            && req.receipt == Some(true)
+                    })
+                    .map(|req| req.needs_person.clone())
+                    .unwrap_or_default();
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1904,6 +1916,7 @@ impl Log {
                     machine: target,
                     session: true,
                     receipt: Some(true),
+                    needs_person,
                     ..Req::default()
                 });
                 self.ruled_gate = Some(RuledGate {
