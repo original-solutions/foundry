@@ -20,7 +20,8 @@ These parts are decided here and built by other issues. Until each lands, Foundr
 - #2007 enforces `Schedule.on_limit`: it ends or raises a session past its limit. Today the field is stored and nothing acts on it.
 - #2011 shows the digest on a page. Today only `GET /api/digest` serves it.
 - #2010 posts the digest to a webhook.
-- #1980 writes the `merge-recorded` step. Until then the list of merges the factory made is empty.
+- #1980 builds the merge the factory makes under `factory.autonomy: merge` and council.md CN8, and the `merge-recorded` step that records it. Until then the factory merges nothing itself, whatever `autonomy` says, and the list of merges the factory made is empty.
+- #2006 and #2007 write a schedule's trail: #2006 when a slot fires, is placed, starts, changes state and ends, #2007 when it goes over its limit and is archived. Until then nothing writes one, so the digest's `scheduled` and `wedged_slots`, and `GET /api/schedules/{id}/runs`, are empty.
 
 ## Consequences
 

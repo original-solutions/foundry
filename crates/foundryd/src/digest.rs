@@ -1,7 +1,8 @@
 pub mod shape;
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{FactoryStatus, PrEnd, RunEvent, RunId};
@@ -26,6 +27,7 @@ use crate::store::{SharedStore, Store, StoreError};
 const HELD: &str = "held: ";
 const MERGE_RECORDED: &str = "merge-recorded ";
 const ISSUE_CLOSED: &str = "issue-closed";
+const TRAIL_PAGE: u32 = 500;
 const LISTS_A_RUN: [&str; 3] = [names::STUCK, names::STATE_CHANGED, names::FINISHED];
 
 pub(crate) trait Reads {
@@ -68,6 +70,21 @@ pub(crate) fn since(
     Ok(digest)
 }
 
+fn readable<T>(read: Result<T, StoreError>, what: impl Display) -> Result<Option<T>, StoreError> {
+    use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType};
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(
+            error @ (StoreError::Json(_)
+            | StoreError::Sqlite(FromSqlConversionFailure(..) | InvalidColumnType(..))),
+        ) => {
+            tracing::warn!(%what, %error, "a record could not be read, so the digest leaves this out");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn project_name(settings: &SharedSettings, id: ProjectId) -> Option<String> {
     let project = settings.projects.iter().find(|p| p.id == id)?;
     Some(project.name.clone())
@@ -106,7 +123,10 @@ fn waiting_for(store: &Store, item: &Item) -> Result<Option<String>, StoreError>
     let Some(Origin::Scheduled { schedule, slot }) = session.body.origin else {
         return Ok(None);
     };
-    let trail = store.slot_events(schedule, slot)?;
+    let what = format_args!("what slot {} of schedule {schedule} waits for", slot.0);
+    let Some(trail) = readable(store.slot_events(schedule, slot), what)? else {
+        return Ok(None);
+    };
     let asked = newest(&trail, |event| match event {
         TrailEvent::State {
             to: TrailState::WaitingForYou,
@@ -149,13 +169,10 @@ fn add_runs(
             continue;
         };
         for run in store.read(|store| store.runs_of(&repo))? {
-            match store.read(|store| store.run_events_if_newer(&run, &LISTS_A_RUN, digest.from)) {
-                Ok(Some(events)) => add_run(project, &run, &events, digest),
-                Ok(None) => {}
-                Err(error @ StoreError::Json(_)) => {
-                    tracing::warn!(%run, %error, "a run's events could not be read, so the digest leaves it out");
-                }
-                Err(error) => return Err(error),
+            let events =
+                store.read(|store| store.run_events_if_newer(&run, &LISTS_A_RUN, digest.from));
+            if let Some(events) = readable(events, format_args!("run {run}"))?.flatten() {
+                add_run(project, &run, &events, digest);
             }
         }
     }
@@ -286,15 +303,21 @@ fn add_slots(
     settings: &SharedSettings,
     digest: &mut Digest,
 ) -> Result<(), StoreError> {
-    let changed = store.read(|store| store.schedule_events_since(digest.from))?;
-    let slot_of = |e: &StoredScheduleEvent| (e.body.schedule, e.body.slot);
-    for of_slot in changed.chunk_by(|a, b| slot_of(a) == slot_of(b)) {
-        let (schedule, slot) = slot_of(&of_slot[0]);
+    for (schedule, slot) in slots_changed(store, digest.from)? {
         let read = store.read(|store| {
             let trail = store.slot_events(schedule, slot)?;
-            read_slot(store, settings, (schedule, slot), &trail)
-        })?;
-        if let Some((_, why)) = newest(of_slot, wedged) {
+            let read = read_slot(store, settings, (schedule, slot), &trail)?;
+            Ok((trail, read))
+        });
+        let what = format_args!("slot {} of schedule {schedule}", slot.0);
+        let Some((trail, read)) = readable(read, what)? else {
+            continue;
+        };
+        let after = || trail.iter().filter(|e| e.body.at > digest.from);
+        if after().next().is_none() {
+            continue;
+        }
+        if let Some((_, why)) = newest(after(), wedged) {
             digest.wedged_slots.push(DigestWedgedSlot {
                 slot: read.clone(),
                 why,
@@ -309,6 +332,20 @@ fn add_slots(
         .wedged_slots
         .sort_by(|a, b| slot_order(&a.slot).cmp(&slot_order(&b.slot)));
     Ok(())
+}
+
+fn slots_changed(
+    store: &impl Reads,
+    from: EpochMs,
+) -> Result<BTreeSet<(ScheduleId, EpochMs)>, StoreError> {
+    let mut changed = BTreeSet::new();
+    let mut after = Some(String::new());
+    while let Some(last) = after {
+        let (slots, more) = store.read(|store| store.slots_changed(&last, from, TRAIL_PAGE))?;
+        changed.extend(slots);
+        after = more;
+    }
+    Ok(changed)
 }
 
 fn slot_order(slot: &DigestSlot) -> impl Ord + '_ {
@@ -455,10 +492,11 @@ mod digest {
     use serde_json::{Value, json};
 
     use super::shape::{self, Digest, DigestRun, DigestSlot, SlotEnd, SlotLimit, SlotWedged};
-    use super::{Reads, since};
+    use super::{Reads, TRAIL_PAGE, since};
     use crate::factory::ledger::testing::{T0, open_store, put};
     use crate::raise::{Item, Kind};
     use crate::store::{SharedStore, Store, StoreError};
+    use crate::test_log::Logged;
 
     const FROM: EpochMs = EpochMs(T0);
     const BEFORE: u64 = T0 - 60_000;
@@ -558,12 +596,12 @@ mod digest {
             );
         }
 
-        fn damage(&self, run: &RunId, record: &str) {
+        fn damage(&self, key: &str, record: &str) {
             let db = rusqlite::Connection::open(self._data.path().join("foundry.db")).unwrap();
             let changed = db
                 .execute(
                     "UPDATE factory_records SET record = ?1 WHERE id LIKE ?2",
-                    (record, format!("{run}/%")),
+                    (record, format!("{key}/%")),
                 )
                 .unwrap();
             assert_eq!(changed, 1);
@@ -1430,10 +1468,83 @@ mod digest {
                 let run = run_of("alpha", issue, 1);
                 night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
             }
-            night.damage(&run_of("alpha", 7, 1), record);
+            night.damage(&run_of("alpha", 7, 1).to_string(), record);
             let digest = night.digest(&[]);
             assert_eq!(issues(&digest.wedged_runs), [("alpha", 8, 1)], "{record}");
         }
+    }
+
+    #[test]
+    fn a_slot_whose_trail_cannot_be_read_is_left_out_with_a_warning_and_all_else_is_listed() {
+        for record in [
+            "not json hunter2",
+            "{}",
+            r#"{"kind":"schedule_event","body":{}}"#,
+            r#"{"kind":"schedule_event","body":{"at":"hunter2"}}"#,
+        ] {
+            let night = Night::new();
+            let project = night.project("alpha");
+            let schedule = night.schedule(project, "nightly");
+            let run = run_of("alpha", 7, 1);
+            night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+            let failed = || state(TrailState::Failed, None);
+            night.trail(schedule, 1, BEFORE, failed());
+            night.damage(&format!("{schedule}/1"), record);
+            night.trail(schedule, 1, AFTER, failed());
+            night.trail(schedule, 2, AFTER, failed());
+            let origin = Origin::Scheduled {
+                schedule,
+                slot: EpochMs(1),
+            };
+            let (_, terminal) = night.session(Some(origin));
+            let waiting = Item {
+                terminal: Some(terminal),
+                ..night.item("a", Kind::SessionWaiting, Some(project))
+            };
+            let logged = Logged::default();
+            let digest = {
+                let _capture = logged.capture();
+                night.digest(&[waiting])
+            };
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)], "{record}");
+            let slots: Vec<u64> = digest.scheduled.iter().map(|s| s.slot.0).collect();
+            assert_eq!(slots, [2], "{record}");
+            let wedged: Vec<u64> = digest.wedged_slots.iter().map(|s| s.slot.slot.0).collect();
+            assert_eq!(wedged, [2], "{record}");
+            assert_eq!(digest.needs_you.len(), 1);
+            assert_eq!(digest.needs_you[0].waiting_for, None);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            for warning in warnings {
+                assert!(warning.contains(&schedule.to_string()), "{warning}");
+                assert!(!warning.contains("hunter2"), "{warning}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_trail_longer_than_a_page_is_read_a_page_a_hold_and_listed_whole() {
+        let night = Night::new();
+        let schedule = night.schedule(night.project("alpha"), "nightly");
+        let slots = u64::from(TRAIL_PAGE) + 1;
+        for slot in 1..=slots {
+            night.trail(schedule, slot, AFTER, fired("nightly"));
+        }
+        let store = night.store.lock().unwrap();
+        let holds = |from| {
+            let holds = Holds::new(&store);
+            let digest = since(&holds, &[], &night.status, from).unwrap();
+            (digest.scheduled.len() as u64, holds.count.get() as u64)
+        };
+        let (listed, quiet) = holds(EpochMs(AFTER));
+        assert_eq!(listed, 0);
+        assert_eq!(holds(FROM), (slots, quiet + slots));
+        let one = Night::new();
+        one.project("alpha");
+        let empty = one.store.lock().unwrap();
+        let of_empty = Holds::new(&empty);
+        since(&of_empty, &[], &one.status, FROM).unwrap();
+        assert_eq!(quiet, of_empty.count.get() as u64 + 1);
     }
 
     #[test]

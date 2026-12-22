@@ -42,7 +42,7 @@ use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::actions::check_effort;
-use super::digest::hidden;
+use super::digest::{blocking, hidden};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
@@ -128,11 +128,13 @@ async fn runs(
         ApiError::Rejected(StatusCode::BAD_REQUEST, format!("no schedule {id:?} here"))
     })?;
     let me = schedules.me;
-    let slots = on_store(&schedules.store, move |store| {
-        let settings = store.settings()?;
-        let held = store.schedule_events(id)?;
+    let (settings, held) = on_store(&schedules.store, move |store| {
+        Ok((store.settings()?, store.schedule_events(id)?))
+    })
+    .await?;
+    let slots = blocking(move || {
         let slots = held.chunk_by(|a, b| a.body.slot == b.body.slot);
-        Ok(slots.map(|trail| run_of(&settings, me, trail)).collect())
+        slots.map(|trail| run_of(&settings, me, trail)).collect()
     })
     .await?;
     hidden(schedules.secrets.clone(), &ScheduleRuns { slots }).await

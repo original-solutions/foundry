@@ -227,6 +227,13 @@ fn decode_row(kind: &str, key: &str, json: &str) -> Result<FactoryBody, StoreErr
         })
 }
 
+fn slot_of_key(key: &str) -> Option<(ScheduleId, EpochMs)> {
+    let mut parts = key.split('/');
+    let schedule = ScheduleId(parts.next()?.parse().ok()?);
+    let slot = EpochMs(parts.next()?.parse().ok()?);
+    Some((schedule, slot))
+}
+
 fn newer_or_unreadable(json: &str, from: EpochMs) -> bool {
     #[derive(Deserialize)]
     struct Timed {
@@ -1115,7 +1122,7 @@ impl Store {
         schedule: ScheduleId,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let (from, to) = range(&schedule.to_string());
-        let mut held = self.schedule_events_in(&from, &to, None)?;
+        let mut held = self.schedule_events_in(&from, &to)?;
         held.sort_by_key(|e| (std::cmp::Reverse(e.body.slot), e.owner, e.version));
         Ok(held)
     }
@@ -1126,7 +1133,7 @@ impl Store {
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
-        let mut held = self.schedule_events_in(&from, &to, None)?;
+        let mut held = self.schedule_events_in(&from, &to)?;
         held.sort_by_key(|e| (e.owner, e.version));
         Ok(held)
     }
@@ -1135,7 +1142,8 @@ impl Store {
         &self,
         from: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let mut held = self.schedule_events_in("", &char::MAX.to_string(), Some(from))?;
+        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
+        held.retain(|e| e.body.at > from);
         held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
         Ok(held)
     }
@@ -1144,16 +1152,12 @@ impl Store {
         &self,
         from: &str,
         to: &str,
-        after: Option<EpochMs>,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let after = after.map(|at| i64::try_from(at.0).unwrap_or(i64::MAX));
         let mut query = self.db.read(
             "SELECT id, owner, version, record FROM factory_records
-             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2
-             AND (?3 IS NULL OR CASE WHEN json_valid(record)
-                  THEN COALESCE(json_extract(record, '$.body.at') > ?3, 1) ELSE 1 END)",
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
         )?;
-        let rows = query.query_map(params![from, to, after], |row| {
+        let rows = query.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 parse_machine(1, &row.get::<_, String>(1)?)?,
@@ -1164,7 +1168,6 @@ impl Store {
         let mut held = Vec::new();
         for row in rows {
             let (id, owner, version, json) = row?;
-            counted::add(1);
             let body = match decode_row("schedule_event", &id, &json)? {
                 FactoryBody::ScheduleEvent(body) => body,
                 other => return Err(wrong_kind_of("schedule_event", &id, &other)),
@@ -1176,6 +1179,44 @@ impl Store {
             });
         }
         Ok(held)
+    }
+
+    pub fn slots_changed(
+        &self,
+        after: &str,
+        from: EpochMs,
+        page: u32,
+    ) -> Result<(Vec<(ScheduleId, EpochMs)>, Option<String>), StoreError> {
+        let mut bound = self.db.read(
+            "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id > ?1 LIMIT ?2)",
+        )?;
+        let (read, last) = bound.query_row(params![after, page], |row| {
+            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let Some(last) = last else {
+            return Ok((Vec::new(), None));
+        };
+        let mut query = self.db.read(
+            "SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id > ?1 AND id <= ?2
+             AND CASE WHEN json_valid(record)
+                 THEN COALESCE(json_extract(record, '$.body.at') > ?3, 1) ELSE 1 END",
+        )?;
+        let from = i64::try_from(from.0).unwrap_or(i64::MAX);
+        let mut slots = Vec::new();
+        let mut rows = query.query(params![after, last, from])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, String>(0)?;
+            match slot_of_key(&id) {
+                Some(slot) if slots.last() != Some(&slot) => slots.push(slot),
+                Some(_) => {}
+                None => {
+                    tracing::warn!(%id, "a schedule's trail holds a row whose key names no slot")
+                }
+            }
+        }
+        Ok((slots, (read == page).then_some(last)))
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
@@ -2538,12 +2579,111 @@ mod run_read_tests {
     }
 
     mod digest {
+        use std::collections::BTreeSet;
+
+        use foundry_proto::away::{ScheduleEvent, TrailEvent};
+        use foundry_proto::ids::ScheduleId;
         use foundry_proto::units::EpochMs;
+        use rusqlite::params;
 
         use super::*;
         use crate::store::StoreError;
 
         const NAMED: [&str; 2] = ["stuck", "finished"];
+
+        fn put_trail(store: &mut Store, version: u64, schedule: ScheduleId, slot: u64, at: u64) {
+            let me = MachineId::random();
+            let record = FactoryRecord {
+                owner: me,
+                version,
+                body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule,
+                    slot: EpochMs(slot),
+                    at: EpochMs(at),
+                    event: TrailEvent::Archived,
+                }),
+            };
+            store.apply_factory(&record, me).unwrap();
+        }
+
+        fn put_raw_trail(dir: &TempDir, id: &str, record: &str) {
+            let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('schedule_event', ?1, 'someone', 1, ?2)",
+                params![id, record],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn only_a_slot_with_an_event_after_from_has_changed() {
+            let (_dir, mut store) = open();
+            let nightly = ScheduleId::random();
+            put_trail(&mut store, 1, nightly, 7, 100);
+            put_trail(&mut store, 2, nightly, 7, 101);
+            put_trail(&mut store, 3, nightly, 7, 102);
+            put_trail(&mut store, 4, nightly, 8, 100);
+            let (changed, more) = store.slots_changed("", EpochMs(100), 9).unwrap();
+            assert_eq!(BTreeSet::from_iter(changed), [(nightly, EpochMs(7))].into());
+            assert_eq!(more, None);
+            for from in [102, u64::MAX] {
+                let held = store.slots_changed("", EpochMs(from), 9).unwrap();
+                assert_eq!(held, (Vec::new(), None), "{from}");
+            }
+        }
+
+        #[test]
+        fn a_trail_row_that_cannot_be_read_counts_its_slot_as_changed() {
+            for record in ["not json", "{}", r#"{"kind":"schedule_event","body":{}}"#] {
+                let (dir, mut store) = open();
+                let nightly = ScheduleId::random();
+                put_trail(&mut store, 1, nightly, 8, 100);
+                put_raw_trail(&dir, &format!("{nightly}/7/someone/1"), record);
+                let (changed, _) = store.slots_changed("", EpochMs(100), 9).unwrap();
+                assert_eq!(changed, [(nightly, EpochMs(7))], "{record}");
+            }
+        }
+
+        #[test]
+        fn a_trail_row_whose_key_names_no_slot_is_left_out() {
+            let (dir, mut store) = open();
+            let nightly = ScheduleId::random();
+            put_trail(&mut store, 1, nightly, 7, 101);
+            put_raw_trail(&dir, "nightly/7/someone/1", "{}");
+            put_raw_trail(&dir, &format!("{nightly}/soon/someone/1"), "{}");
+            let (changed, _) = store.slots_changed("", EpochMs(100), 9).unwrap();
+            assert_eq!(changed, [(nightly, EpochMs(7))]);
+        }
+
+        #[test]
+        fn a_trail_is_read_a_page_at_a_time_and_every_changed_slot_is_found() {
+            let (_dir, mut store) = open();
+            let schedules = [ScheduleId::random(), ScheduleId::random()];
+            let mut expected = BTreeSet::new();
+            for (n, slot) in (1..=5).chain(1..=2).enumerate() {
+                let schedule = schedules[n % 2];
+                put_trail(&mut store, 1, schedule, slot, 101);
+                put_trail(&mut store, 2, schedule, slot, 99);
+                expected.insert((schedule, EpochMs(slot)));
+            }
+            for page in [1, 2, 3, 14, 15] {
+                let mut found = BTreeSet::new();
+                let mut after = String::new();
+                let mut pages = 1;
+                loop {
+                    let (changed, more) = store.slots_changed(&after, EpochMs(100), page).unwrap();
+                    assert!(changed.len() <= page as usize);
+                    found.extend(changed);
+                    let Some(more) = more else { break };
+                    assert!(more > after);
+                    after = more;
+                    pages += 1;
+                }
+                assert_eq!(found, expected, "{page}");
+                assert_eq!(pages, 14 / page + 1, "{page}");
+            }
+        }
 
         fn put_at(store: &mut Store, version: u64, generation: u64, ms: u64, event: &str) {
             let me = MachineId::random();
