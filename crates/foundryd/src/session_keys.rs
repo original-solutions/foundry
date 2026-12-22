@@ -615,9 +615,13 @@ impl SessionKeys {
     }
 
     pub fn end(&self, session: &str) {
+        lock(&self.state).end(session, self.clock.now());
+        self.revoke(session);
+    }
+
+    fn revoke(&self, session: &str) {
         let gateways = {
             let mut state = lock(&self.state);
-            state.end(session, self.clock.now());
             while state.issuing.contains(session) {
                 state = self.wait(state);
             }
@@ -645,7 +649,7 @@ impl SessionKeys {
 
     pub fn start_failed(&self, session: &str, why: &Refusal) {
         match why {
-            Refusal::TimedOut | Refusal::Failed { .. } => self.end(session),
+            Refusal::TimedOut | Refusal::Failed { .. } => self.revoke(session),
             Refusal::Ended => {}
             _ => {
                 lock(&self.state).asked.remove(session);
@@ -2577,6 +2581,29 @@ mod tests {
                 keys.end("s-1");
                 assert_eq!(stub.count(), 2, "{why:?}");
                 assert_eq!(keys.key(GATEWAY, "s-1").unwrap_err(), NoValidKey);
+            }
+        }
+
+        #[test]
+        fn a_start_that_failed_and_went_on_with_the_static_key_is_counted_in_use() {
+            for (answered, why) in [
+                (Err(Unreached::TimedOut), Refusal::TimedOut),
+                (Err(Unreached::Failed), Refusal::Failed { status: None }),
+            ] {
+                let stub = Stub::answering(vec![answered, answer(204, Vec::new())]);
+                let (keys, _) = cache(&stub);
+                let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+                assert_eq!(refused.why, why);
+                keys.start_failed("s-1", &refused.why);
+                revoked_once(&stub, "s-1");
+
+                keys.static_key_began("s-1");
+                assert!(keys.static_key_in_use(), "{why:?}");
+
+                keys.static_key_ended("s-1");
+                assert!(!keys.static_key_in_use(), "{why:?}");
+                keys.end("s-1");
+                assert_eq!(stub.count(), 2, "{why:?}");
             }
         }
 
