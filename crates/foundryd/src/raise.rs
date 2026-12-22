@@ -30,6 +30,7 @@ pub enum Kind {
     DirectorTokenMissing,
     GatewayRefusesKeys,
     StaticKeyInUse,
+    RemovedMachineNotRevoked,
 }
 
 impl fmt::Display for Kind {

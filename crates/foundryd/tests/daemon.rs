@@ -2470,42 +2470,26 @@ fn the_skill_routes_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
     fixture.start();
-    let ask = |path: &str, host: &str, origin: Option<&str>, kind: &str, body: &[u8]| {
+    let ask = |path: &str, host: &str, origin: Option<&str>| {
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
         let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
         write!(
             stream,
             "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
-             Content-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
-            body.len()
+             Content-Length: 0\r\n\r\n"
         )
         .unwrap();
-        stream.write_all(body).unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).unwrap();
-        String::from_utf8_lossy(&response)
-            .split(' ')
-            .nth(1)
-            .unwrap()
-            .parse::<u16>()
-            .unwrap()
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
     };
     let remove = "/api/skills/00000000-0000-0000-0000-000000000001/remove";
     let here = format!("127.0.0.1:{}", fixture.port);
-    let foreign = Some("http://evil.example");
-    let json = "application/json";
-    assert_eq!(ask(remove, &here, foreign, json, b""), 403);
-    assert_eq!(ask(remove, "evil.example", None, json, b""), 403);
-    assert_eq!(ask(remove, &here, None, json, b""), 404);
-    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
-    assert_eq!(
-        ask("/api/skills", &here, None, "application/x-tar", b"tar"),
-        404
-    );
-    assert_eq!(
-        ask("/api/skills/bundle", &here, None, json, chunk.as_bytes()),
-        404
-    );
+    assert_eq!(ask(remove, &here, Some("http://evil.example")), 403);
+    assert_eq!(ask(remove, "evil.example", None), 403);
+    for path in [remove, "/api/skills", "/api/skills/bundle"] {
+        assert_eq!(ask(path, &here, None), 404, "{path}");
+    }
     assert!(!fixture.home.path().join("skills").exists());
 }
 
@@ -3116,6 +3100,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         machine: None,
         held_since: None,
         title: None,
+        resume: None,
     });
     send(
         &conn,

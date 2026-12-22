@@ -1953,9 +1953,21 @@ fn highest(events: &[RunEvent], name: &str, count: impl Fn(Event) -> Option<u32>
         .unwrap_or(0)
 }
 
+const FACTORY_WORKSPACE: &str = "fac/";
+
 /// The build workspace's name: `fac/<N>-<attempt>`.
 pub(crate) fn build_name(run: &RunId) -> String {
-    format!("fac/{}-{}", run.issue(), run.attempt())
+    format!("{FACTORY_WORKSPACE}{}-{}", run.issue(), run.attempt())
+}
+
+pub(crate) fn names_a_factory_workspace(name: &str) -> bool {
+    name.starts_with(FACTORY_WORKSPACE)
+}
+
+pub(crate) fn run_of_build_name(repo: &str, name: &str) -> Option<RunId> {
+    let (issue, attempt) = name.strip_prefix(FACTORY_WORKSPACE)?.rsplit_once('-')?;
+    let run = RunId::new(repo, issue.parse().ok()?, attempt.parse().ok()?).ok()?;
+    (build_name(&run) == name).then_some(run)
 }
 
 pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
@@ -2232,6 +2244,47 @@ mod tests {
 
     fn plus(base: &[Line], more: Vec<Line>) -> Vec<Line> {
         [base, &more].concat()
+    }
+
+    mod a_build_name_read_back {
+        use super::*;
+
+        const REPO: &str = "rawphp/softfac";
+
+        #[test]
+        fn is_the_run_it_was_made_from() {
+            let run = RunId::new(REPO, 1304, 3).unwrap();
+            assert_eq!(run_of_build_name(REPO, &build_name(&run)), Some(run));
+        }
+
+        #[test]
+        fn is_no_run_when_the_name_is_not_a_builds() {
+            for name in [
+                "8-1",
+                "fac/8",
+                "fac/8-",
+                "fac/-1",
+                "fac/8-1-s2",
+                "fac/08-1",
+                "my-8-1",
+                "",
+            ] {
+                assert_eq!(run_of_build_name(REPO, name), None, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_factory_workspace_is_any_name_a_run_gives_one() {
+            let run = RunId::new(REPO, 8, 1).unwrap();
+            for name in [
+                build_name(&run),
+                resume_name(&run, 1),
+                feedback_name(&run, 2),
+            ] {
+                assert!(names_a_factory_workspace(&name), "{name}");
+            }
+            assert!(!names_a_factory_workspace("my-branch"));
+        }
     }
 
     mod the_pull_request {
