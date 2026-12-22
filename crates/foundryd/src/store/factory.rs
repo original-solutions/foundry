@@ -1567,7 +1567,9 @@ fn apply_factory_in_tx(
         FactoryBody::Held(_)
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
-        | FactoryBody::Account(_) => {}
+        | FactoryBody::Account(_)
+        | FactoryBody::ScheduleEvent(_)
+        | FactoryBody::AwayPost(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })

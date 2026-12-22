@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -105,8 +105,45 @@ pub(super) fn with_copy_among(
     if speak < SCHEDULE_EFFORT_SINCE {
         keep_schedule_efforts(held, &mut copy);
     }
+    if speak < AWAY_SINCE {
+        keep_schedule_limits(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     (merge(held, &copy), refused)
+}
+
+fn keep_schedule_limits(held: &SharedSettings, copy: &mut SharedSettings) {
+    let keep = |theirs: &mut Schedule, ours: &Schedule| {
+        theirs.limit_minutes = ours.limit_minutes;
+        theirs.on_limit = ours.on_limit;
+    };
+    for (id, theirs) in &mut copy.schedules {
+        if let Some(ours) = held.schedules.get(id) {
+            keep(theirs, ours);
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::Schedule(id) = key else {
+            continue;
+        };
+        let held_schedule = held.schedules.get(id);
+        let ours = held
+            .overwritten
+            .get(key)
+            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
+        for (theirs, ours) in [
+            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
+            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
+        ] {
+            let ours = match ours {
+                Some(Some(SettingValue::Schedule(ours))) => Some(ours),
+                _ => held_schedule,
+            };
+            if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
+                keep(theirs, ours);
+            }
+        }
+    }
 }
 
 fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
@@ -367,7 +404,8 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::Director
         | SettingKey::Learning(..)
         | SettingKey::Paused(_)
-        | SettingKey::Council => {}
+        | SettingKey::Council
+        | SettingKey::Away => {}
     }
 }
 
@@ -434,6 +472,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Account => copy.accounts.clone_from(&held.accounts),
         Family::Director => copy.director = held.director.clone(),
         Family::Council => copy.council = held.council.clone(),
+        Family::Away => copy.away.clone_from(&held.away),
         Family::Learning => copy.learnings.clone_from(&held.learnings),
         Family::Pause => {
             copy.paused = held
@@ -635,6 +674,8 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         armed: _,
         fired: _,
         effort,
+        limit_minutes,
+        on_limit,
     } = a;
     id == &b.id
         && project == &b.project
@@ -646,6 +687,8 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         && zone == &b.zone
         && paused == &b.paused
         && effort == &b.effort
+        && limit_minutes == &b.limit_minutes
+        && on_limit == &b.on_limit
 }
 
 fn same_settings_with_seens(
@@ -693,6 +736,8 @@ fn same_settings_with_seens(
         pause_seen: _,
         council,
         council_seen: _,
+        away,
+        away_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -715,6 +760,7 @@ fn same_settings_with_seens(
         && learnings == &b.learnings
         && paused == &b.paused
         && council == &b.council
+        && away == &b.away
         && Family::ALL
             .into_iter()
             .all(|family| &family_seens[&family][side] == b.seen_of(family))
@@ -754,6 +800,8 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         pause_seen,
         council,
         council_seen,
+        away,
+        away_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -785,7 +833,9 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && paused == &b.paused
         && pause_seen == &b.pause_seen
         && council == &b.council
+        && away == &b.away
         && council_seen == &b.council_seen
+        && away_seen == &b.away_seen
 }
 
 fn higher_of_each(
@@ -925,6 +975,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         pause_seen: _,
         council,
         council_seen: _,
+        away,
+        away_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -966,6 +1018,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if !council.is_default() {
         plain.push(SettingKey::Council);
+    }
+    if away.is_some() {
+        plain.push(SettingKey::Away);
     }
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
@@ -1049,6 +1104,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .then(|| SettingValue::Director(settings.director.clone())),
         SettingKey::Council => (!settings.council.is_default())
             .then(|| SettingValue::Council(settings.council.clone())),
+        SettingKey::Away => settings.away.clone().map(SettingValue::Away),
         SettingKey::Learning(project, n) => settings
             .learnings
             .get(project)
@@ -1209,6 +1265,12 @@ pub(super) fn put(
             settings.director = match value {
                 Some(Value::Setting(SettingValue::Director(director))) => director,
                 _ => DirectorSettings::default(),
+            };
+        }
+        StampKey::Setting(SettingKey::Away) => {
+            settings.away = match value {
+                Some(Value::Setting(SettingValue::Away(away))) => Some(away),
+                _ => None,
             };
         }
         StampKey::Setting(SettingKey::Council) => {

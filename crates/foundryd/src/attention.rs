@@ -83,8 +83,8 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey, When,
+    AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey,
+    SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -569,6 +569,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::AccountDefaults => "the session defaults".to_owned(),
             SettingKey::Director => "the Director setting".to_owned(),
             SettingKey::Council => "the council setting".to_owned(),
+            SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::Learning(id, _) => {
                 match fleet.settings.projects.iter().find(|p| p.id == *id) {
                     Some(project) => format!("a learning of the project {}", project.name),
@@ -1122,8 +1123,21 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         ),
         Some(SettingValue::Director(director)) => director_line(director),
         Some(SettingValue::Council(council)) => council_line(council),
+        Some(SettingValue::Away(away)) => away_line(away),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
+}
+
+fn away_line(away: &AwaySettings) -> String {
+    let kinds = match away.notify.len() {
+        0 => "nothing".to_owned(),
+        1 => "1 kind".to_owned(),
+        n => format!("{n} kinds"),
+    };
+    format!(
+        "digest at {} {} \u{b7} {kinds} to the webhook",
+        away.digest_at, away.zone
+    )
 }
 
 fn council_line(council: &CouncilSettings) -> String {

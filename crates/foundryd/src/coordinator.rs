@@ -66,8 +66,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -104,9 +104,10 @@ mod merge;
 
 use edit_rules::{
     Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    changes_schedule_effort, held_back_for_director, held_back_for_pool, held_back_for_relay,
-    held_back_for_schedule_change, held_back_for_schedule_effort, held_pool, keep_director,
-    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    changes_schedule_effort, changes_schedule_limit, held_back_for_director, held_back_for_pool,
+    held_back_for_relay, held_back_for_schedule_change, held_back_for_schedule_effort,
+    held_back_for_schedule_limit, held_pool, keep_director, keep_schedule_effort,
+    passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -223,6 +224,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Learning => "a learning",
         Family::Pause => "a machine pause",
         Family::Council => "a council setting",
+        Family::Away => "a notification setting",
     }
 }
 
@@ -250,7 +252,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Director
         | Family::Council
         | Family::Learning
-        | Family::Pause => "a",
+        | Family::Pause
+        | Family::Away => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -681,6 +684,7 @@ impl Coordinator {
             || held_back_for_director(edit, speaks, held)
             || held_back_for_schedule_change(edit, speaks)
             || held_back_for_schedule_effort(edit, speaks, held)
+            || held_back_for_schedule_limit(edit, speaks)
         {
             return self.refused(&said);
         }
@@ -1268,6 +1272,11 @@ impl Coordinator {
         };
         let needs = if changes_schedule_effort(edit, held) {
             needs.max(SCHEDULE_EFFORT_SINCE)
+        } else {
+            needs
+        };
+        let needs = if changes_schedule_limit(edit) {
+            needs.max(AWAY_SINCE)
         } else {
             needs
         };
@@ -14300,7 +14309,7 @@ mod tests {
                 id: sid(n),
                 project: project(1, "").id,
                 base: Some("main".into()),
-                name: "daily".into(),
+                name: format!("daily {n}"),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
                 when: at(9),
@@ -14361,7 +14370,9 @@ mod tests {
             let store = lock(&coordinator.store);
             let facts = Facts {
                 me: id(A),
-                protocols: [(id(A), AWAY_SINCE)].into_iter().collect(),
+                protocols: [(id(A), AWAY_SINCE), (id(B), AWAY_SINCE)]
+                    .into_iter()
+                    .collect(),
                 now: 1_000_000,
                 vims: None,
                 sender_speaks: None,

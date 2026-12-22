@@ -6,8 +6,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE,
+    POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, Schedule, SettingKey,
@@ -274,6 +274,24 @@ pub(super) fn held_back_for_schedule_effort(edit: &Edit, speaks: u16, held: Held
     changes_schedule_effort(edit, held) && speaks < SCHEDULE_EFFORT_SINCE
 }
 
+pub(super) fn changes_schedule_limit(edit: &Edit) -> bool {
+    match edit {
+        Edit::CreateSchedule { schedule } => {
+            schedule.limit_minutes.is_some() || schedule.on_limit.is_some()
+        }
+        Edit::ChangeSchedule {
+            limit_minutes,
+            on_limit,
+            ..
+        } => limit_minutes.is_some() || on_limit.is_some(),
+        _ => false,
+    }
+}
+
+pub(super) fn held_back_for_schedule_limit(edit: &Edit, speaks: u16) -> bool {
+    changes_schedule_limit(edit) && speaks < AWAY_SINCE
+}
+
 pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     if speaks >= SCHEDULE_EFFORT_SINCE {
         return;
@@ -349,6 +367,12 @@ pub(super) fn passed_on_refusal_of(
              protocol {speaks}: a schedule's effort needs protocol {SCHEDULE_EFFORT_SINCE}"
         );
     }
+    if held_back_for_schedule_limit(edit, speaks) {
+        return format!(
+            "cannot pass a schedule's time limit on to {acting}, the acting coordinator, which \
+             speaks protocol {speaks}: a schedule's time limit needs protocol {AWAY_SINCE}"
+        );
+    }
     if held_back_for_relay(edit, speaks) {
         return format!(
             "cannot pass relay on to {acting}, the acting coordinator, which speaks protocol \
@@ -358,9 +382,15 @@ pub(super) fn passed_on_refusal_of(
     passed_on_refusal(setting.setting(), acting, speaks)
 }
 
+const SCHEDULE_LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+const LIMIT_OUT_OF_RANGE: &str = "a schedule's limit is 1 to 1440 minutes";
+
 fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
     let holds = |schedule: Schedule| Some(Verdict::Holds(Edit::CreateSchedule { schedule }));
+    let limit_breaks = |minutes: Option<u32>| {
+        minutes.is_some_and(|minutes| !SCHEDULE_LIMIT_MINUTES.contains(&minutes))
+    };
     match edit {
         Edit::CreateSchedule { schedule } => {
             if !held.projects.iter().any(|p| p.id == schedule.project) {
@@ -394,6 +424,9 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                          not known"
                     ),
                 });
+            }
+            if limit_breaks(schedule.limit_minutes) {
+                return breaks(LIMIT_OUT_OF_RANGE);
             }
             holds(Schedule {
                 armed: EpochMs(facts.now),
@@ -449,10 +482,15 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             prompt,
             when,
             effort,
+            limit_minutes,
+            on_limit,
         } => {
             let Some(held) = held.schedules.get(id) else {
                 return breaks("holds no schedule with that id");
             };
+            if limit_breaks(*limit_minutes) {
+                return breaks(LIMIT_OUT_OF_RANGE);
+            }
             let armed = if *when == held.when {
                 held.armed
             } else {
@@ -468,6 +506,8 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                     Some("") => None,
                     Some(asked) => Some(asked.to_owned()),
                 },
+                limit_minutes: limit_minutes.or(held.limit_minutes),
+                on_limit: on_limit.or(held.on_limit),
                 ..held.clone()
             })
         }
