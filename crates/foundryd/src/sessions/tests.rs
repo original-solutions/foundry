@@ -7629,8 +7629,7 @@ mod scheduled {
     fn last_state(f: &Fixture) -> Option<TrailEvent> {
         trail(f)
             .into_iter()
-            .filter(|e| matches!(e, TrailEvent::State { .. }))
-            .last()
+            .rfind(|e| matches!(e, TrailEvent::State { .. }))
     }
 
     #[tokio::test]
