@@ -294,7 +294,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::COUNCIL_REVIEW_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -310,17 +310,14 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
     }
 
     pub(in crate::factory::runs::gating::tests) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(
-            gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
-        )
+        on_with(gate_machine(), foundry_proto::messages::SANDBOX_SINCE)
     }
 
     pub(in crate::factory::runs::gating::tests) fn on_hiding() -> (Rig, RunId, Arc<Hub>) {
         on_in(
             super::gate_a_failed_attempt_goes_back_into_the_session::built_hiding(),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -330,7 +327,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         on_in(
             built_attempt(attempt),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -1254,7 +1251,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
                 review: false,
                 ..gate_machine()
             },
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         );
         no_machine_takes_the_session(&rig, &run);
     }
@@ -2704,13 +2701,13 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
     use crate::factory::github::read::MAX_LISTED_FILES;
     use crate::factory::worker::CreateWorkspace;
     use foundry_proto::factory::HostKind;
-    use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
+    use foundry_proto::messages::{GATE_SESSION_SINCE, SANDBOX_SINCE};
 
     const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
     const SKIPPED_TAIL: &str = "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n";
 
     pub(in crate::factory::runs::gating::tests) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_speaking(REVIEW_SESSION_SINCE)
+        on_speaking(SANDBOX_SINCE)
     }
 
     fn on_speaking(protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -2781,7 +2778,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         gates: &[G],
         gate_session: Option<(u32, SessionState)>,
     ) {
-        rig.view = local_view(run, REVIEW_SESSION_SINCE, gates, gate_session, false);
+        rig.view = local_view(run, SANDBOX_SINCE, gates, gate_session, false);
     }
 
     pub(in crate::factory::runs::gating::tests) fn setup_exits(
@@ -2971,7 +2968,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         passed_setup(&mut rig, &run, PASS_TAIL);
         rig.view = local_view(
             &run,
-            REVIEW_SESSION_SINCE,
+            SANDBOX_SINCE,
             &[],
             Some((2, SessionState::Idle)),
             true,
@@ -3093,7 +3090,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
             rig.config.required_checks = vec!["lint".into(), "test".into()];
             rig.sim.set_body(AC);
             hub.set_changed(&[("src/lib.rs", None)]);
-            rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
+            rig.view = local_view(&run, SANDBOX_SINCE, &[], None, false);
             rig.project.host = None;
             rig.project.host_login = Some("vims-login".into());
             rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
@@ -3208,7 +3205,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         rig.config.required_checks = vec!["lint".into(), "test".into()];
         rig.sim.set_body(AC);
         hub.set_changed(&[("src/lib.rs", None)]);
-        rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
+        rig.view = local_view(&run, SANDBOX_SINCE, &[], None, false);
         rig.worker.on_create(Ok(gate_ws(1)));
         go(&rig, &run);
         let targets: Vec<Target> = calls(&rig)

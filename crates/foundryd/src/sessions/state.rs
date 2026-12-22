@@ -25,7 +25,7 @@ const AMBIENT_KINDS: [&str; 2] = ["dream", "auto-mode scan"];
 /// The statuses of a task in `background_tasks` that is at work.
 const AT_WORK: [&str; 2] = ["running", "pending"];
 
-const EVENT_NAMES: [(Hook, &str); 9] = [
+const EVENT_NAMES: [(Hook, &str); 10] = [
     (Hook::SessionStart, "SessionStart"),
     (Hook::UserPromptSubmit, "UserPromptSubmit"),
     (Hook::PreToolUse, "PreToolUse"),
@@ -35,6 +35,7 @@ const EVENT_NAMES: [(Hook, &str); 9] = [
     (Hook::StopFailure, "StopFailure"),
     (Hook::SessionEnd, "SessionEnd"),
     (Hook::PermissionRequest, "PermissionRequest"),
+    (Hook::PreSkillShellCommand, "PreSkillShellCommand"),
 ];
 
 /// A Claude Code hook event.
@@ -64,6 +65,7 @@ pub enum Hook {
     /// dialog shows after all, and that is what makes the session wait. The request says what
     /// is asked: the tool and its input.
     PermissionRequest,
+    PreSkillShellCommand,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -186,7 +188,14 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             Hook::SessionStart if state == Starting => Idle,
             // Any event clears stuck, as output does, but the idle notice, which says nothing
             // of what the session does.
-            Hook::SessionStart | Hook::PermissionRequest | Hook::Other if state == Stuck => Working,
+            Hook::SessionStart
+            | Hook::PermissionRequest
+            | Hook::PreSkillShellCommand
+            | Hook::Other
+                if state == Stuck =>
+            {
+                Working
+            }
             Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
@@ -197,6 +206,7 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             | Hook::Notification
             | Hook::IdleNotice
             | Hook::PermissionRequest
+            | Hook::PreSkillShellCommand
             | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
@@ -212,7 +222,7 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 12] = [
+    const HOOKS: [Hook; 13] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
@@ -224,6 +234,7 @@ mod tests {
         Hook::StopAwaitingBackground,
         Hook::SessionEnd,
         Hook::PermissionRequest,
+        Hook::PreSkillShellCommand,
         Hook::Other,
     ];
 
@@ -262,6 +273,10 @@ mod tests {
         assert_eq!(
             Hook::from_name("PermissionRequest"),
             Hook::PermissionRequest
+        );
+        assert_eq!(
+            Hook::from_name("PreSkillShellCommand"),
+            Hook::PreSkillShellCommand
         );
         assert_eq!(Hook::from_name("PreCompact"), Hook::Other);
         assert_eq!(Hook::from_name(""), Hook::Other);
