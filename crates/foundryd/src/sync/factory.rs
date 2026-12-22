@@ -1706,6 +1706,8 @@ mod tests {
                     comment: None,
                     decision: None,
                     decided: None,
+                    posted_by: None,
+                    apps: Vec::new(),
                 }),
             }
         }

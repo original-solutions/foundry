@@ -8651,7 +8651,21 @@ mod view_tests {
         }
 
         fn stuck_events(machine: &Served, run: &RunId, generation: u64, claimed: &str, code: &str) {
-            let events = [
+            stuck_events_with(machine, run, generation, claimed, code, None);
+        }
+
+        fn stuck_events_with(
+            machine: &Served,
+            run: &RunId,
+            generation: u64,
+            claimed: &str,
+            code: &str,
+            answered: Option<&RunId>,
+        ) {
+            let answered = answered.map(|answered| Event::StepChanged {
+                step: format!("director-accepted {answered}"),
+            });
+            let mut events = vec![
                 Event::Claimed {
                     machine: claimed.into(),
                     github_user: "softfac-bot".into(),
@@ -8706,6 +8720,7 @@ mod view_tests {
                     pr_end: None,
                 },
             ];
+            events.splice(2..2, answered);
             for event in events {
                 write(machine, run, generation, event);
             }
@@ -9334,6 +9349,57 @@ mod view_tests {
             let (status, answer) = holder.post(&resume_path(), None).await;
             assert_eq!(status, 200, "{answer}");
             assert!(ask_of(holder).is_some());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_by_an_app_the_director_s_record_names_is_no_change_of_text() {
+            use foundry_proto::factory::{DirectorState, DirectorStop};
+
+            for (accepted, editor, status) in [
+                (false, "another-app", 409),
+                (true, "another-app", 200),
+                (true, "third-app", 409),
+            ] {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                let answered = RunId::new(REPO, ISSUE, 7).unwrap();
+                holder
+                    .ledger(3)
+                    .director_records()
+                    .write(crate::factory::director_records::New {
+                        run: answered.clone(),
+                        stop: DirectorStop::NeedsInfo {
+                            mode: foundry_proto::settings::NeedsInfoMode::Draft,
+                        },
+                        title: "Resume me",
+                        body: "",
+                        approved_at: APPROVED,
+                        approved_by: "softfac-owner",
+                        apps: &["another-app[bot]".into()],
+                        state: DirectorState::Waiting,
+                        reason: None,
+                    })
+                    .unwrap();
+                stuck_events_with(
+                    holder,
+                    &run_id(),
+                    3,
+                    "machine-0",
+                    "gate-retries-used-up",
+                    accepted.then_some(&answered),
+                );
+                the_issue(holder, &["factory:stuck"], &[]);
+                the_session(holder, None, Some("conversation-1"));
+                edited_by_app(holder, editor);
+                let (got, answer) = holder.post(&resume_path(), None).await;
+                assert_eq!(got, status, "{accepted} {editor}: {answer}");
+                assert_eq!(
+                    status == 409,
+                    answer.to_string().contains("changed since it was approved"),
+                    "{answer}"
+                );
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

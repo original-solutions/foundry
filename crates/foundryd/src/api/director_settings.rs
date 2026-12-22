@@ -1820,6 +1820,7 @@ mod tests {
                         body: "## Outcome\n\nA count.",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
