@@ -246,3 +246,132 @@ fn a_store_whose_default_cannot_be_read_stores_nothing_for_another_case() {
         Some("t1")
     );
 }
+
+mod a_login_github_confirmed {
+    use super::*;
+    use crate::test_log::Logged;
+
+    struct Refuses {
+        held: MemorySecrets,
+        name: &'static str,
+    }
+
+    impl Refuses {
+        fn holding(name: &'static str, token: &str) -> Refuses {
+            let held = MemorySecrets::default();
+            held.set(name, token).unwrap();
+            Refuses { held, name }
+        }
+    }
+
+    impl Secrets for Refuses {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.held.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            if name == self.name {
+                return Err(SecretsError::Io {
+                    path: PathBuf::from("secrets"),
+                    source: io::Error::other("the disk is full"),
+                });
+            }
+            self.held.set(name, value)
+        }
+
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.held.update(name, edit)
+        }
+
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.held.names()
+        }
+    }
+
+    fn held(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn it_is_stored_as_github_spells_it_and_refreshes_every_other_spelling_held() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:octocat", "old").unwrap();
+        secrets.set("github:OCTOCAT", "older").unwrap();
+        secrets.set("github:octocat2", "kept").unwrap();
+        secrets.set(GITHUB_DEFAULT, "octocat").unwrap();
+        store_confirmed(&secrets, "OctoCat", "new").unwrap();
+        assert_eq!(
+            secrets.entries().unwrap(),
+            held(&[
+                (GITHUB_DEFAULT, "octocat"),
+                ("github:OCTOCAT", "new"),
+                ("github:OctoCat", "new"),
+                ("github:octocat", "new"),
+                ("github:octocat2", "kept"),
+            ])
+        );
+    }
+
+    #[test]
+    fn another_spelling_that_cannot_be_refreshed_is_logged_and_the_sign_in_stands() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let secrets = Refuses::holding("github:octocat", "ghp_old");
+        store_confirmed(&secrets, "OctoCat", "ghp_new").unwrap();
+        assert_eq!(
+            secrets.held.entries().unwrap(),
+            held(&[("github:OctoCat", "ghp_new"), ("github:octocat", "ghp_old")])
+        );
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("login=octocat"), "{warnings:?}");
+        assert!(warnings[0].contains("kept its old token"), "{warnings:?}");
+        assert!(!logged.text().contains("ghp_"), "{warnings:?}");
+    }
+
+    #[test]
+    fn the_spelling_github_gives_not_stored_leaves_every_other_one_as_it_was() {
+        let secrets = Refuses::holding("github:OctoCat", "ghp_old");
+        secrets.set("github:octocat", "ghp_older").unwrap();
+        let why = store_confirmed(&secrets, "OctoCat", "ghp_new").unwrap_err();
+        assert!(matches!(why, StoreError::Store(_)), "{why:?}");
+        assert_eq!(
+            secrets.held.entries().unwrap(),
+            held(&[
+                ("github:OctoCat", "ghp_old"),
+                ("github:octocat", "ghp_older"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_still_stores_it() {
+        let secrets = Unlisted::default();
+        store_confirmed(&secrets, "OctoCat", "new").unwrap();
+        assert_eq!(
+            secrets.0.entries().unwrap(),
+            held(&[("github:OctoCat", "new")])
+        );
+    }
+
+    #[test]
+    fn a_store_whose_names_cannot_be_read_stores_nothing() {
+        let secrets = ListFails(MemorySecrets::default());
+        let why = store_confirmed(&secrets, "OctoCat", "ghp_secret").unwrap_err();
+        assert!(matches!(why, StoreError::Store(_)), "{why:?}");
+        assert!(secrets.0.entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_token_or_login_a_paste_would_refuse_is_refused() {
+        let secrets = MemorySecrets::default();
+        let blank = store_confirmed(&secrets, "OctoCat", " ").unwrap_err();
+        assert!(matches!(blank, StoreError::Blank), "{blank:?}");
+        let name = store_confirmed(&secrets, "octo/cat", "new").unwrap_err();
+        assert!(matches!(name, StoreError::UnknownName), "{name:?}");
+        assert!(secrets.entries().unwrap().is_empty());
+    }
+}
