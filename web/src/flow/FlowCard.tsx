@@ -466,13 +466,13 @@ export function FlowCard({
               {card.ready.reason}
             </p>
           )}
-          {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} />}
+          {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} tight={clamps && need.reason.length <= WHOLE_REASON_AFTER && longerThanClamp(need.reason)} />}
           {need && !card.run?.held && (
             <p data-reason className={`text-xs leading-[17px] break-words ${clamps ? "line-clamp-8 " : ""}${TONE[need.tone]}`}>
               {need.reason}
             </p>
           )}
-          {need && clamps && (need.reason.length > WHOLE_REASON_AFTER || (card.run?.held !== undefined && longerThanClamp(need.reason))) && (
+          {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
             <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
               Whole reason
             </button>

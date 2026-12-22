@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { linksIn } from "../links";
 
 type Held = "stuck" | "needs_info";
@@ -109,33 +109,60 @@ export function longerThanClamp(text: string): boolean {
   return rows > 6;
 }
 
-export function RunMessage({ kind, text, clamp = false }: { kind: Held; text: string; clamp?: boolean }) {
+function runOn(blocks: Block[]): ReactNode {
+  return blocks.map((block, at) => {
+    const Tag = block.kind;
+    return (
+      <Fragment key={at}>
+        {at > 0 && " "}
+        <Tag className="inline">
+          {block.kind === "p"
+            ? inline(block.text, `${at}`)
+            : block.items.map((item, i) => (
+                <li key={i} className="inline">
+                  {i > 0 && " "}
+                  {block.kind === "ol" ? `${block.start + i}. ` : "- "}
+                  {inline(item, `${at}.${i}`)}
+                </li>
+              ))}
+        </Tag>
+      </Fragment>
+    );
+  });
+}
+
+function laidOut(blocks: Block[]): ReactNode {
+  return blocks.map((block, at) => {
+    const gap = at > 0 ? "mt-1.5" : "";
+    if (block.kind === "p")
+      return (
+        <p key={at} className={`whitespace-pre-line ${gap}`}>
+          {inline(block.text, `${at}`)}
+        </p>
+      );
+    const items = block.items.map((item, i) => <li key={i}>{inline(item, `${at}.${i}`)}</li>);
+    if (block.kind === "ul")
+      return (
+        <ul key={at} className={`list-disc pl-4 ${gap}`}>
+          {items}
+        </ul>
+      );
+    return (
+      <ol key={at} start={block.start} className={`list-decimal pl-5 ${gap}`}>
+        {items}
+      </ol>
+    );
+  });
+}
+
+export function RunMessage({ kind, text, clamp = false, tight = false }: { kind: Held; text: string; clamp?: boolean; tight?: boolean }) {
   const head = HEAD[kind];
+  const blocks = blocksOf(capitalised(text));
   return (
     <div data-run-message={kind} className="-m-px flex flex-col gap-1 rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2">
       <p className={`font-flow-mono text-[10px] leading-[normal] font-semibold tracking-[0.12em] ${head.tone}`}>{head.text}</p>
       <div data-run-text className={`text-xs leading-[17px] break-words text-(--flow-text)${clamp ? " line-clamp-6" : ""}`}>
-        {blocksOf(capitalised(text)).map((block, at) => {
-          const gap = at > 0 ? "mt-1.5" : "";
-          if (block.kind === "p")
-            return (
-              <p key={at} className={`whitespace-pre-line ${gap}`}>
-                {inline(block.text, `${at}`)}
-              </p>
-            );
-          const items = block.items.map((item, i) => <li key={i}>{inline(item, `${at}.${i}`)}</li>);
-          if (block.kind === "ul")
-            return (
-              <ul key={at} className={`list-disc pl-4 ${gap}`}>
-                {items}
-              </ul>
-            );
-          return (
-            <ol key={at} start={block.start} className={`list-decimal pl-5 ${gap}`}>
-              {items}
-            </ol>
-          );
-        })}
+        {tight ? runOn(blocks) : laidOut(blocks)}
       </div>
     </div>
   );

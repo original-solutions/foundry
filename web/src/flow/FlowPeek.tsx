@@ -305,11 +305,14 @@ function runAsked(draft: HeldDraft | undefined): boolean {
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
   const need = needOf(card);
   const draft = useShownDraft(card);
-  const asked = runAsked(draft) && need !== undefined && ((card.run?.held !== undefined && need.reason === card.run.item.reason) || need.reason.trim() === draft?.questions?.trim());
+  const held = card.run?.held;
+  const asked = held !== undefined && runAsked(draft);
+  const own = card.run?.held ? card.run.item.reason : undefined;
+  const repeated = need?.reason === own || need?.reason.trim() === draft?.questions?.trim();
   return (
     <div data-need className="flex flex-col gap-1.5">
-      {need && card.run?.held && !asked && <RunMessage kind={card.run.held} text={need.reason} />}
-      {need && !card.run?.held && (
+      {need && held && !asked && <RunMessage kind={held} text={need.reason} />}
+      {need && (!held || (asked && !repeated)) && (
         <p data-reason className={`text-xs leading-[17px] break-words whitespace-pre-line ${TONE[need.tone]}`}>
           <Linked text={need.reason} />
         </p>
