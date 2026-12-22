@@ -7986,6 +7986,51 @@ mod disk_measuring {
     }
 
     #[tokio::test]
+    async fn a_shut_clone_and_a_file_in_its_place_do_not_fail_the_plan() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let folder = setup.folder_of(remote.project, id);
+        write(folder.with_file_name("left").join("a"), "a");
+        let clone = setup.clone_of(remote.project);
+        let clones = clone.parent().unwrap();
+        let assert_planned = |place: &Path, found: Result<_, WorkspaceError>| {
+            let found: crate::workspaces::OnDisk =
+                found.unwrap_or_else(|error| panic!("{}: {error}", place.display()));
+            let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+            assert_eq!(live, [(id, &folder)]);
+            assert_eq!(
+                names(&found.unclaimed),
+                [format!("{}/left", remote.project)]
+            );
+        };
+        for place in [&clone, clones] {
+            let mode = |mode| {
+                std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            mode(0o000);
+            let found = setup.workspaces.on_disk().await;
+            mode(0o700);
+            assert_planned(place, found);
+
+            std::fs::remove_dir_all(place).unwrap();
+            std::fs::write(place, "a file").unwrap();
+            assert_planned(place, setup.workspaces.on_disk().await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_cannot_be_looked_at_for_another_reason_fails_the_plan() {
+        let (setup, remote) = started();
+        setup.create(&remote, "main", "one").await;
+        let clone = setup.clone_of(remote.project);
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::os::unix::fs::symlink(&clone, &clone).unwrap();
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    }
+
+    #[tokio::test]
     async fn a_machine_with_no_worktrees_has_nothing_on_disk() {
         let setup = Setup::new();
         assert_eq!(

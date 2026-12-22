@@ -20,11 +20,12 @@ Status: accepted, 2026-12-22
 ## Consequences
 
 - A folder made or removed between the plan and the end of its walk can count in the part it was in when the plan was made. The next hour's measurement corrects it.
-- A clone that stays damaged stops new measurements, with a warning each hour that carries git's error, until it is repaired or removed.
+- While a clone, or the folder that holds the clones, cannot be opened, a worktree that only its checked-out branch ties to a workspace counts as unclaimed.
+- A clone that opens but stays damaged stops new measurements, with a warning each hour that carries git's error, until it is repaired or removed.
 - A field added to `Measurement` needs a default, or the kept row stops being read.
 
 ## Code
 
 - `crates/foundryd/src/storage.rs`: `measure`, `Walk`, `StopsWhenDropped`, `LISTED_OVER`
-- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `left_to_the_walk`, `is_folder`, `build_folders`
+- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `branches`, `left_to_the_walk`, `is_folder`, `build_folders`
 - `crates/foundryd/src/store/storage.rs`: `Measurement`, `keep_measurement`

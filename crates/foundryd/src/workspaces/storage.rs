@@ -104,8 +104,10 @@ impl Inner {
         project: ProjectId,
     ) -> Result<HashMap<String, String>, WorkspaceError> {
         let clone = self.clone_path(project);
-        if !tokio::fs::try_exists(&clone).await? {
-            return Ok(HashMap::new());
+        match tokio::fs::read_dir(&clone).await {
+            Ok(_) => {}
+            Err(error) if left_to_the_walk(&error) => return Ok(HashMap::new()),
+            Err(error) => return Err(error.into()),
         }
         let list = self
             .git(&clone, "worktree", ["list", "--porcelain"])
