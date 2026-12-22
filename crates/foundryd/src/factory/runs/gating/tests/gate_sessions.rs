@@ -1133,10 +1133,9 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         #[test]
         fn a_gate_session_the_worker_refuses_for_the_sandbox_backs_off_and_spends_no_retry() {
             let (rig, run, _hub) = on();
-            let refused = crate::sessions::SessionError::Sandbox(
-                crate::factory::held::SANDBOX_REASON.to_owned(),
-            )
-            .to_string();
+            let refused =
+                crate::sessions::SessionError::Sandbox(crate::sandbox::SANDBOX_REASON.to_owned())
+                    .to_string();
             let mut passes = vec![];
             for pass in 1..=30 {
                 let before = starts(&rig).len();

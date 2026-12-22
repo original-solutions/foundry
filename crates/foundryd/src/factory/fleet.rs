@@ -986,7 +986,8 @@ mod tests {
 
     mod sandbox {
         use super::*;
-        use crate::factory::held::{SANDBOX_REASON, SANDBOX_REFUSED};
+        use crate::factory::held::SANDBOX_REFUSED;
+        use crate::sandbox::SANDBOX_REASON;
 
         #[test]
         fn a_start_refused_for_the_sandbox_is_held_with_the_machine_s_words() {

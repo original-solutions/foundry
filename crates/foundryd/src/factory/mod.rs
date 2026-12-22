@@ -3349,10 +3349,13 @@ mod tests {
     #[test]
     fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
         struct Github;
-        impl github::app::Http for Github {
-            fn send(&self, request: &github::app::Request) -> Result<github::app::Reply, String> {
+        impl crate::github_http::Http for Github {
+            fn send(
+                &self,
+                request: &crate::github_http::Request,
+            ) -> Result<crate::github_http::Reply, String> {
                 assert_eq!(request.path, "/app", "{request:?}");
-                Ok(github::app::Reply {
+                Ok(crate::github_http::Reply {
                     status: 200,
                     body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
                 })
@@ -6842,9 +6845,9 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
 
         use super::*;
-        use crate::factory::github::app::{Http, Method, Reply, Request};
         use crate::factory::github::{Budget, Spent};
         use crate::factory::ledger::format_ts;
+        use crate::github_http::{Http, Method, Reply, Request};
         use crate::secrets::MemorySecrets;
         use crate::test_log::Logged;
 

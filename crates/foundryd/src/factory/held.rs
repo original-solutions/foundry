@@ -28,7 +28,8 @@ use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
 use crate::file_stamp::FileStamp;
-use crate::process::{self, Ran};
+use crate::process::ran;
+use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::ClaudeVersion;
@@ -97,60 +98,18 @@ pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 pub const SANDBOX_CHECK_EVERY: Duration = Duration::from_secs(60);
 
-pub const SANDBOX_REASON: &str =
-    "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
-
 pub const SANDBOX_NOT_SAID: &str =
     "its foundryd does not say whether it can start the sandbox: update foundryd on it";
 
 pub const SANDBOX_REFUSED: &str = "sandbox_refused";
 
-const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
-
-const PROBE_OUTPUT: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewCheck {
     pub(crate) link: PathBuf,
     pub(crate) python: PathBuf,
-}
-
-#[derive(Clone, Debug)]
-pub struct SandboxCheck {
-    pub bwrap: PathBuf,
-    pub socat: PathBuf,
-}
-
-impl SandboxCheck {
-    pub fn of_this_machine() -> Option<Self> {
-        cfg!(target_os = "linux").then(|| Self {
-            bwrap: PathBuf::from("bwrap"),
-            socat: PathBuf::from("socat"),
-        })
-    }
-
-    pub(crate) fn run(&self, clock: &dyn Clock) -> Result<(), String> {
-        ran(
-            "a user namespace inside bwrap",
-            Command::new(&self.bwrap).args([
-                "--unshare-user",
-                "--unshare-pid",
-                "--dev-bind",
-                "/",
-                "/",
-                "--proc",
-                "/proc",
-                "unshare",
-                "-Ur",
-                "true",
-            ]),
-            clock,
-        )?;
-        ran("socat -V", Command::new(&self.socat).arg("-V"), clock)?;
-        Ok(())
-    }
 }
 
 struct SandboxWatch {
@@ -753,38 +712,6 @@ impl ClaudeRead {
         ClaudeCode {
             version: self.known.map(|version| version.to_string()),
         }
-    }
-}
-
-fn ran(what: &str, command: &mut Command, clock: &dyn Clock) -> Result<String, String> {
-    match process::run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, clock, None) {
-        Ran::Exit {
-            code: Some(0),
-            stdout,
-            stderr,
-            ..
-        } => Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&stdout),
-            String::from_utf8_lossy(&stderr)
-        )),
-        Ran::Exit { code, stderr, .. } => {
-            let stderr = String::from_utf8_lossy(&stderr);
-            let last = stderr.lines().rfind(|line| !line.trim().is_empty());
-            let code = code.map_or_else(
-                || "was killed by a signal".to_owned(),
-                |code| format!("exited with code {code}"),
-            );
-            Err(match last {
-                Some(line) => format!("{what} {code}: {}", line.trim()),
-                None => format!("{what} {code}"),
-            })
-        }
-        Ran::TimedOut => Err(format!(
-            "{what} did not finish in {} s",
-            PROBE_LIMIT.as_secs()
-        )),
-        Ran::NotStarted(error) => Err(format!("{what} did not start: {error}")),
     }
 }
 
@@ -3555,7 +3482,7 @@ mod tests {
                 "the last finished probe stands while the next runs"
             );
 
-            rig.clock.advance(PROBE_LIMIT);
+            rig.clock.advance(crate::process::PROBE_LIMIT);
             wait_for(|| !alive()).await;
             assert!(!alive());
         }
@@ -3606,7 +3533,7 @@ mod tests {
             );
             assert!(lists.load(Ordering::SeqCst) >= 4);
 
-            rig.clock.advance(PROBE_LIMIT);
+            rig.clock.advance(crate::process::PROBE_LIMIT);
             wait_for(|| !alive(second)).await;
             assert!(!alive(second));
         }
@@ -3768,7 +3695,7 @@ mod tests {
                 logged.text()
             );
 
-            rig.clock.advance(PROBE_LIMIT);
+            rig.clock.advance(crate::process::PROBE_LIMIT);
             after_the_probe(&rig, &lists, 0).await;
             a_check_runs(&rig, &lists, CHECK_EVERY).await;
             settle().await;

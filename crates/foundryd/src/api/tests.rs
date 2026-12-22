@@ -6417,7 +6417,7 @@ mod github_sign_in_routes {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::factory::github::app::{Http, Reply as GithubReply, Request as GithubRequest};
+    use crate::github_http::{Http, Reply as GithubReply, Request as GithubRequest};
     use crate::github_sign_in::{NO_GH, NOT_FINISHED, UNREACHABLE};
 
     const KNOWN: &str = "gho_RouteFixtureToken0123456789abcde";
