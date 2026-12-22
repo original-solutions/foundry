@@ -471,15 +471,16 @@ async fn answer(
 
 /// `builder` as the client a carried call is made to this machine's API with: no proxy,
 /// whatever the environment says, and no redirect, so the call never leaves this machine, and at
-/// most [`CALL_LIMIT`].
+/// most `limit`.
 fn loopback(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    limit: Duration,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     builder
         .http_status_as_error(false)
         .proxy(None)
         .max_redirects(0)
-        .timeout_global(Some(CALL_LIMIT))
+        .timeout_global(Some(limit))
 }
 
 /// Makes the call to this machine's API at `api` and gives back its status, its body and whether
@@ -491,8 +492,20 @@ async fn run(
     content_type: Option<String>,
     body: Bytes,
 ) -> (u16, Bytes, bool) {
+    run_within(api, path, content_type, body, CALL_LIMIT).await
+}
+
+async fn run_within(
+    api: SocketAddr,
+    path: String,
+    content_type: Option<String>,
+    body: Bytes,
+    limit: Duration,
+) -> (u16, Bytes, bool) {
     let made = tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = loopback(ureq::Agent::config_builder()).build().into();
+        let agent: ureq::Agent = loopback(ureq::Agent::config_builder(), limit)
+            .build()
+            .into();
         let mut request = agent
             .post(format!("http://{api}{path}"))
             .header(CARRIED, "1");
@@ -506,11 +519,18 @@ async fn run(
         Ok::<_, ureq::Error>((status, Bytes::from(body), stop))
     })
     .await;
+    answered(made, limit)
+}
+
+fn answered(
+    made: Result<Result<(u16, Bytes, bool), ureq::Error>, tokio::task::JoinError>,
+    limit: Duration,
+) -> (u16, Bytes, bool) {
     match made {
         Ok(Ok(answered)) => answered,
         Ok(Err(ureq::Error::Timeout(_))) => refusal_for(
             504,
-            format!("this machine's API did not answer within {CALL_LIMIT:?}"),
+            format!("this machine's API did not answer within {limit:?}"),
             UNANSWERED,
         ),
         Ok(Err(error)) => {
@@ -1471,12 +1491,46 @@ mod tests {
         );
     }
 
+    fn unanswered(answer: (u16, Bytes, bool), status: u16) -> String {
+        assert_eq!((answer.0, answer.2), (status, false));
+        let body: serde_json::Value = serde_json::from_slice(&answer.1).unwrap();
+        assert_eq!(body["reason"], UNANSWERED, "{body}");
+        body["error"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn an_api_that_takes_the_call_and_never_replies_is_an_unanswered_504() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = listener.local_addr().unwrap();
+        let taken = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(stream);
+        });
+        let limit = Duration::from_millis(300);
+        let answer = run_within(api, "/slow".into(), None, Bytes::new(), limit).await;
+        let said = unanswered(answer, 504);
+        assert!(said.contains("did not answer within 300ms"), "{said}");
+        assert!(!taken.is_finished(), "the call was taken");
+        taken.abort();
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_task_stops_is_an_unanswered_500() {
+        let made = tokio::task::spawn_blocking(|| -> Result<(u16, Bytes, bool), ureq::Error> {
+            panic!("stopped by the test")
+        })
+        .await;
+        let said = unanswered(answered(made, CALL_LIMIT), 500);
+        assert!(said.contains("stopped before it answered"), "{said}");
+    }
+
     /// A proxy in the daemon's environment, or a redirect, would take a carried call off
     /// this machine. The builder starts with a proxy, as one read from the environment would.
     #[test]
     fn the_loopback_call_uses_no_proxy_follows_no_redirect_and_has_a_limit() {
         let proxy = ureq::Proxy::new("http://127.0.0.1:9").unwrap();
-        let config = loopback(ureq::Agent::config_builder().proxy(Some(proxy))).build();
+        let config = loopback(ureq::Agent::config_builder().proxy(Some(proxy)), CALL_LIMIT).build();
         assert!(config.proxy().is_none());
         assert_eq!(config.max_redirects(), 0);
         assert_eq!(config.timeouts().global, Some(CALL_LIMIT));
