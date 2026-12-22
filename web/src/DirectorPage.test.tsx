@@ -26,7 +26,7 @@ const summary = (seq: number): DirectorThreadEntry => ({
 });
 
 const threadOf = (...entries: DirectorThreadEntry[]): Routes => ({ "GET /api/director/thread": () => json(200, { entries } satisfies DirectorThreadList) });
-const workIs = (status: number, body: DirectorWorkShown | { error: string }): Routes => ({ "POST /api/machines/:id/director/work": () => json(status, body) });
+const workIs = (status: number, body: DirectorWorkShown | { error: string; reason?: string }): Routes => ({ "POST /api/machines/:id/director/work": () => json(status, body) });
 
 async function openPage(routes: Routes) {
   const daemon = fakeDaemon(routes);
@@ -161,7 +161,8 @@ describe("DirectorPage work", () => {
       ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }, { kind: "call", line: "Read docs/specs/P1-core.md" }, { kind: "call", line: "Grep DIRECTOR" }] }),
     });
     await showWork();
-    const work = await screen.findByRole("region", { name: "Work" });
+    await screen.findByText("I will read the spec.");
+    const work = screen.getByRole("region", { name: "Work" });
     expect([...work.querySelectorAll("p")].map((line) => line.textContent)).toEqual(["I will read the spec.", "Read docs/specs/P1-core.md", "Grep DIRECTOR", REASONING]);
     expect(reads.filter((read) => read.method === "POST")).toEqual([{ url: `/api/machines/${OTHER}/director/work`, method: "POST", body: { stamp: { seq: 7, by: ME } } }]);
   });
@@ -181,13 +182,13 @@ describe("DirectorPage work", () => {
   });
 
   it.each(["laptop is offline", "the link to laptop is down", `machine ${OTHER} is not in the machine list`])("says the machine is offline when the carry answers %s", async (error) => {
-    await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(503, { error }) });
+    await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(503, { error, reason: "offline" }) });
     await showWork();
     expect(await screen.findByText("This work is on laptop, which is offline.")).toBeDefined();
   });
 
   it("says offline of a machine the fleet no longer lists, without its id", async () => {
-    await openPage({ ...threadOf(event(1, { work: "machine-9" })), ...workIs(503, { error: "machine machine-9 is not in the machine list" }) });
+    await openPage({ ...threadOf(event(1, { work: "machine-9" })), ...workIs(503, { error: "machine machine-9 is not in the machine list", reason: "offline" }) });
     await showWork();
     expect(await screen.findByText("This work is on a machine that is offline.")).toBeDefined();
   });
@@ -213,6 +214,19 @@ describe("DirectorPage work", () => {
     expect(screen.getAllByRole("region", { name: "Work" })).toHaveLength(1);
     fireEvent.click(within(second).getByRole("button", { name: "Hide work" }));
     expect(screen.queryByRole("region", { name: "Work" })).toBeNull();
+  });
+
+  it("keeps the work it has read when it is opened again and the machine has gone offline", async () => {
+    const { answer, reads } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
+    await showWork();
+    await screen.findByText("I will read the spec.");
+    answer("POST /api/machines/:id/director/work", () => json(503, { error: "laptop is offline", reason: "offline" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await showWork();
+    await waitFor(() => expect(reads.filter((read) => read.method === "POST")).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByText("I will read the spec.")).toBeDefined();
+    expect(screen.queryByText(/which is offline/)).toBeNull();
   });
 
   it("stops asking when the work is hidden before it arrives", async () => {

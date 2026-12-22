@@ -2788,7 +2788,7 @@ describe("App", () => {
       const entry: DirectorThreadList["entries"][number] = { kind: "event", stamp: { seq: 1, by: ME }, at: "2026-12-20T09:05:00Z", event: { kind: "ruling_saved" }, text: "The finding stands.", work: OTHER };
       daemonActions({
         "GET /api/director/thread": () => json(200, { entries: [entry] } satisfies DirectorThreadList),
-        "POST /api/machines/:id/director/work": () => json(503, { error: "laptop is offline" }),
+        "POST /api/machines/:id/director/work": () => json(503, { error: "laptop is offline", reason: "offline" }),
       });
       const router = await open("/machines", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }) });
       fireEvent.keyDown(window, { key: "k", metaKey: true });
