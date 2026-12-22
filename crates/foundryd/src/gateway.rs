@@ -1511,9 +1511,11 @@ mod tests {
 
     mod removed_machine {
         use foundry_proto::settings::{Machine as Member, SettingKey, Stamp, StampKey};
+        use serde_json::json;
 
         use super::*;
         use crate::clock::FakeClock;
+        use crate::session_keys::Http;
 
         const TITLE: &str = "Removed machine not revoked at the gateway";
 
@@ -1588,11 +1590,87 @@ mod tests {
             }
 
             fn raised(&self, coordinator: bool) -> Vec<Item> {
-                self.reader
+                self.raised_by(&self.reader, coordinator)
+            }
+
+            fn raised_by(&self, reader: &Reader, coordinator: bool) -> Vec<Item> {
+                reader
                     .items(&self.fleet(coordinator))
                     .into_iter()
                     .filter(|item| item.kind == Kind::RemovedMachineNotRevoked)
                     .collect()
+            }
+
+            fn reader_in(&self, mode: KeysMode, url: &str) -> Arc<Reader> {
+                let keys = Keys::open(self.machine.secrets.clone()).unwrap();
+                let session_keys = Arc::new(SessionKeys::new(
+                    self.clock.clone(),
+                    Arc::new(Http),
+                    keys.clone(),
+                ));
+                Arc::new(
+                    Reader::new(Some(url.to_owned()), self.machine.secrets.clone())
+                        .with_clock(self.clock.clone())
+                        .with_keys(mode, keys, session_keys),
+                )
+            }
+        }
+
+        struct PoolStub {
+            url: String,
+            pool: Mutex<(StatusCode, String)>,
+            asked: Mutex<Vec<String>>,
+        }
+
+        impl PoolStub {
+            async fn listing(machines: &[MachineId]) -> Arc<Self> {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let stub = Arc::new(Self {
+                    url: format!("http://{}", listener.local_addr().unwrap()),
+                    pool: Mutex::new((StatusCode::OK, Self::body(1, machines))),
+                    asked: Mutex::default(),
+                });
+                let served = stub.clone();
+                let app = Router::new().fallback(move |request: axum::extract::Request| {
+                    let path = request.uri().path().to_owned();
+                    served
+                        .asked
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} {path}", request.method()));
+                    let pool = served.pool.lock().unwrap().clone();
+                    async move {
+                        if path == POOL_ROUTE {
+                            pool
+                        } else {
+                            let files = json!({ "files": [account(json!([]))] });
+                            (StatusCode::OK, files.to_string())
+                        }
+                    }
+                });
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                stub
+            }
+
+            fn body(version: u64, machines: &[MachineId]) -> String {
+                let machines: Vec<String> = machines.iter().map(ToString::to_string).collect();
+                json!({
+                    "version": version,
+                    "keys_epoch": 7,
+                    "enrolled_machines": machines,
+                    "fleet": { "state": "free", "horizon": null },
+                })
+                .to_string()
+            }
+
+            fn answers(&self, status: StatusCode, body: &str) {
+                *self.pool.lock().unwrap() = (status, body.to_owned());
+            }
+
+            fn only_asked(&self, request: &str) {
+                let asked = self.asked.lock().unwrap();
+                assert!(!asked.is_empty());
+                assert!(asked.iter().all(|asked| asked == request), "{asked:?}");
             }
         }
 
@@ -1683,42 +1761,54 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_machine_that_reads_no_pool_never_raises_it_and_sends_the_gateway_no_revoke() {
-            let asked = Arc::new(Mutex::new(Vec::new()));
-            let heard = asked.clone();
-            let app = Router::new().fallback(move |request: axum::extract::Request| {
-                heard.lock().unwrap().push(format!(
-                    "{} {}",
-                    request.method(),
-                    request.uri().path()
-                ));
-                async move {
-                    axum::Json(serde_json::json!({
-                        "observed_at": "now",
-                        "files": [account(serde_json::json!([]))]
-                    }))
+        async fn an_issued_or_static_machine_raises_it_as_an_issued_one_does_and_sends_no_revoke() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let rig = Rig::new();
+                let stub = PoolStub::listing(&[rig.me, rig.kept, rig.removed]).await;
+                let reader = rig.reader_in(mode, &stub.url);
+                let raised = || {
+                    let count = rig.raised_by(&reader, true).len();
+                    assert_eq!(rig.raised_by(&reader, false).len(), count, "{mode:?}");
+                    count
+                };
+                assert_eq!(raised(), 0, "{mode:?}");
+                reader.read_once().await;
+                assert_eq!(reader.health(), Some(Health::Healthy), "{mode:?}");
+                assert_eq!(raised(), 1, "{mode:?}");
+                for (status, body) in [
+                    (StatusCode::UNAUTHORIZED, "{}".to_owned()),
+                    (StatusCode::OK, "not JSON".to_owned()),
+                    (StatusCode::OK, PoolStub::body(2, &[rig.me, rig.kept])),
+                ] {
+                    stub.answers(status, &body);
+                    reader.read_once().await;
+                    assert!(
+                        matches!(reader.health(), Some(Health::Unanswered(_))),
+                        "{mode:?} {status} {body}"
+                    );
+                    assert_eq!(raised(), 1, "{mode:?} {status} {body}");
                 }
-            });
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                rig.clock.advance(STALE_AFTER + Duration::from_secs(1));
+                assert_eq!(raised(), 1, "{mode:?}");
+                stub.answers(StatusCode::OK, &PoolStub::body(1, &[rig.me, rig.kept]));
+                reader.read_once().await;
+                assert_eq!(raised(), 0, "{mode:?}");
+                stub.only_asked("GET /v0/foundry/pool");
+            }
+        }
 
+        #[tokio::test]
+        async fn a_static_machine_reads_no_pool_never_raises_it_and_sends_no_revoke() {
             let rig = Rig::new();
-            let reader = Arc::new(
-                Reader::new(Some(format!("http://{addr}")), rig.machine.secrets.clone())
-                    .with_clock(rig.clock.clone()),
-            );
+            let stub = PoolStub::listing(&[rig.me, rig.kept, rig.removed]).await;
+            let reader = rig.reader_in(KeysMode::Static, &stub.url);
             reader.read_once().await;
             reader.read_once().await;
             assert_eq!(reader.health(), Some(Health::Healthy));
             assert_eq!(reader.pool_reading(), None);
             assert!(reader.items(&rig.fleet(true)).is_empty());
             assert!(reader.items(&rig.fleet(false)).is_empty());
-            let asked = asked.lock().unwrap().clone();
-            assert!(!asked.is_empty());
-            for request in &asked {
-                assert_eq!(request, "GET /v0/management/auth-files", "{asked:?}");
-            }
+            stub.only_asked("GET /v0/management/auth-files");
         }
     }
 
