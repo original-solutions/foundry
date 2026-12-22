@@ -922,6 +922,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        notify_webhook: None,
         session_keys: None,
         claude: None,
         hub: None,
@@ -951,7 +952,8 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
                 Some(&Capabilities {
                     machine_settings: true,
                     hosts: true,
-                    start_choices: true
+                    start_choices: true,
+                    council_settle: true
                 }),
                 "{capabilities:?}"
             );
@@ -8957,5 +8959,50 @@ mod scheduled_start {
         assert_eq!(reply.status, 201, "{}", reply.body);
         let session: SessionId = reply.id();
         assert_eq!(session_record(&daemon, session).body.origin, Some(origin));
+    }
+}
+
+mod notify_webhook {
+    use super::*;
+
+    const URL: &str = "https://hooks.example.test/unique-hook-mark";
+
+    #[tokio::test]
+    async fn the_secrets_route_stores_it_and_answers_with_no_body() {
+        let daemon = Daemon::new(TURN).await;
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets"),
+                &secret("notify-webhook", URL),
+                false,
+            )
+            .await;
+        assert_eq!((reply.status, reply.body.as_str()), (204, ""));
+        assert_eq!(daemon.held("notify-webhook").as_deref(), Some(URL));
+    }
+
+    #[tokio::test]
+    async fn a_value_that_is_no_web_url_is_400_with_no_part_of_it_and_stores_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        for value in [
+            "hooks.example.test/unique-hook-mark",
+            "ftp://unique-hook-mark",
+            TOKEN,
+        ] {
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret("notify-webhook", value),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 400, "{value}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "the notification webhook must be an http or https URL with a host, on one line",
+                "{value}"
+            );
+            assert_eq!(daemon.held("notify-webhook"), None, "{value}");
+        }
     }
 }

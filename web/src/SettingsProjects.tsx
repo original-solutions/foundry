@@ -58,7 +58,7 @@ const HELP = {
   logins:
     "The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default.",
   director:
-    "The GitHub login the Director posts answers, retries and rulings under. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.",
+    "Only for rulings on review-gate findings: the GitHub login the Director posts them under. Answers and retries need no login. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.",
 };
 const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
 

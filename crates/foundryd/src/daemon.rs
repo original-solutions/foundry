@@ -37,6 +37,7 @@ use crate::machine;
 use crate::placement;
 use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
+use crate::storage;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
@@ -531,13 +532,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
+    let user_home: Option<PathBuf> = match &seams.user_home {
+        Some(home) => Some(home.clone()),
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
-        .with_review_link(crate::factory::held::review_link(match &seams.user_home {
-            Some(home) => Some(home.clone().into()),
-            None => std::env::var_os("HOME"),
-        }))
+        .with_review_link(crate::factory::held::review_link(
+            user_home.clone().map(Into::into),
+        ))
         .with_clock(clock.clone());
     #[cfg(test)]
     let workspaces = match &seams.gh {
@@ -555,10 +559,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         None => {}
     }
     let lessons = crate::lessons::Queue::new();
-    let lessons_hub = crate::skills::hub::path(match &seams.user_home {
-        Some(home) => Some(home.clone().into()),
-        None => std::env::var_os("HOME"),
-    });
+    let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
@@ -837,6 +838,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
+        (
+            "disk measuring",
+            Box::pin(storage::run(
+                store.clone(),
+                workspaces.clone(),
+                storage::Places::new(home.clone(), user_home),
+            )),
+        ),
         ("peer sync", {
             let peers = peers.clone();
             Box::pin(async move { peers.run().await })
@@ -1021,7 +1030,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             .into_iter()
             .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
         {
-            Some(watched) => self.trackers.director_posting(&watched.director),
+            Some(watched) => self
+                .trackers
+                .director_posting(&watched.repo, &watched.logins),
             None => crate::factory::github::DirectorPosting::never(format!(
                 "no project whose factory is on works {repo}"
             )),
@@ -1502,19 +1513,19 @@ mod tests {
             }
         }
 
-        #[test]
-        fn beside_the_retrier_the_director_posts_as_the_login_the_repos_project_names() {
-            let poster = retrier()
-                .director_posting(&settings("foundry-director", true), "RawPHP/softfac")
-                .poster()
-                .unwrap();
-            assert_eq!(poster.login(), "foundry-director");
-        }
+        mod project_connection {
+            use super::*;
 
-        #[test]
-        fn beside_the_retrier_a_project_naming_no_director_never_posts_as_its_factory_login() {
-            let reason = never(retrier().director_posting(&settings("", true), "rawphp/softfac"));
-            assert!(reason.contains("director"), "{reason}");
+            #[test]
+            fn beside_the_retrier_the_director_posts_as_the_projects_login_whatever_its_field_names()
+             {
+                for director in ["foundry-director", "", "bad login"] {
+                    let posting =
+                        retrier().director_posting(&settings(director, true), "RawPHP/softfac");
+                    posting.could_post().unwrap();
+                    assert_eq!(posting.poster().unwrap().login(), "other-login");
+                }
+            }
         }
 
         #[test]
@@ -2443,6 +2454,7 @@ mod tests {
                     "the logins and skill this machine holds",
                     "machine sampling",
                     "usage recording",
+                    "disk measuring",
                     "peer sync",
                     "the keys the machine list carries",
                     "updates",
