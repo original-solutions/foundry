@@ -20,6 +20,7 @@ use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+pub mod cleanups;
 mod db;
 pub mod factory;
 #[cfg(test)]
@@ -134,6 +135,25 @@ const MIGRATIONS: &[&str] = &[
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END
          )
          WHERE kind = 'away_post';",
+    "CREATE TABLE cleanups (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         at INTEGER NOT NULL,
+         ended INTEGER,
+         project TEXT,
+         workspace TEXT,
+         name TEXT,
+         kind TEXT NOT NULL,
+         reason TEXT NOT NULL,
+         folder TEXT,
+         state TEXT NOT NULL,
+         bytes INTEGER,
+         tries INTEGER NOT NULL,
+         error TEXT
+     );",
+    "CREATE TABLE own_thread_count (
+         only INTEGER PRIMARY KEY CHECK (only = 1),
+         count INTEGER NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -212,6 +232,8 @@ pub enum StoreError {
         i64::MAX
     )]
     TooLarge { what: &'static str, value: u64 },
+    #[error("store: a Director thread entry was refused beside the record it reports: {0:?}")]
+    ThreadEntry(Applied),
 }
 
 pub const USAGE_ROLLUP_STEP: i64 = 900;
@@ -302,6 +324,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    ThreadEntry,
     Workspace,
 }
 

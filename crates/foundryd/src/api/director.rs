@@ -46,6 +46,8 @@ pub(crate) trait DirectorHost: Send + Sync + 'static {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
 
+    fn transcript(&self, session: SessionId) -> Option<String>;
+
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
@@ -100,6 +102,10 @@ impl DirectorHost for LiveHost<Director> {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
         self.look_session(session)
+    }
+
+    fn transcript(&self, session: SessionId) -> Option<String> {
+        self.transcript_of(session)
     }
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -190,6 +196,7 @@ fn result(outcome: Outcome) -> DirectorResult {
             text,
             citations: citations.into_iter().map(citation).collect(),
             learnings: Vec::new(),
+            transcript: None,
         },
         Outcome::Person { reason } => DirectorResult::Person { reason },
     }
@@ -415,6 +422,7 @@ impl Job {
             }
         };
         let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        let path = self.host.transcript(session);
         ending.end().await;
         let message = match looked {
             Err(_) => return failed("timed-out"),
@@ -440,9 +448,11 @@ impl Job {
                 if let DirectorResult::Answer {
                     citations,
                     learnings,
+                    transcript,
                     ..
                 } = &mut result
                 {
+                    *transcript = path;
                     for cited in citations.iter() {
                         let DirectorCitation::Learning(number) = cited else {
                             continue;
@@ -546,6 +556,7 @@ mod tests {
         ended: AtomicUsize,
         prepared: AtomicUsize,
         started: Mutex<Vec<Started>>,
+        transcript: Mutex<Option<String>>,
     }
 
     impl Host {
@@ -557,6 +568,7 @@ mod tests {
                 ended: AtomicUsize::new(0),
                 prepared: AtomicUsize::new(0),
                 started: Mutex::default(),
+                transcript: Mutex::default(),
             })
         }
 
@@ -615,6 +627,12 @@ mod tests {
                 Script::Gone => Look::Gone,
             };
             Box::pin(async move { look })
+        }
+
+        fn transcript(&self, session: SessionId) -> Option<String> {
+            let running = self.ended.load(Ordering::SeqCst) == 0;
+            let path = self.transcript.lock().unwrap().clone();
+            path.filter(|_| running && session == SessionId(Uuid::from_u128(0xd5)))
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -803,6 +821,7 @@ mod tests {
                     number: 3,
                     text: redact(&format!("Widgets turn left. {SECRET}")),
                 }],
+                transcript: None,
             };
             assert_eq!(
                 text,
@@ -830,8 +849,22 @@ mod tests {
                     text: "Turn it left.\nperson x\nfailed timed-out".into(),
                     citations: vec![DirectorCitation::Issue],
                     learnings: Vec::new(),
+                    transcript: None,
                 })
             );
+        }
+
+        #[tokio::test]
+        async fn an_answer_names_the_newest_transcript_its_session_had_before_it_was_ended() {
+            let rig = rig(Script::EndsWith(passing()));
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let DirectorResult::Answer { transcript, .. } = rig.result(start()).await else {
+                panic!("no answer");
+            };
+
+            assert_eq!(transcript.as_deref(), Some("/t/newest.jsonl"));
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
         }
 
         #[tokio::test]

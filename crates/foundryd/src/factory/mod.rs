@@ -61,6 +61,7 @@ mod credential;
 pub mod cutoff;
 pub mod director;
 pub mod director_records;
+pub mod director_thread;
 pub mod file_read;
 pub mod fleet;
 pub mod gate;

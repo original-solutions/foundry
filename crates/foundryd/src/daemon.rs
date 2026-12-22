@@ -156,13 +156,24 @@ fn start() -> Result<(), DaemonError> {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
         .try_init();
+    let installed = update::runs_from_current(&home);
+    let ready_for_the_next = || {
+        if installed && update::went_back_before_mark_kinds(&home) {
+            crate::sessions::factory::cut_marks_for_an_earlier_build(&home);
+        }
+    };
     if !update::starting(&home) {
+        ready_for_the_next();
         return Ok(());
+    }
+    if installed && let Err(error) = update::note_mark_kinds(&home) {
+        tracing::warn!(%error, "this version's folder cannot be written, so a later version that goes back to it cuts the factory marks");
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home, port));
+    let result = runtime.block_on(serve(home.clone(), port));
     runtime.shutdown_timeout(EXIT_WITHIN);
+    ready_for_the_next();
     result
 }
 

@@ -731,7 +731,7 @@ impl Inner {
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
-                    f.project,
+                    f.mark,
                     f.first_body.clone(),
                     f.comment,
                     self.hider().also(token.clone()),
@@ -810,10 +810,10 @@ impl Inner {
                 }
                 let stage = seen.map(|seen| seen.stage);
                 match marked {
-                    Some((folder, project, body, comment, hider)) => {
+                    Some((folder, mark, body, comment, hider)) => {
                         let body_path = factory::write_files(
                             &folder,
-                            project,
+                            mark,
                             workspace,
                             body.as_deref(),
                             &hider,
@@ -920,7 +920,7 @@ impl Inner {
                 let mut state = lock(&self.factory);
                 let ended = state.ended.get(&workspace).copied().unwrap_or(0) != factory.generation;
                 if !ended {
-                    state.marks.insert(id, factory.project);
+                    state.marks.insert(id, factory.mark);
                     if gate {
                         state.gate.insert(id);
                     }
