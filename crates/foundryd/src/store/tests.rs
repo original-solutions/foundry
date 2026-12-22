@@ -1063,10 +1063,6 @@ fn since_fails_on_a_known_kind_with_a_state_this_build_does_not_know() {
     assert_eq!(store.since(owner, 2).unwrap(), vec![terminal(owner, 3)]);
 }
 
-/// Review focus 3: clocks on two machines can disagree by minutes, so nothing in the
-/// schema holds a time a query could order by. Records order only by their version. The one
-/// exception is the `usage` table, whose `at` is this machine's own clock: its rows are this
-/// machine's utilisation, not records, and never sync (`crate::usage`).
 #[test]
 fn no_column_in_the_schema_holds_a_time() {
     let (_dir, store) = open();
@@ -1081,8 +1077,14 @@ fn no_column_in_the_schema_holds_a_time() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!tables.is_empty());
-    assert!(tables.iter().any(|table| table == "usage"));
-    for table in tables.into_iter().filter(|table| table != "usage") {
+    let timed = ["usage", "cleanups"];
+    for table in timed {
+        assert!(tables.iter().any(|name| name == table), "{table}");
+    }
+    for table in tables
+        .into_iter()
+        .filter(|table| !timed.contains(&table.as_str()))
+    {
         let mut columns = store
             .db
             .conn()
@@ -3774,6 +3776,271 @@ fn usage_rows_are_not_records_and_never_sync() {
     store.record_usage(60, 10.0, 11.0).unwrap();
     assert!(store.since(me, 0).unwrap().is_empty());
     assert!(store.versions().unwrap().is_empty());
+}
+
+mod cleanups {
+    use super::*;
+    use crate::store::cleanups::{Cleaned, Cleanup, CleanupState};
+
+    const DAY: i64 = 86_400;
+    const NOW: i64 = 1_800_000_000;
+
+    fn cleaned() -> Cleaned {
+        Cleaned {
+            project: Some(ProjectId(uuid::Uuid::from_u128(2))),
+            workspace: Some(WorkspaceId(uuid::Uuid::from_u128(1))),
+            name: Some("printer".into()),
+            kind: "worktree",
+            reason: "archived by hand",
+        }
+    }
+
+    fn started(store: &mut Store, at: i64) -> i64 {
+        store
+            .start_cleanup(WorkspaceId::random(), at, &cleaned())
+            .unwrap()
+    }
+
+    fn ended(store: &mut Store, at: i64, bytes: Option<u64>) -> i64 {
+        let id = started(store, at);
+        if let Some(bytes) = bytes {
+            store.measure_cleanup(id, bytes).unwrap();
+        }
+        store.finish_cleanup(id, at).unwrap();
+        id
+    }
+
+    fn only(rows: Vec<Cleanup>) -> Cleanup {
+        let [row] = <[Cleanup; 1]>::try_from(rows).unwrap();
+        row
+    }
+
+    fn ids(rows: &[Cleanup]) -> Vec<i64> {
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn a_cleanup_waits_from_its_start_and_is_done_at_its_end() {
+        let (_dir, mut store) = open();
+        let folder = WorkspaceId::random();
+        let id = store.start_cleanup(folder, NOW, &cleaned()).unwrap();
+        let waiting = Cleanup {
+            id,
+            at: NOW,
+            ended: None,
+            project: cleaned().project,
+            workspace: cleaned().workspace,
+            name: Some("printer".into()),
+            kind: "worktree".into(),
+            reason: "archived by hand".into(),
+            folder: Some(folder),
+            state: CleanupState::Waiting,
+            bytes: None,
+            tries: 0,
+            error: None,
+        };
+        assert_eq!(store.open_cleanups().unwrap(), vec![waiting.clone()]);
+        assert_eq!(store.done_cleanups(None).unwrap(), Vec::new());
+
+        store.measure_cleanup(id, 4096).unwrap();
+        store.finish_cleanup(id, NOW + 5).unwrap();
+
+        assert_eq!(store.open_cleanups().unwrap(), Vec::new());
+        assert_eq!(
+            store.done_cleanups(None).unwrap(),
+            vec![Cleanup {
+                ended: Some(NOW + 5),
+                state: CleanupState::Done,
+                bytes: Some(4096),
+                ..waiting
+            }]
+        );
+    }
+
+    #[test]
+    fn a_row_with_nothing_known_reads_back_empty() {
+        let (_dir, mut store) = open();
+        let unknown = Cleaned {
+            project: None,
+            workspace: None,
+            name: None,
+            kind: "unknown",
+            reason: "left by an earlier run",
+        };
+        store
+            .start_cleanup(WorkspaceId::random(), NOW, &unknown)
+            .unwrap();
+        let row = only(store.open_cleanups().unwrap());
+        assert_eq!((row.project, row.workspace, row.name), (None, None, None));
+        assert_eq!(row.kind, "unknown");
+    }
+
+    #[test]
+    fn a_removal_in_place_is_done_with_no_size_and_no_folder() {
+        let (_dir, mut store) = open();
+        store
+            .record_cleanup_in_place(NOW, NOW + 2, &cleaned())
+            .unwrap();
+        let row = only(store.done_cleanups(None).unwrap());
+        assert_eq!((row.at, row.ended), (NOW, Some(NOW + 2)));
+        assert_eq!((row.folder, row.bytes, row.tries), (None, None, 0));
+        assert_eq!(row.reason, "archived by hand");
+    }
+
+    #[test]
+    fn a_folder_started_again_keeps_its_row_and_its_first_size() {
+        let (_dir, mut store) = open();
+        let folder = WorkspaceId::random();
+        let id = store.start_cleanup(folder, NOW, &cleaned()).unwrap();
+        store.measure_cleanup(id, 100).unwrap();
+        store.fail_cleanup(id, "Permission denied").unwrap();
+        let later = Cleaned {
+            kind: "unknown",
+            reason: "left by an earlier run",
+            ..cleaned()
+        };
+
+        assert_eq!(store.start_cleanup(folder, NOW + 9, &later).unwrap(), id);
+        store.measure_cleanup(id, 7).unwrap();
+
+        let row = only(store.open_cleanups().unwrap());
+        assert_eq!(row.state, CleanupState::Failed);
+        assert_eq!((row.at, row.bytes, row.tries), (NOW, Some(100), 1));
+        assert_eq!(row.error.as_deref(), Some("Permission denied"));
+        assert_eq!((&*row.kind, &*row.reason), ("worktree", "archived by hand"));
+    }
+
+    #[test]
+    fn each_failed_try_is_counted_with_the_last_error() {
+        let (_dir, mut store) = open();
+        let id = started(&mut store, NOW);
+        store.fail_cleanup(id, "Permission denied").unwrap();
+        store.fail_cleanup(id, "Is a mount point").unwrap();
+        let row = only(store.open_cleanups().unwrap());
+        assert_eq!((row.state, row.tries), (CleanupState::Failed, 2));
+        assert_eq!(row.error.as_deref(), Some("Is a mount point"));
+        assert_eq!(row.ended, None);
+    }
+
+    #[test]
+    fn a_lost_row_is_done_without_a_size_and_a_done_row_is_not_lost() {
+        let (_dir, mut store) = open();
+        let gone = started(&mut store, NOW);
+        store.measure_cleanup(gone, 100).unwrap();
+        let done = ended(&mut store, NOW, Some(200));
+
+        store.lose_cleanup(gone, NOW + 60).unwrap();
+        store.lose_cleanup(done, NOW + 60).unwrap();
+
+        let rows = store.done_cleanups(None).unwrap();
+        assert_eq!(ids(&rows), [done, gone]);
+        assert_eq!((rows[0].ended, rows[0].bytes), (Some(NOW), Some(200)));
+        assert_eq!((rows[1].ended, rows[1].bytes), (Some(NOW + 60), None));
+    }
+
+    #[test]
+    fn a_done_row_goes_90_days_after_it_ended_and_another_stays() {
+        let (_dir, mut store) = open();
+        let open = started(&mut store, NOW - 400 * DAY);
+        let old = started(&mut store, NOW - 400 * DAY);
+        store.finish_cleanup(old, NOW - 90 * DAY).unwrap();
+        let kept = started(&mut store, NOW - 400 * DAY);
+        store.finish_cleanup(kept, NOW - 90 * DAY + 1).unwrap();
+
+        store.forget_cleanups(NOW).unwrap();
+
+        assert_eq!(ids(&store.open_cleanups().unwrap()), [open]);
+        assert_eq!(ids(&store.done_cleanups(None).unwrap()), [kept]);
+    }
+
+    #[test]
+    fn a_row_number_is_never_used_again() {
+        let (_dir, mut store) = open();
+        let gone = ended(&mut store, NOW - 91 * DAY, None);
+        store.forget_cleanups(NOW).unwrap();
+        assert_eq!(store.done_cleanups(None).unwrap(), Vec::new());
+        assert!(started(&mut store, NOW) > gone);
+    }
+
+    #[test]
+    fn done_rows_come_newest_number_first_a_hundred_at_a_time() {
+        let (_dir, mut store) = open();
+        let mut all: Vec<i64> = (0..205)
+            .map(|n| ended(&mut store, NOW - n * 60, None))
+            .collect();
+        let waiting = started(&mut store, NOW);
+        all.reverse();
+
+        let first = ids(&store.done_cleanups(None).unwrap());
+        let next = ids(&store.done_cleanups(first.last().copied()).unwrap());
+        let last = ids(&store.done_cleanups(next.last().copied()).unwrap());
+
+        assert_eq!(first, all[..100]);
+        assert_eq!(next, all[100..200]);
+        assert_eq!(last, all[200..]);
+        assert_eq!(ids(&store.open_cleanups().unwrap()), [waiting]);
+    }
+
+    #[test]
+    fn rows_not_done_come_newest_number_first_whatever_their_time() {
+        let (_dir, mut store) = open();
+        let one = started(&mut store, NOW);
+        let two = started(&mut store, NOW - DAY);
+        store.fail_cleanup(one, "Permission denied").unwrap();
+        ended(&mut store, NOW, None);
+        assert_eq!(ids(&store.open_cleanups().unwrap()), [two, one]);
+    }
+
+    #[test]
+    fn the_bytes_freed_are_of_rows_done_in_the_last_7_days() {
+        let (_dir, mut store) = open();
+        assert_eq!(store.cleanup_bytes_freed(NOW).unwrap(), 0);
+        ended(&mut store, NOW - 7 * DAY, Some(1));
+        ended(&mut store, NOW - 7 * DAY + 1, Some(20));
+        ended(&mut store, NOW, Some(300));
+        ended(&mut store, NOW, None);
+        let waiting = started(&mut store, NOW);
+        store.measure_cleanup(waiting, 4000).unwrap();
+        assert_eq!(store.cleanup_bytes_freed(NOW).unwrap(), 320);
+    }
+
+    #[test]
+    fn rows_not_done_after_three_tries_are_counted() {
+        let (_dir, mut store) = open();
+        for tries in [0, 2, 3, 4] {
+            let id = started(&mut store, NOW);
+            for _ in 0..tries {
+                store.fail_cleanup(id, "Permission denied").unwrap();
+            }
+        }
+        let id = started(&mut store, NOW);
+        for _ in 0..3 {
+            store.fail_cleanup(id, "Permission denied").unwrap();
+        }
+        store.finish_cleanup(id, NOW).unwrap();
+        assert_eq!(store.stuck_cleanups().unwrap(), 2);
+        assert_eq!(only(store.done_cleanups(None).unwrap()).tries, 3);
+    }
+
+    #[test]
+    fn the_log_never_moves_the_fleets_revision() {
+        let (_dir, mut store) = open();
+        let before = store.fleet_revision().unwrap();
+        ended(&mut store, NOW, Some(1));
+        assert_eq!(store.fleet_revision().unwrap(), before);
+    }
+
+    #[test]
+    fn the_log_orders_only_by_row_number() {
+        let source = include_str!("cleanups.rs");
+        let orders: Vec<&str> = source
+            .split("ORDER BY ")
+            .skip(1)
+            .map(|rest| rest.split_whitespace().next().unwrap())
+            .collect();
+        assert!(!orders.is_empty());
+        assert!(orders.iter().all(|column| *column == "id"), "{orders:?}");
+    }
 }
 
 mod host_session_reads {
