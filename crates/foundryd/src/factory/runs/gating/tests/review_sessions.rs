@@ -5593,6 +5593,63 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert!(reads.is_empty(), "{reads:?}");
                     }
 
+                    mod needs_a_person {
+                        use super::*;
+
+                        const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
+
+                        fn placed_needing_a_person(flow: &mut Flow) {
+                            flow.started_with(NEEDS);
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(open(1, (1, 0)))),
+                                sent_back_at(1)
+                            );
+                            let step = stops(flow, STOP);
+                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                                panic!("the stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule(flow, &asked), GateStep::Running);
+                            fleet(flow, 2, &[1], None);
+                        }
+
+                        #[test]
+                        fn the_ruled_gates_results_comment_ends_with_the_list_of_the_receipt_it_reuses()
+                         {
+                            let mut flow = arbitrated();
+                            placed_needing_a_person(&mut flow);
+                            assert_eq!(
+                                ruled(&flow, "ruling F1 wrong: the test covers it"),
+                                GateStep::NotReady
+                            );
+                            view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                            reviewing(&mut flow);
+                            let mut step = flow.finishes(ReviewState::Done, Some(passing(2)));
+                            for _ in 0..8 {
+                                if matches!(step, GateStep::Passed { .. }) {
+                                    break;
+                                }
+                                flow.show(SessionState::Finished);
+                                step = flow.go();
+                            }
+                            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            let req = log.session_req(2).expect("the ruled gate");
+                            assert_eq!(req.needs_person.len(), 1);
+                            let posted = results(&flow);
+                            assert_eq!(posted.len(), 1, "{posted:?}");
+                            assert!(posted[0].contains("(attempt 2,"), "{posted:?}");
+                            let comment = posted[0].split("\n\n<!-- ").next().unwrap();
+                            assert!(
+                                comment.ends_with(&format!(
+                                    "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n\n- [ ] It works.: a person opens the page",
+                                    crate::factory::text::short_sha(HEAD)
+                                )),
+                                "{comment}"
+                            );
+                        }
+                    }
+
                     #[test]
                     fn an_open_round_on_the_ruled_gate_sends_the_session_back_and_counts_a_round() {
                         let mut flow = arbitrated();
