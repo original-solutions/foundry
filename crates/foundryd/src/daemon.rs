@@ -354,8 +354,6 @@ pub(crate) struct Seams {
     pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
-    #[cfg(test)]
-    pub github: Option<Arc<dyn Http>>,
 }
 
 pub(crate) struct Node {
@@ -575,7 +573,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_session_keys(gateway_keys, session_keys)
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
-    let sessions = match seams.github {
+    let sessions = match seams.github.clone() {
         Some(http) => sessions.with_github(http),
         None => sessions,
     };
