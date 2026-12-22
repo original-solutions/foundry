@@ -1,4 +1,4 @@
-# 140. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new
+# 141. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new
 
 Status: accepted, 2026-12-23
 
