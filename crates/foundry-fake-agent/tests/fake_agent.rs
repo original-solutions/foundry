@@ -1151,6 +1151,48 @@ steps:
     }
 
     #[test]
+    fn with_codex_home_unset_or_empty_login_and_status_use_home_dot_codex() {
+        for (name, unset) in [("unset", true), ("empty", false)] {
+            let codex = Codex::new(&format!("fallback-{name}"));
+            let script = codex.dir.path().join("script.yaml");
+            std::fs::write(&script, SIGNED_IN).unwrap();
+            let run = |args: &[&str]| {
+                let mut command = Command::new(AGENT);
+                command
+                    .arg("codex")
+                    .arg("--script")
+                    .arg(&script)
+                    .args(args)
+                    .env("HOME", codex.dir.path())
+                    .current_dir(codex.dir.path())
+                    .stdin(Stdio::null());
+                if unset {
+                    command.env_remove("CODEX_HOME");
+                } else {
+                    command.env("CODEX_HOME", "");
+                }
+                command.output().unwrap()
+            };
+
+            let output = run(&["login", "status"]);
+            assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+
+            let output = run(&["login"]);
+            assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+            let written = codex
+                .dir
+                .path()
+                .join(".codex")
+                .join("fake-auth-status.json");
+            assert!(written.exists(), "{name}: {written:?}");
+            assert!(!codex.home.exists(), "{name}");
+
+            let output = run(&["login", "status"]);
+            assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        }
+    }
+
+    #[test]
     fn login_and_device_login_print_different_codes() {
         let codex = Codex::new("codes");
         let browser = codex.run(Some(SIGNED_IN), &["login"], "");
