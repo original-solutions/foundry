@@ -6360,7 +6360,7 @@ mod github_sign_in_routes {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::factory::github::app::{Http, Reply as GithubReply, Request as GithubRequest};
+    use crate::github_http::{Http, Reply as GithubReply, Request as GithubRequest};
     use crate::github_sign_in::{NO_GH, NOT_FINISHED, UNREACHABLE};
 
     const KNOWN: &str = "gho_RouteFixtureToken0123456789abcde";
@@ -7188,6 +7188,20 @@ mod prepare_ends_with_a_saved_round {
             self.ended.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     async fn round(host: Arc<Saved>) -> ReviewRead {

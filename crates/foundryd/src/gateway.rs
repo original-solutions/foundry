@@ -883,6 +883,14 @@ impl Gateway {
     }
 }
 
+pub(crate) fn issued_env(base_url: &str, key: &str) -> [(String, String); 3] {
+    [
+        ("ANTHROPIC_BASE_URL".to_owned(), base_url.to_owned()),
+        ("ANTHROPIC_AUTH_TOKEN".to_owned(), key.to_owned()),
+        ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+    ]
+}
+
 impl fmt::Debug for Gateway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gateway")

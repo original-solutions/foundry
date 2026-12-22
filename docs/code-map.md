@@ -38,10 +38,11 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/factory/receipt.rs` | The gate session's acceptance receipt: the criteria read from the issue body, the check of each block against them and the commit's git tree, and whether the session wrote outside `.factory/`. |
 | `crates/foundryd/src/factory/review.rs` | Reads review-gate's result file and decides what the round means for a run: pass, findings, a stop, or a review that could not run. |
 | `crates/foundryd/src/factory/stuck_rounds.rs` | Whether a ready issue is held for its stuck endings in the window. |
-| `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that owns each of its sessions. `crates/foundryd/src/factory/vims/relay/manual.rs` starts a manual task there. |
+| `crates/foundryd/src/factory/vims/mod.rs` | A project's Vims host: the `vims` command line behind a trait, the worker that makes a run's workspace there, and the relay (`crates/foundryd/src/factory/vims/relay/`) that owns each of its sessions. `crates/foundryd/src/factory/vims/relay/manual.rs` starts a manual task there. `crates/foundryd/src/factory/vims/skills.rs` unpacks the skills tar there. |
 | `crates/foundryd/src/file_stamp.rs` | A file's device, inode, length and change times, to tell when a cached read of it is stale. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, whether the pool is spent, and the gateway URL and key a session or a review round is given, or why a half-set gateway refuses. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
+| `crates/foundryd/src/github_http.rs` | GitHub's REST API over HTTP: one request with a bearer and GitHub's headers, and its answer, behind the `Http` trait. The App token minter, the GitHub sign-in and a factory session's commit identity read GitHub through it. |
 | `crates/foundryd/src/github_sign_in.rs` | A GitHub sign-in on this machine: its private folder under `$FOUNDRY_HOME/github-sign-ins/`, the held `gh auth login` terminal, the token it stores under the login GitHub confirms, which projects' repos that account cannot push to, and the sweep of left folders at daemon start. `crates/foundryd/src/api/github_sign_in.rs` serves its routes. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`, and the port the daemon listens on: `FOUNDRY_PORT`, else 7433. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
@@ -52,11 +53,12 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
 | `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |
 | `crates/foundryd/src/raise.rs` | The attention item and the `Source` port a module raises items through, so the gateway, placement and skills raise theirs without naming what decides the list. |
+| `crates/foundryd/src/sandbox.rs` | Whether this machine can start the sandbox a factory session's commands run in: the `bwrap` and `socat` check, and the reason a machine that fails it gives. `crates/foundryd/src/factory/held.rs` runs it on a timer, and a session start runs it again. |
 | `crates/foundryd/src/schedule.rs` | When a scheduled task runs, and the loop that starts it. |
 | `crates/foundryd/src/secrets.rs` | Secrets in a 0600 file. |
 | `crates/foundryd/src/service.rs` | `foundryd install` and `uninstall`: the launchd agent and the systemd unit. |
 | `crates/foundryd/src/session_keys.rs` | Session keys from the gateway's issuer: signed requests, the cache per session, renewal and revokes. |
-| `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks (`crates/foundryd/src/sessions/hooks.rs`), keeps each session's state (`crates/foundryd/src/sessions/state.rs`). |
+| `crates/foundryd/src/sessions/mod.rs` | Launches Claude Code in a terminal, receives its hooks (`crates/foundryd/src/sessions/hooks.rs`), keeps each session's state (`crates/foundryd/src/sessions/state.rs`). `crates/foundryd/src/sessions/message.rs` is what a session is sent, a typed line and the body file it names, and `crates/foundryd/src/sessions/result_line.rs` reads the result line a factory session's last message ends on. |
 | `crates/foundryd/src/skills/mod.rs` | Skill bundles: checking an upload, storing it by digest, fetching it from a peer. |
 | `crates/foundryd/src/status.rs` | `foundryd status`: prints the local daemon's machines, sessions and projects. |
 | `crates/foundryd/src/storage.rs` | What fills this machine's disk, measured once an hour and kept in the store. `crates/foundryd/src/workspaces/storage.rs` says which folders are live worktrees, build files and unclaimed. |

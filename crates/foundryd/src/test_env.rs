@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 /// it), and the variables a daemon's environment may carry, which its sessions inherit:
 /// `FOUNDRY_HOME`, those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`.
 /// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 16] = [
+const VARS: [&str; 17] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -35,6 +35,7 @@ const VARS: [&str; 16] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
 ];
 
 /// The numbered config variables that go with `GIT_CONFIG_COUNT`.
@@ -175,6 +176,15 @@ mod tests {
         #[test]
         fn the_key_mode_is_a_build_sessions_variable() {
             assert!(carried(OsStr::new("FOUNDRY_GATEWAY_KEYS")));
+        }
+    }
+
+    mod issued_keys {
+        use super::*;
+
+        #[test]
+        fn the_key_helpers_lifetime_is_a_build_sessions_variable() {
+            assert!(carried(OsStr::new("CLAUDE_CODE_API_KEY_HELPER_TTL_MS")));
         }
     }
 }

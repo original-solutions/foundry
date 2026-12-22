@@ -3,11 +3,11 @@
 //! sessions of their own, so a stopped daemon leaves every terminal's child running.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -27,15 +27,15 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
-use crate::factory::github::app::{Http, UreqHttp};
-use crate::factory::held::SandboxCheck;
 use crate::factory::status::Freshness;
 use crate::gateway;
-use crate::home::port;
+use crate::github_http::{Http, UreqHttp};
+use crate::home::{HomeError, make_home, port};
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
 use crate::placement;
+use crate::sandbox::SandboxCheck;
 use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
 use crate::storage;
@@ -78,12 +78,8 @@ pub(crate) enum DaemonError {
     Io { what: String, source: io::Error },
     #[error("another daemon holds the lock {}", .0.display())]
     Locked(PathBuf),
-    #[error(
-        "the data directory {} is open to other users (mode {mode:o}); run `chmod 700 {}`",
-        .home.display(),
-        .home.display()
-    )]
-    HomeOpen { home: PathBuf, mode: u32 },
+    #[error(transparent)]
+    Home(#[from] HomeError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -235,30 +231,6 @@ fn log_filter(rust_log: Option<&str>) -> Targets {
     rust_log
         .and_then(|spec| spec.parse().ok())
         .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
-}
-
-/// Makes the data directory, readable only by this user, as the terminals' directory is. A
-/// directory that already exists is never changed: it may be shared, or the user's home. One
-/// that other users can reach (`foundryd join` and `foundryd secret set` make it with the
-/// default mode) is refused, naming the `chmod` that fixes it.
-pub(crate) fn make_home(home: &Path) -> Result<(), DaemonError> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(home)
-        .map_err(io_error(format!("cannot make {}", home.display())))?;
-    let mode = std::fs::metadata(home)
-        .map_err(io_error(format!("cannot read {}", home.display())))?
-        .permissions()
-        .mode()
-        & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(DaemonError::HomeOpen {
-            home: home.to_owned(),
-            mode,
-        });
-    }
-    Ok(())
 }
 
 /// Takes an exclusive lock on `<home>/daemon.lock`, so two daemons never share a data
@@ -544,6 +516,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
+        .with_keys_mode(gateway_keys)
         .with_review_link(crate::factory::held::review_link(
             user_home.clone().map(Into::into),
         ))
@@ -581,6 +554,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         },
     )
     .with_secrets(secrets.clone())
+    .with_session_keys(gateway_keys, session_keys.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
     let sessions = match seams.tailscale {
@@ -1335,48 +1309,6 @@ mod tests {
         assert_eq!(*reached.lock().unwrap(), ["/api/workspaces"]);
     }
 
-    #[test]
-    fn the_data_directory_is_made_private() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("a/b");
-
-        make_home(&home).unwrap();
-
-        let mode = std::fs::metadata(&home).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-
-    /// A directory that exists may be shared or the user's own home: it is never chmodded.
-    #[test]
-    fn a_wider_existing_data_directory_is_refused_and_left_as_it_is() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        for wider in [0o755, 0o750, 0o701] {
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(wider)).unwrap();
-
-            let error = make_home(&home).unwrap_err().to_string();
-
-            assert!(error.contains(&home.display().to_string()), "{error}");
-            assert!(error.contains("chmod 700"), "{error}");
-            let mode = std::fs::metadata(&home).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, wider, "{wider:o}");
-        }
-    }
-
-    #[test]
-    fn an_existing_private_data_directory_is_used() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        make_home(&home).unwrap();
-    }
-
     fn addr(text: &str) -> SocketAddr {
         text.parse().unwrap()
     }
@@ -1854,6 +1786,7 @@ mod tests {
 
         #[test]
         fn a_store_whose_last_read_held_no_url_is_logged_as_their_own_login() {
+            use std::os::unix::fs::PermissionsExt as _;
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("secrets.json");
             let secrets = secrets::Kept::new(Arc::new(secrets::FileSecrets::new(path.clone())));
@@ -2429,6 +2362,65 @@ mod tests {
             );
         }
 
+        mod the_key_mode_reaches_the_review {
+            use super::*;
+
+            const URL: &str = "http://127.0.0.1:9/gateway";
+            const STORED: &str = "gw-stored-key-0123";
+
+            async fn built_with(home: &Path, keys: KeysMode) -> Node {
+                make_home(&home.join("data")).unwrap();
+                let store = secrets::MemorySecrets::default();
+                store.set(GATEWAY, STORED).unwrap();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(store),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    sandbox: None,
+                    seams: Seams::default(),
+                })
+                .await
+                .unwrap()
+            }
+
+            fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+                env.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+            }
+
+            #[tokio::test]
+            async fn an_issued_node_gives_a_review_no_stored_key_and_its_rounds_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Issued).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_BASE_URL"), Some(URL), "{env:?}");
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(""), "{env:?}");
+                assert!(!env.iter().any(|(_, value)| value == STORED), "{env:?}");
+                assert_eq!(
+                    node.sessions.round_keys().map(|found| found.keys.mode()),
+                    Some(KeysMode::Issued)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_static_node_gives_a_review_the_stored_key_and_its_rounds_no_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Static).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(STORED), "{env:?}");
+                assert!(node.sessions.round_keys().is_none());
+            }
+        }
+
         #[test]
         fn the_config_a_start_builds_from_reads_commit_identities_at_github() {
             let dir = tempfile::tempdir().unwrap();
@@ -2444,7 +2436,7 @@ mod tests {
             .unwrap();
 
             let github = config.seams.github.expect("no way to reach GitHub");
-            assert_eq!(github.api(), crate::factory::github::app::API);
+            assert_eq!(github.api(), crate::github_http::API);
         }
 
         #[tokio::test]

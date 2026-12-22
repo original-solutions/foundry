@@ -126,15 +126,13 @@ use crate::factory::arbiter;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
-use crate::factory::lifecycle::result_line::{
-    self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
-};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
 use crate::sessions::factory::SendRefused;
+use crate::sessions::result_line::{self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult};
 use crate::sessions::turns::TurnText;
 
 /// The public reason of a session that stopped to wait for a person.
@@ -1405,14 +1403,14 @@ mod tests {
     use crate::factory::ledger::events::{Event, ResumedFrom};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
-    use crate::factory::lifecycle::result_line::{
-        MALFORMED_URL, NO_MESSAGE, NO_QUESTIONS, NO_RESULT_LINE, NOT_ON_REPO, SAID_STUCK,
-    };
     use crate::factory::messages::{
         self, SESSION_GONE, TIME_LIMIT, WRONG_ACCOUNT, WorkLeft, reminder,
     };
     use crate::factory::worker::{Call, StoreView, WorkerError};
     use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
+    use crate::sessions::result_line::{
+        MALFORMED_URL, NO_MESSAGE, NO_QUESTIONS, NO_RESULT_LINE, NOT_ON_REPO, SAID_STUCK,
+    };
     use crate::sessions::turns::TurnText;
 
     const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";

@@ -2464,8 +2464,8 @@ fn a_pull_request_line_on_the_projects_repo_is_kept_byte_for_byte_whatever_its_n
     let said = worker.turn(session(), 1).unwrap();
     assert_eq!(said.message, text);
     assert!(matches!(
-        crate::factory::lifecycle::result_line::read(Some(&said.message), LONG_REPO),
-        crate::factory::lifecycle::result_line::SessionResult::Done { pr: 9, .. }
+        crate::sessions::result_line::read(Some(&said.message), LONG_REPO),
+        crate::sessions::result_line::SessionResult::Done { pr: 9, .. }
     ));
     // On another project's repo the same line is not a result line, and its word is hidden.
     let other = rig.worker().turn(session(), 1).unwrap();
