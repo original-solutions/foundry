@@ -180,6 +180,16 @@ pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(id.to_string())
 }
 
+pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    if let Some(link) = claude::tmp_link(folder) {
+        claude::unlink_tmp(&link, folder);
+    }
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn seat_refusals(folder: &Path) -> PathBuf {
     folder.join(SEAT_REFUSALS)
 }
@@ -396,7 +406,8 @@ fn factory_env(
 
 fn local_env(data: &Path, folder: &Path) -> Vec<(String, String)> {
     let cache = data.join(claude::CACHE);
-    let mut env = vec![("TMPDIR", folder.join(claude::TMP))];
+    let tmp = claude::tmp_link(folder).unwrap_or_else(|| folder.join(claude::TMP));
+    let mut env = vec![("TMPDIR", tmp)];
     env.extend(
         [
             ("CARGO_HOME", "cargo"),
@@ -1435,11 +1446,7 @@ impl Inner {
         let mut failed = None;
         for (session, workspace) in ended {
             let folder = folder(&self.dir, session);
-            let removed = blocking(move || match std::fs::remove_dir_all(&folder) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            })
-            .await;
+            let removed = blocking(move || remove_folder(&folder)).await;
             match removed {
                 Ok(Ok(())) => {
                     let mut state = lock(&self.factory);
@@ -7945,6 +7952,9 @@ exec "$agent" "$@""#;
             let f = Fx::new(HELD).await;
             let home = PathBuf::from(real(f.git_home.path()));
             let account = PathBuf::from(real(f.data.path())).join("default-login");
+            f.sessions
+                .login()
+                .hold(f.me, f.store.clone(), Some(account.clone()));
             let hub = real(&home.join(".claude/skills"));
             for kind in [Start::Build, Start::Gate] {
                 let id = start(&f, kind).await.unwrap();

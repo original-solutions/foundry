@@ -177,52 +177,50 @@ fn slash_token(prompt: &str) -> Option<&str> {
 }
 
 pub fn allow_read(settings: &mut Value, path: &Path) {
-    let mut rule = String::from("Read(/");
-    push_escaped(&mut rule, &path.to_string_lossy());
-    rule.push(')');
-    add_permission(settings, "allow", rule);
+    add_permission(settings, "allow", permission_rule("Read", path, ""));
 }
 
 pub fn allow_read_folder(settings: &mut Value, path: &Path) {
-    let mut rule = String::from("Read(/");
-    push_escaped(&mut rule, &path.to_string_lossy());
-    rule.push_str("/**)");
-    add_permission(settings, "allow", rule);
+    add_permission(settings, "allow", permission_rule("Read", path, "/**"));
 }
 
 pub fn deny_edit(settings: &mut Value, path: &Path) {
-    add_permission(settings, "deny", deny_rule(path));
+    add_permission(settings, "deny", permission_rule("Edit", path, "/**"));
 }
 
 pub fn deny_read(settings: &mut Value, path: &Path) {
+    let ends: &[&str] = if path.ends_with(PROJECTS) {
+        &["/**/*.jsonl"]
+    } else {
+        &["", "/**"]
+    };
     for path in [path.to_path_buf(), resolved(path)] {
-        for end in [")", "/**)"] {
-            let mut rule = String::from("Read(/");
-            push_escaped(&mut rule, &path.to_string_lossy());
-            rule.push_str(end);
-            add_permission(settings, "deny", rule);
+        for end in ends {
+            add_permission(settings, "deny", permission_rule("Read", &path, end));
         }
     }
 }
 
-fn deny_rule(path: &Path) -> String {
-    let mut rule = String::from("Edit(/");
+fn permission_rule(tool: &str, path: &Path, end: &str) -> String {
+    let mut rule = format!("{tool}(/");
     push_escaped(&mut rule, &path.to_string_lossy());
-    rule.push_str("/**)");
+    rule.push_str(end);
+    rule.push(')');
     rule
 }
 
 pub fn allow_lessons(settings: &mut Value, folder: &Path) {
     let lessons = folder.join(crate::lessons::LESSONS);
-    let mut rule = String::from("Edit(/");
-    push_escaped(&mut rule, &lessons.to_string_lossy());
-    rule.push_str("/*.md)");
     add_permission(
         settings,
         "additionalDirectories",
         lessons.to_string_lossy().into_owned(),
     );
-    add_permission(settings, "allow", rule);
+    add_permission(
+        settings,
+        "allow",
+        permission_rule("Edit", &lessons, "/*.md"),
+    );
 }
 
 fn push_escaped(rule: &mut String, path: &str) {
@@ -500,6 +498,7 @@ pub(super) struct Bounds<'a> {
     pub credentials: &'a [PathBuf],
     pub seen: Option<&'a crate::skills::hub::Seen>,
     pub machines: &'a [Machine],
+    pub names: &'a [String],
 }
 
 pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
@@ -515,6 +514,9 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
     let mut writes = vec![resolved(worktree)];
     for made in [folder.join(GH), folder.join(TMP)] {
         writes.push(private_dir(&made)?);
+    }
+    if let Some(link) = tmp_link(folder) {
+        link_tmp(&link, &resolved(&folder.join(TMP)))?;
     }
     let mut shared = vec![cache.clone()];
     if own.is_some() {
@@ -580,6 +582,7 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
         .machines
         .iter()
         .flat_map(|machine| [&machine.address, &machine.name])
+        .chain(bounds.names)
     {
         if !host.is_empty() && host != "localhost" && !denied_domains.contains(host) {
             denied_domains.push(host.clone());
@@ -688,6 +691,47 @@ fn in_resolved_parent(path: &Path) -> PathBuf {
 pub(super) const CACHE: &str = "cache";
 pub(super) const GH: &str = "gh";
 pub(super) const TMP: &str = "tmp";
+const PROJECTS: &str = "projects";
+const SOCKET_PATH_MAX: usize = 107;
+const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";
+
+pub(super) fn tmp_link(folder: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        short_tmp(folder, Path::new("/tmp"))
+    } else {
+        None
+    }
+}
+
+fn short_tmp(folder: &Path, root: &Path) -> Option<PathBuf> {
+    let socket = folder.join(TMP).as_os_str().len() + SANDBOX_SOCKET.len();
+    let id = folder.file_name().filter(|_| socket > SOCKET_PATH_MAX)?;
+    Some(root.join(format!("foundry-{}", id.to_string_lossy())))
+}
+
+fn link_tmp(link: &Path, target: &Path) -> Result<(), SessionError> {
+    match std::os::unix::fs::symlink(target, link) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::read_link(link).is_ok_and(|held| held == target) {
+                return Ok(());
+            }
+            Err(SessionError::Refused(format!(
+                "{} is there already and is not this session's temporary folder.",
+                link.display()
+            )))
+        }
+        made => made.map_err(|source| SessionError::Io {
+            what: format!("{}: link the temporary folder", link.display()),
+            source,
+        }),
+    }
+}
+
+pub(super) fn unlink_tmp(link: &Path, folder: &Path) {
+    if std::fs::read_link(link).is_ok_and(|held| held == resolved(&folder.join(TMP))) {
+        let _ = std::fs::remove_file(link);
+    }
+}
 
 const HOME_CREDENTIALS: [&str; 23] = [
     ".ssh",

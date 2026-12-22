@@ -5,13 +5,21 @@
 //! from Tailscale: the entry falls back to it when Tailscale gives no DNS name, and the API
 //! trusts it in a `Host` header.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Node {
+    #[serde(rename = "DNSName", default)]
+    dns_name: String,
+    #[serde(rename = "TailscaleIPs", default)]
+    ips: Option<Vec<String>>,
+}
 
 /// What Tailscale says this machine is called and where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,13 +40,6 @@ pub fn entry(status: &[u8], host: Option<&str>) -> Result<Entry, String> {
         #[serde(rename = "Self")]
         me: Node,
     }
-    #[derive(Deserialize)]
-    struct Node {
-        #[serde(rename = "DNSName", default)]
-        dns_name: String,
-        #[serde(rename = "TailscaleIPs", default)]
-        ips: Vec<String>,
-    }
     let status: Status = serde_json::from_slice(status).map_err(|e| {
         format!("`tailscale status --self --json` did not say what this machine is: {e}")
     })?;
@@ -54,6 +55,7 @@ pub fn entry(status: &[u8], host: Option<&str>) -> Result<Entry, String> {
         .me
         .ips
         .iter()
+        .flatten()
         .find(|ip| ip.parse::<Ipv4Addr>().is_ok())
         .ok_or("Tailscale reports no IPv4 address for this machine")?;
     Ok(Entry {
@@ -76,7 +78,7 @@ pub(crate) fn host_names() -> Vec<String> {
 /// The Tailscale CLI, by [`choose_cli`]. In a debug build `FOUNDRY_TAILSCALE` names it, which
 /// is how tests keep the daemon away from the real one. A release build ignores it, so what
 /// the daemon listens on always comes from Tailscale itself.
-fn tailscale_cli() -> PathBuf {
+pub(crate) fn tailscale_cli() -> PathBuf {
     cli_for(std::env::var_os("FOUNDRY_TAILSCALE"))
 }
 
@@ -197,6 +199,36 @@ async fn run_cli(cli: &Path, args: &[&str], within: Duration) -> Result<Vec<u8>,
         )));
     }
     Ok(out.stdout)
+}
+
+pub(crate) async fn fleet_names(cli: &Path, addresses: &[&str]) -> Result<Vec<String>, AskError> {
+    #[derive(Deserialize)]
+    struct Fleet {
+        #[serde(rename = "Self")]
+        me: Node,
+        #[serde(rename = "Peer", default)]
+        peers: Option<BTreeMap<String, Node>>,
+    }
+    let status = run_cli(cli, &["status", "--json"], ASK_WITHIN).await?;
+    let fleet: Fleet = serde_json::from_slice(&status).map_err(|error| {
+        AskError::Failed(format!(
+            "`{} status --json` did not list the machines: {error}",
+            cli.display()
+        ))
+    })?;
+    Ok(std::iter::once(fleet.me)
+        .chain(fleet.peers.into_iter().flat_map(BTreeMap::into_values))
+        .filter(|node| {
+            let mut ips = node.ips.iter().flatten();
+            ips.any(|ip| addresses.contains(&ip.as_str()))
+        })
+        .filter_map(|node| {
+            let full = node.dns_name.trim_end_matches('.');
+            let short = full.split('.').next().filter(|short| !short.is_empty())?;
+            Some([short.to_owned(), full.to_owned()])
+        })
+        .flatten()
+        .collect())
 }
 
 /// What this machine lists itself under: what `tailscale status --self --json` says it is

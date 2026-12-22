@@ -216,6 +216,7 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
+    tailscale: OnceLock<PathBuf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -294,6 +295,7 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 folders: OnceLock::new(),
+                tailscale: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
@@ -331,6 +333,11 @@ impl Sessions {
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
         let _ = self.inner.lessons.set(sender);
+        self
+    }
+
+    pub fn with_tailscale(self, cli: PathBuf) -> Self {
+        let _ = self.inner.tailscale.set(cli);
         self
     }
 
@@ -640,6 +647,12 @@ impl Inner {
                 return Err(error);
             }
         };
+        let names = match factory {
+            Some(f) if f.args == factory::FactoryArgs::Local => {
+                self.fleet_names(&shared.machines).await
+            }
+            _ => Vec::new(),
+        };
         let token = new_token();
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
@@ -666,7 +679,7 @@ impl Inner {
             let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
             let sandboxed = factory
                 .filter(|f| f.args == factory::FactoryArgs::Local)
-                .map(|f| self.data.join("clones").join(format!("{}.git", f.project)));
+                .map(|f| crate::workspaces::clone_path(&self.data, f.project));
             let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
@@ -707,6 +720,7 @@ impl Inner {
                         credentials: &credentials,
                         seen: seen.as_ref(),
                         machines: &shared.machines,
+                        names: &names,
                     })?),
                     _ => None,
                 };
@@ -1628,11 +1642,25 @@ impl Inner {
         self.discard(id).await;
     }
 
+    async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
+        let Some(cli) = self.tailscale.get().filter(|_| !machines.is_empty()) else {
+            return Vec::new();
+        };
+        let addresses: Vec<&str> = machines.iter().map(|m| m.address.as_str()).collect();
+        match crate::tailscale::fleet_names(cli, &addresses).await {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "Tailscale did not name the fleet's machines, so the sandbox denies the machine list's names alone");
+                Vec::new()
+            }
+        }
+    }
+
     async fn discard(&self, id: SessionId) {
         self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
-        let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
+        let _ = blocking(move || factory::remove_folder(&folder)).await;
     }
 
     fn harvest(

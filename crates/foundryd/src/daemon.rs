@@ -40,7 +40,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
 use crate::sync::ws::WsDialer;
-use crate::tailscale::{host_names, own_entry, tailscale_ips};
+use crate::tailscale::{host_names, own_entry, tailscale_cli, tailscale_ips};
 use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
@@ -349,6 +349,7 @@ pub(crate) struct Seams {
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
+    pub tailscale: Option<PathBuf>,
     pub stop: Option<Stop>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
@@ -390,7 +391,10 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
-        seams: Seams::default(),
+        seams: Seams {
+            tailscale: Some(tailscale_cli()),
+            ..Seams::default()
+        },
     })
 }
 
@@ -561,6 +565,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.tailscale {
+        Some(cli) => sessions.with_tailscale(cli),
+        None => sessions,
+    };
     #[cfg(test)]
     let sessions = match &seams.user_home {
         Some(home) => sessions.with_git_home(home.clone()),

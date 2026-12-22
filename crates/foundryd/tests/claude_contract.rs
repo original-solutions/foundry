@@ -4304,8 +4304,12 @@ exit 0
             let read_rules: Vec<String> = denied
                 .iter()
                 .flat_map(|p| {
+                    let transcripts = p.ends_with("projects");
                     let p = text(p);
-                    [format!("Read(/{p})"), format!("Read(/{p}/**)")]
+                    if transcripts {
+                        return vec![format!("Read(/{p}/**/*.jsonl)")];
+                    }
+                    vec![format!("Read(/{p})"), format!("Read(/{p}/**)")]
                 })
                 .collect();
             let mut deny_read: Vec<String> = denied.iter().map(|p| text(p)).collect();
