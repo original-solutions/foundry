@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::api::away_settings::AwaySaved;
 use crate::api::council_settings::CouncilSaved;
 use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
@@ -95,6 +96,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<LessonList>();
     collect.visit::<DirectorSaved>();
     collect.visit::<CouncilSaved>();
+    collect.visit::<AwaySaved>();
     collect.visit::<DirectorLearnings>();
     collect.visit::<DirectorLearningAdded>();
     collect.visit::<DirectorLearningSaved>();

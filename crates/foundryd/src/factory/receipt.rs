@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, Copy)]
 pub struct Attempt<'a> {
     pub issue_body: &'a str,
@@ -36,6 +38,13 @@ pub enum Reason {
     NotExecuted(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsPerson {
+    pub criterion: String,
+    pub what: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusPath {
     pub path: String,
@@ -46,6 +55,7 @@ const HEADING: &str = "## Acceptance criteria";
 const CHECKBOXES: [&str; 2] = ["- [ ]", "- [x]"];
 const SKIP_TOKENS: [&str; 4] = ["#[ignore", "it.skip", "test.skip", "describe.skip"];
 const FACTORY_DIR: &str = ".factory";
+const NEEDS_A_PERSON: &str = "needs a person:";
 
 pub fn criteria(issue_body: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -133,6 +143,29 @@ pub fn check(attempt: &Attempt) -> Verdict {
     } else {
         Verdict::Rejected(rejections)
     }
+}
+
+pub fn needs_a_person(attempt: &Attempt) -> Vec<NeedsPerson> {
+    if check(attempt) != Verdict::Accepted {
+        return Vec::new();
+    }
+    let mut wanted = criteria(attempt.issue_body);
+    let mut seen = BTreeSet::new();
+    wanted.retain(|criterion| seen.insert(criterion.clone()));
+    let blocks = blocks(attempt.receipt);
+    wanted
+        .into_iter()
+        .filter_map(|criterion| {
+            let block = blocks
+                .iter()
+                .find(|block| block.criterion.as_deref() == Some(criterion.as_str()))?;
+            let what = block.reason.as_deref()?.strip_prefix(NEEDS_A_PERSON)?;
+            Some(NeedsPerson {
+                what: what.trim().to_string(),
+                criterion,
+            })
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -1278,6 +1311,132 @@ mod tests {
         fn no_setup_output_marks_nothing() {
             assert!(not_executed(RECEIPT, "").is_empty());
             assert!(not_executed("", "crates/a/tests/one.rs skipped\n").is_empty());
+        }
+    }
+
+    mod needs_a_person_lines {
+        use super::*;
+
+        const ONE_NEEDS_A_PERSON: &str = "criterion: The first thing works.\n\
+            test: crates/a/src/first.rs\n\
+            implementation: crates/a/src/lib.rs\n\
+            result: pass\n\
+            reason: needs a person:   the pull request names the flag  \n\
+            \n\
+            criterion: The second thing works.\n\
+            test: web/src/Second.test.tsx\n\
+            implementation: web/src/Second.tsx\n\
+            result: pass\n\
+            reason: not seen here: whether the web job passes\n";
+
+        fn listed(tree: &Tree, issue_body: &str, receipt: &str) -> Vec<NeedsPerson> {
+            needs_a_person(&Attempt {
+                issue_body,
+                receipt,
+                blobs: &tree.blobs,
+                test_texts: &tree.test_texts,
+                not_executed: &tree.not_executed,
+            })
+        }
+
+        fn item(criterion: &str, what: &str) -> NeedsPerson {
+            NeedsPerson {
+                criterion: criterion.to_string(),
+                what: what.to_string(),
+            }
+        }
+
+        #[test]
+        fn a_passing_block_whose_reason_needs_a_person_is_listed_with_the_text_after_the_prefix() {
+            let tree = Tree::new();
+
+            assert_eq!(tree.check(ISSUE, ONE_NEEDS_A_PERSON), Verdict::Accepted);
+            assert_eq!(
+                listed(&tree, ISSUE, ONE_NEEDS_A_PERSON),
+                vec![item(
+                    "The first thing works.",
+                    "the pull request names the flag"
+                )]
+            );
+        }
+
+        #[test]
+        fn every_criterion_that_needs_a_person_is_listed_in_the_issue_order() {
+            let tree = Tree::new();
+            let receipt = "criterion: The second thing works.\n\
+                test: web/src/Second.test.tsx\n\
+                implementation: web/src/Second.tsx\n\
+                result: pass\n\
+                reason: needs a person: a person opens the page\n\
+                \n\
+                criterion: The first thing works.\n\
+                test: crates/a/src/first.rs\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n\
+                reason: needs a person: the run takes under a second\n";
+
+            assert_eq!(tree.check(ISSUE, receipt), Verdict::Accepted);
+            assert_eq!(
+                listed(&tree, ISSUE, receipt),
+                vec![
+                    item("The first thing works.", "the run takes under a second"),
+                    item("The second thing works.", "a person opens the page"),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_not_seen_here_reason_another_reason_and_no_reason_are_not_listed() {
+            let tree = Tree::new();
+            let receipt = "criterion: The first thing works.\n\
+                test: crates/a/src/first.rs\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n\
+                reason: not seen here: whether the test job passes\n\
+                \n\
+                criterion: The second thing works.\n\
+                test: web/src/Second.test.tsx\n\
+                implementation: web/src/Second.tsx\n\
+                result: pass\n\
+                reason: the test pins it, needs a person: no\n";
+
+            assert_eq!(tree.check(ISSUE, receipt), Verdict::Accepted);
+            assert!(listed(&tree, ISSUE, receipt).is_empty());
+            assert_eq!(tree.check(ISSUE, PASSING), Verdict::Accepted);
+            assert!(listed(&tree, ISSUE, PASSING).is_empty());
+        }
+
+        #[test]
+        fn a_rejected_receipt_lists_nothing() {
+            let tree = Tree::new();
+            let receipt = ONE_NEEDS_A_PERSON.replace("web/src/Second.tsx", "web/src/Gone.tsx");
+
+            assert!(matches!(tree.check(ISSUE, &receipt), Verdict::Rejected(_)));
+            assert!(listed(&tree, ISSUE, &receipt).is_empty());
+        }
+
+        #[test]
+        fn an_issue_with_no_criteria_lists_nothing() {
+            let tree = Tree::new();
+            let body = "## Outcome\n\nSomething.\n";
+
+            assert_eq!(tree.check(body, ONE_NEEDS_A_PERSON), Verdict::Absent);
+            assert!(listed(&tree, body, ONE_NEEDS_A_PERSON).is_empty());
+        }
+
+        #[test]
+        fn a_criterion_written_twice_in_the_issue_is_listed_once() {
+            let tree = Tree::new();
+            let body = format!("{ISSUE}\n## Acceptance criteria\n\n- [ ] The first thing works.\n");
+
+            assert_eq!(tree.check(&body, ONE_NEEDS_A_PERSON), Verdict::Accepted);
+            assert_eq!(
+                listed(&tree, &body, ONE_NEEDS_A_PERSON),
+                vec![item(
+                    "The first thing works.",
+                    "the pull request names the flag"
+                )]
+            );
         }
     }
 }

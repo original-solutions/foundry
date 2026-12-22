@@ -1,7 +1,7 @@
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE } from "./generated/limits";
 
-export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council";
+export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "away";
 
 export type Access = { editable: true } | { editable: false; reason: string };
 
@@ -21,6 +21,7 @@ const families: Record<Family, { since: number; noun: string }> = {
   learning: { since: LEARNINGS_SINCE, noun: "A learning" },
   pause: { since: MACHINE_PAUSE_SINCE, noun: "A machine pause" },
   council: { since: COUNCIL_SETTINGS_SINCE, noun: "A council setting" },
+  away: { since: AWAY_SINCE, noun: "A notification setting" },
 };
 
 export const FAMILIES = Object.keys(families) as Family[];
