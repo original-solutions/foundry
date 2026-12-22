@@ -9354,6 +9354,42 @@ mod tests {
         }
 
         #[test]
+        fn a_session_whose_record_has_not_come_clears_with_the_workspace_it_was_placed_in() {
+            let mut case = Case::of(true, SessionState::Working, OnLimit::Stop);
+            let me = case.world.me;
+            let (session, workspace) = (case.session.id, case.session.workspace);
+            case.note(
+                me,
+                1_500,
+                TrailEvent::Placed {
+                    machine: case.owner,
+                    workspace,
+                },
+            );
+            case.over(OnLimit::Stop);
+            case.world
+                .records
+                .retain(|r| !matches!(r, AnyRecord::Session(s) if s.body.id == session));
+            assert_eq!(case.only().id, format!("scheduled_over_limit:{session}"));
+            let owner = case.owner;
+            case.world.put_workspace(owner, workspace, None, true);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn a_trail_with_no_started_finds_its_session_by_origin() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            let me = case.world.me;
+            case.world.session(me, SessionState::Working);
+            case.trail
+                .retain(|e| !matches!(e.body.event, TrailEvent::Started { .. }));
+            case.over(OnLimit::Stop);
+            let item = case.only();
+            assert_eq!(item.id, format!("scheduled_over_limit:{}", case.session.id));
+            assert_eq!(item.terminal, Some(case.session.terminal));
+        }
+
+        #[test]
         fn two_nights_of_one_schedule_are_two_items_and_a_prompt_clears_only_its_own() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.over(OnLimit::Stop);
