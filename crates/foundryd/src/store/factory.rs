@@ -2289,6 +2289,7 @@ mod run_read_tests {
                     .collect();
                 assert!(!reads.is_empty(), "{sql}: {steps:?}");
                 for read in reads {
+                    let read = read.replace("USING COVERING INDEX", "USING INDEX");
                     let seek = format!("SEARCH factory_records USING INDEX {index} (");
                     assert!(read.starts_with(&seek), "{sql}: {steps:?}");
                 }
