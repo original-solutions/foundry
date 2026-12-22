@@ -269,7 +269,8 @@ A `run_stuck` or `run_needs_info` card shows its reason as a `RUN` block, which 
 - The head line is in the mono face, 10 px, semibold, letter spacing 0.12em: `RUN · STUCK` in `flow-err` for a stuck run, `RUN · NEEDS INFO` in `flow-warn` for a needs-info run. It has no icon.
 - The reason is under it in Inter 12/17 in `flow-text`, not in the tone colour, with its first letter capitalised.
 - The session's own words after the first paragraph show with `**bold**`, `` `code` ``, `- ` and `1. ` list lines and links rendered, never as raw markdown or HTML.
-- On a card the text under the head is cut at 6 lines as `## Cards` item 3 cuts a reason, with `Whole reason` only when it is cut. The head line does not count toward the 6. The peek shows the whole text in the same block.
+- On a card the text under the head is cut at 6 lines as `## Cards` item 3 cuts a reason, with `Whole reason` only when it is cut. The head line does not count toward the 6. Besides the 160-character rule, the button shows when the text's lines take more than 6 rows, each line counting one row per 32 characters, so a short reason of many paragraphs or list items is not cut without it.
+- The peek shows the whole text in the same block. It leaves the block out when the reason is the run's own words (or the draft's questions) and the Director part shows `THE RUN ASKED`, which already holds them. A reason from a waiting session's message keeps its block.
 
 ## Selecting a card and the peek
 
@@ -287,7 +288,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - The line out of the current stage, toward the next one, is dashed `flow-warn` and 2 px. Every other line is 1 px `flow-border`.
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
 3. **Need and merge**. First in the body, above `Workspace`:
-   - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp.
+   - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp. A held run shows it instead as the `## Run message` block in `flow-text`, whole, and leaves it out when the Director part shows `THE RUN ASKED` with the same words.
    - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone.
    - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line. A card that draws `Resolve conflicts` in place of `Merge` shows it in the peek too, with the same `Resolving…` and `Session asked` states and the same error line.
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.

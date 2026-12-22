@@ -35,27 +35,27 @@ function blocksOf(text: string): Block[] {
   return blocks;
 }
 
-function linked(text: string, key: string): ReactNode[] {
+export function Linked({ text }: { text: string }) {
   const parts: ReactNode[] = [];
   let at = 0;
   for (const { start, end, target } of linksIn(text, [])) {
     parts.push(text.slice(at, start));
     parts.push(
-      <a key={`${key}a${start}`} href={target} target="_blank" rel="noopener noreferrer" className="underline">
+      <a key={start} href={target} target="_blank" rel="noopener noreferrer" className="underline">
         {text.slice(start, end)}
       </a>,
     );
     at = end;
   }
   parts.push(text.slice(at));
-  return parts;
+  return <>{parts}</>;
 }
 
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
   let plain = "";
   const flush = () => {
-    if (plain) out.push(...linked(plain, `${key}t${out.length}`));
+    if (plain) out.push(<Linked key={`${key}t${out.length}`} text={plain} />);
     plain = "";
   };
   let at = 0;
@@ -96,6 +96,16 @@ function inline(text: string, key: string): ReactNode[] {
 function capitalised(text: string): string {
   const trimmed = text.trim();
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+const ROW_CHARS = 32;
+
+export function longerThanClamp(text: string): boolean {
+  const rows = text
+    .split("\n")
+    .filter((line) => line.trim())
+    .reduce((sum, line) => sum + Math.ceil(line.trim().length / ROW_CHARS), 0);
+  return rows > 6;
 }
 
 export function RunMessage({ kind, text, clamp = false }: { kind: Held; text: string; clamp?: boolean }) {

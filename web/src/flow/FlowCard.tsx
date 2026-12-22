@@ -13,7 +13,7 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
-import { RunMessage } from "./RunMessage";
+import { longerThanClamp, RunMessage } from "./RunMessage";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
 const CHIPS = [
@@ -472,7 +472,7 @@ export function FlowCard({
               {need.reason}
             </p>
           )}
-          {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
+          {need && clamps && (need.reason.length > WHOLE_REASON_AFTER || (card.run?.held !== undefined && longerThanClamp(need.reason))) && (
             <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
               Whole reason
             </button>

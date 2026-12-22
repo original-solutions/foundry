@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type ReactNode, useRef, useState } from "react";
+import { type ComponentType, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
@@ -9,7 +9,6 @@ import { ended } from "../ends";
 import { stepStage, useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
-import { linksIn } from "../links";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -42,7 +41,7 @@ import {
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
-import { RunMessage } from "./RunMessage";
+import { Linked, RunMessage } from "./RunMessage";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -291,22 +290,6 @@ function Glance({ card, projects, changes }: { card: Placed; projects: Project[]
   );
 }
 
-function Linked({ text }: { text: string }) {
-  const parts: ReactNode[] = [];
-  let at = 0;
-  for (const { start, end, target } of linksIn(text, [])) {
-    parts.push(text.slice(at, start));
-    parts.push(
-      <a key={start} href={target} target="_blank" rel="noopener noreferrer" className="underline">
-        {text.slice(start, end)}
-      </a>,
-    );
-    at = end;
-  }
-  parts.push(text.slice(at));
-  return <>{parts}</>;
-}
-
 interface Editing {
   text: string;
   change: (text: string) => void;
@@ -321,7 +304,8 @@ function runAsked(draft: HeldDraft | undefined): boolean {
 
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
   const need = needOf(card);
-  const asked = runAsked(useShownDraft(card));
+  const draft = useShownDraft(card);
+  const asked = runAsked(draft) && need !== undefined && ((card.run?.held !== undefined && need.reason === card.run.item.reason) || need.reason.trim() === draft?.questions?.trim());
   return (
     <div data-need className="flex flex-col gap-1.5">
       {need && card.run?.held && !asked && <RunMessage kind={card.run.held} text={need.reason} />}
