@@ -580,7 +580,6 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
     }
     if let Some(short) = short_tmp(folder) {
         make_short_tmp(&short, &folder.join(TMP))?;
-        writes.push(resolved(&short));
     }
     let mut shared = vec![cache.clone()];
     if own.is_some() {
@@ -788,39 +787,43 @@ fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
-fn make_short_tmp(short: &Path, _tmp: &Path) -> Result<(), SessionError> {
-    match std::fs::DirBuilder::new().mode(0o700).create(short) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && is_own_private(short) => {
+fn make_short_tmp(short: &Path, tmp: &Path) -> Result<(), SessionError> {
+    match std::os::unix::fs::symlink(relative_tmp(short, tmp), short) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && leads_to(short, tmp) => {
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             Err(SessionError::Refused(format!(
-                "{} is there already and is not a private folder of this user, so it cannot be \
-                 the session's temporary folder.",
+                "{} is there already and is not this session's link to its temporary folder.",
                 short.display()
             )))
         }
         made => made.map_err(|source| SessionError::Io {
-            what: format!("{}: create the folder", short.display()),
+            what: format!("{}: link the temporary folder", short.display()),
             source,
         }),
     }
 }
 
-pub(super) fn remove_short_tmp(short: &Path, _tmp: &Path) -> io::Result<()> {
-    if is_own_private(short) {
-        std::fs::remove_dir_all(short)
+pub(super) fn remove_short_tmp(short: &Path, tmp: &Path) -> io::Result<()> {
+    if leads_to(short, tmp) {
+        std::fs::remove_file(short)
     } else {
         Ok(())
     }
 }
 
-fn is_own_private(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|held| {
-        held.is_dir()
-            && held.uid() == nix::unistd::geteuid().as_raw()
-            && held.permissions().mode() & 0o777 == 0o700
-    })
+fn leads_to(short: &Path, tmp: &Path) -> bool {
+    std::fs::symlink_metadata(short).is_ok_and(|held| held.uid() == nix::unistd::geteuid().as_raw())
+        && std::fs::read_link(short).is_ok_and(|held| held == relative_tmp(short, tmp))
+}
+
+fn relative_tmp(short: &Path, tmp: &Path) -> PathBuf {
+    let from = in_resolved_parent(short);
+    let up = from.components().count().saturating_sub(2);
+    let mut path: PathBuf = std::iter::repeat_n("..", up).collect();
+    path.extend(resolved(tmp).components().skip(1));
+    path
 }
 
 const HOME_CREDENTIALS: [&str; 23] = [
