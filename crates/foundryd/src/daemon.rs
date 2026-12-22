@@ -2061,6 +2061,54 @@ mod tests {
             );
         }
 
+        #[test]
+        fn the_config_a_start_builds_from_reads_commit_identities_at_github() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().as_os_str().to_owned();
+
+            let config = node_config(
+                dir.path().join("data"),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                dir.path().join("foundryd"),
+                move |asked: &str| (asked == "HOME").then(|| home.clone()),
+            )
+            .unwrap();
+
+            let github = config.seams.github.expect("no way to reach GitHub");
+            assert_eq!(github.api(), crate::factory::github::app::API);
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_read_commit_identities_where_its_config_says() {
+            use crate::factory::github::app::UreqHttp;
+
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                home: dir.path().join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: dir.path().join("foundryd"),
+                holder: dir.path().join("foundry-holder"),
+                claude_json: dir.path().join(".claude.json"),
+                gateway_url: None,
+                gateway_keys: KeysMode::Static,
+                clock: clock::system(),
+                seams: Seams {
+                    github: Some(Arc::new(UreqHttp::at("http://127.0.0.1:9"))),
+                    ..Seams::default()
+                },
+            })
+            .await
+            .unwrap();
+            assert_eq!(node.sessions.github_wiring(), Some("http://127.0.0.1:9"));
+
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            assert_eq!(built(dir.path()).await.sessions.github_wiring(), None);
+        }
+
         #[tokio::test]
         async fn a_built_node_has_every_part_wired() {
             let dir = tempfile::tempdir().unwrap();
