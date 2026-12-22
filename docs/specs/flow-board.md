@@ -12,8 +12,12 @@ The design lives in `~/Documents/foundry-board.pen` (pen.dev). Two frames are th
 |------|-------------------|----------------------------|-------------------------------|
 | Pipeline, Up next queue | `Flow · Pipeline v4 (dark)` | `flow-board/pipeline-v4.png` | `flow-board/pipeline-v4.html` |
 | Card peek, Up next queue | `Flow · Card peek v5 (dark)` | `flow-board/peek-v5.png` | `flow-board/peek-v5.html` |
+| Pipeline, run message | `Flow · Pipeline v5 (dark)` | `flow-board/pipeline-v5.png` | `flow-board/pipeline-v5.html` |
+| Card peek, run message | `Flow · Card peek v6 (dark)` | `flow-board/peek-v6.png` | `flow-board/peek-v6.html` |
 
-Both are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
+The v5 pipeline and v6 peek are the v4 pipeline and v5 peek with each stuck or needs-info run's reason drawn as the `## Run message` block. The pixel test stays on v4 and v5 until the build moves it.
+
+All four are 1440 × 1420. They draw the two selects at the right end of the `Fleet Strip`, after the last machine group, with no `Filter Row`. They draw Up next as `## Up next queue` states. The HTML files are pen.dev's `html-css` export of the same frames. Every box, colour, padding, gap, radius, font size, weight and line height is in them, with the layer name on each element as `data-pencil-name`. The PNGs are for people. The pixel test compares against a Chrome render of the HTML (see Pixel test), so both sides go through the same rasteriser.
 
 Five more frames show the board on a phone. They are 390 wide and are looks only: no test compares the app against them, and their build is tracked in the issues that name them.
 
@@ -172,7 +176,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
    - A manual card shows its chip and no number, unless its branch names an issue the way factory branches do (`t3/{issue}`, `fac/{issue}-…`), when it shows that `#{issue}` as a link. It also shows `PR #{n}`, as a run card does, when its workspace has a pull request.
    - An alert card shows the project chip when the item names a project. Otherwise it shows the machine's short name in a `flow-raised` chip with `flow-muted` text. In both cases the chip is followed by `project`, `machine` or `fleet` in `flow-muted`. When the item's `issue_url` is a GitHub issue page, `#{issue}` follows in `flow-muted`, linked to it in a new tab, underlined on hover only, with no copy button.
 2. **Title**. A factory run shows the issue title, a manual card its task, and an alert its title (below). Inter 13, wraps, with the line height the export gives it (18 px).
-3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. On a run or manual card the Need you reason shows at most 8 lines. A reason longer than 160 characters is followed by button `Whole reason` in `flow-muted`, which does what clicking the card does: it selects the card and opens its peek, where the reason shows whole. An alert card's reason is never cut. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
+3. **Reason** (Need you and Up next). On Need you, text and colour come from the Need you table. On a run or manual card the Need you reason shows at most 6 lines and ends in an ellipsis when it is cut. Only a cut reason is followed by button `Whole reason` in `flow-muted`, which does what clicking the card does: it selects the card and opens its peek, where the reason shows whole. A reason that fits in 6 lines shows no button, however long it is in characters. An alert card's reason is never cut. An Up next card shows its entry's `reason` in `flow-muted`, unless that is `no run slot is free`.
 4. **Terminal rows**. One row per terminal of every workspace the card merges, with sessions first and shells after, each group in record-version order. Ready-entry cards and alert cards have none.
    - A **session** row shows a 6 px dot in the state colour, `gate` in Inter 12 for a session in the run's gate workspace and `claude` for any other, and the model in JetBrains Mono 10 `flow-dim`. The model is hidden when the card is narrower than 200 px. Right-aligned come the state label and how long the session has held that state (`since`).
    - A **shell** row shows a `flow-dim` dot and `shell` in `flow-muted`. Right-aligned it shows `Open` in `flow-muted` while the terminal runs, `Ended` once it exits and `Unreachable` when unreachable. It shows no age.
@@ -260,6 +264,16 @@ Two kinds of card land in Need you without an attention item:
 `Open` opens the terminal. `Retry` posts `/api/attention/{id}/retry`. Once it answers, line `Retry sent. The factory takes the issue up on its next pass.` in `flow-muted` shows under the card's buttons, and in its peek, until another button on the card is pressed or the card leaves. `Dismiss` and `Close terminal` are today's calls. The reference's `foundry factory is idle` card is a `factory_idle` item.
 
 Unlike today's lanes, a held run always shows, whether or not one of its sessions needs you. That change is intended. So is the next one: a factory run whose keyboard you hold moves to Need you through `keyboard_held` while you work in it, and returns once you hand it back.
+
+## Run message
+
+A `run_stuck` or `run_needs_info` card shows its reason as a `RUN` block, which copies `DirectorBlock` (`web/src/flow/NeedYou.tsx`). It takes the place of the reason line in `## Cards` item 3 and of the tone colour the Need you table gives it.
+
+- The box has the `flow-raised` fill, a 1 px `flow-border` border, radius 6, padding 8 px × 10 px and a 4 px gap.
+- The head line is in the mono face, 10 px, semibold, letter spacing 0.12em: `RUN · STUCK` in `flow-err` for a stuck run, `RUN · NEEDS INFO` in `flow-warn` for a needs-info run. It has no icon.
+- The reason is under it in Inter 12/17 in `flow-text`, not in the tone colour, with its first letter capitalised.
+- The session's own words after the first paragraph show with `**bold**`, `` `code` ``, `- ` and `1. ` list lines and links rendered, never as raw markdown or HTML.
+- On a card the text under the head is cut at 6 lines as `## Cards` item 3 cuts a reason, with `Whole reason` only when it is cut. The head line does not count toward the 6. The peek shows the whole text in the same block.
 
 ## Selecting a card and the peek
 
