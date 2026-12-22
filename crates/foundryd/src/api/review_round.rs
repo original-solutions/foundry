@@ -2750,6 +2750,57 @@ mod tests {
             panic!("the round's key was never revoked: {:?}", issuer.calls());
         }
 
+        struct NoUrlReads(MemorySecrets);
+
+        impl Secrets for NoUrlReads {
+            fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+                if name == crate::secrets::GATEWAY_URL {
+                    return Err(crate::secrets::SecretsError::Unreadable {
+                        path: std::path::PathBuf::from("/data/secrets.json"),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+                self.0.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), crate::secrets::SecretsError> {
+                self.0.update(name, edit)
+            }
+        }
+
+        #[test]
+        fn a_round_whose_gateway_url_cannot_be_read_gets_no_key_and_asks_no_issuer() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let (live, issuer) = live(mode, None);
+                let secrets = NoUrlReads(MemorySecrets::default());
+                secrets.set(GATEWAY, GATEWAY_SECRET).unwrap();
+                let found = RoundKeys {
+                    mode,
+                    keys: live.keys.clone(),
+                    install: None,
+                    secrets: Some(Arc::new(secrets) as Arc<dyn Secrets>),
+                };
+
+                let Err(said) = issue_round(found, uuid::Uuid::new_v4().to_string()) else {
+                    panic!("a round was given a key with no gateway URL in {mode:?}");
+                };
+
+                assert_eq!(
+                    said,
+                    refusal_sentence(&Refusal::Failed { status: None }),
+                    "{mode:?}"
+                );
+                assert!(!said.contains(GATEWAY_SECRET), "{said}");
+                assert!(issuer.calls().is_empty(), "{:?}", issuer.calls());
+                assert!(!live.keys.static_key_in_use());
+            }
+        }
+
         #[tokio::test]
         async fn a_round_asks_the_issuer_for_a_key_with_min_ttl_3600_under_no_sessions_id_for_the_review_child_alone()
          {

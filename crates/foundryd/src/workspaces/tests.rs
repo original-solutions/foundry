@@ -11722,6 +11722,49 @@ mod review_session_setup {
             assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", GATEWAY_KEY));
             assert!(!env.iter().any(|(key, _)| key == "ANTHROPIC_API_KEY"));
         }
+
+        struct NoUrlReads(MemorySecrets);
+
+        impl Secrets for NoUrlReads {
+            fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+                if name == crate::secrets::GATEWAY_URL {
+                    return Err(crate::secrets::SecretsError::Unreadable {
+                        path: PathBuf::from("/data/secrets.json"),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+                self.0.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), crate::secrets::SecretsError> {
+                self.0.update(name, edit)
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_whose_gateway_url_cannot_be_read_is_not_ready() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = NoUrlReads(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let mut setup = Setup::with_secrets(Arc::new(secrets));
+                let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+                inner.gateway_url = None;
+                inner.keys_mode = mode;
+
+                let error = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap_err();
+
+                assert!(
+                    matches!(&error, WorkspaceError::ReviewNotReady(said) if said.contains(crate::secrets::GATEWAY_URL)),
+                    "{error:?} in {mode:?}"
+                );
+                assert!(!format!("{error:?}").contains(GATEWAY_KEY));
+            }
+        }
     }
 }
 

@@ -8379,6 +8379,62 @@ pub(super) mod issued_keys {
         }
     }
 
+    mod a_gateway_url_that_cannot_be_read {
+        use super::*;
+
+        struct NoUrlReads<S>(Arc<S>);
+
+        impl<S: Secrets> Secrets for NoUrlReads<S> {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == GATEWAY_URL {
+                    return Err(SecretsError::Unreadable {
+                        path: PathBuf::from("/data/secrets.json"),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.0.set(name, value)
+            }
+            fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+                self.0.update(name, edit)
+            }
+            fn names(&self) -> Result<Vec<String>, SecretsError> {
+                self.0.names()
+            }
+            fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+                self.0.entries()
+            }
+            fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+                self.0.hidden()
+            }
+            fn hider(&self) -> Result<Arc<crate::secrets::Hider>, SecretsError> {
+                self.0.hider()
+            }
+            fn last_gateway_url(&self) -> Option<Option<String>> {
+                self.0.last_gateway_url()
+            }
+        }
+
+        #[tokio::test]
+        async fn an_issued_start_whose_gateway_url_cannot_be_read_is_refused_with_no_issue_and_no_record()
+         {
+            let mut f = Fixture::new(HELPED).await;
+            let config = Config {
+                gateway_url: None,
+                ..f.sessions.inner.config.clone()
+            };
+            let secrets = Arc::new(NoUrlReads(f.secrets.clone()));
+            let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+            assert_eq!(refused(&f).await, NOT_ISSUED);
+
+            assert_eq!(keyed.issuer.urls(), Vec::<String>::new());
+            assert_eq!(session_records(&f.store, f.me), 0);
+            assert!(!keyed.keys.static_key_in_use());
+        }
+    }
+
     mod the_key_route_from_another_address {
         use super::*;
 
