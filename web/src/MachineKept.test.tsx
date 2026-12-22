@@ -697,4 +697,64 @@ describe("MachineKept", () => {
       await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
     });
   });
+
+  describe("unattended work", () => {
+    const on = { [OTHER]: speaking(8) };
+    const row = () => screen.getByRole("group", { name: "Notification webhook" });
+    const older = "Changing this from here needs a newer Foundry on laptop.";
+    const url = "https://hooks.example.test/unique-hook-mark";
+
+    it("reads Set with Replace, and Not set with Set, from held.notify_webhook", async () => {
+      const { unmount } = await show({ capabilities: on, held: held({ notify_webhook: true }) });
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByRole("button", { name: "Replace notification webhook" }).textContent).toBe("Replace");
+      expect(within(row()).queryByText(older)).toBeNull();
+      unmount();
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(within(row()).getByText("Not set")).toBeTruthy();
+      expect(within(row()).getByRole("button", { name: "Set notification webhook" }).textContent).toBe("Set");
+      expect(within(row()).queryByText(older)).toBeNull();
+    });
+
+    it("reads unknown with no input and the older line while the machine reports no webhook flag, on the machine serving the page too", async () => {
+      const { unmount } = await show({ capabilities: on, held: held() });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(older)).toBeTruthy();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      unmount();
+      await show({ here: OTHER, held: held() });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(older)).toBeTruthy();
+      expect(within(row()).queryByRole("button")).toBeNull();
+    });
+
+    it("comes in its own part after Integration tokens", async () => {
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      const headings = screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
+      expect(headings.slice(headings.indexOf("Integration tokens"))).toEqual(["Integration tokens", "Notification webhook"]);
+    });
+
+    it("stores the address under notify-webhook, says who posts, clears the field and keeps the address out of the page", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      const { client } = await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(screen.getByLabelText("New notification webhook").getAttribute("type")).toBe("password");
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
+      expect(value("New notification webhook")).toBe("");
+      expect(document.body.innerHTML).not.toContain("unique-hook-mark");
+      noSecret(client, url);
+    });
+
+    it("is locked offline by the section, with one line saying why", async () => {
+      await show({ capabilities: {}, held: held({ notify_webhook: true }) });
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByText(older)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    });
+  });
 });

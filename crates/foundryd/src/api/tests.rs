@@ -8909,3 +8909,21 @@ mod skill_placement {
         assert!(daemon.workspace_named("looped").is_none());
     }
 }
+
+mod notify_webhook {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_secrets_route_stores_it_and_answers_with_no_body() {
+        let daemon = Daemon::new(TURN).await;
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets"),
+                &secret("notify-webhook", TOKEN),
+                false,
+            )
+            .await;
+        assert_eq!((reply.status, reply.body.as_str()), (204, ""));
+        assert_eq!(daemon.held("notify-webhook").as_deref(), Some(TOKEN));
+    }
+}

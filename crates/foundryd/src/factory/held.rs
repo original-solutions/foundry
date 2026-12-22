@@ -3234,4 +3234,68 @@ mod tests {
             );
         }
     }
+
+    mod notify_webhook {
+        use super::*;
+        use crate::secrets::MemorySecrets;
+
+        const URL: &str = "https://hooks.example.test/unique-hook-mark";
+
+        fn reported(store: &Mutex<Store>, me: MachineId, secrets: &dyn Secrets) -> MachineHeld {
+            check(
+                store,
+                me,
+                secrets,
+                &Mutex::default(),
+                false,
+                None,
+                KeysMode::Static,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn the_record_says_not_set_then_set_and_never_holds_the_url() {
+            let (_dir, store, _, me) = rig_without_a_task();
+            let secrets = MemorySecrets::default();
+            secrets.set("gateway", "gw-key").unwrap();
+            assert_eq!(reported(&store, me, &secrets).notify_webhook, Some(false));
+            secrets.set("notify-webhook", URL).unwrap();
+            let held = reported(&store, me, &secrets);
+            assert_eq!(held.notify_webhook, Some(true));
+            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
+            let json = serde_json::to_string(&held).unwrap();
+            assert!(!json.contains("unique-hook-mark"), "{json}");
+        }
+
+        #[test]
+        fn names_that_cannot_be_read_leave_it_none() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = EverySecondListFails {
+                inner: FileSecrets::new(dir.path().join("secrets.json")),
+                lists: AtomicUsize::new(0),
+            };
+            secrets.set("notify-webhook", URL).unwrap();
+            assert_eq!(reported(&store, me, &secrets).notify_webhook, None);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_secret_set_while_the_daemon_runs_is_reported_at_the_next_check() {
+            let rig = rig();
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().notify_webhook, Some(false));
+            set_from(
+                &*rig.secrets,
+                "notify-webhook",
+                format!("{URL}\n").as_bytes(),
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            version_after(&rig, first).await;
+            assert_eq!(held(&rig).unwrap().notify_webhook, Some(true));
+        }
+    }
 }
