@@ -7293,3 +7293,663 @@ mod skills_hub {
         }
     }
 }
+
+mod limit {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use foundry_proto::away::{ScheduleEvent, TrailEvent};
+    use foundry_proto::factory::FactoryBody;
+    use foundry_proto::ids::{ProjectId, ScheduleId};
+    use foundry_proto::record::{Origin, Workspace};
+    use foundry_proto::settings::{Hour, Minute, OnLimit, Schedule, SharedSettings, Stamp, When};
+    use foundry_proto::units::EpochMs;
+
+    use super::*;
+    use crate::clock::FakeClock;
+
+    const ALIVE: &str = "- wait_input\n";
+    const MINUTE: Duration = Duration::from_secs(60);
+    const MINUTE_MS: u64 = 60_000;
+    const T0: u64 = 1_800_000_000_000;
+
+    struct Wall(AtomicU64);
+
+    impl crate::wall::WallClock for Wall {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Wall {
+        fn advance(&self, by: Duration) {
+            self.0
+                .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
+        }
+    }
+
+    struct Run {
+        f: Fixture,
+        clock: Arc<FakeClock>,
+        wall: Arc<Wall>,
+        id: SessionId,
+        schedule: ScheduleId,
+        slot: EpochMs,
+    }
+
+    fn schedule(id: ScheduleId, limit_minutes: Option<u32>, on_limit: Option<OnLimit>) -> Schedule {
+        Schedule {
+            id,
+            project: ProjectId::random(),
+            base: None,
+            name: "nightly-deps".into(),
+            model: "sonnet".into(),
+            prompt: "update the deps".into(),
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: EpochMs(0),
+            fired: None,
+            effort: None,
+            limit_minutes,
+            on_limit,
+            limit_stamp: Stamp::NONE,
+        }
+    }
+
+    fn set_schedule(f: &Fixture, seq: u64, schedule: Option<Schedule>) {
+        let mut settings = SharedSettings {
+            seq,
+            ..SharedSettings::default()
+        };
+        if let Some(schedule) = schedule {
+            settings.schedules = BTreeMap::from([(schedule.id, schedule)]);
+        }
+        assert!(f.store.lock().unwrap().apply_settings(settings).unwrap());
+    }
+
+    fn note(f: &Fixture, schedule: ScheduleId, slot: EpochMs, at: u64, event: TrailEvent) {
+        f.store
+            .lock()
+            .unwrap()
+            .write_own_factory(
+                f.me,
+                FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule,
+                    slot,
+                    at: EpochMs(at),
+                    event,
+                }),
+            )
+            .unwrap();
+    }
+
+    fn trail(run: &Run) -> Vec<TrailEvent> {
+        run.f
+            .store
+            .lock()
+            .unwrap()
+            .slot_events(run.schedule, run.slot)
+            .unwrap()
+            .into_iter()
+            .map(|stored| stored.body.event)
+            .collect()
+    }
+
+    fn count(run: &Run, want: impl Fn(&TrailEvent) -> bool) -> usize {
+        trail(run).iter().filter(|event| want(event)).count()
+    }
+
+    fn overs(run: &Run) -> Vec<TrailEvent> {
+        trail(run)
+            .into_iter()
+            .filter(|event| matches!(event, TrailEvent::OverLimit { .. }))
+            .collect()
+    }
+
+    fn done(run: &Run) -> Vec<TrailEvent> {
+        trail(run)
+            .into_iter()
+            .filter(|event| matches!(event, TrailEvent::LimitDone { .. }))
+            .collect()
+    }
+
+    fn tried(run: &Run) -> u32 {
+        run.f.sessions.inner.limit.tried.load(Ordering::SeqCst)
+    }
+
+    fn fail_stops(sessions: &Sessions) {
+        sessions.inner.limit.fail_stop.store(true, Ordering::SeqCst);
+    }
+
+    async fn unscheduled(script: &str) -> (Fixture, Arc<FakeClock>, Arc<Wall>, SessionId) {
+        let f = Fixture::new(script).await;
+        let clock = Arc::new(FakeClock::new());
+        let wall = Arc::new(Wall(AtomicU64::new(T0)));
+        let _ = f.sessions.inner.clock.set(clock.clone());
+        let _ = f.sessions.inner.wall.set(wall.clone());
+        let id = f.start().await;
+        (f, clock, wall, id)
+    }
+
+    async fn scheduled_with(script: &str, settings: Option<(Option<u32>, Option<OnLimit>)>) -> Run {
+        let (f, clock, wall, id) = unscheduled(script).await;
+        let schedule_id = ScheduleId::random();
+        let slot = EpochMs(T0 - 5 * 60 * MINUTE_MS);
+        if let Some((limit_minutes, on_limit)) = settings {
+            set_schedule(&f, 1, Some(schedule(schedule_id, limit_minutes, on_limit)));
+        }
+        let live = f.sessions.inner.live(id).unwrap();
+        {
+            let mut body = live.body.lock().await;
+            body.origin = Some(Origin::Scheduled {
+                schedule: schedule_id,
+                slot,
+            });
+            f.sessions.inner.write(body.clone()).await.unwrap();
+        }
+        note(
+            &f,
+            schedule_id,
+            slot,
+            T0,
+            TrailEvent::Started {
+                session: id,
+                limit_minutes: settings
+                    .and_then(|(limit, _)| limit)
+                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+                on_limit: settings.and_then(|(_, on)| on).unwrap_or(OnLimit::Stop),
+            },
+        );
+        Run {
+            f,
+            clock,
+            wall,
+            id,
+            schedule: schedule_id,
+            slot,
+        }
+    }
+
+    async fn scheduled() -> Run {
+        scheduled_with(ALIVE, Some((None, None))).await
+    }
+
+    async fn hook(run: &Run, hook: state::Hook) -> SessionState {
+        drive(&run.f, run.id, Event::Hook(hook)).await
+    }
+
+    async fn drive(f: &Fixture, id: SessionId, event: Event) -> SessionState {
+        let live = f.sessions.inner.live(id).unwrap();
+        f.sessions.inner.event(&live, event).await.unwrap()
+    }
+
+    async fn working(run: &Run) {
+        hook(run, state::Hook::SessionStart).await;
+        assert_eq!(
+            hook(run, state::Hook::UserPromptSubmit).await,
+            SessionState::Working
+        );
+    }
+
+    fn pass_time(run: &Run, by: Duration) {
+        run.clock.advance(by);
+        run.wall.advance(by);
+    }
+
+    async fn pass(run: &Run) {
+        run.f.sessions.inner.limit_pass().await;
+    }
+
+    async fn until_done(run: &Run) {
+        until("limit_done to be written", || !done(run).is_empty()).await;
+    }
+
+    async fn restart(run: &mut Run, before_adopt: impl FnOnce(&Sessions)) {
+        let f = &mut run.f;
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let new = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in)
+        .with_clock(run.clock.clone())
+        .with_wall(run.wall.clone());
+        before_adopt(&new);
+        drop(std::mem::replace(&mut f.sessions, new));
+        f.sessions.adopt().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+            .await
+            .unwrap();
+        let router = f.sessions.router();
+        f.server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    fn archive(f: &Fixture, id: WorkspaceId) {
+        let mut store = f.store.lock().unwrap();
+        let record = Record {
+            owner: f.me,
+            version: store.own_next_version().unwrap(),
+            deleted: true,
+            body: Workspace {
+                id,
+                project: ProjectId::random(),
+                name: "w".into(),
+                branch: "feature".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        };
+        store.apply(&AnyRecord::Workspace(record), f.me).unwrap();
+    }
+
+    fn terminal_deleted(run: &Run) -> Option<bool> {
+        let terminal = run.f.record(run.id).unwrap().body.terminal;
+        run.f
+            .store
+            .lock()
+            .unwrap()
+            .terminal(terminal)
+            .unwrap()
+            .map(|r| r.deleted)
+    }
+
+    async fn stopped_after_the_limit(run: &Run) {
+        pass_time(run, 120 * MINUTE);
+        pass(run).await;
+        assert_eq!(
+            overs(run),
+            vec![TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            }]
+        );
+        run.f.until_state(run.id, SessionState::Finished).await;
+        until_done(run).await;
+        assert_eq!(
+            done(run),
+            vec![TrailEvent::LimitDone {
+                action: OnLimit::Stop
+            }]
+        );
+        until("the terminal record to be deleted", || {
+            terminal_deleted(run) == Some(true)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_working_session_under_its_limit_is_left_alone() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 119 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_working_session_past_its_limit_is_stopped_once_and_settles() {
+        let run = scheduled().await;
+        working(&run).await;
+        stopped_after_the_limit(&run).await;
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+        assert_eq!(done(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_waiting_for_a_person_past_its_limit_is_stopped() {
+        let run = scheduled().await;
+        working(&run).await;
+        assert_eq!(
+            hook(&run, state::Hook::Notification).await,
+            SessionState::WaitingForYou
+        );
+        stopped_after_the_limit(&run).await;
+    }
+
+    #[tokio::test]
+    async fn a_stuck_session_past_its_limit_is_stopped() {
+        let run = scheduled().await;
+        working(&run).await;
+        assert_eq!(
+            drive(&run.f, run.id, Event::Stalled).await,
+            SessionState::Stuck
+        );
+        stopped_after_the_limit(&run).await;
+    }
+
+    #[tokio::test]
+    async fn under_notify_limit_done_is_written_at_once_and_the_session_runs_on() {
+        let run = scheduled_with(ALIVE, Some((None, Some(OnLimit::Notify)))).await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(
+            overs(&run),
+            vec![TrailEvent::OverLimit {
+                action: OnLimit::Notify,
+                limit_minutes: 120,
+            }]
+        );
+        assert_eq!(
+            done(&run),
+            vec![TrailEvent::LimitDone {
+                action: OnLimit::Notify
+            }]
+        );
+        assert_eq!(tried(&run), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_starting_or_idle_session_is_not_checked_and_one_that_works_again_is() {
+        let run = scheduled().await;
+        pass_time(&run, 200 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(
+            hook(&run, state::Hook::SessionStart).await,
+            SessionState::Idle
+        );
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        fail_stops(&run.f.sessions);
+        assert_eq!(
+            hook(&run, state::Hook::UserPromptSubmit).await,
+            SessionState::Working
+        );
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_idle_after_its_first_turn_is_not_checked_until_it_works_again() {
+        let run = scheduled().await;
+        working(&run).await;
+        assert_eq!(hook(&run, state::Hook::Stop).await, SessionState::Idle);
+        pass_time(&run, 200 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        fail_stops(&run.f.sessions);
+        assert_eq!(
+            hook(&run, state::Hook::PostToolUse).await,
+            SessionState::Working
+        );
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_a_person_prompted_is_never_checked_before_or_after_a_restart() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        note(&run.f, run.schedule, run.slot, T0, TrailEvent::Prompted);
+        pass_time(&run, 500 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        restart(&mut run, |_| {}).await;
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_is_tried_on_the_next_two_passes_then_stop_failed_is_written_once() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 3);
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 0);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 3);
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 1);
+        assert_eq!(overs(&run).len(), 1);
+        assert!(done(&run).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_prompt_between_tries_ends_the_tries() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        note(&run.f, run.schedule, run.slot, T0, TrailEvent::Prompted);
+        pass(&run).await;
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 0);
+    }
+
+    #[tokio::test]
+    async fn an_adopted_session_with_an_unfinished_stop_is_stopped_again_with_its_tries_afresh() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        for _ in 0..4 {
+            pass(&run).await;
+        }
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 1);
+        restart(&mut run, fail_stops).await;
+        pass(&run).await;
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 3);
+        assert_eq!(overs(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_adopted_running_session_with_over_limit_stop_is_stopped() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        restart(&mut run, |_| {}).await;
+        pass(&run).await;
+        run.f.until_state(run.id, SessionState::Finished).await;
+        until_done(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+        assert_eq!(done(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_between_tries_after_adoption_ends_the_tries() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        restart(&mut run, fail_stops).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        note(&run.f, run.schedule, run.slot, T0, TrailEvent::Prompted);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_before_the_restart_with_over_limit_stop_gets_limit_done() {
+        let mut run = scheduled_with("- wait_input\n- exit: 0\n", Some((None, None))).await;
+        working(&run).await;
+        run.f.enter(run.id).await;
+        run.f.until_state(run.id, SessionState::Finished).await;
+        note(
+            &run.f,
+            run.schedule,
+            run.slot,
+            T0,
+            TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            },
+        );
+        restart(&mut run, |_| {}).await;
+        assert!(done(&run).is_empty());
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(
+            done(&run),
+            vec![TrailEvent::LimitDone {
+                action: OnLimit::Stop
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_adopted_session_with_over_limit_notify_gets_limit_done() {
+        let mut run = scheduled_with(ALIVE, Some((None, Some(OnLimit::Notify)))).await;
+        working(&run).await;
+        note(
+            &run.f,
+            run.schedule,
+            run.slot,
+            T0,
+            TrailEvent::OverLimit {
+                action: OnLimit::Notify,
+                limit_minutes: 120,
+            },
+        );
+        restart(&mut run, |_| {}).await;
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(
+            done(&run),
+            vec![TrailEvent::LimitDone {
+                action: OnLimit::Notify
+            }]
+        );
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn an_adopted_session_is_aged_by_the_wall_clock_from_its_started_event() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 90 * MINUTE);
+        restart(&mut run, fail_stops).await;
+        run.clock.advance(1000 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        run.wall.advance(29 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        run.wall.advance(MINUTE);
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+        assert_eq!(tried(&run), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_origin_is_never_checked() {
+        let (f, clock, wall, id) = unscheduled(ALIVE).await;
+        drive(&f, id, Event::Hook(state::Hook::SessionStart)).await;
+        drive(&f, id, Event::Hook(state::Hook::UserPromptSubmit)).await;
+        clock.advance(1000 * MINUTE);
+        wall.advance(1000 * MINUTE);
+        f.sessions.inner.limit_pass().await;
+        assert!(
+            f.store
+                .lock()
+                .unwrap()
+                .schedule_events_since(EpochMs(0))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(f.state(id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_lowered_limit_applies_to_a_running_session() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 30 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        set_schedule(
+            &run.f,
+            2,
+            Some(schedule(run.schedule, Some(30), Some(OnLimit::Stop))),
+        );
+        pass(&run).await;
+        assert_eq!(
+            overs(&run),
+            vec![TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 30,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_schedule_takes_its_limit_and_action_from_the_started_event() {
+        let run = scheduled_with(ALIVE, None).await;
+        note(
+            &run.f,
+            run.schedule,
+            run.slot,
+            T0,
+            TrailEvent::Started {
+                session: run.id,
+                limit_minutes: 45,
+                on_limit: OnLimit::Notify,
+            },
+        );
+        working(&run).await;
+        pass_time(&run, 44 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        pass_time(&run, MINUTE);
+        pass(&run).await;
+        assert_eq!(
+            overs(&run),
+            vec![TrailEvent::OverLimit {
+                action: OnLimit::Notify,
+                limit_minutes: 45,
+            }]
+        );
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn archived_is_written_once_when_the_workspace_record_is_deleted() {
+        let run = scheduled().await;
+        pass(&run).await;
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 0);
+        let workspace = run.f.record(run.id).unwrap().body.workspace;
+        archive(&run.f, workspace);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 1);
+    }
+}

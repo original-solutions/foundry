@@ -1323,7 +1323,7 @@ impl Inner {
         }
     }
 
-    async fn close_on_purpose(
+    pub(super) async fn close_on_purpose(
         &self,
         live: &Live,
         terminal: TerminalId,
