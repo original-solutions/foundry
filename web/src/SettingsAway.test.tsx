@@ -120,6 +120,20 @@ describe("away", () => {
       expect(said.some((el) => bar()!.contains(el))).toBe(true);
       expect(zone().value).toBe("Mars");
     });
+
+    it.each([
+      ["zone", () => fireEvent.change(zone(), { target: { value: "Europe/London" } }), () => zone()],
+      ["notify", () => fireEvent.click(kind("Session stuck")), () => kind("Session stuck")],
+    ])("drops the %s refusal from its row once that row is edited, and not before", async (field, edit, control) => {
+      await show(SAVED, { answers: [json(422, { error: "refused", field })] });
+      fireEvent.change(zone(), { target: { value: "Mars" } });
+      await save();
+      expect(row(control()).textContent).toContain("refused");
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      expect(row(control()).textContent).toContain("refused");
+      edit();
+      expect(row(control()).textContent).not.toContain("refused");
+    });
   });
 
   describe("changed elsewhere", () => {
