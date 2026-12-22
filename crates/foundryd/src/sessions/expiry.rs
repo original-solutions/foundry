@@ -193,6 +193,7 @@ mod tests {
                         version,
                         deleted: false,
                         body: Session {
+                            provider: foundry_proto::factory::Provider::Claude,
                             id,
                             workspace,
                             terminal,

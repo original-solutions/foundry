@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use foundry_proto::factory::{FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+use foundry_proto::factory::{CODEX_OPEN, FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE,
-    LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE,
-    SKILLS_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE,
+    MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
 };
 use foundry_proto::settings::{DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
 use serde_json::{Value, json};
@@ -64,6 +64,8 @@ fn build() -> String {
             json!(COUNCIL_SETTINGS_SINCE),
         ),
         ("AWAY_SINCE", None, json!(AWAY_SINCE)),
+        ("AGENT_PROVIDERS_SINCE", None, json!(AGENT_PROVIDERS_SINCE)),
+        ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),

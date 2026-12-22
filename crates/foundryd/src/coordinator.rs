@@ -4354,6 +4354,7 @@ mod tests {
                     owner: me,
                     version,
                     body: FactoryBody::Held(MachineHeld {
+                        agents: Vec::new(),
                         writes_lessons: false,
                         vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
@@ -13202,7 +13203,7 @@ mod tests {
                 defaults: defaults("gpt", "low"),
             };
             let mut sent = serde_json::to_value(numbered(&base(), &edit, id(B))).unwrap();
-            sent["accounts"]["defaults"]["provider"] = "codex".into();
+            sent["accounts"]["defaults"]["provider"] = "gemini".into();
             let theirs: SharedSettings = serde_json::from_value(sent.clone()).unwrap();
             let held = merged(&base(), &theirs);
             let back = serde_json::to_value(&held).unwrap();
@@ -14131,6 +14132,7 @@ mod tests {
         fn council(model: &str) -> CouncilSettings {
             CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some(model.to_owned()),
                     effort: Some("high".to_owned()),
                 },

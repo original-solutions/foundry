@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::factory::{IdentityKey, RunId};
+use crate::factory::{IdentityKey, Provider, RunId};
 use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 use crate::units::{Bytes, EpochMs};
@@ -82,6 +82,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Provider::is_claude")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Provider>"))]
+    pub provider: Provider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +323,7 @@ pub(crate) mod tests {
             version: 12,
             deleted: true,
             body: Session {
+                provider: Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -820,6 +824,7 @@ pub(crate) mod tests {
                     version: 5,
                     deleted: false,
                     body: Session {
+                        provider: Provider::Claude,
                         id: SessionId(id(a)),
                         workspace: WorkspaceId(id(b)),
                         terminal: TerminalId(id(c)),
@@ -1041,6 +1046,7 @@ pub(crate) mod tests {
                 version: 1,
                 deleted,
                 body: Session {
+                    provider: Provider::Claude,
                     id: SessionId::random(),
                     workspace,
                     terminal: TerminalId::random(),

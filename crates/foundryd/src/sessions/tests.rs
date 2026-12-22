@@ -3246,6 +3246,7 @@ mod field_lessons {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id,
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),
@@ -3838,6 +3839,7 @@ mod unsettle {
 
     fn ended(f: &Fixture) -> Session {
         Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -5742,6 +5744,7 @@ mod start_on_an_account {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("status.json"), signed_in(email)).unwrap();
         let record = AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: f.me,
             provider: Provider::Claude,
@@ -6040,6 +6043,7 @@ mod resume_on_its_account {
         let transcript = f.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let body = Session {
+            provider: Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),

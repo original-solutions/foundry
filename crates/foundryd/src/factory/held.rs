@@ -392,6 +392,7 @@ fn check(
         (listing, seen.note(has), writes_lessons)
     };
     let held = MachineHeld {
+        agents: Vec::new(),
         logins,
         skill,
         writes_lessons,
@@ -854,6 +855,7 @@ mod tests {
         assert_eq!(
             held(&rig),
             Some(MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 vims: Some(false),
                 logins: vec![],

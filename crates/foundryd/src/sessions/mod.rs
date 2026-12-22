@@ -829,6 +829,7 @@ impl Inner {
             token,
             given: given_values.clone(),
             body: tokio::sync::Mutex::new(Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace,
                 terminal: TerminalId(uuid::Uuid::nil()),
@@ -2428,6 +2429,7 @@ mod adopt_tests {
             version: store.own_next_version().unwrap(),
             deleted: seed.deleted,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace,
                 terminal,
@@ -2816,6 +2818,7 @@ mod adopt_tests {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: unreadable,
                     workspace: WorkspaceId::random(),
                     terminal,

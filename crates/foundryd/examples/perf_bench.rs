@@ -316,6 +316,7 @@ fn build_heavy_fleet(
             })
             .collect(),
         factory: Some(FactorySettings {
+            codex: None,
             paused: false,
             poll_seconds: 30,
             feedback_seconds: 30,
@@ -430,6 +431,7 @@ fn build_heavy_fleet(
                 version: sv,
                 deleted,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: sid,
                     workspace: wid,
                     terminal: tid,
@@ -919,6 +921,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                 version: v,
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: sid,
                     workspace: wid,
                     terminal: tid,
@@ -1301,6 +1304,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             repo: remote.to_str().unwrap().to_owned(),
         }],
         factory: Some(FactorySettings {
+            codex: None,
             paused: false,
             poll_seconds: 30,
             feedback_seconds: 30,

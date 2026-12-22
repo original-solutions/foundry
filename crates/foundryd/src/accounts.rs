@@ -544,6 +544,7 @@ impl Inner {
 
     fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: self.me,
             provider: Provider::Claude,
@@ -1150,6 +1151,7 @@ mod tests {
             let directory = self.accounts().join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
             AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: self.me,
                 provider: Provider::Claude,

@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
-    FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory, ProjectHost,
-    Provider,
+    AgentModel, FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory,
+    ProjectHost, Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -457,11 +457,14 @@ pub struct CouncilSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub codex: Option<AgentModel>,
 }
 
 impl CouncilSeat {
     fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none()
+        self.model.is_none() && self.effort.is_none() && self.codex.is_none()
     }
 }
 
@@ -3283,6 +3286,7 @@ pub(crate) mod tests {
 
     pub(crate) fn factory_settings() -> FactorySettings {
         FactorySettings {
+            codex: None,
             paused: true,
             poll_seconds: 15,
             feedback_seconds: 300,
@@ -3351,6 +3355,7 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             FactorySettings {
+                codex: None,
                 paused: false,
                 poll_seconds: 30,
                 feedback_seconds: 600,
@@ -6081,7 +6086,7 @@ pub(crate) mod tests {
                 "account_order",
                 "account_order:",
                 "account_order:unknown",
-                "account_order:codex",
+                "account_order:gemini",
                 "account_order:Claude",
                 "account_disabled:",
                 "account_removed:openai",
@@ -6320,7 +6325,7 @@ pub(crate) mod tests {
             let json = serde_json::json!({
                 "providers": {
                     "claude": {"order": [identity(1)]},
-                    "codex": {"order": [identity(2)]},
+                    "gemini": {"order": [identity(2)]},
                     "gemini": {"removed": [identity(3)]},
                 },
             });
@@ -6335,7 +6340,7 @@ pub(crate) mod tests {
         #[test]
         fn defaults_naming_a_provider_this_build_does_not_know_are_written_as_they_were_read() {
             let defaults =
-                serde_json::json!({"provider": "codex", "model": "gpt", "effort": "low"});
+                serde_json::json!({"provider": "gemini", "model": "gpt", "effort": "low"});
             let json = serde_json::json!({"defaults": defaults});
             let read: AccountSettings = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(serde_json::to_value(&read).unwrap(), json);
@@ -6349,7 +6354,7 @@ pub(crate) mod tests {
 
         #[test]
         fn defaults_naming_a_provider_this_build_does_not_know_read_as_claude_opus_high() {
-            for provider in ["codex", "unknown", "Claude", ""] {
+            for provider in ["gemini", "unknown", "Claude", ""] {
                 let json = serde_json::json!({
                     "defaults": {"provider": provider, "model": "gpt", "effort": "low"},
                 });
@@ -6368,7 +6373,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(provider).unwrap();
             assert_eq!(wire, provider.as_str());
             assert_eq!(known_provider(provider.as_str()), Some(provider));
-            for text in ["unknown", "codex", "Claude", ""] {
+            for text in ["unknown", "gemini", "Claude", ""] {
                 assert_eq!(known_provider(text), None, "{text}");
             }
         }
@@ -7753,10 +7758,12 @@ pub(crate) mod tests {
         pub(crate) fn council_set() -> CouncilSettings {
             CouncilSettings {
                 correctness: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
                 shipping_risk: CouncilSeat {
+                    codex: None,
                     model: None,
                     effort: Some("high".into()),
                 },
@@ -7845,6 +7852,7 @@ pub(crate) mod tests {
             assert_eq!(
                 read.intent,
                 CouncilSeat {
+                    codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
                 }
@@ -8008,6 +8016,7 @@ pub(crate) mod tests {
             );
             let both = CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("haiku".into()),
                     effort: Some("low".into()),
                 },

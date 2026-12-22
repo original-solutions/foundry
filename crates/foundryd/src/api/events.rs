@@ -1767,6 +1767,7 @@ mod factory_events {
 
         fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
             AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner,
                 provider: Provider::Claude,

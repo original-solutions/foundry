@@ -583,6 +583,7 @@ mod forget {
         fn settled_body(&self) -> Session {
             let workspace = WorkspaceId::random();
             Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal: self.closed_terminal(workspace),

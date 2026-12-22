@@ -2472,6 +2472,7 @@ mod tests {
             let identity =
                 IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000002", "a@example.com");
             let record = AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id: AccountId::random(),
                 owner: node.me,
                 provider: Provider::Claude,

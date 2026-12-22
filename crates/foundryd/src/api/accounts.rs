@@ -472,7 +472,7 @@ mod tests {
             let (status, body) = served
                 .post(
                     "/api/accounts/order",
-                    &json!({ "provider": "codex", "order": [who(1)] }),
+                    &json!({ "provider": "gemini", "order": [who(1)] }),
                 )
                 .await;
 
@@ -629,7 +629,7 @@ mod tests {
                 "/api/accounts/remove",
             ] {
                 let (status, body) = served
-                    .post(path, &json!({ "provider": "codex", "identity": who(1) }))
+                    .post(path, &json!({ "provider": "gemini", "identity": who(1) }))
                     .await;
                 assert_eq!(status, 400, "{path}: {body}");
             }
@@ -704,7 +704,7 @@ mod tests {
             let before = served.settings();
 
             let (status, body) = served
-                .post("/api/accounts/defaults", &wanted("codex", "opus", "high"))
+                .post("/api/accounts/defaults", &wanted("gemini", "opus", "high"))
                 .await;
 
             assert_eq!(status, 400, "{body}");

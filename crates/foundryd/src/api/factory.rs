@@ -7909,6 +7909,7 @@ mod view_tests {
                         owner: coordinator.me,
                         version,
                         body: FactoryBody::Held(MachineHeld {
+                            agents: Vec::new(),
                             writes_lessons: false,
                             vims: None,
                             logins: vec!["fleet-bot".to_owned()],
@@ -8727,6 +8728,7 @@ mod view_tests {
 
         fn a_session(since: Option<u64>, conversation: Option<&str>) -> Session {
             Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: session_id(),
                 workspace: workspace_id(),
                 terminal: TerminalId::random(),
@@ -10761,6 +10763,7 @@ mod refusal_log {
             version,
             deleted: false,
             body: foundry_proto::record::Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),

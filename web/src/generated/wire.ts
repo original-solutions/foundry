@@ -1,12 +1,22 @@
 export type AccountId = string;
 
-export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
+export type AccountKind = "subscription" | "api_key" | "endpoint" | "unknown";
+
+export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, kind?: AccountKind, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
 
 export type AccountSettings = { providers?: { [key in Provider]?: ProviderAccounts }, defaults?: SessionDefaults, };
 
 export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "unknown";
 
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
+
+export type AgentCan = { can?: boolean, why?: string, };
+
+export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, };
+
+export type AgentHeldModel = { model: string, efforts?: Array<string>, };
+
+export type AgentModel = { model: string, effort: string, };
 
 export type AnswersPerIssue = number;
 
@@ -28,7 +38,7 @@ export type ClaudeCode = { version?: string, };
 
 export type CompactAt = number;
 
-export type CouncilSeat = { model?: string, effort?: string, };
+export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, };
 
@@ -46,7 +56,7 @@ export type EditId = string;
 
 export type EpochMs = number;
 
-export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, };
+export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, };
 
 export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, };
 
@@ -114,7 +124,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, };
 
 export type MachineId = string;
 
@@ -162,7 +172,7 @@ export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ 
 
 export type ProjectId = string;
 
-export type Provider = "claude" | "unknown";
+export type Provider = "claude" | "codex" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
 
@@ -190,7 +200,7 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, };
 

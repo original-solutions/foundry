@@ -56,6 +56,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
         version,
         deleted: false,
         body: Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId(uuid::Uuid::from_u128(4)),
             workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
             terminal: TerminalId(uuid::Uuid::from_u128(3)),
@@ -1199,6 +1200,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                 version,
                 deleted: del,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId(uuid::Uuid::from_u128(id)),
                     workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                     terminal: TerminalId(uuid::Uuid::from_u128(3)),
@@ -4903,6 +4905,7 @@ mod perf_indexes {
                     version,
                     deleted,
                     body: Session {
+                        provider: foundry_proto::factory::Provider::Claude,
                         id: SessionId(uuid::Uuid::from_u128(u128::from(version))),
                         workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                         terminal: TerminalId(uuid::Uuid::from_u128(3)),

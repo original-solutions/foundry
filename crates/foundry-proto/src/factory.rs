@@ -982,6 +982,10 @@ impl IdentityKey {
             .split_once('/')
             .map_or(self.as_str(), |(_, email)| email)
     }
+
+    pub fn is_key(&self) -> bool {
+        self.0.starts_with("key/")
+    }
 }
 
 impl fmt::Display for IdentityKey {
@@ -998,18 +1002,109 @@ impl fmt::Display for IdentityKey {
 pub enum Provider {
     #[default]
     Claude,
+    Codex,
     #[serde(other)]
     Unknown,
 }
 
 impl Provider {
+    pub fn is_claude(&self) -> bool {
+        *self == Self::Claude
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
+            Provider::Codex => "codex",
             Provider::Unknown => "unknown",
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    #[default]
+    Subscription,
+    ApiKey,
+    Endpoint,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AccountKind {
+    pub fn is_subscription(&self) -> bool {
+        *self == Self::Subscription
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentModel {
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentHeld {
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<AgentHeldModel>>")
+    )]
+    pub models: Vec<AgentHeldModel>,
+    #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
+    pub seat: AgentCan,
+    #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
+    pub build: AgentCan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentHeldModel {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentCan {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub can: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub why: Option<String>,
+}
+
+impl AgentCan {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CodexOpen {
+    pub sessions: bool,
+    pub seats: bool,
+    pub builds: bool,
+}
+
+pub const CODEX_OPEN: CodexOpen = CodexOpen {
+    sessions: false,
+    seats: false,
+    builds: false,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -1053,6 +1148,9 @@ pub struct AccountRecord {
     pub id: AccountId,
     pub owner: MachineId,
     pub provider: Provider,
+    #[serde(default, skip_serializing_if = "AccountKind::is_subscription")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AccountKind>"))]
+    pub kind: AccountKind,
     pub identity: IdentityKey,
     pub email: String,
     #[serde(default, skip_serializing_if = "Plan::is_empty")]
@@ -1952,6 +2050,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub writes_lessons: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<AgentHeld>>"))]
+    pub agents: Vec<AgentHeld>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2063,6 +2164,9 @@ pub struct FactorySettings {
     #[serde(default, skip_serializing_if = "PoolMode::is_ignore")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<PoolMode>"))]
     pub pool: PoolMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub codex: Option<AgentModel>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2152,6 +2256,7 @@ impl Default for FactorySettings {
             model: "opus".into(),
             effort: "high".into(),
             pool: PoolMode::Ignore,
+            codex: None,
         }
     }
 }
@@ -2952,6 +3057,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            agents: Vec::new(),
             writes_lessons: false,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
@@ -3737,6 +3843,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 vims: None,
                 logins: vec!["a".into()],
@@ -6695,6 +6802,7 @@ pub(crate) mod tests {
                 id: AccountId::random(),
                 owner,
                 provider: Provider::Claude,
+                kind: AccountKind::Subscription,
                 identity: IdentityKey::new(ORG, "tom@example.com"),
                 email: "tom@example.com".into(),
                 plan: Plan {

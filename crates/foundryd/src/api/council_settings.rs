@@ -77,7 +77,11 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
-    Ok(CouncilSeat { model, effort })
+    Ok(CouncilSeat {
+        codex: None,
+        model,
+        effort,
+    })
 }
 
 async fn save(
@@ -280,10 +284,12 @@ mod tests {
                 after.council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        codex: None,
                         model: Some("opus".into()),
                         effort: Some("xhigh".into()),
                     },
                     shipping_risk: CouncilSeat {
+                        codex: None,
                         model: None,
                         effort: Some("low".into()),
                     },
@@ -299,6 +305,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
@@ -386,6 +393,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
                 },
@@ -404,6 +412,7 @@ mod tests {
                 served.settings().council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
                     },
@@ -457,6 +466,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: None,
                     effort: Some("ultra".into()),
                 },

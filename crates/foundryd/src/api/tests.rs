@@ -911,6 +911,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
+        agents: Vec::new(),
         writes_lessons: false,
         vims: None,
         logins: vec![login.into()],
@@ -3514,6 +3515,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
         version,
         deleted: false,
         body: Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -6290,7 +6292,7 @@ mod account_sign_in_routes {
             "",
             "not json",
             "{}",
-            r#"{"provider":"codex"}"#,
+            r#"{"provider":"gemini"}"#,
             r#"{"provider":"claude","extra":1}"#,
             r#"{"provider":3}"#,
         ] {
@@ -6299,7 +6301,7 @@ mod account_sign_in_routes {
             texts.push(reply.json()["error"].as_str().unwrap().to_owned());
         }
         assert!(texts.iter().all(|t| t == &texts[0]), "{texts:?}");
-        assert!(!texts[0].contains("codex"), "{}", texts[0]);
+        assert!(!texts[0].contains("gemini"), "{}", texts[0]);
         assert!(!daemon.data.path().join("accounts").exists());
     }
 

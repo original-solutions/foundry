@@ -773,6 +773,7 @@ impl Persona {
             .write_own_factory(
                 me,
                 FactoryBody::Account(AccountRecord {
+                    kind: foundry_proto::factory::AccountKind::Subscription,
                     id: AccountId::random(),
                     owner: me,
                     provider: Provider::Claude,
