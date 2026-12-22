@@ -2026,7 +2026,9 @@ async fn resume_here(
     let (status, said) = match refused {
         NotAsked::NoRun => return Err(ApiError::NotFound(format!("no run {run} here"))),
         NotAsked::Store(error) => return Err(error.into()),
-        NotAsked::Refused(said) | NotAsked::NoRoom(said) => (StatusCode::CONFLICT, said),
+        NotAsked::Refused(said) | NotAsked::Overtaken(said) | NotAsked::NoRoom(said) => {
+            (StatusCode::CONFLICT, said)
+        }
         NotAsked::NoTracker => (
             StatusCode::CONFLICT,
             format!(

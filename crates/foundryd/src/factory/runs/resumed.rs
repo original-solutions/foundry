@@ -8,6 +8,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RESUME_SINCE;
+use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
 use super::gating;
@@ -50,6 +51,20 @@ pub enum ResumedStep {
     Resumed,
 }
 
+pub(crate) fn build_record(
+    store: &Store,
+    run: &RunId,
+    workspace: WorkspaceId,
+    session: SessionId,
+) -> Result<Option<Record<Session>>, StoreError> {
+    if let Ok(next) = next_of(run)
+        && let Some(replacement) = store.replacement_in(workspace, session, &next)?
+    {
+        return Ok(Some(replacement));
+    }
+    Ok(store.session(session)?.filter(|record| !record.deleted))
+}
+
 pub fn build_session(
     store: &Store,
     run: &RunId,
@@ -57,24 +72,14 @@ pub fn build_session(
     session: SessionId,
     now: u64,
 ) -> Result<Result<MachineId, String>, StoreError> {
-    let replacement = match next_of(run) {
-        Ok(next) => store.replacement_in(workspace, session, &next)?,
-        Err(_) => None,
+    let Some(record) = build_record(store, run, workspace, session)? else {
+        return Ok(Err(format!("the session of run {run} is no longer stored")));
     };
-    let record = match replacement {
-        Some(record) => record,
-        None => {
-            let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
-                return Ok(Err(format!("the session of run {run} is no longer stored")));
-            };
-            if record.body.run.as_ref() != Some(run) {
-                return Ok(Err(format!(
-                    "session of run {run} is not marked with it, so it is not resumed"
-                )));
-            }
-            record
-        }
-    };
+    if record.body.id == session && record.body.run.as_ref() != Some(run) {
+        return Ok(Err(format!(
+            "session of run {run} is not marked with it, so it is not resumed"
+        )));
+    }
     if record.body.conversation.is_none() {
         return Ok(Err(format!(
             "session of run {run} has no conversation to resume"
@@ -101,6 +106,7 @@ pub struct Asking<'a> {
 pub enum NotAsked {
     NoRun,
     Refused(String),
+    Overtaken(String),
     NoRoom(String),
     NoTracker,
     Tracker(TrackerError),
@@ -173,7 +179,7 @@ where
     };
     asking.book.give_run(ticket);
     Err(match error {
-        ResumeAskError::Superseded { .. } => NotAsked::Refused(format!(
+        ResumeAskError::Superseded { .. } => NotAsked::Overtaken(format!(
             "the lease was lost before the resume was asked, so it was not: {error}"
         )),
         ResumeAskError::Starting { .. } => already(run),
@@ -182,7 +188,7 @@ where
 }
 
 fn already(run: &RunId) -> NotAsked {
-    NotAsked::Refused(format!("run {run} already has a resume starting"))
+    NotAsked::Overtaken(format!("run {run} already has a resume starting"))
 }
 
 fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
@@ -192,11 +198,13 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
     }
     let refused = |said: String| Err(NotAsked::Refused(said));
     if ledger.next_attempt(run.repo(), run.issue())? != run.attempt().saturating_add(1) {
-        return refused(format!("run {run} is not the newest attempt of its issue"));
+        return Err(NotAsked::Overtaken(format!(
+            "run {run} is not the newest attempt of its issue"
+        )));
     }
     let seen = read_progress(&events);
     if seen.state != Some(State::Stuck) || !seen.finished {
-        return refused(format!("run {run} is not stuck"));
+        return Err(NotAsked::Overtaken(format!("run {run} is not stuck")));
     }
     if recorded_code(&seen).is_some_and(|code| TEXT_STOP_CODES.contains(&code)) {
         return refused(format!(
@@ -240,7 +248,9 @@ fn issue_allows<T: Tracker + ?Sized>(
     }
     let stuck = State::Stuck.label();
     if !card.labels.iter().any(|label| label == stuck) {
-        return refused(format!("issue {issue} no longer carries {stuck}"));
+        return Err(NotAsked::Overtaken(format!(
+            "issue {issue} no longer carries {stuck}"
+        )));
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
     match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
@@ -651,16 +661,45 @@ pub(crate) fn stuck_comment(
         .max_by_key(|own| own.id))
 }
 
-fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
-    if let Some(own) = stuck_comment(ctx, issue, before)?
-        && let Some(at) = floored(&own.created_at)
-    {
-        return Ok(at);
-    }
-    let ms = before.stuck_ms.or(before.claimed_ms).unwrap_or_default();
+fn floored_ms(ms: u64) -> Result<String, RunError> {
     let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or_default())
         .map_err(|error| RunError::Invalid(error.to_string()))?;
     Ok(floored(&at.to_string()).unwrap_or_else(|| at.to_string()))
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StuckAt {
+    pub comment: Option<u64>,
+    pub floor: String,
+}
+
+pub(crate) fn stuck_at(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    seen: &Seen,
+) -> Result<Option<StuckAt>, RunError> {
+    if let Some(own) = stuck_comment(ctx, issue, seen)?
+        && let Some(floor) = floored(&own.created_at)
+    {
+        return Ok(Some(StuckAt {
+            comment: Some(own.id),
+            floor,
+        }));
+    }
+    let Some(ms) = seen.stuck_ms else {
+        return Ok(None);
+    };
+    Ok(Some(StuckAt {
+        comment: None,
+        floor: floored_ms(ms)?,
+    }))
+}
+
+fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
+    match stuck_at(ctx, issue, before)? {
+        Some(stuck) => Ok(stuck.floor),
+        None => floored_ms(before.claimed_ms.unwrap_or_default()),
+    }
 }
 
 fn finish_on_github(

@@ -193,6 +193,7 @@
 //!   `a_session_that_reports_its_pull_request_has_its_gate_started_in_the_same_pass`).
 
 mod book;
+mod stuck_comments;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -441,6 +442,7 @@ pub struct Memo {
     /// Passes in a row on which the project's host did not answer.
     silent_passes: u32,
     held_said: BTreeSet<(u64, u32)>,
+    stuck_polls: BTreeMap<RunId, stuck_comments::StuckPoll>,
 }
 
 #[derive(Clone, Debug)]
@@ -1593,6 +1595,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             self.note(&k.info.id, said);
         }
+
+        self.stuck_comments(&known)?;
 
         // 6. The claims.
         world.book.prune(ticket, self.results.pass);

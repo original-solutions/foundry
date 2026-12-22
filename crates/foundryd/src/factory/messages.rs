@@ -339,6 +339,10 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
     )
 }
 
+pub fn asking_comment(repo: &str, issue: u64, body: &str) -> String {
+    instruction_text(body, repo, issue)
+}
+
 pub fn resume_failed(cause: &str, reason: &str) -> String {
     format!(
         "Resume failed ({cause}): {}. Set `factory:ready` to start a fresh run.",
