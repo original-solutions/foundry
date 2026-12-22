@@ -77,10 +77,7 @@ impl DirectorThread {
             other => other,
         };
         let text = self.hidden(&text);
-        let work = work.map(|work| DirectorWork {
-            transcript: self.hidden(&work.transcript),
-            ..work
-        });
+        let work = self.hidden_work(work);
         let at = format_ts((self.wall)());
         move |place| DirectorEvent {
             place,
@@ -120,6 +117,7 @@ impl DirectorThread {
         &self,
         message: DirectorMessageId,
         answer: DirectorAnswer,
+        work: Option<DirectorWork>,
     ) -> Result<DirectorReply, DirectorThreadError> {
         let answer = match answer {
             DirectorAnswer::Answered { text } => DirectorAnswer::Answered {
@@ -130,6 +128,7 @@ impl DirectorThread {
             },
             DirectorAnswer::Unknown => DirectorAnswer::Unknown,
         };
+        let work = self.hidden_work(work);
         let at = format_ts((self.wall)());
         self.write(
             |place| DirectorReply {
@@ -137,6 +136,7 @@ impl DirectorThread {
                 place,
                 at,
                 answer,
+                work,
             },
             FactoryBody::DirectorReply,
         )
@@ -192,6 +192,13 @@ impl DirectorThread {
             (Applied::Stored, Some(entry)) => Ok(entry),
             (applied, _) => Err(DirectorThreadError::NotStored { applied }),
         }
+    }
+
+    fn hidden_work(&self, work: Option<DirectorWork>) -> Option<DirectorWork> {
+        work.map(|work| DirectorWork {
+            transcript: self.hidden(&work.transcript),
+            ..work
+        })
     }
 
     fn hidden(&self, text: &str) -> String {
@@ -348,13 +355,14 @@ mod tests {
             DirectorThread::new(store.clone(), machine(1), hiding(SECRET), ticking(T0, 1000));
         let leak = format!("the token is {SECRET}");
         let message = DirectorMessageId(Uuid::from_u128(3));
+        let work = DirectorWork {
+            machine: machine(2),
+            transcript: format!("/tmp/{SECRET}.jsonl"),
+            turn: None,
+        };
         let event = thread
             .event(Happened {
-                work: Some(DirectorWork {
-                    machine: machine(2),
-                    transcript: format!("/tmp/{SECRET}.jsonl"),
-                    turn: None,
-                }),
+                work: Some(work.clone()),
                 ..made(&leak)
             })
             .unwrap();
@@ -368,7 +376,11 @@ mod tests {
             .unwrap();
         thread.message(message, &leak).unwrap();
         thread
-            .reply(message, DirectorAnswer::Answered { text: leak.clone() })
+            .reply(
+                message,
+                DirectorAnswer::Answered { text: leak.clone() },
+                Some(work),
+            )
             .unwrap();
         thread
             .reply(
@@ -376,6 +388,7 @@ mod tests {
                 DirectorAnswer::Failed {
                     reason: leak.clone(),
                 },
+                None,
             )
             .unwrap();
         thread
@@ -412,12 +425,20 @@ mod tests {
         let answer = DirectorAnswer::Answered {
             text: "It cannot be clicked twice.".into(),
         };
-        let reply = thread.reply(id, answer.clone()).unwrap();
+        let work = DirectorWork {
+            machine: machine(2),
+            transcript: "/home/tom/.claude/projects/a/b.jsonl".into(),
+            turn: Some(id),
+        };
+        let reply = thread
+            .reply(id, answer.clone(), Some(work.clone()))
+            .unwrap();
         let summary = thread
             .summary("One draft.", vec![], vec![event.place, message.place])
             .unwrap();
         assert_eq!((message.id, message.text.as_str()), (id, "Why?"));
         assert_eq!((reply.message, &reply.answer), (id, &answer));
+        assert_eq!(reply.work, Some(work));
         assert_eq!(summary.covers, [event.place, message.place]);
         assert_eq!(
             [event.place, message.place, reply.place, summary.place].map(|place| place.seq),
