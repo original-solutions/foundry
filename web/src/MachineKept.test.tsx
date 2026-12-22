@@ -809,4 +809,60 @@ describe("MachineKept", () => {
       expect(screen.getByRole("status").textContent).toContain("laptop is offline");
     });
   });
+
+  describe("session keys", () => {
+    type Keys = NonNullable<MachineHeld["session_keys"]>;
+    const line = () => screen.getByText(/^Session keys:/).textContent;
+    const row = (name: string) => screen.getByRole("group", { name });
+    const both = { key: true, management: true };
+
+    it.each<[string, Keys]>([
+      ["issued by the gateway, epoch 7", { mode: "issued", epoch: 7 }],
+      ["issued by the gateway, epoch 0", { mode: "issued", epoch: 0 }],
+      ["issued by the gateway, epoch unknown", { mode: "issued" }],
+      ["issued or static, epoch 7", { mode: "issued_or_static", epoch: 7 }],
+      ["issued or static, epoch unknown", { mode: "issued_or_static" }],
+      ["static key", { mode: "static" }],
+      ["refused: not-enrolled", { mode: "issued", epoch: 7, refused: "not-enrolled" }],
+      ["refused: revoked", { mode: "issued_or_static", refused: "revoked" }],
+    ])("reads %s", async (said, session_keys) => {
+      await show({ held: held({ session_keys }) });
+      expect(line()).toBe(`Session keys: ${said}`);
+    });
+
+    it("reads unknown when an older machine reports no session keys, or nothing is held", async () => {
+      const { unmount } = await show({ held: held() });
+      expect(line()).toBe("Session keys: unknown");
+      unmount();
+      await show({ held: undefined });
+      expect(line()).toBe("Session keys: unknown");
+    });
+
+    it("stays while the section is locked, as last reported", async () => {
+      await show({ capabilities: {}, held: held({ session_keys: { mode: "issued", epoch: 7 } }) });
+      expect(line()).toBe("Session keys: issued by the gateway, epoch 7");
+    });
+
+    it("says not used on both gateway key rows in issued key mode, set or not, and still offers Clear", async () => {
+      const { unmount } = await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: both, vims: true, session_keys: { mode: "issued", epoch: 7 } }) });
+      expect(within(row("Gateway key")).getByText("Set, not used")).toBeTruthy();
+      expect(within(row("Gateway management key")).getByText("Set, not used")).toBeTruthy();
+      expect(screen.getAllByText(/not used/)).toHaveLength(2);
+      expect(screen.getByRole("button", { name: "Clear gateway key" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clear gateway management key" })).toBeTruthy();
+      unmount();
+      await show({ held: held({ gateway: { key: false, management: false }, session_keys: { mode: "issued", refused: "revoked" } }) });
+      expect(screen.getAllByText("Not set, not used")).toHaveLength(2);
+    });
+
+    it.each<[string, Keys | undefined]>([
+      ["issued or static", { mode: "issued_or_static", epoch: 7 }],
+      ["static", { mode: "static" }],
+      ["unknown", undefined],
+    ])("does not say not used while the key mode is %s", async (_, session_keys) => {
+      await show({ held: held({ gateway: both, session_keys }) });
+      expect(screen.queryByText(/not used/)).toBeNull();
+      expect(within(row("Gateway key")).getByText("Set")).toBeTruthy();
+    });
+  });
 });
