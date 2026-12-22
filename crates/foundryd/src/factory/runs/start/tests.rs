@@ -6736,7 +6736,7 @@ mod the_launch {
             }
 
             #[test]
-            fn does_not_continue_a_run_that_stopped_for_another_reason() {
+            fn at_a_feedback_round_with_no_open_pull_request_starts_from_base() {
                 let rig = rig_for_second_attempt();
                 earlier(
                     &rig,
