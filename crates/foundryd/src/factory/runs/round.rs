@@ -9,7 +9,6 @@ use super::building::{SANDBOX_WAIT, sandbox_waiting_since};
 use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id, stuck};
-use crate::factory::held::SANDBOX_REASON;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom,
 };
@@ -18,6 +17,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
 use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError, fleet_machine};
+use crate::sandbox::SANDBOX_REASON;
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 

@@ -1,5 +1,8 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 7433;
 
@@ -31,6 +34,42 @@ fn port_from(value: Option<OsString>) -> Result<u16, String> {
                 value.to_string_lossy()
             )
         })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HomeError {
+    #[error("{what}: {source}")]
+    Io { what: String, source: io::Error },
+    #[error(
+        "the data directory {} is open to other users (mode {mode:o}); run `chmod 700 {}`",
+        .home.display(),
+        .home.display()
+    )]
+    Open { home: PathBuf, mode: u32 },
+}
+
+pub(crate) fn make_home(home: &Path) -> Result<(), HomeError> {
+    let io_error = |doing: &str, source| HomeError::Io {
+        what: format!("cannot {doing} {}", home.display()),
+        source,
+    };
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home)
+        .map_err(|error| io_error("make", error))?;
+    let mode = std::fs::metadata(home)
+        .map_err(|error| io_error("read", error))?
+        .permissions()
+        .mode()
+        & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(HomeError::Open {
+            home: home.to_owned(),
+            mode,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -77,5 +116,43 @@ mod tests {
         let error = port_from(os("not-a-port")).unwrap_err();
         assert!(error.contains("FOUNDRY_PORT"), "{error}");
         assert!(error.contains("not-a-port"), "{error}");
+    }
+
+    #[test]
+    fn the_data_directory_is_made_private() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("a/b");
+
+        make_home(&home).unwrap();
+
+        let mode = std::fs::metadata(&home).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_wider_existing_data_directory_is_refused_and_left_as_it_is() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        for wider in [0o755, 0o750, 0o701] {
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(wider)).unwrap();
+
+            let error = make_home(&home).unwrap_err().to_string();
+
+            assert!(error.contains(&home.display().to_string()), "{error}");
+            assert!(error.contains("chmod 700"), "{error}");
+            let mode = std::fs::metadata(&home).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, wider, "{wider:o}");
+        }
+    }
+
+    #[test]
+    fn an_existing_private_data_directory_is_used() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        make_home(&home).unwrap();
     }
 }
