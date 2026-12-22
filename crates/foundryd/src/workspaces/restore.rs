@@ -7,7 +7,7 @@ use foundry_proto::record::Workspace;
 
 use super::{
     Inner, ONE_WORKER_PER_CORE, WorkspaceError, as_worktree, fold, holds_project, legacy_able,
-    same_folder, worktrees_in,
+    same_folder, settle::Settled, worktrees_in,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,6 +125,11 @@ impl Inner {
             {
                 return Ok(Restored::Refused(Refusal::FolderTaken));
             }
+        }
+        if let Settled::Left(why) = self.settle(id).await {
+            return Err(WorkspaceError::Unsettled { workspace: id, why });
+        }
+        if !half_done {
             self.git(
                 &clone,
                 "-c",
