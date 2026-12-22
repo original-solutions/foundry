@@ -10021,6 +10021,19 @@ mod director {
             .map(|held| held.record)
     }
 
+    pub(super) fn thread_events(rig: &Rig) -> Vec<foundry_proto::director_thread::DirectorEvent> {
+        rig.ledger
+            .director_thread()
+            .read()
+            .unwrap()
+            .into_iter()
+            .filter_map(|body| match body {
+                FactoryBody::DirectorEvent(event) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn state_of(rig: &Rig, run: &RunId) -> Option<(&'static str, Option<String>)> {
         record(rig, run).map(|record| (record.state.name(), record.reason))
     }
@@ -11777,6 +11790,79 @@ mod director {
                     "{}",
                     learning.text
                 );
+            }
+        }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
+
+            const TRANSCRIPT: &str = "/home/f/.claude/projects/p/7b1c.jsonl";
+
+            fn answered(transcript: Option<&str>) -> DirectorResult {
+                DirectorResult::Answer {
+                    text: "Use the shared login.".into(),
+                    citations: vec![Cited::Issue],
+                    learnings: Vec::new(),
+                    transcript: transcript.map(str::to_owned),
+                }
+            }
+
+            fn drafted(rig: &mut Rig, result: DirectorResult) -> RunId {
+                let run = started(rig);
+                assert!(thread_events(rig).is_empty());
+                show(rig, &run, None);
+                script(rig, done(result));
+                directed(rig, DIRECTOR);
+                run
+            }
+
+            #[test]
+            fn a_sessions_draft_writes_one_event_with_its_text_and_its_work() {
+                let mut rig = Rig::new();
+                let run = drafted(&mut rig, answered(Some(TRANSCRIPT)));
+                directed(&mut rig, DIRECTOR);
+
+                let events = thread_events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftMade);
+                assert_eq!(events[0].text, "Use the shared login.");
+                assert_eq!(events[0].project, Some(project_id()));
+                assert_eq!(
+                    (events[0].issue, events[0].run.clone()),
+                    (Some(5), Some(run))
+                );
+                assert_eq!(
+                    events[0].work,
+                    Some(DirectorWork {
+                        machine: builder_machine(),
+                        transcript: TRANSCRIPT.into(),
+                        turn: None,
+                    })
+                );
+            }
+
+            #[test]
+            fn a_draft_whose_result_names_no_transcript_writes_its_event_with_no_work() {
+                let mut rig = Rig::new();
+                drafted(&mut rig, answered(None));
+
+                let events = thread_events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftMade);
+                assert_eq!(events[0].work, None);
+            }
+
+            #[test]
+            fn a_session_that_hands_the_stop_to_a_person_writes_no_event() {
+                let mut rig = Rig::new();
+                drafted(
+                    &mut rig,
+                    DirectorResult::Person {
+                        reason: "Needs a product decision.".into(),
+                    },
+                );
+                assert!(thread_events(&rig).is_empty());
             }
         }
     }
@@ -14033,6 +14119,119 @@ mod director {
             assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
         }
 
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+
+            const EDITED: &str = "Use the staging bucket.";
+
+            fn edit(rig: &Rig, run: &RunId) -> Result<(), String> {
+                at_desk(rig, None, |desk, events| {
+                    desk.send_edited(run, events, me(), "studio", EDITED)
+                        .expect("the lease is held")
+                })
+            }
+
+            fn only(rig: &Rig, run: &RunId, kind: &DirectorEventKind, text: &str) -> DirectorEvent {
+                let events = thread_events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                let event = events[0].clone();
+                assert_eq!((&event.event, event.text.as_str()), (kind, text));
+                assert_eq!(event.project, Some(project_id()));
+                assert_eq!((event.issue, event.run.as_ref()), (Some(5), Some(run)));
+                assert_eq!(event.work, None);
+                event
+            }
+
+            #[test]
+            fn a_persons_send_writes_one_sent_event_with_the_drafts_text() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+
+                assert_eq!(send(&rig, &run), Ok(()));
+                send(&rig, &run).unwrap_err();
+                directed(&mut rig, DIRECTOR);
+
+                only(&rig, &run, &DirectorEventKind::DraftSent, ANSWER);
+            }
+
+            #[test]
+            fn a_persons_edit_writes_one_edited_event_with_the_persons_text() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+
+                assert_eq!(edit(&rig, &run), Ok(()));
+                directed(&mut rig, DIRECTOR);
+
+                only(&rig, &run, &DirectorEventKind::DraftEdited, EDITED);
+            }
+
+            #[test]
+            fn a_left_draft_writes_one_left_event_with_the_drafts_text() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+
+                assert_eq!(leave(&rig, &run), Ok(()));
+                let _ = leave(&rig, &run);
+                send(&rig, &run).unwrap_err();
+
+                only(&rig, &run, &DirectorEventKind::DraftLeft, ANSWER);
+            }
+
+            #[test]
+            fn a_post_that_failed_writes_no_event_until_one_lands() {
+                let mut rig = Rig::new();
+                let (run, hand) = sendable(&mut rig);
+                hand.faults().posts.push_back(Fault::Fail);
+
+                send(&rig, &run).unwrap_err();
+                assert!(thread_events(&rig).is_empty());
+
+                assert_eq!(send(&rig, &run), Ok(()));
+                only(&rig, &run, &DirectorEventKind::DraftSent, ANSWER);
+            }
+
+            #[test]
+            fn a_post_a_later_pass_finds_writes_its_event_once() {
+                let mut rig = Rig::new();
+                let (run, hand) = sendable(&mut rig);
+                hand.faults().posts.push_back(Fault::Lose);
+                hand.faults().reads = 1;
+                send(&rig, &run).unwrap_err();
+                assert!(thread_events(&rig).is_empty());
+
+                directed(&mut rig, DIRECTOR);
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(record(&rig, &run).unwrap().state, readied());
+                only(&rig, &run, &DirectorEventKind::DraftSent, ANSWER);
+            }
+
+            #[test]
+            fn an_events_text_outlives_the_record_it_was_copied_from() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+                assert_eq!(send(&rig, &run), Ok(()));
+                let before = only(&rig, &run, &DirectorEventKind::DraftSent, ANSWER);
+
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me(),
+                            version: 1_000_000,
+                            body: FactoryBody::Director(held(&run, 2, DirectorState::Waiting)),
+                        },
+                        me(),
+                    )
+                    .unwrap();
+
+                assert_eq!(record(&rig, &run).unwrap().draft, None);
+                assert_eq!(thread_events(&rig), vec![before]);
+            }
+        }
+
         mod director_sends {
             use super::super::retry::{stuck_on_a_server_error, stuck_on_a_server_error_at};
             use super::*;
@@ -14641,6 +14840,41 @@ mod director {
                 assert_eq!(hand.posts(), 0);
                 assert!(director_comments(&rig).is_empty());
                 assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
+            }
+
+            mod director_thread {
+                use super::*;
+                use foundry_proto::director_thread::DirectorEventKind;
+
+                #[test]
+                fn a_retry_sent_with_no_person_writes_its_draft_then_one_sent_event() {
+                    let mut rig = Rig::new();
+                    let sends = sends(&mut rig);
+
+                    directed(&mut rig, DIRECTOR);
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(
+                        record(&rig, &sends.run).unwrap().decision,
+                        Some(DirectorDecision::Director)
+                    );
+                    let events = thread_events(&rig);
+                    assert_eq!(
+                        events
+                            .iter()
+                            .map(|event| (
+                                event.event.clone(),
+                                event.text.as_str(),
+                                event.work.clone()
+                            ))
+                            .collect::<Vec<_>>(),
+                        [
+                            (DirectorEventKind::DraftMade, SERVER_FAILED, None),
+                            (DirectorEventKind::DraftSent, SERVER_FAILED, None),
+                        ]
+                    );
+                    assert!(events[0].place < events[1].place);
+                }
             }
         }
 

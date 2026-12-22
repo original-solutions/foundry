@@ -5012,6 +5012,52 @@ mod the_launch {
                 no_second_run(&rig);
             }
         }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            #[test]
+            fn a_refused_answer_writes_one_refused_event_with_its_reason() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                rig.sim.set_body("Do another thing.");
+                moved_back(&rig, "factory:needs-info");
+
+                let events = events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(&rig).reason);
+                assert_eq!(events[0].project, Some(rig.ctx().project.id));
+                assert_eq!(
+                    (events[0].issue, events[0].run.clone()),
+                    (Some(ISSUE), Some(stopped()))
+                );
+                assert_eq!(events[0].work, None);
+            }
+
+            #[test]
+            fn an_accepted_answer_writes_no_refused_event() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                accepted(&rig);
+                assert!(events(&rig).is_empty());
+            }
+        }
     }
 
     mod an_issue_that_names_its_base {

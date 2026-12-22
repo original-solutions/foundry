@@ -4222,5 +4222,68 @@ mod tests {
                 assert_eq!(left.reason.as_deref(), Some(ANSWERED));
             }
         }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn one_drafted_retry(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                let DirectorDraft::Retry { reason, .. } = the_test_retry() else {
+                    panic!("not a retry");
+                };
+                let made = &events[0];
+                assert_eq!(made.event, DirectorEventKind::DraftMade);
+                assert_eq!(made.text, reason);
+                assert_eq!(made.work, None);
+                assert_eq!(made.project, Some(rig.project.id));
+                assert_eq!((made.issue, made.run.clone()), (Some(5), Some(run())));
+            }
+
+            #[test]
+            fn a_retry_draft_writes_one_event_with_its_reason_and_no_work() {
+                let rig = Rig::new();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_retry_that_waits_out_a_pause_writes_its_event_once_when_it_is_drafted() {
+                let mut rig = Rig::new();
+                rig.settings.paused = true;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                rig.settings.paused = false;
+                for _ in 0..3 {
+                    rig.retry(&stopped(StuckCode::SessionStuck, None));
+                }
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_stop_with_no_retry_draft_writes_no_event() {
+                let mut rig = Rig::new();
+                rig.settings.stuck_retry = StuckRetryMode::Off;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                assert!(events(&rig).is_empty());
+            }
+        }
     }
 }
